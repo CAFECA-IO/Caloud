@@ -76,6 +76,27 @@ pub async fn admin_put(State(s): State<AppState>, me: CurrentUser, Json(b): Json
     Ok(Json(app::set(&s, &me, b).await?))
 }
 
+/// ADR 0027：連結已安裝的組織
+pub async fn authorize_url(State(s): State<AppState>, me: CurrentUser) -> ApiResult<Json<Value>> {
+    Ok(Json(json!({ "url": install::authorize_url(&s, &me).await? })))
+}
+
+#[derive(Debug, serde::Deserialize)]
+pub struct UnlinkQuery {
+    pub account: Option<String>,
+}
+
+/// ADR 0027：移除連結
+pub async fn unlink(
+    State(s): State<AppState>,
+    me: CurrentUser,
+    Path(id): Path<i64>,
+    Query(q): Query<UnlinkQuery>,
+) -> ApiResult<axum::http::StatusCode> {
+    install::unlink(&s, &me, id, q.account.as_deref()).await?;
+    Ok(axum::http::StatusCode::NO_CONTENT)
+}
+
 pub async fn install_url(State(s): State<AppState>, me: CurrentUser) -> ApiResult<Json<Value>> {
     Ok(Json(json!({ "url": install::install_url(&s, &me).await? })))
 }
@@ -99,7 +120,7 @@ pub async fn complete(
     State(s): State<AppState>,
     me: CurrentUser,
     Json(b): Json<install::CompleteInput>,
-) -> ApiResult<Json<install::Installation>> {
+) -> ApiResult<Json<Vec<install::Installation>>> {
     Ok(Json(install::complete(&s, &me, b).await?))
 }
 

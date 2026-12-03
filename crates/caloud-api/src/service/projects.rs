@@ -99,7 +99,8 @@ pub async fn create(s: &AppState, me: &CurrentUser, input: ProjectInput) -> ApiR
             if !crate::github::install::valid_full_name(&full) {
                 return Err(bad("儲存庫名稱格式為 owner/repo。"));
             }
-            let i = crate::github::install::owned(s, me, inst).await?;
+            // ADR 0027：必須是安裝的成員，且儲存庫在自己可匯入的清單中
+            let i = crate::github::install::can_import(s, me, inst, &full).await?;
             if i.suspended {
                 return Err(ApiError::Conflict("這個 GitHub 安裝已暫停。".into()));
             }
@@ -406,6 +407,9 @@ async fn run_analysis(s: &AppState, p: &Project) -> Result<(), String> {
     }
     .map_err(|e| {
         let msg = e.to_string();
+        if p.installation_id.is_none() && needs_auth(&msg) {
+            return PRIVATE_HINT.to_string();
+        }
         let msg = msg.replace(&dir.display().to_string(), "…");
         format!("無法取得儲存庫：{}", msg.lines().next().unwrap_or_default())
     })?;
@@ -440,6 +444,15 @@ async fn run_analysis(s: &AppState, p: &Project) -> Result<(), String> {
         tracing::warn!(project = %p.id, error = %e, "auto confirm failed");
     }
     Ok(())
+}
+
+/// ADR 0027：以網址匯入私有（或不存在的）儲存庫時，git 要求帳密
+const PRIVATE_HINT: &str = "儲存庫不存在或是私有儲存庫。私有儲存庫請先連結 GitHub，再從「GitHub」匯入。";
+
+fn needs_auth(git_error: &str) -> bool {
+    ["could not read Username", "Authentication failed", "terminal prompts disabled"]
+        .iter()
+        .any(|k| git_error.contains(k))
 }
 
 /// 有效 compose：用戶編輯版，否則解析產生的版本
@@ -619,6 +632,17 @@ pub async fn confirm(s: &AppState, me: &CurrentUser, id: &str, input: ConfirmInp
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn private_repo_hint() {
+        assert!(needs_auth(
+            "fatal: could not read Username for 'https://github.com': terminal prompts disabled"
+        ));
+        assert!(needs_auth(
+            "remote: Invalid username or password.\nfatal: Authentication failed for"
+        ));
+        assert!(!needs_auth("fatal: unable to access: Could not resolve host"));
+    }
 
     #[test]
     fn names_from_urls() {

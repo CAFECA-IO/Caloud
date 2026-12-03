@@ -131,6 +131,8 @@ pub fn router(state: AppState) -> Router {
         .route("/api/github/complete", post(github::complete))
         .route("/api/github/installations", get(github::installations))
         .route("/api/github/installations/{id}/repositories", get(github::repositories))
+        .route("/api/github/installations/{id}/link", delete(github::unlink))
+        .route("/api/github/authorize", get(github::authorize_url))
         .route(
             "/api/github/webhook",
             post(github::webhook).layer(axum::extract::DefaultBodyLimit::max(github::webhook::MAX_BODY)),

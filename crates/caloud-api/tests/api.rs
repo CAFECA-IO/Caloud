@@ -110,8 +110,15 @@ async fn spawn_mock() -> (String, MockState) {
         .route(
             "/ghweb/login/oauth/access_token",
             post(|axum::extract::Form(f): axum::extract::Form<HashMap<String, String>>| async move {
-                if f.get("code").map(String::as_str) == Some("good-code") && f.get("client_secret").map(String::as_str) == Some("cs-secret") {
-                    Json(json!({ "access_token": "user-tok", "token_type": "bearer" }))
+                // ADR 0027：good-code-b／good-code-c 是組織的其他成員
+                let tok = match f.get("code").map(String::as_str) {
+                    Some("good-code") => Some("user-tok"),
+                    Some("good-code-b") => Some("user-tok-b"),
+                    Some("good-code-c") => Some("user-tok-c"),
+                    _ => None,
+                };
+                if let (Some(tok), Some("cs-secret")) = (tok, f.get("client_secret").map(String::as_str)) {
+                    Json(json!({ "access_token": tok, "token_type": "bearer" }))
                 } else {
                     Json(json!({ "error": "bad_verification_code", "error_description": "The code passed is incorrect or expired." }))
                 }
@@ -120,8 +127,31 @@ async fn spawn_mock() -> (String, MockState) {
         .route(
             "/gh/user/installations",
             get(|h: axum::http::HeaderMap| async move {
-                assert_eq!(h.get("authorization").unwrap(), "Bearer user-tok");
+                let auth = h.get("authorization").unwrap().to_str().unwrap().to_string();
+                assert!(auth.starts_with("Bearer user-tok"));
+                if auth == "Bearer user-tok-c" {
+                    return Json(json!({ "total_count": 0, "installations": [] }));
+                }
                 Json(json!({ "total_count": 1, "installations": [ { "id": 42, "account": { "login": "CAFECA-IO", "type": "Organization" } } ] }))
+            }),
+        )
+        .route(
+            "/gh/user",
+            get(|h: axum::http::HeaderMap| async move {
+                let auth = h.get("authorization").unwrap().to_str().unwrap().to_string();
+                Json(json!({ "login": if auth.ends_with("-b") { "bob" } else { "alice" } }))
+            }),
+        )
+        // ADR 0027：使用者在安裝中可存取的儲存庫
+        .route(
+            "/gh/user/installations/{id}/repositories",
+            get(|h: axum::http::HeaderMap| async move {
+                let auth = h.get("authorization").unwrap().to_str().unwrap().to_string();
+                if auth == "Bearer user-tok-b" {
+                    Json(json!({ "total_count": 1, "repositories": [ { "full_name": "CAFECA-IO/docs" } ] }))
+                } else {
+                    Json(json!({ "total_count": 2, "repositories": [ { "full_name": "CAFECA-IO/secret-app" }, { "full_name": "CAFECA-IO/docs" } ] }))
+                }
             }),
         )
         .route(
@@ -3923,18 +3953,93 @@ async fn github_app_install_private_import_and_webhook() {
         .call("POST", "/api/github/complete", &member, Some(done("good-code", &state)))
         .await;
     assert_eq!(st, StatusCode::OK, "{inst}");
-    assert_eq!(inst["account_login"], "CAFECA-IO");
+    assert_eq!(inst[0]["account_login"], "CAFECA-IO");
     let (_, list) = env.call("GET", "/api/github/installations", &member, None).await;
     assert_eq!(list.as_array().unwrap().len(), 1);
-    // 已綁定他人的安裝 → 409
-    let (_, v) = env.call("GET", "/api/github/install", &admin, None).await;
+    // ADR 0027：組織的其他成員以 OAuth 連結同一個安裝，只看得到自己有權限的儲存庫
+    let (bob, b) = env.login(acct(0xb0)).await;
+    env.call(
+        "PUT",
+        &format!("/api/users/{}", b["account"].as_str().unwrap()),
+        &admin,
+        Some(json!({ "role": "member" })),
+    )
+    .await;
+    let (_, v) = env.call("GET", "/api/github/authorize", &bob, None).await;
+    let url = v["url"].as_str().unwrap();
+    assert!(url.contains("/ghweb/login/oauth/authorize?client_id=Iv23liTest&state="), "{url}");
+    let state = url.split("state=").nth(1).unwrap().to_string();
+    let (st, insts) = env
+        .call(
+            "POST",
+            "/api/github/complete",
+            &bob,
+            Some(json!({ "code": "good-code-b", "state": state })),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK, "{insts}");
+    assert_eq!(insts[0]["id"], 42);
+    let (_, repos) = env.call("GET", "/api/github/installations/42/repositories", &bob, None).await;
+    assert_eq!(repos.as_array().unwrap().len(), 1, "{repos}");
+    assert_eq!(repos[0]["full_name"], "CAFECA-IO/docs");
+    let (st, e) = env
+        .call(
+            "POST",
+            "/api/projects",
+            &bob,
+            Some(json!({ "installation_id": 42, "repo_full_name": "CAFECA-IO/secret-app" })),
+        )
+        .await;
+    assert_eq!(st, StatusCode::CONFLICT, "{e}");
+    assert!(e["error"].as_str().unwrap().contains("沒有這個儲存庫的權限"));
+    let (st, e) = env
+        .call(
+            "POST",
+            "/api/projects",
+            &bob,
+            Some(json!({ "installation_id": 42, "repo_full_name": "CAFECA-IO/docs" })),
+        )
+        .await;
+    assert_eq!(st, StatusCode::ACCEPTED, "{e}");
+    wait_project(&env, &bob, e["id"].as_str().unwrap()).await;
+    // 沒有任何安裝的 GitHub 帳號
+    let (carol, c) = env.login(acct(0xc0)).await;
+    env.call(
+        "PUT",
+        &format!("/api/users/{}", c["account"].as_str().unwrap()),
+        &admin,
+        Some(json!({ "role": "member" })),
+    )
+    .await;
+    let (_, v) = env.call("GET", "/api/github/authorize", &carol, None).await;
     let state = v["url"].as_str().unwrap().split("state=").nth(1).unwrap().to_string();
-    assert_eq!(
-        env.call("POST", "/api/github/complete", &admin, Some(done("good-code", &state)))
-            .await
-            .0,
-        StatusCode::CONFLICT
-    );
+    let (st, _) = env
+        .call(
+            "POST",
+            "/api/github/complete",
+            &carol,
+            Some(json!({ "code": "good-code-c", "state": state })),
+        )
+        .await;
+    assert_eq!(st, StatusCode::CONFLICT);
+    let (st, _) = env.call("GET", "/api/github/installations/42/repositories", &carol, None).await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+    // 移除自己的連結：只影響自己；不能移除他人的（admin 可以）
+    let (st, _) = env
+        .call(
+            "DELETE",
+            &format!("/api/github/installations/42/link?account={}", c["account"].as_str().unwrap()),
+            &bob,
+            None,
+        )
+        .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+    let (st, _) = env.call("DELETE", "/api/github/installations/42/link", &bob, None).await;
+    assert_eq!(st, StatusCode::NO_CONTENT);
+    let (_, list) = env.call("GET", "/api/github/installations", &bob, None).await;
+    assert!(list.as_array().unwrap().is_empty());
+    let (_, list) = env.call("GET", "/api/github/installations", &member, None).await;
+    assert_eq!(list.as_array().unwrap().len(), 1, "其他成員不受影響");
 
     // 儲存庫列表
     let (st, repos) = env.call("GET", "/api/github/installations/42/repositories", &member, None).await;

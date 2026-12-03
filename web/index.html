@@ -433,8 +433,11 @@ async function openImport() {
       ${insts.length ? `<div class="l-grid">
         <label class="c-field"><span class="c-field__label">GitHub 帳號</span><select class="c-select" id="ip-inst">${insts.map((i) => `<option value="${i.id}">${esc(i.account_login)}${i.suspended ? "（已暫停）" : ""}</option>`).join("")}</select></label>
         <label class="c-field"><span class="c-field__label">儲存庫</span><select class="c-select u-mono" id="ip-repo"><option value="">載入中…</option></select></label></div>`
-      : `<div class="c-banner">${icon("info")}<div class="c-banner__body"><strong>尚未連結 GitHub</strong><span class="u-small">安裝 Caloud GitHub App 後，就能匯入私有儲存庫，並在 push 時自動重新解析。</span></div></div>`}
-      <button class="c-btn" id="ip-connect" type="button">${icon("link")}<span>${insts.length ? "連結其他 GitHub 帳號" : "連結 GitHub"}</span></button>
+      : `<div class="c-banner">${icon("info")}<div class="c-banner__body"><strong>尚未連結 GitHub</strong><span class="u-small">連結後就能匯入私有儲存庫，並在 push 時自動重新解析。組織已安裝 Caloud App 時，按「連結已安裝的組織」，以你的 GitHub 帳號授權即可；只會列出你在 GitHub 有權限的儲存庫。</span></div></div>`}
+      <div class="l-row">
+        <button class="c-btn ${insts.length ? "" : "c-btn--primary"}" id="ip-authorize" type="button">${icon("link")}<span>${insts.length ? "重新整理權限" : "連結已安裝的組織"}</span></button>
+        <button class="c-btn c-btn--ghost" id="ip-connect" type="button">${icon("plus")}<span>安裝到其他帳號或組織</span></button>
+      </div>
     </div>
     <label class="c-field" id="ip-url-field"><span class="c-field__label">儲存庫網址</span><input class="c-input u-mono" id="ip-url" placeholder="https://github.com/CAFECA-IO/SwarmStorage" autocomplete="off" spellcheck="false"></label>
     <div class="l-grid">
@@ -461,6 +464,11 @@ async function openImport() {
   $("#ip-inst", dr.el)?.addEventListener("change", loadRepos);
   $("#ip-connect", dr.el).addEventListener("click", async (e) => {
     try { const { url } = await busy(e.currentTarget, api("/api/github/install")); location.href = url; }
+    catch (err) { showMsg($("#ip-err", dr.el), err); }
+  });
+  // ADR 0027：以 GitHub 帳號授權，連結已安裝的組織並更新可匯入的儲存庫
+  $("#ip-authorize", dr.el).addEventListener("click", async (e) => {
+    try { const { url } = await busy(e.currentTarget, api("/api/github/authorize")); location.href = url; }
     catch (err) { showMsg($("#ip-err", dr.el), err); }
   });
   sync(); loadRepos();
@@ -492,8 +500,10 @@ async function completeGithub() {
   history.replaceState(null, "", "#projects");
   try {
     if (!q.get("code") || !q.get("state")) throw new Error("GitHub 沒有回傳授權資料，請重新連結。");
-    const inst = await api("/api/github/complete", { method: "POST", body: { code: q.get("code"), installation_id: Number(q.get("installation_id")), state: q.get("state") } });
-    toast(`已連結 GitHub：${inst.account_login}`);
+    const body = { code: q.get("code"), state: q.get("state") };
+    if (q.get("installation_id")) body.installation_id = Number(q.get("installation_id"));
+    const insts = await api("/api/github/complete", { method: "POST", body });
+    toast(`已連結 GitHub：${insts.map((i) => i.account_login).join("、")}`);
   } catch (err) { toast(err.message, "danger"); }
   route();
 }
