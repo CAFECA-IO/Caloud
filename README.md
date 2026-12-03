@@ -318,6 +318,11 @@ cargo run -p caloud
 - **發布前任務**：來源依序為 `.caloud/verify.yml` 的 `release`、compose 中帶 `profiles` 的 migrate／seed 服務、Prisma migrations。這些任務以新設定執行，成功後才啟動新版。
 - **強制部署**：Admin 可以跳過驗證，會留下稽核紀錄。
 - **建置配額**：建置與驗證沙箱使用的 CPU、記憶體由 Admin 在「Runner 節點」頁的「建置資源」設定。每月建置分鐘依專案擁有者計算，用完時驗證與部署會回錯誤；專案頁顯示本月用量。
+- **暫停專案**（[ADR 0026](docs/adr/0026-project-pause.md)）：在專案頁「更多」選擇「暫停專案」。
+  - 容器停止，網址回「此服務暫停中」（503）；
+  - volume 資料、網址與節點上的資源都保留；
+  - 暫停期間不部署，push 只驗證；
+  - 「恢復專案」以原容器重新啟動，不重新建置。
 - **服務的記憶體與 CPU**（[ADR 0025](docs/adr/0025-project-limits.md)）：
   - 預設每個服務 1 GB、1 核；
   - 需要更多時，由 Admin 在專案「設定」分頁的「資源」卡設定專案合計上限；

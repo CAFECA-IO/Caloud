@@ -324,6 +324,8 @@
 | PUT | `/api/projects/{id}/analysis` | 擁有者 | FR-AN-03、FR-AN-04 |
 | GET | `/api/projects/{id}/volume-fix` | 擁有者 | FR-ENV-15 |
 | PUT | `/api/projects/{id}/limits` | admin+ | FR-ENV-16 |
+| POST | `/api/projects/{id}/pause` | 擁有者 | FR-ENV-17 |
+| POST | `/api/projects/{id}/resume` | 擁有者 | FR-ENV-17 |
 | POST | `/api/projects/{id}/volume-fix` | 擁有者 | FR-ENV-15 |
 
 **Project**
@@ -387,7 +389,9 @@
   "logs": [ { "stage": "build", "line": "#5 [2/4] RUN npm ci", "at": 0 } ] }
 ```
 
-- `status`：`deploying` → `running` | `failed`；`stage`：`fetch`、`build`、`release`、`start`、`health`，成功後為 `done`。
+- `status`：`deploying` → `running` | `failed`；`stage`：`fetch`、`build`、`release`、`start`、`health`，成功後為 `done`。暫停時為 `paused`、恢復中為 `resuming`（ADR 0026）。
+
+**POST /api/projects/{id}/pause** → `202 Deployment`（FR-ENV-17，[ADR 0026](adr/0026-project-pause.md)）：環境須為 `running`、沒有部署進行中、節點在線（否則 `409`）；停止容器，保留 volume、子網域與節點預留量；Edge 對該網址回 `503`。暫停期間 `deploy`（含指定 commit）與 `volume-fix` 的 `deploy: true` 回 `409`，push 只驗證不部署，通過後的自動部署改記 `deploy_note`。**POST /api/projects/{id}/resume** → `202 Deployment`：環境須為 `paused`；以原容器啟動（不重新建置），完成後回到 `running`。稽核 `project_pause`、`project_resume`。
 - 版本（ADR 0023）：`target_commit`（同 `commit`）是本次部署的目標；`running_commit` 與 `deployed_at` 只在健康檢查通過時更新，部署失敗時仍是上一個成功的版本（從未成功為 null）；`services[].image` 是容器實際的映像，`commit` 由平臺映像標籤取得（現成映像為 null）；`branch_commit` 為最新解析的 commit，`branch_verify` 為它最近一次驗證的狀態（沒有時為 null）。`logs` 為最近 300 行。
 - 重新部署時，`fetch`、`build` 階段舊版仍在執行（`status` 維持 `running`）；這兩個階段失敗時 `status` 仍為 `running`，`error` 與 `stage` 指出失敗的階段。進入 `start` 後舊版停止，路由暫時移除，健康檢查通過後恢復。
 - `pending_changes`：最新解析的設定與確認版本不同（未自動沿用確認，ADR 0024）；確認前部署仍使用確認時的 commit。設定相同時部署最新解析的 commit。
@@ -580,7 +584,7 @@
 | --- | --- | --- |
 | `register` | `join_token` 或 `node_token`（擇一）、`name`、`specs`（同 Node.specs） | 必須是第一則，10 秒內未收到即關閉。首次以加入權杖註冊；之後以節點權杖重連 |
 | `heartbeat` | `used`（`cpu_millis`、`memory_bytes`，主機目前用量） | 每 `heartbeat_secs` 秒一次；第一則在 `ack` 後立即送出 |
-| `env_status` | `env_id`、`status`（`deploying`／`running`／`failed`／`destroyed`）、`stage`?（`fetch`／`build`／`release`／`start`；`failed` 時為失敗的階段）、`error`?、`services`（`[{name, ip, image?}]`；`image` 為 `up` 之後容器實際的映像，ADR 0023） | 部署進度與結果；`deploying` 只用於回報目前階段（ADR 0018） |
+| `env_status` | `env_id`、`status`（`deploying`／`running`／`failed`／`destroyed`／`paused`／`resumed`，後兩者回應 `stop`／`start`，ADR 0026）、`stage`?（`fetch`／`build`／`release`／`start`；`failed` 時為失敗的階段）、`error`?、`services`（`[{name, ip, image?}]`；`image` 為 `up` 之後容器實際的映像，ADR 0023） | 部署進度與結果；`deploying` 只用於回報目前階段（ADR 0018） |
 | `env_log` | `env_id`、`stage`、`line` | 部署過程的輸出，逐行；每行最多 500 字、每階段最多 2000 行 |
 | `verify_stage` | `id`、`stage`、`status`（`running`／`passed`／`failed`／`skipped`） | 驗證階段（ADR 0020） |
 | `verify_issue` | `id`、`issue`（`severity`、`stage`、`rule`、`title`、`detail`、`file`?、`line`?） | 驗證發現的問題；值已遮蔽 |
@@ -596,6 +600,8 @@
 | `status` | `status` | 維運者排空或恢復節點時通知 |
 | `deploy` | `env`（`id`、`kind`、`compose`、`subnet_index`、`public_service`、`source`?、`vars`?、`build`?、`release`?、`platform_vars`?） | 部署或重新部署環境（FR-OPS-13）；agent 以平臺政策再檢查 compose。`source`（ADR 0018）：`repo_url`、`commit`、`git_ref`?、`compose_dir`、`auth_header`?；有 source 時 compose 可含 `build`（只限儲存庫內路徑與 `dockerfile_inline`），agent 先取得原始碼、在 gVisor BuildKit 建置後改寫為 image。`vars`（ADR 0019）：`[{name, value, user}]`，`docker compose up` 時放進行程環境變數；`user: true` 的名稱列入建置服務的 `environment`；build args 的 `${NAME}` 以此內插；log 與錯誤中的值遮蔽為 `***`。`build`（ADR 0021）：`{cpus, memory_mb}` 建置與沙箱資源；`release`：`[{service, command?}]` 發布前任務，以新設定 `docker compose run` 成功後才 `up`，失敗時回報 `stage: release` 並保留舊版。`platform_vars`（ADR 0023）：`[{name, value}]` 平臺提供的非秘密變數（`CALOUD_COMMIT` 等），對建置的服務同時作為執行期環境變數與 build arg，不遮蔽 |
 | `destroy` | `env_id` | 停止並刪除環境與其 volume |
+| `stop` | `env_id` | 暫停：`docker compose stop`，保留容器與 volume；成功回報 `paused`，失敗回報 `failed`、`stage: pause`（ADR 0026） |
+| `start` | `env_id` | 恢復：`docker compose start`（不重建容器）；成功回報 `resumed`（附 `services`），失敗回報 `failed`、`stage: resume` |
 | `verify` | `run`（`id`、`env`（同 `deploy`，kind `verify`）、`public_port`、`test`?、`lint`?（`image`、`setup`、`command`）、`smoke`（路徑）、`keep_on_failure`） | 執行驗證的十個階段中由 agent 負責的部分並逐步回報（ADR 0020） |
 | `cancel_verify` | `id` | 取消驗證；agent 終止子程序並銷毀環境 |
 | `error` | `message` | 隨即關閉連線（權杖無效、已使用、已過期、格式錯誤、節點被移除）；agent 收到後不再重連 |
