@@ -158,6 +158,18 @@ pub async fn run_once(opts: &Options) -> anyhow::Result<Outcome> {
                         });
                     }
                     Ok(ServerMsg::CancelVerify { id }) => opts.envs.cancel_verify(&id),
+                    Ok(ServerMsg::Stop { env_id }) => {
+                        let (runner, tx) = (opts.envs.clone(), results_tx.clone());
+                        tokio::spawn(async move {
+                            let _ = tx.send(runner.stop(&env_id).await);
+                        });
+                    }
+                    Ok(ServerMsg::Start { env_id }) => {
+                        let (runner, tx) = (opts.envs.clone(), results_tx.clone());
+                        tokio::spawn(async move {
+                            let _ = tx.send(runner.start(&env_id).await);
+                        });
+                    }
                     Ok(ServerMsg::Destroy { env_id }) => {
                         let (runner, tx) = (opts.envs.clone(), results_tx.clone());
                         tokio::spawn(async move {

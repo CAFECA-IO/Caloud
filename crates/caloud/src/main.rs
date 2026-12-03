@@ -39,6 +39,7 @@ async fn main() -> anyhow::Result<()> {
             passthrough: None,
             node: None,
             commit: None,
+            paused: false,
         }]);
     }
     routes.reload(&db).await?;

@@ -569,6 +569,8 @@ async function renderProject(id) {
   const menu = `<details class="c-menu" id="pj-menu"><summary class="c-btn">更多</summary><div class="c-menu__list" role="menu">
       <button class="c-menu__item" role="menuitem" data-act="verify" ${pj.data.confirmed ? "" : "disabled"}>${icon("play")}<span>立即驗證</span></button>
       ${isAdmin() ? `<button class="c-menu__item" role="menuitem" data-act="force" ${pj.data.confirmed ? "" : "disabled"}>${icon("alert")}<span>強制部署（略過驗證）</span></button>` : ""}
+      ${d?.status === "running" && !d.in_progress ? `<button class="c-menu__item" role="menuitem" data-act="pause">${icon("stop")}<span>暫停專案</span></button>` : ""}
+      ${d?.status === "paused" ? `<button class="c-menu__item" role="menuitem" data-act="resume">${icon("play")}<span>恢復專案</span></button>` : ""}
       <button class="c-menu__item" role="menuitem" data-act="reanalyze" ${p.status === "analyzing" ? "disabled" : ""}>${icon("refresh")}<span>重新解析</span></button>
       <button class="c-menu__item c-menu__item--danger" role="menuitem" data-act="delete">${icon("trash")}<span>刪除專案</span></button></div></details>`;
   $("#page").innerHTML = pageHeader(p.name,
@@ -597,7 +599,7 @@ function drawTab(id, tab) {
   ({ "": drawOverview, settings: drawSettings, vars: drawVarsTab, history: drawHistoryTab })[tab](id, box);
   // 進行中時更新；設定與環境變數分頁可能正在編輯，只在解析中時更新
   const { project: p, deployment: d } = pj.data;
-  const active = p.status === "analyzing" || d?.in_progress || pj.runs.some((r) => ["queued", "running"].includes(r.status));
+  const active = p.status === "analyzing" || d?.in_progress || d?.status === "resuming" || pj.runs.some((r) => ["queued", "running"].includes(r.status));
   if (active && (tab === "" || tab === "history" || p.status === "analyzing")) {
     pollTimer = setTimeout(async () => {
       if (!stillHere(id, tab)) return;
@@ -620,6 +622,8 @@ function bindMenu(id) {
         if (!(await confirmDialog({ title: "略過驗證直接部署？", body: "會以目前確認的設定部署最新版本，即使尚未通過驗證。強制部署會寫入稽核紀錄。", confirmText: "強制部署" }))) return;
         await api(`/api/projects/${encodeURIComponent(id)}/deploy`, { method: "POST", body: { force: true } }); toast("已開始部署");
       }
+      if (b.dataset.act === "pause" && !(await pauseProject(id))) return;
+      if (b.dataset.act === "resume") { await api(`/api/projects/${encodeURIComponent(id)}/resume`, { method: "POST" }); toast("正在恢復"); }
       if (b.dataset.act === "reanalyze") { await api(`/api/projects/${encodeURIComponent(id)}/analysis`, { method: "POST" }); toast("已開始重新解析"); }
       if (b.dataset.act === "delete") {
         if (!(await confirmDialog({ title: `刪除 ${p.name}？`, body: "解析紀錄、取得的原始碼與部署的環境會一併刪除，無法復原。", confirmText: "刪除專案" }))) return;
@@ -628,6 +632,18 @@ function bindMenu(id) {
       renderProject(id);
     } catch (err) { toast(err.message, "danger"); }
   });
+}
+
+/** ADR 0026：暫停專案（停止容器，保留資料與網址） */
+async function pauseProject(id) {
+  const ok = await confirmDialog({
+    title: "暫停這個專案？", tone: "primary", confirmText: "暫停專案",
+    body: "容器會停止，網址回「此服務暫停中」（503）。volume 資料、網址與節點上的資源都會保留；暫停期間不會部署，push 只驗證。之後可隨時恢復。",
+  });
+  if (!ok) return false;
+  await api(`/api/projects/${encodeURIComponent(id)}/pause`, { method: "POST" });
+  toast("已暫停專案");
+  return true;
 }
 
 /** 部署（未通過驗證時先驗證，ADR 0020）或部署指定版本（ADR 0024） */
@@ -693,10 +709,12 @@ function drawOverview(id, box) {
   const cards = [];
   // 線上版本
   const liveCommit = d?.running_commit;
-  cards.push(`<div class="c-stat"><span class="c-stat__label">線上版本 ${d ? statusPill("deploy", d.in_progress ? "deploying" : d.status === "running" && liveCommit ? "running" : d.error ? "failed" : "none") : statusPill("deploy", "none")}</span>
+  const isPaused = ["paused", "resuming"].includes(d?.status);
+  cards.push(`<div class="c-stat"><span class="c-stat__label">線上版本 ${d ? statusPill("deploy", isPaused ? d.status : d.in_progress ? "deploying" : d.status === "running" && liveCommit ? "running" : d.error ? "failed" : "none") : statusPill("deploy", "none")}</span>
     <span class="c-stat__value u-mono">${liveCommit ? esc(short(liveCommit)) : "—"}</span>
     <span class="c-stat__meta">${liveCommit && d.deployed_at ? `${relTime(d.deployed_at)}上線` : "尚未上線"}${d?.url && liveCommit ? ` · <a class="u-mono" href="${esc(d.url)}" target="_blank" rel="noopener">${esc(d.hostname)}</a>` : ""}</span>
-    ${c ? `<div class="l-row"><button class="c-btn c-btn--sm" id="pj-redeploy" ${d?.in_progress || running ? "disabled" : ""}>${icon("upload")}<span>${d ? "重新部署" : "部署"}</span></button></div>` : ""}</div>`);
+    ${isPaused ? `<div class="l-row"><button class="c-btn c-btn--sm c-btn--primary" id="pj-resume" ${d.status === "resuming" ? "disabled" : ""}>${icon("play")}<span>恢復專案</span></button></div>`
+      : c ? `<div class="l-row"><button class="c-btn c-btn--sm" id="pj-redeploy" ${d?.in_progress || running ? "disabled" : ""}>${icon("upload")}<span>${d ? "重新部署" : "部署"}</span></button></div>` : ""}</div>`);
   // 下一個版本
   const next = d?.branch_commit || a?.commit;
   let nextBody;
@@ -731,6 +749,10 @@ function drawOverview(id, box) {
   drawTodo(id);
   drawActivity(id);
   $("#pj-redeploy")?.addEventListener("click", (e) => deployProject(id, e.currentTarget));
+  $("#pj-resume")?.addEventListener("click", async (e) => {
+    try { await busy(e.currentTarget, api(`/api/projects/${encodeURIComponent(id)}/resume`, { method: "POST" })); toast("正在恢復"); renderProject(id); }
+    catch (err) { toast(err.message, "danger"); }
+  });
 }
 
 /** 進行中的驗證或部署：階段、耗時、預估 */
@@ -757,7 +779,7 @@ function drawFlow(id, run) {
       `<span class="u-small u-muted">已進行 ${dur(elapsed)}${eta != null ? ` · 依最近 3 次，約還要 ${Math.max(1, Math.round(eta / 60))} 分鐘` : ""}</span><span class="l-spacer"></span>
        <a class="c-btn c-btn--sm" href="#projects/${esc(id)}/verifications/${esc(run.id)}">即時 log</a><button class="c-btn c-btn--sm" id="pj-verify-cancel">${icon("stop")}<span>取消</span></button>`));
   }
-  if (d?.in_progress || d?.error) {
+  if ((d?.in_progress || d?.error) && !["paused", "resuming"].includes(d.status)) {
     const at = DEPLOY_STAGES.findIndex(([k]) => k === d.stage);
     const steps = DEPLOY_STAGES.map(([k, label], i) => {
       const cls = at < 0 || i < at ? "is-done" : i === at ? (d.error ? "is-failed" : "is-current") : "";
@@ -785,6 +807,7 @@ function drawTodo(id) {
   const { project: p, analysis: a, confirmed: c, deployment: d } = pj.data;
   const items = [];
   const item = (tone, label, title, body, action) => items.push(`<div class="l-stack"><div class="l-row"><span class="c-badge ${tone ? `c-badge--${tone}` : ""}">${esc(label)}</span><strong>${title}</strong></div>${body ? `<span class="u-small u-muted">${body}</span>` : ""}<div class="l-row">${action}</div></div>`);
+  if (d?.status === "paused") item("warning", "暫停", "專案已暫停", `網址回「此服務暫停中」；資料與網址保留，暫停期間不會部署。${d.error ? `<br>${esc(d.error)}` : ""}`, `<button class="c-btn c-btn--sm c-btn--primary" data-resume>恢復專案</button>`);
   if (!c && a?.result) item("warning", "確認", "確認解析結果後才能驗證與部署", "檢查服務、對外服務與低信心的判斷。", `<a class="c-btn c-btn--sm c-btn--primary" href="#projects/${esc(id)}/settings">前往設定</a>`);
   if (c && a && c.id !== a.id && p.status !== "analyzing") item("warning", "設定", "最新解析的設定有變動，需要確認", `確認前仍使用 ${esc(short(c.commit))} 的設定與程式碼。`, `<a class="c-btn c-btn--sm" href="#projects/${esc(id)}/settings">查看差異</a>`);
   volumeFixes().forEach((f, i) => item("danger", "資料遺失", `重新部署時，<code class="c-code">${esc(f.volume.service)}</code> 的 <code class="c-code">${esc(f.volume.target)}</code> 會被清空`, `${fmtMsg(f.message)}`, `<button class="c-btn c-btn--sm c-btn--primary" data-vfix="${i}">加上 volume…</button>`));
@@ -806,6 +829,10 @@ function drawTodo(id) {
   $$("[data-vfix]", box).forEach((b) => b.addEventListener("click", () => openVolumeFix(id, fixes[Number(b.dataset.vfix)].volume)));
   $$("[data-deploy]", box).forEach((b) => b.addEventListener("click", () => deployCommit(id, b, b.dataset.deploy, false)));
   $$("[data-redeploy]", box).forEach((b) => b.addEventListener("click", () => deployProject(id, b)));
+  $$("[data-resume]", box).forEach((b) => b.addEventListener("click", async () => {
+    try { await busy(b, api(`/api/projects/${encodeURIComponent(id)}/resume`, { method: "POST" })); toast("正在恢復"); renderProject(id); }
+    catch (err) { toast(err.message, "danger"); }
+  }));
 }
 
 /** 最近活動：驗證與部署合併 */

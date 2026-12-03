@@ -12,6 +12,8 @@ pub struct Upstream {
     pub node: Option<String>,
     /// 專案環境的執行中 commit：回應帶 `X-Caloud-Commit`（ADR 0023）
     pub commit: Option<String>,
+    /// 專案已暫停：回 503（ADR 0026）
+    pub paused: bool,
 }
 
 /// hostname → upstream，無鎖讀取
@@ -63,6 +65,7 @@ impl RouteTable {
                             target: p,
                             node: r.node.clone(),
                             commit: None,
+                            paused: r.paused,
                         },
                     )
                 })
@@ -77,6 +80,7 @@ impl RouteTable {
                         target: r.upstream,
                         node: r.node,
                         commit: r.commit,
+                        paused: r.paused,
                     },
                 )
             })
@@ -133,6 +137,7 @@ mod tests {
             passthrough: Some("relay:443".into()),
             node: Some("n1".into()),
             commit: None,
+            paused: false,
         }]);
         assert_eq!(t.lookup("App.Example.com:443").as_deref(), Some("http://x:80"));
         assert_eq!(t.lookup("app.example.com.").as_deref(), Some("http://x:80"));
@@ -151,6 +156,7 @@ mod tests {
             passthrough: None,
             node: None,
             commit: None,
+            paused: false,
         }]);
         t.replace(vec![]);
         assert_eq!(t.lookup("caloud.cafeca.io").as_deref(), Some("http://127.0.0.1:8080"));
@@ -160,6 +166,7 @@ mod tests {
             passthrough: None,
             node: None,
             commit: None,
+            paused: false,
         }]);
         assert!(t.lookup("caloud.cafeca.io").is_some() && t.lookup("a.example.com").is_some());
     }

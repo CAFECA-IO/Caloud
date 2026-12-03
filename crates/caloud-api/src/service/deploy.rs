@@ -197,6 +197,90 @@ fn in_progress(e: &Environment) -> bool {
         && matches!(e.stage.as_deref(), Some("fetch" | "build" | "release" | "start" | "health"))
 }
 
+/// 專案已暫停或恢復中（ADR 0026）
+pub(crate) fn paused(e: &Environment) -> bool {
+    matches!(e.status.as_str(), "paused" | "resuming")
+}
+
+const PAUSED: &str = "專案已暫停，請先恢復。";
+
+/// 暫停中的專案不能部署（ADR 0026）
+pub(crate) async fn ensure_not_paused(s: &AppState, project: &str) -> ApiResult<()> {
+    match production(s, project).await? {
+        Some(e) if paused(&e) => Err(conflict(PAUSED)),
+        _ => Ok(()),
+    }
+}
+
+/// `POST /api/projects/{id}/pause`（ADR 0026）：停止容器，保留 volume、子網域與預留量
+pub async fn pause(s: &AppState, me: &CurrentUser, id: &str) -> ApiResult<Value> {
+    let p = owned(s, me, id).await?;
+    let e = production(s, &p.id).await?.ok_or_else(|| conflict("專案還沒有部署。"))?;
+    if e.status != "running" || in_progress(&e) {
+        return Err(conflict(if paused(&e) {
+            "專案已經暫停。"
+        } else {
+            "只有運作中、沒有部署進行中的專案可以暫停。"
+        }));
+    }
+    if !s.agents.is_connected(&e.node) {
+        return Err(conflict("環境所在的 Runner 節點離線，請稍後再試。"));
+    }
+    sqlx::query("UPDATE environments SET status = 'paused', error = NULL, updated_at = ? WHERE subdomain = ? AND status = 'running'")
+        .bind(now())
+        .bind(&e.subdomain)
+        .execute(&s.db)
+        .await?;
+    envs::reload_routes(s).await;
+    s.agents.send(
+        &e.node,
+        ServerMsg::Stop {
+            env_id: e.subdomain.clone(),
+        },
+    );
+    audit(
+        &s.db,
+        Some(&me.0.account),
+        "project_pause",
+        Some(id),
+        me.audit_detail(Some(&e.hostname)).as_deref(),
+    )
+    .await;
+    Ok(deployment(s, &p).await?.unwrap_or(Value::Null))
+}
+
+/// `POST /api/projects/{id}/resume`（ADR 0026）：以原容器啟動
+pub async fn resume(s: &AppState, me: &CurrentUser, id: &str) -> ApiResult<Value> {
+    let p = owned(s, me, id).await?;
+    let e = production(s, &p.id).await?.ok_or_else(|| conflict("專案還沒有部署。"))?;
+    if e.status != "paused" {
+        return Err(conflict("專案沒有暫停。"));
+    }
+    if !s.agents.is_connected(&e.node) {
+        return Err(conflict("環境所在的 Runner 節點離線，請稍後再試。"));
+    }
+    sqlx::query("UPDATE environments SET status = 'resuming', error = NULL, updated_at = ? WHERE subdomain = ? AND status = 'paused'")
+        .bind(now())
+        .bind(&e.subdomain)
+        .execute(&s.db)
+        .await?;
+    s.agents.send(
+        &e.node,
+        ServerMsg::Start {
+            env_id: e.subdomain.clone(),
+        },
+    );
+    audit(
+        &s.db,
+        Some(&me.0.account),
+        "project_resume",
+        Some(id),
+        me.audit_detail(Some(&e.hostname)).as_deref(),
+    )
+    .await;
+    Ok(deployment(s, &p).await?.unwrap_or(Value::Null))
+}
+
 /// 平臺變數（ADR 0023）：App 可讀的版本資訊
 pub(crate) fn platform_vars(commit: &str, branch: &str, kind: &str) -> Vec<PlatformVar> {
     let at = time::OffsetDateTime::now_utc()
@@ -268,6 +352,7 @@ async fn analysis_for_commit(s: &AppState, project: &str, commit: &str) -> ApiRe
 /// 帶 `commit` 時部署指定版本（ADR 0024）
 pub async fn deploy(s: &AppState, me: &CurrentUser, id: &str, input: DeployInput) -> ApiResult<Value> {
     let p = owned(s, me, id).await?;
+    ensure_not_paused(s, &p.id).await?;
     if let Some(commit) = input.commit.as_deref() {
         if input.force {
             return Err(ApiError::BadRequest("指定版本時不能同時強制部署。".into()));
@@ -364,7 +449,8 @@ pub(crate) async fn verify_after_push(s: &AppState, project: &str) {
     if p.confirmed_analysis.is_none() {
         return;
     }
-    let deployed = matches!(production(s, project).await, Ok(Some(_)));
+    // ADR 0026：暫停中只驗證，不自動部署
+    let deployed = matches!(production(s, project).await, Ok(Some(e)) if !paused(&e));
     let unchanged = matches!(target(s, &p).await, Ok(t) if !t.pending_changes);
     if let Err(e) = super::verify::start(s, &p, "push", deployed && unchanged, false, None, "via=github", None).await {
         tracing::warn!(%project, error = %e, "verification after push skipped");
@@ -389,6 +475,9 @@ pub(crate) async fn start_target(s: &AppState, p: &Project, t: Target, trigger: 
     let ts = now();
     let env = match production(s, &p.id).await? {
         Some(e) => {
+            if paused(&e) {
+                return Err(conflict(PAUSED));
+            }
             if in_progress(&e) || e.status == "destroying" {
                 return Err(conflict("部署進行中，請等這次完成。"));
             }

@@ -593,6 +593,35 @@ impl EnvRunner {
     }
 
     /// 停止並刪除環境與其 volume
+    /// 暫停（ADR 0026）：停止容器，保留容器與 volume
+    pub async fn stop(&self, env_id: &str) -> AgentMsg {
+        self.stop_start(env_id, true).await
+    }
+
+    /// 恢復（ADR 0026）：以原容器啟動，不重建
+    pub async fn start(&self, env_id: &str) -> AgentMsg {
+        self.stop_start(env_id, false).await
+    }
+
+    async fn stop_start(&self, env_id: &str, stop: bool) -> AgentMsg {
+        let stage = if stop { "pause" } else { "resume" };
+        if !valid_env_id(env_id) {
+            return failed_at(env_id, Some(stage), "環境 ID 格式錯誤。".into());
+        }
+        let lock = self.lock(env_id);
+        let _guard = lock.lock().await;
+        if !tokio::fs::try_exists(self.dir.join(env_id).join("compose.yml"))
+            .await
+            .unwrap_or(false)
+        {
+            return failed_at(env_id, Some(stage), "節點上找不到這個環境。".into());
+        }
+        match self.compose(env_id, &[if stop { "stop" } else { "start" }], DEPLOY_TIMEOUT).await {
+            Ok(_) => status(env_id, if stop { "paused" } else { "resumed" }, None, vec![]),
+            Err(e) => failed_at(env_id, Some(stage), short(&e.to_string())),
+        }
+    }
+
     pub async fn destroy(&self, env_id: &str) -> AgentMsg {
         if !valid_env_id(env_id) {
             return status(env_id, "failed", Some("環境 ID 格式錯誤。".into()), vec![]);

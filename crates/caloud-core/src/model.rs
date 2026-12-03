@@ -133,6 +133,8 @@ pub struct Route {
     pub node: Option<String>,
     /// 專案環境的執行中 commit（前 7 碼）；Edge 以 `X-Caloud-Commit` 回應（ADR 0023）
     pub commit: Option<String>,
+    /// 專案已暫停：Edge 回 503（ADR 0026）
+    pub paused: bool,
 }
 
 /// host 網路 service 的轉發目標（FR-DOM-10）

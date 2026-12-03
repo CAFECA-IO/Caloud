@@ -95,6 +95,8 @@ pub fn router(state: AppState) -> Router {
             get(projects::volume_preview).post(projects::volume_apply),
         )
         .route("/api/projects/{id}/limits", put(projects::set_limits))
+        .route("/api/projects/{id}/pause", post(projects::pause))
+        .route("/api/projects/{id}/resume", post(projects::resume))
         .route("/api/version", get(assets::version))
         .route("/api/verifications/{id}", get(projects::verification))
         .route("/api/verifications/{id}/cancel", post(projects::cancel_verification))

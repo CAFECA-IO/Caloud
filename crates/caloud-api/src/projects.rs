@@ -126,6 +126,16 @@ pub struct VolumeQuery {
     pub target: String,
 }
 
+/// ADR 0026：暫停
+pub async fn pause(State(s): State<AppState>, me: CurrentUser, Path(id): Path<String>) -> ApiResult<(StatusCode, Json<Value>)> {
+    Ok((StatusCode::ACCEPTED, Json(crate::service::deploy::pause(&s, &me, &id).await?)))
+}
+
+/// ADR 0026：恢復
+pub async fn resume(State(s): State<AppState>, me: CurrentUser, Path(id): Path<String>) -> ApiResult<(StatusCode, Json<Value>)> {
+    Ok((StatusCode::ACCEPTED, Json(crate::service::deploy::resume(&s, &me, &id).await?)))
+}
+
 /// ADR 0025：專案資源上限（admin+）
 pub async fn set_limits(
     State(s): State<AppState>,

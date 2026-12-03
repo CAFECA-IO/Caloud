@@ -88,6 +88,13 @@ async fn handle(mut req: Request<Incoming>, peer: SocketAddr, https: bool, p: Pr
         // FR-DOM-07
         return Ok(text(StatusCode::NOT_FOUND, format!("此網域尚未綁定運作中的 App：{host}")));
     };
+    // ADR 0026：專案暫停中
+    if up.paused {
+        let mut r = text(StatusCode::SERVICE_UNAVAILABLE, "此服務暫停中，請稍後再試。".into());
+        r.headers_mut()
+            .insert(hyper::header::RETRY_AFTER, hyper::header::HeaderValue::from_static("3600"));
+        return Ok(r);
+    }
 
     // h2 進來的請求一律以 HTTP/1.1 轉給上游（:authority → Host）
     *req.version_mut() = Version::HTTP_11;
@@ -242,6 +249,7 @@ mod tests {
     #[test]
     fn adds_commit_header_for_project_environments() {
         let up = |commit: Option<&str>| Upstream {
+            paused: false,
             target: "http://x:80".into(),
             node: None,
             commit: commit.map(Into::into),

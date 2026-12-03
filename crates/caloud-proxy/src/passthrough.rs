@@ -267,6 +267,7 @@ mod tests {
             passthrough: Some(up_addr.to_string()),
             node: None,
             commit: None,
+            paused: false,
         }]);
         let front = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let front_addr = front.local_addr().unwrap();
@@ -358,6 +359,7 @@ mod tests {
             passthrough: None,
             node: None,
             commit: None,
+            paused: false,
         }]);
         let certs = CertStore::default();
         let (cert, key) = self_signed(&["caloud.tw", "*.caloud.tw"]);

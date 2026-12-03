@@ -116,6 +116,9 @@ pub async fn preview(s: &AppState, me: &CurrentUser, id: &str, service: &str, ta
 /// `POST /api/projects/{id}/volume-fix`
 pub async fn apply(s: &AppState, me: &CurrentUser, id: &str, input: VolumeInput) -> ApiResult<Value> {
     let (c, a, before) = current(s, me, id).await?;
+    if input.deploy {
+        deploy::ensure_not_paused(s, id).await?;
+    }
     let (volume, after) = patch(&before, &input.service, &input.target).map_err(bad)?;
     let depth = a.compose_dir.split('/').filter(|x| !x.is_empty()).count();
     let v = validate_with(&after, Policy::platform(depth)).map_err(|e| bad(e.to_string()))?;

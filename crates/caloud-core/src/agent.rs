@@ -326,6 +326,14 @@ pub enum ServerMsg {
     Destroy {
         env_id: String,
     },
+    /// 暫停：停止容器，保留容器與 volume（ADR 0026）
+    Stop {
+        env_id: String,
+    },
+    /// 恢復：以原容器啟動
+    Start {
+        env_id: String,
+    },
     Verify {
         run: Box<VerifySpec>,
     },

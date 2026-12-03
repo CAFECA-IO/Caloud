@@ -1864,17 +1864,25 @@ async fn edge_forwards_through_runner_tunnel_and_upgrades() {
         passthrough: None,
         node,
         commit: None,
+        paused: host.starts_with("paused."),
     };
     routes.replace(vec![
         route("tun.test", format!("http://{app}"), Some(id.clone())),
         route("direct.test", format!("http://{app}"), None),
         route("meta.test", "http://169.254.169.254:80".into(), Some(id.clone())),
+        route("paused.test", format!("http://{app}"), Some(id.clone())),
     ]);
     let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let edge = l.local_addr().unwrap();
     let tunnels = env.tunnels.clone();
     tokio::spawn(async move { caloud_proxy::serve_listener(l, routes, tunnels, Default::default()).await });
     let get = |host: &'static str, path: &'static str| env.http.get(format!("http://{edge}{path}")).header("host", host).send();
+
+    // ADR 0026：暫停中的專案回 503
+    let r = get("paused.test", "/").await.unwrap();
+    assert_eq!(r.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(r.headers()["retry-after"], "3600");
+    assert!(r.text().await.unwrap().contains("暫停中"));
 
     // HTTP 經通道：Host 與 X-Forwarded-Host 保留
     let r = get("tun.test", "/hello").await.unwrap();
@@ -3393,6 +3401,140 @@ async fn project_resource_limits() {
     assert_eq!(st, StatusCode::CONFLICT, "{e}");
     let (_, v) = env.call("GET", &format!("/api/projects/{id}"), &member, None).await;
     assert!(v["limits"]["error"].as_str().is_some_and(|e| e.contains("1 GB")), "{}", v["limits"]);
+    agent.abort();
+}
+
+// FR-ENV-17（ADR 0026）：暫停與恢復；暫停期間不部署、路由回 503
+#[tokio::test]
+#[allow(clippy::async_yields_async)]
+async fn project_pause_and_resume() {
+    use caloud_runner::client::{run_once, Options};
+    use caloud_runner::envs::EnvRunner;
+    use caloud_runner::selfcheck::SelfCheck;
+    let env = Env::new().await;
+    let (admin, member) = admin_and_member(&env).await;
+    env.call(
+        "POST",
+        "/api/admin/domain-pools",
+        &admin,
+        Some(json!({ "root": "caloud.tw", "purposes": ["production", "staging", "verify"] })),
+    )
+    .await;
+    set_repo(
+        &env,
+        &[(
+            "package.json",
+            "{\n  \"scripts\": { \"build\": \"next build\", \"start\": \"next start\" },\n  \"dependencies\": { \"next\": \"15\" }\n}\n",
+        )],
+    );
+    let (_, p) = env
+        .call(
+            "POST",
+            "/api/projects",
+            &member,
+            Some(json!({ "repo_url": "https://github.com/CAFECA-IO/SwarmStorage" })),
+        )
+        .await;
+    let id = p["id"].as_str().unwrap().to_string();
+    wait_project(&env, &member, &id).await;
+    env.call(
+        "PUT",
+        &format!("/api/projects/{id}/analysis"),
+        &member,
+        Some(json!({ "public_service": "web" })),
+    )
+    .await;
+    let pause = format!("/api/projects/{id}/pause");
+    let resume = format!("/api/projects/{id}/resume");
+    let (st, _) = env.call("POST", &pause, &member, None).await;
+    assert_eq!(st, StatusCode::CONFLICT, "還沒有部署");
+
+    let (_, jt) = env.call("POST", "/api/admin/nodes/join-tokens", &admin, Some(json!({}))).await;
+    let mut runner = EnvRunner::new(
+        env.dir.join("fake-docker.sh").display().to_string(),
+        env.dir.join("runner-p"),
+        vec!["1.1.1.1".into()],
+    );
+    runner.git_bin = env.dir.join("fake-git.sh").display().to_string();
+    runner.smoke_target = Some(smoke_server().await);
+    let opts = Options {
+        server: env.base.clone(),
+        join_token: Some(jt["token"].as_str().unwrap().to_string()),
+        name: "runner-p".into(),
+        state_dir: env.dir.join("runner-p"),
+        envs: runner,
+        check: SelfCheck {
+            gvisor: true,
+            isolation: true,
+            buildkit: true,
+            reason: None,
+            ..Default::default()
+        },
+    };
+    let agent = tokio::spawn(async move { run_once(&opts).await });
+    wait_node(&env, &admin, "runner-p", "active").await;
+    let deploy = format!("/api/projects/{id}/deploy");
+    let (_, d) = env.call("POST", &deploy, &admin, Some(json!({ "force": true }))).await;
+    let host = d["hostname"].as_str().unwrap().to_string();
+    let dep = wait_deploy(&env, &member, &id, |d| d["status"] == "running" && d["stage"] == "done").await;
+    let commit = dep["running_commit"].as_str().unwrap().to_string();
+
+    // 其他人不能暫停
+    let (other, o) = env.login(acct(0xd7)).await;
+    env.call(
+        "PUT",
+        &format!("/api/users/{}", o["account"].as_str().unwrap()),
+        &admin,
+        Some(json!({ "role": "member" })),
+    )
+    .await;
+    let (st, _) = env.call("POST", &pause, &other, None).await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+
+    // 暫停：停止容器、路由標記暫停
+    let (st, d) = env.call("POST", &pause, &member, None).await;
+    assert_eq!(st, StatusCode::ACCEPTED, "{d}");
+    assert_eq!(d["status"], "paused");
+    for _ in 0..200 {
+        if env.docker_log().lines().any(|l| l.ends_with(" stop")) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert!(
+        env.docker_log().lines().any(|l| l.contains("compose") && l.ends_with(" stop")),
+        "{}",
+        env.docker_log()
+    );
+    assert!(env.routes.lookup_route(&host).expect("路由保留").paused);
+    let (st, _) = env.call("POST", &pause, &member, None).await;
+    assert_eq!(st, StatusCode::CONFLICT, "已經暫停");
+
+    // 暫停期間不部署
+    let (st, e) = env.call("POST", &deploy, &member, None).await;
+    assert_eq!(st, StatusCode::CONFLICT, "{e}");
+    assert!(e["error"].as_str().unwrap().contains("暫停"));
+    let (st, _) = env.call("POST", &deploy, &member, Some(json!({ "commit": commit }))).await;
+    assert_eq!(st, StatusCode::CONFLICT);
+    let (st, _) = env.call("POST", &deploy, &admin, Some(json!({ "force": true }))).await;
+    assert_eq!(st, StatusCode::CONFLICT);
+
+    // 恢復：以原容器啟動
+    let (st, d) = env.call("POST", &resume, &member, None).await;
+    assert_eq!(st, StatusCode::ACCEPTED, "{d}");
+    let d = wait_deploy(&env, &member, &id, |d| d["status"] == "running").await;
+    assert_eq!(d["running_commit"].as_str(), Some(commit.as_str()));
+    assert!(env.docker_log().lines().any(|l| l.contains("compose") && l.ends_with(" start")));
+    assert!(!env.routes.lookup_route(&host).unwrap().paused);
+    let (st, _) = env.call("POST", &resume, &member, None).await;
+    assert_eq!(st, StatusCode::CONFLICT, "沒有暫停");
+
+    let audit: Vec<String> =
+        sqlx::query_scalar("SELECT action FROM audit_log WHERE action IN ('project_pause', 'project_resume') ORDER BY id")
+            .fetch_all(&env.db)
+            .await
+            .unwrap();
+    assert_eq!(audit, ["project_pause", "project_resume"]);
     agent.abort();
 }
 

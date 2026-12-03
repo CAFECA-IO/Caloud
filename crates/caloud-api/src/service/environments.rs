@@ -341,8 +341,60 @@ pub(crate) async fn report(
         }
     };
     let t = now();
+    match (status, stage.as_deref()) {
+        // ADR 0026：暫停、恢復
+        ("paused", _) => {
+            sqlx::query("UPDATE environments SET error = NULL, updated_at = ? WHERE subdomain = ? AND status = 'paused'")
+                .bind(t)
+                .bind(env_id)
+                .execute(&s.db)
+                .await?;
+        }
+        ("resumed", _) => {
+            sqlx::query(
+                "UPDATE environments SET status = 'running', error = NULL, updated_at = ? WHERE subdomain = ? AND status = 'resuming'",
+            )
+            .bind(t)
+            .bind(env_id)
+            .execute(&s.db)
+            .await?;
+        }
+        ("failed", Some(st @ ("pause" | "resume"))) => {
+            let err: String = error.unwrap_or_else(|| "操作失敗".into()).chars().take(2000).collect();
+            // 暫停失敗：仍在執行；恢復失敗：維持暫停
+            let (from, to) = if st == "pause" {
+                ("paused", "running")
+            } else {
+                ("resuming", "paused")
+            };
+            sqlx::query("UPDATE environments SET status = ?, error = ?, updated_at = ? WHERE subdomain = ? AND status = ?")
+                .bind(to)
+                .bind(format!("{}失敗：{err}", if st == "pause" { "暫停" } else { "恢復" }))
+                .bind(t)
+                .bind(env_id)
+                .bind(from)
+                .execute(&s.db)
+                .await?;
+        }
+        _ => report_deploy(s, &env, env_id, status, stage, error, services, t).await?,
+    }
+    reload_routes(s).await;
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn report_deploy(
+    s: &AppState,
+    env: &Environment,
+    env_id: &str,
+    status: &str,
+    stage: Option<String>,
+    error: Option<String>,
+    services: Vec<EnvService>,
+    t: i64,
+) -> ApiResult<()> {
     match status {
-        "destroyed" => remove(s, &env).await?,
+        "destroyed" => remove(s, env).await?,
         // ADR 0018：階段變更；進入 start 時舊版停止，路由暫時移除
         "deploying" => {
             let Some(stage) = stage.filter(|x| STAGES.contains(&x.as_str())) else {
@@ -402,7 +454,6 @@ pub(crate) async fn report(
             }
         }
     }
-    reload_routes(s).await;
     Ok(())
 }
 
