@@ -246,7 +246,9 @@ cargo run -p caloud
 ### 匯入專案
 
 1. 「專案」→「匯入專案」，二擇一：
-   - **私有儲存庫**：先按「連結 GitHub」安裝 Caloud GitHub App，選擇要授權的儲存庫，再從列表選擇。
+   - **私有儲存庫**：先連結 GitHub，再從列表選擇儲存庫（[ADR 0027](docs/adr/0027-shared-installations.md)）。
+     - 組織已安裝 Caloud App：按「連結已安裝的組織」，以自己的 GitHub 帳號授權。只會列出你在 GitHub 有權限的儲存庫；權限變更後按「重新整理權限」。
+     - 還沒安裝：按「安裝到其他帳號或組織」，選擇要授權的儲存庫。
    - **公開儲存庫**：直接貼上 `https://github.com/<owner>/<repo>`。
 2. 選填：
    - 分支，預設為儲存庫的預設分支；

@@ -151,6 +151,7 @@
 | M7-20 | 專案頁改版：分頁（概況／設定／環境變數／紀錄）、設定沿用與自動部署修正、部署指定版本與回滾、環境變數分類、加上 volume、驗證預估時間（[ADR 0024](adr/0024-project-page.md)）；提前 M7-01 的回滾 | FR-UI-14、FR-AN-12、FR-ENV-15 | ✅ |
 | M7-21 | 專案資源上限：Admin 設定合計上限、compose 宣告服務用量、依宣告排程與套用（[ADR 0025](adr/0025-project-limits.md)） | FR-ENV-16 | ✅ |
 | M7-22 | 專案暫停與恢復（[ADR 0026](adr/0026-project-pause.md)） | FR-ENV-17 | ✅ |
+| M7-23 | 多位成員共用 GitHub 安裝：OAuth 連結已安裝的組織、依成員權限篩選儲存庫、移除連結、私有儲存庫錯誤提示（[ADR 0027](adr/0027-shared-installations.md)） | FR-GH-01 | 🚧 |
 
 ### M8 訂閱與上線
 

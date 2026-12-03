@@ -153,7 +153,7 @@ Caloud 是自架的容器托管平台。管理者以 CAFECA 身分登入 Web 介
 
 | 編號 | 需求 | 優先 | 里程碑 |
 | --- | --- | --- | --- |
-| FR-GH-01 | 透過 GitHub App 授權儲存庫，只申請 contents:read、metadata:read、checks:write、pull_requests:write、deployments:write；使用 1 小時 installation token，不存長期憑證；安裝時以一次性使用者授權確認安裝者，再綁定到 Caloud 帳號（[ADR 0017](adr/0017-github-app-public-console.md)） | P0 | M5 |
+| FR-GH-01 | 透過 GitHub App 授權儲存庫，只申請 contents:read、metadata:read、checks:write、pull_requests:write、deployments:write；使用 1 小時 installation token，不存長期憑證；安裝時以一次性使用者授權確認安裝者，再綁定到 Caloud 帳號（[ADR 0017](adr/0017-github-app-public-console.md)）；同一安裝可由多位成員以各自的 GitHub 授權連結，每人只能匯入自己在 GitHub 有權限的儲存庫（[ADR 0027](adr/0027-shared-installations.md)） | P0 | M5 |
 | FR-GH-02 | 接收 push、create（branch）、pull_request 事件（HMAC 驗簽、delivery 去重）並觸發驗證；驗證（M6）完成前先觸發重新解析 | P0 | M5 |
 | FR-GH-03 | 驗證狀態與摘要回寫 GitHub Checks；PR 留言附報告連結：也驗證以專案分支為 base 的 PR（不注入秘密變數、不部署），每個 PR 一則留言並更新（[ADR 0021](adr/0021-checks-quota-release.md)） | P1 | M6 |
 | FR-GH-06 | 部署狀態回寫 GitHub Deployments（environment `production`，進行中、成功、失敗與環境網址），只限以 GitHub App 匯入的專案（[ADR 0023](adr/0023-versions.md)） | P1 | M7 |
