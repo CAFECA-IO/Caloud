@@ -73,6 +73,14 @@ docs/07 §3.6 已規定：建置以 rootless BuildKit 執行，不使用主機 D
   - 安裝 `caloud-agent.service`（systemd；以節點權杖檔重連）。
 - 新增後台「Runner 節點」頁（原 M8-03 的一部分，提前為 M4-11）：列出節點、建立加入權杖、排空與啟用。
 
+### 建置快取上限與磁碟檢查（2026-12-05 補充）
+
+事件：cafeca-dev-004 磁碟用到 90%。每個環境的建置快取 volume（`caloud-bkcache-<環境>`）沒有上限，各累積 17–21 GB；另外 runner agent 在驗證建置中重新啟動，留下 17 GB 的孤兒快取。之後 Unimatrix 的 inference（pytorch 映像約 8 GB）建置時，`apt-get` 回報「You don't have enough free space」。因此：
+
+- **快取上限**：每次部署建置完成後，以同一個 BuildKit 映像在 gVisor 中執行 `buildctl prune --keep-storage 10240`，每個環境的快取保留最多 10 GB。驗證環境結束時整個銷毀，不另外整理。
+- **建置前檢查磁碟**：每個服務建置前，檢查建置目錄與 Docker 資料目錄的可用空間。少於 15 GB 時直接失敗並說明「Runner 磁碟空間不足：剩 N GB」，不再讓建置跑到一半才由 apt 等工具報錯。
+- **清除中斷的驗證**：驗證開始時在建置目錄放標記，結束時移除。agent 啟動時，有標記的驗證環境一律銷毀，因為控制面已把中斷的驗證記為錯誤，不會繼續。沒有環境目錄、也沒有建置目錄的 `caloud-bkcache-*` volume 與 `caloud-env/<環境>/*` 映像，一併移除。
+
 ## 考慮過的方案
 
 | 方案 | 優點 | 缺點 |
