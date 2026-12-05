@@ -965,3 +965,77 @@ D = os.environ[\"SECRET\"]\n";
         assert!(get(n).optional, "{n} 選填");
     }
 }
+
+// ADR 0024 補充（Unimatrix）：跨行方法鏈、Rust 包裝函式與 clap、Dockerfile ENV、只掃描建置的 crate
+#[test]
+fn env_vars_unimatrix_cases() {
+    let config = "use std::path::PathBuf;\n\
+fn var(name: &str) -> Option<String> {\n    std::env::var(name).ok().filter(|v| !v.is_empty())\n}\n\
+pub fn load() -> anyhow::Result<Config> {\n\
+    let bind: SocketAddr = var(\"UNIMATRIX_BIND\")\n        .unwrap_or_else(|| \"0.0.0.0:8080\".into())\n        .parse()\n        .context(\"UNIMATRIX_BIND\")?;\n\
+    Ok(Config {\n        database_url: var(\"UNIMATRIX_DATABASE_URL\")\n            .or_else(|| var(\"DATABASE_URL\"))\n            .context(\"UNIMATRIX_DATABASE_URL is required\")?,\n\
+        pdfium_lib: var(\"UNIMATRIX_PDFIUM_LIB\").map(PathBuf::from),\n    })\n}\n\
+fn storage() -> anyhow::Result<S> {\n    let s = match var(\"STORE_ENDPOINT\") {\n        Some(endpoint) => S::S3 {\n            endpoint,\n            access_key: var(\"STORE_ACCESS_KEY\")\n                .context(\"required with an endpoint\")?,\n        },\n        None => S::Local,\n    };\n    Ok(s)\n}\n\
+fn keys() -> anyhow::Result<()> {\n    let public = var(\"UNIMATRIX_PUB\")\n        .map(|k| parse(&k))\n        .transpose()?;\n    Ok(())\n}\n";
+    let main = "fn main() {\n    if std::env::var(\"UNIMATRIX_LOG_FORMAT\").as_deref() == Ok(\"json\") {}\n\
+    let port = std::env::var(\"UNIMATRIX_HEALTH\")\n        .ok()\n        .and_then(|b| b.parse::<u16>().ok());\n\
+    let k = std::env::var(\"UNIMATRIX_KEY\")\n        .context(\"x\")?;\n}\n";
+    let eval = "#[derive(clap::Subcommand)]\nenum Cmd {\n    Draft {\n        #[arg(long, env = \"UNIMATRIX_EVAL_ONLY\")]\n        pdfium_lib: PathBuf,\n    },\n}\n";
+    let cli = "#[derive(clap::Parser)]\nstruct Cli {\n    #[arg(long, env = \"CLI_OPT\")]\n    /// doc\n    opt: Option<String>,\n    #[arg(long, env = \"CLI_REQ\")]\n    req: String,\n}\n";
+    let dockerfile = "FROM rust:1 AS build\nENV BUILD_ONLY=1\nRUN cargo build --release --locked --bin unimatrix\nFROM debian:bookworm-slim AS base\nENV FROM_BASE=x\nFROM base\nENV UNIMATRIX_BIND=0.0.0.0:8080 \\\n    UNIMATRIX_PDFIUM_LIB=/usr/local/lib/libpdfium.so \\\n    UNIMATRIX_LOG_FORMAT=json\nCMD [\"unimatrix\"]\n";
+    let r = Repo::new(
+        "env-unimatrix",
+        &[
+            ("Cargo.toml", "[workspace]\nmembers = [\"server\", \"eval\", \"udm\"]\n[workspace.dependencies]\nudm = { path = \"udm\" }\n"),
+            ("server/Cargo.toml", "[package]\nname = \"unimatrix-server\"\n[[bin]]\nname = \"unimatrix\"\npath = \"src/main.rs\"\n[dependencies]\nudm = { workspace = true }\n"),
+            ("server/src/config.rs", config),
+            ("server/src/main.rs", main),
+            ("udm/Cargo.toml", "[package]\nname = \"udm\"\n"),
+            ("udm/src/lib.rs", cli),
+            ("eval/Cargo.toml", "[package]\nname = \"unimatrix-eval\"\n[dependencies]\nudm = { path = \"../udm\" }\n"),
+            ("eval/src/main.rs", eval),
+            (".env.example", "UNIMATRIX_CONSOLE_DIR=./console/out\n"),
+            ("Dockerfile", dockerfile),
+            ("docker-compose.yml", "services:\n  web:\n    build: .\n    ports: [\"8080:8080\"]\n"),
+        ],
+    );
+    let a = r.analyze("");
+    let get = |n: &str| {
+        a.env
+            .iter()
+            .find(|e| e.name == n)
+            .unwrap_or_else(|| panic!("缺少 {n}: {:?}", a.env.iter().map(|e| &e.name).collect::<Vec<_>>()))
+    };
+    for n in [
+        "UNIMATRIX_BIND",
+        "UNIMATRIX_PDFIUM_LIB",
+        "UNIMATRIX_LOG_FORMAT",
+        "UNIMATRIX_HEALTH",
+        "UNIMATRIX_CONSOLE_DIR",
+        "CLI_OPT",
+        "DATABASE_URL",
+        "STORE_ENDPOINT",
+        "STORE_ACCESS_KEY",
+        "UNIMATRIX_PUB",
+    ] {
+        assert!(get(n).optional, "{n} 選填");
+    }
+    for n in ["UNIMATRIX_DATABASE_URL", "UNIMATRIX_KEY", "CLI_REQ"] {
+        assert!(!get(n).optional, "{n} 必填");
+    }
+    assert!(!a.env.iter().any(|e| e.name == "UNIMATRIX_EVAL_ONLY"), "eval 不在建置的 crate 中");
+    assert_eq!(get("UNIMATRIX_BIND").image_value.as_deref(), Some("0.0.0.0:8080"));
+    assert_eq!(
+        get("UNIMATRIX_PDFIUM_LIB").image_value.as_deref(),
+        Some("/usr/local/lib/libpdfium.so")
+    );
+    assert!(get("UNIMATRIX_DATABASE_URL").image_value.is_none());
+    let env = crate::dockerfile_env(dockerfile);
+    assert_eq!(env.get("FROM_BASE").map(String::as_str), Some("x"), "繼承前面的階段");
+    assert!(!env.contains_key("BUILD_ONLY"), "建置階段的 ENV 不算");
+    let legacy = crate::dockerfile_env("FROM alpine\nENV MODE production\nENV A=\"x y\" B='z'\n");
+    assert_eq!(
+        (legacy["MODE"].as_str(), legacy["A"].as_str(), legacy["B"].as_str()),
+        ("production", "x y", "z")
+    );
+}

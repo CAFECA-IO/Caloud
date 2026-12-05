@@ -206,7 +206,8 @@ pub(crate) fn scan_env(cx: &mut Ctx, platform: &[String]) -> Vec<EnvVar> {
     let public = crate::runtime::uses_public_prefix(cx.fs);
     let found = cx.code().env.clone();
     let code = cx.code();
-    let optional = |name: &str| code.in_code.contains(name) && !code.required.contains(name);
+    // 只出現在 `.env` 範例檔（程式中找不到讀取處）時無法判斷，視為選填（ADR 0024 補充）
+    let optional = |name: &str| !code.required.contains(name);
     let var = |name: String, provider: Provider, evidence: Vec<Evidence>| EnvVar {
         optional: optional(&name),
         build_time: crate::runtime::is_build_time(&name, public),
@@ -214,6 +215,7 @@ pub(crate) fn scan_env(cx: &mut Ctx, platform: &[String]) -> Vec<EnvVar> {
         name,
         provider,
         evidence,
+        image_value: None,
     };
     let mut out: Vec<EnvVar> = found
         .into_iter()
@@ -245,5 +247,6 @@ pub(crate) fn generated(compose: &str) -> Option<EnvVar> {
         build_time: false,
         varies_by_env: false,
         optional: false,
+        image_value: None,
     })
 }

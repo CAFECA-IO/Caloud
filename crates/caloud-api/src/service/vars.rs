@@ -32,7 +32,7 @@ pub struct VarItem {
     pub name: String,
     pub set: bool,
     pub hint: Option<String>,
-    /// `user` | `generated` | `compose`（ADR 0024）
+    /// `user` | `generated` | `compose` | `image`（ADR 0024）
     pub source: &'static str,
     /// compose `environment` 提供的值（`source: compose`；compose 本來就可見，不是秘密）
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -202,9 +202,13 @@ fn blank(name: &str) -> VarItem {
 async fn items(s: &AppState, project: &str, env: &str) -> ApiResult<Vec<VarItem>> {
     let mut out: BTreeMap<String, VarItem> = BTreeMap::new();
     let mut from_compose = BTreeMap::new();
+    let mut from_image: BTreeMap<String, String> = BTreeMap::new();
     if let Some((a, compose)) = confirmed(s, project).await? {
         from_compose = compose.as_deref().map(compose_env).unwrap_or_default();
         for e in a.env.into_iter().filter(|e| e.provider == Provider::User) {
+            if let Some(v) = &e.image_value {
+                from_image.insert(e.name.clone(), v.clone());
+            }
             out.insert(
                 e.name.clone(),
                 VarItem {
@@ -264,6 +268,10 @@ async fn items(s: &AppState, project: &str, env: &str) -> ApiResult<Vec<VarItem>
         if !it.set {
             if let Some(v) = from_compose.get(&it.name) {
                 it.source = "compose";
+                it.value = Some(v.chars().take(500).collect());
+            } else if let Some(v) = from_image.get(&it.name) {
+                // ADR 0024 補充：Dockerfile 最終階段的 ENV
+                it.source = "image";
                 it.value = Some(v.chars().take(500).collect());
             }
         }

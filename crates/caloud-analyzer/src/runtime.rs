@@ -165,6 +165,11 @@ fn names_after<'a>(line: &'a str, prefix: &str) -> Vec<&'a str> {
 /// 一行中 `prefix` 之後讀取的環境變數名稱，與這一處是否有預設值（FR-AN-12，ADR 0024）。
 /// 呼叫與索引形式（`os.getenv(`、`process.env[`…）只接受字串字面量，`os.environ.get(name)` 這類參數不算。
 pub(crate) fn env_refs<'a>(line: &'a str, prefix: &str) -> Vec<(&'a str, bool)> {
+    env_refs_with(line, prefix, "")
+}
+
+/// 同 [`env_refs`]；`cont` 為接在這一行後面的續行（方法鏈、`||` 等，ADR 0024 補充）
+fn env_refs_with<'a>(line: &'a str, prefix: &str, cont: &str) -> Vec<(&'a str, bool)> {
     let call = prefix.ends_with('(') || prefix.ends_with('[');
     let mut out = Vec::new();
     let mut rest = line;
@@ -185,16 +190,271 @@ pub(crate) fn env_refs<'a>(line: &'a str, prefix: &str) -> Vec<(&'a str, bool)> 
             continue;
         }
         if is_name(name) {
-            out.push((name, has_default(prefix, &r[end..])));
+            out.push((name, has_default(prefix, &format!("{}{cont}", &r[end..]))));
         }
     }
     out
+}
+
+/// Rust：`env::var` 回傳 `Result`，方法鏈中先出現必填的處理（`?`、`.unwrap()`、`.expect(`、`.context(`）才是必填（ADR 0024 補充）
+fn rust_required(after: &str) -> bool {
+    const REQ: &[&str] = &["?", ".unwrap()", ".expect(", ".context(", ".with_context(", ".ok_or"];
+    const DEF: &[&str] = &[
+        ".unwrap_or",
+        ".transpose()",
+        ".ok()",
+        ".map_or",
+        ".is_ok()",
+        ".is_err()",
+        ".is_some()",
+        ".is_none()",
+        "Ok(",
+        "Err(",
+        "Some(",
+        "None",
+    ];
+    let chain = after.split(';').next().unwrap_or(after);
+    let first = |set: &[&str]| set.iter().filter_map(|t| chain.find(t)).min();
+    match (first(REQ), first(DEF)) {
+        (Some(r), Some(d)) => r < d,
+        (Some(_), None) => true,
+        _ => false,
+    }
+}
+
+/// 接在第 `i` 行後面的續行（以 `.`、`?`、`||`、`??`、`or ` 開頭，最多 6 行）
+fn continuation(lines: &[&str], i: usize) -> String {
+    let mut out = String::new();
+    for l in lines.iter().skip(i + 1).take(6) {
+        let t = l.trim_start();
+        if !(t.starts_with('.') || t.starts_with('?') || t.starts_with("||") || t.starts_with("??") || t.starts_with("or ")) {
+            break;
+        }
+        out.push(' ');
+        out.push_str(t);
+    }
+    out
+}
+
+/// Rust 包裝函式：`fn var(name: &str) …` 且函式內以 `env::var` 讀取（ADR 0024 補充）
+fn rust_env_wrappers(lines: &[&str]) -> Vec<String> {
+    let mut out = Vec::new();
+    for (i, l) in lines.iter().enumerate() {
+        let Some(rest) = l.split("fn ").nth(1) else { continue };
+        let Some((name, args)) = rest.split_once('(') else { continue };
+        let args = args.split(')').next().unwrap_or_default();
+        let single_str = args.split(',').count() == 1 && args.replace(' ', "").ends_with(":&str");
+        if !is_ident(name) || !single_str {
+            continue;
+        }
+        if lines
+            .iter()
+            .skip(i)
+            .take(8)
+            .any(|x| x.contains("env::var(") || x.contains("env::var_os("))
+        {
+            out.push(name.to_string());
+        }
+    }
+    out
+}
+
+fn is_ident(s: &str) -> bool {
+    !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') && !s.starts_with(|c: char| c.is_ascii_digit())
+}
+
+/// Rust：讀取位於 `match` 分支、`if`／`else` 區塊或另一個變數的 `.or_else(||` 備援中，只在某些條件下需要，視為選填（ADR 0024 補充）
+fn rust_conditional(lines: &[&str], i: usize, before: &str) -> bool {
+    let b = before.trim_end();
+    if (b.ends_with("||") && b.contains(".or_else(")) || b.ends_with(".or(") {
+        return true;
+    }
+    let indent = |l: &str| l.len() - l.trim_start().len();
+    let mut ind = indent(lines[i]);
+    for j in (i.saturating_sub(20)..i).rev() {
+        let l = lines[j];
+        if l.trim().is_empty() || indent(l) >= ind {
+            continue;
+        }
+        let t = l.trim_start();
+        if t.starts_with("fn ")
+            || t.starts_with("pub fn ")
+            || t.starts_with("pub(crate) fn ")
+            || t.starts_with("async fn ")
+            || t.starts_with("pub async fn ")
+        {
+            return false;
+        }
+        if t.contains("=>") || t.starts_with("if ") || t.starts_with("} else") || t.starts_with("else") {
+            return true;
+        }
+        ind = indent(l);
+    }
+    false
+}
+
+/// 包裝函式的呼叫 `var("X")`（前面不是識別字、`.` 或 `:`）
+fn wrapper_calls<'a>(line: &'a str, func: &str) -> Vec<(&'a str, &'a str, &'a str)> {
+    let pat = format!("{func}(\"");
+    let mut out = Vec::new();
+    let mut from = 0;
+    while let Some(j) = line[from..].find(&pat) {
+        let at = from + j;
+        from = at + pat.len();
+        let prev = line[..at].chars().next_back();
+        if prev.is_some_and(|c| c.is_ascii_alphanumeric() || c == '_' || c == '.' || c == ':') {
+            continue;
+        }
+        let r = &line[from..];
+        let end = r.find('"').unwrap_or(r.len());
+        if is_name(&r[..end]) {
+            out.push((&line[..at], &r[..end], &r[(end + 1).min(r.len())..]));
+        }
+    }
+    out
+}
+
+/// clap 參數 `#[arg(long, env = "X")]`：欄位為 `Option`、`bool`、`Vec` 或有預設值時為選填
+fn clap_env<'a>(lines: &[&'a str], i: usize) -> Option<(&'a str, bool)> {
+    let l = lines[i];
+    if !["#[arg(", "#[clap(", "#[structopt("].iter().any(|a| l.contains(a)) {
+        return None;
+    }
+    let r = l.split("env = \"").nth(1)?;
+    let name = &r[..r.find('"')?];
+    if !is_name(name) {
+        return None;
+    }
+    let field = lines
+        .iter()
+        .skip(i + 1)
+        .take(6)
+        .map(|x| x.trim())
+        .find(|x| !x.starts_with("#[") && !x.starts_with("///"))?;
+    let optional = l.contains("default_value") || [": Option<", ": bool", ": Vec<"].iter().any(|t| field.contains(t));
+    Some((name, optional))
+}
+
+/// Dockerfile 以 `cargo build --bin X`／`-p X` 建置時，只掃描這些 crate 與其路徑依賴的目錄（ADR 0024 補充）。
+/// 回傳（所有 crate 目錄、要掃描的 crate 目錄）；找不到建置目標時 None
+fn rust_scope(fs: &RepoFs) -> Option<(Vec<String>, Vec<String>)> {
+    let mut targets: Vec<String> = Vec::new();
+    for d in fs.walk("", 3, &["Dockerfile"]) {
+        let Some(t) = fs.read(&d) else { continue };
+        let joined = t.replace("\\\n", " ");
+        for l in joined.lines().filter(|l| l.contains("cargo build") || l.contains("cargo install")) {
+            let w: Vec<&str> = l.split_whitespace().collect();
+            for (k, x) in w.iter().enumerate() {
+                if let Some(v) = x.strip_prefix("--bin=").or_else(|| x.strip_prefix("--package=")) {
+                    targets.push(v.to_string());
+                } else if matches!(*x, "--bin" | "-p" | "--package") {
+                    if let Some(v) = w.get(k + 1) {
+                        targets.push(v.trim_end_matches(['&', ';']).to_string());
+                    }
+                }
+            }
+        }
+    }
+    if targets.is_empty() {
+        return None;
+    }
+    // crate：目錄、名稱（package 與 [[bin]]）、路徑依賴
+    struct Krate {
+        dir: String,
+        names: Vec<String>,
+        deps: Vec<String>,
+    }
+    let tomls: Vec<String> = fs
+        .walk("", 4, &["Cargo.toml"])
+        .into_iter()
+        .filter(|f| f == "Cargo.toml" || f.ends_with("/Cargo.toml"))
+        .collect();
+    let mut ws_paths: BTreeMap<String, String> = BTreeMap::new();
+    let mut parsed: Vec<(String, toml::Value)> = Vec::new();
+    for f in &tomls {
+        let Some(v) = fs.read(f).and_then(|t| t.parse::<toml::Value>().ok()) else {
+            continue;
+        };
+        let dir = f.strip_suffix("Cargo.toml").unwrap_or_default().trim_end_matches('/').to_string();
+        if let Some(t) = v.get("workspace").and_then(|w| w.get("dependencies")).and_then(|d| d.as_table()) {
+            for (k, d) in t {
+                if let Some(p) = d.get("path").and_then(|p| p.as_str()) {
+                    if let Some(j) = crate::normalize_join(&[&dir, p]) {
+                        ws_paths.insert(k.clone(), j);
+                    }
+                }
+            }
+        }
+        parsed.push((dir, v));
+    }
+    let krates: Vec<Krate> = parsed
+        .iter()
+        .filter_map(|(dir, v)| {
+            let pkg = v.get("package")?.get("name")?.as_str()?.to_string();
+            let mut names = vec![pkg];
+            for b in v.get("bin").and_then(|b| b.as_array()).into_iter().flatten() {
+                if let Some(n) = b.get("name").and_then(|n| n.as_str()) {
+                    names.push(n.to_string());
+                }
+            }
+            let mut deps = Vec::new();
+            if let Some(t) = v.get("dependencies").and_then(|d| d.as_table()) {
+                for (k, d) in t {
+                    if let Some(p) = d.get("path").and_then(|p| p.as_str()) {
+                        deps.extend(crate::normalize_join(&[dir, p]));
+                    } else if d.get("workspace").and_then(|w| w.as_bool()) == Some(true) {
+                        let key = d.get("package").and_then(|p| p.as_str()).unwrap_or(k);
+                        deps.extend(ws_paths.get(key).cloned());
+                    }
+                }
+            }
+            Some(Krate {
+                dir: dir.clone(),
+                names,
+                deps,
+            })
+        })
+        .collect();
+    let mut keep: Vec<String> = krates
+        .iter()
+        .filter(|k| k.names.iter().any(|n| targets.contains(n)))
+        .map(|k| k.dir.clone())
+        .collect();
+    if keep.is_empty() {
+        return None;
+    }
+    let mut i = 0;
+    while i < keep.len() {
+        if let Some(k) = krates.iter().find(|k| k.dir == keep[i]) {
+            for d in &k.deps {
+                if !keep.contains(d) {
+                    keep.push(d.clone());
+                }
+            }
+        }
+        i += 1;
+    }
+    Some((krates.into_iter().map(|k| k.dir).collect(), keep))
+}
+
+/// 檔案所屬的 crate（最長的目錄前綴）是否在掃描範圍內
+fn in_rust_scope(f: &str, scope: &Option<(Vec<String>, Vec<String>)>) -> bool {
+    let Some((all, keep)) = scope else { return true };
+    let under = |d: &str| d.is_empty() || f.starts_with(&format!("{d}/"));
+    match all.iter().filter(|d| under(d)).max_by_key(|d| d.len()) {
+        Some(owner) => keep.contains(owner),
+        None => true,
+    }
 }
 
 /// 變數名稱之後的內容是否給了預設值
 fn has_default(prefix: &str, after: &str) -> bool {
     if prefix == "os.LookupEnv(" {
         return true;
+    }
+    if prefix.starts_with("env::var") {
+        let a = after.trim_start_matches(['"', '\'', '`']).trim_start();
+        return !rust_required(a.strip_prefix(')').unwrap_or(a));
     }
     let a = after.trim_start_matches(['"', '\'', '`', ']']).trim_start();
     if a.starts_with("||") || a.starts_with("??") {
@@ -386,16 +646,50 @@ pub(crate) fn scan_code(fs: &RepoFs) -> CodeScan {
         }
     }
     let files = fs.walk("", 6, CODE_EXTS);
-    for f in files.iter().filter(|f| !is_test(f)).take(2000) {
+    let scope = rust_scope(fs);
+    for f in files
+        .iter()
+        .filter(|f| !is_test(f))
+        .filter(|f| !f.ends_with(".rs") || in_rust_scope(f, &scope))
+        .take(2000)
+    {
         let Some(t) = fs.read(f) else { continue };
+        let lines: Vec<&str> = t.lines().collect();
+        let wrappers = if f.ends_with(".rs") { rust_env_wrappers(&lines) } else { vec![] };
         for (i, l) in t.lines().enumerate() {
+            if is_comment(l) && !l.trim_start().starts_with("#[") {
+                continue;
+            }
+            // Rust 包裝函式與 clap 參數（ADR 0024 補充）
+            if f.ends_with(".rs") {
+                let mut extra: Vec<(&str, bool)> = Vec::new();
+                for w in &wrappers {
+                    for (before, n, after) in wrapper_calls(l, w) {
+                        let optional =
+                            !rust_required(&format!("{after}{}", continuation(&lines, i))) || rust_conditional(&lines, i, before);
+                        extra.push((n, optional));
+                    }
+                }
+                extra.extend(clap_env(&lines, i));
+                for (n, defaulted) in extra {
+                    add(&mut scan, n, ev(f, i));
+                    scan.in_code.insert(n.to_string());
+                    if !defaulted {
+                        scan.required.insert(n.to_string());
+                    }
+                }
+            }
             if is_comment(l) {
                 continue;
             }
             // 環境變數
             if ENV_PATTERNS.iter().any(|p| l.contains(p)) {
+                let cont = continuation(&lines, i);
                 for p in ENV_PATTERNS {
-                    for (n, defaulted) in env_refs(l, p) {
+                    for (n, defaulted) in env_refs_with(l, p, &cont) {
+                        let defaulted = defaulted
+                            || (f.ends_with(".rs")
+                                && rust_conditional(&lines, i, l.split(n).next().unwrap_or_default().trim_end_matches(['"', '('])));
                         add(&mut scan, n, ev(f, i));
                         scan.in_code.insert(n.to_string());
                         if !defaulted {

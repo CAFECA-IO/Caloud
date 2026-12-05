@@ -1350,7 +1350,7 @@ async function drawVarsTab(id, box) {
   const setBtn = (it) => `<button class="c-btn c-btn--sm" data-var-set="${esc(it.name)}">${icon("key")}<span>${it.inherited ? "覆寫" : it.set ? "更新" : "設定"}</span></button>`;
   const required = v.items.filter((i) => i.source === "user" && i.needed && !i.optional && !i.set && !i.ignored);
   const optional = v.items.filter((i) => i.source === "user" && i.needed && i.optional && !i.set && !i.ignored);
-  const provided = v.items.filter((i) => i.set || i.source === "compose" || i.source === "generated");
+  const provided = v.items.filter((i) => i.set || ["compose", "image", "generated"].includes(i.source));
   const ignored = v.items.filter((i) => i.ignored && !i.set && i.source === "user");
   const table = (rows, head) => `<div class="c-table-wrap"><table class="c-table"><thead><tr>${head.map((h) => `<th>${h}</th>`).join("")}</tr></thead><tbody>${rows.join("")}</tbody></table></div>`;
   const sec = (title, desc, rows, head) => rows.length ? card(`${title} <span class="c-badge">${rows.length}</span>`, `${desc ? `<p class="u-small u-muted">${desc}</p>` : ""}${table(rows, head)}`) : "";
@@ -1360,6 +1360,7 @@ async function drawVarsTab(id, box) {
     const state = it.source === "generated" ? tag("check", "success", "平臺產生")
       : it.inherited ? `${tag("link", "", "沿用 production")} <span class="u-small u-muted">沿用 production</span>${it.hint ? ` <span class="u-mono u-small">${esc(it.hint)}</span>` : ""}`
       : it.set ? `${tag("key", "success", "秘密變數")}${it.hint ? ` <span class="u-mono u-small">${esc(it.hint)}</span>` : ""}`
+      : it.source === "image" ? `${tag("box", "", "映像的值（Dockerfile ENV）")} <span class="u-mono u-small">${esc(it.value || "")}</span>`
       : `${tag("tag", "", "compose 的值")} <span class="u-mono u-small">${esc(it.value || "")}</span>`;
     const actions = it.source === "generated" ? '<span class="u-muted u-small">不可修改</span>'
       : `${setBtn(it)}${it.set && !it.inherited ? `<button class="c-btn c-btn--ghost c-btn--sm" data-var-unset="${esc(it.name)}">${icon("trash")}<span>${staging ? "清除覆寫" : "清除"}</span></button>` : ""}`;

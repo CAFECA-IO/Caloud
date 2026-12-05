@@ -119,6 +119,9 @@ pub struct EnvVar {
     /// 程式中有預設值，不設定也能執行（FR-AN-12）
     #[serde(default)]
     pub optional: bool,
+    /// build 服務的 Dockerfile 最終階段以 `ENV` 提供的值（ADR 0024 補充）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_value: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -276,6 +279,20 @@ pub fn analyze(repo: &Path, opts: &Options) -> Analysis {
 
     choose_public(&mut cx, &mut services);
     let mut env = deps::scan_env(&mut cx, &app_env);
+    // ADR 0024 補充：Dockerfile 最終階段的 ENV 已提供值
+    if let Some(svcs) = doc.as_ref().and_then(|d| d.get("services")).and_then(Value::as_mapping) {
+        let mut image: std::collections::BTreeMap<String, String> = Default::default();
+        for s in svcs.values().filter_map(Value::as_mapping) {
+            if let Some((_, text)) = build_dockerfile(&cx, s, &compose_dir) {
+                for (k, v) in dockerfile_env(&text) {
+                    image.entry(k).or_insert(v);
+                }
+            }
+        }
+        for e in env.iter_mut().filter(|e| e.provider == Provider::User) {
+            e.image_value = image.get(&e.name).cloned();
+        }
+    }
     if let Some(g) = compose_out.as_deref().and_then(deps::generated) {
         env.push(g);
     }
@@ -440,6 +457,92 @@ fn build_dockerfile(cx: &Ctx, svc: &Mapping, compose_dir: &str) -> Option<(Strin
     let rel = normalize_join(&[base, context, dockerfile])?;
     let text = cx.fs.read(&rel)?;
     Some((cx.fs.display(&rel), text))
+}
+
+/// Dockerfile 最終階段（含它 `FROM` 的前面階段）以 `ENV` 設定的變數
+pub(crate) fn dockerfile_env(text: &str) -> std::collections::BTreeMap<String, String> {
+    use std::collections::BTreeMap;
+    let joined = text.replace("\\\r\n", " ").replace("\\\n", " ");
+    let mut stages: Vec<(Option<String>, BTreeMap<String, String>)> = Vec::new();
+    for l in joined.lines() {
+        let t = l.trim();
+        let (ins, rest) = t.split_once(char::is_whitespace).unwrap_or((t, ""));
+        match ins.to_ascii_uppercase().as_str() {
+            "FROM" => {
+                let w: Vec<&str> = rest.split_whitespace().filter(|x| !x.starts_with("--")).collect();
+                let base = w.first().copied().unwrap_or_default().to_ascii_lowercase();
+                let name = w
+                    .iter()
+                    .position(|x| x.eq_ignore_ascii_case("as"))
+                    .and_then(|i| w.get(i + 1))
+                    .map(|n| n.to_ascii_lowercase());
+                let inherited = stages
+                    .iter()
+                    .rev()
+                    .find(|(n, _)| n.as_deref() == Some(base.as_str()))
+                    .map(|(_, e)| e.clone())
+                    .unwrap_or_default();
+                stages.push((name, inherited));
+            }
+            "ENV" => {
+                let Some((_, env)) = stages.last_mut() else { continue };
+                let rest = rest.trim();
+                if !rest.contains('=') || rest.split_whitespace().next().is_some_and(|f| !f.contains('=')) {
+                    // 舊語法 `ENV KEY value`
+                    if let Some((k, v)) = rest.split_once(char::is_whitespace) {
+                        env.insert(k.to_string(), v.trim().to_string());
+                    }
+                    continue;
+                }
+                for (k, v) in env_pairs(rest) {
+                    env.insert(k, v);
+                }
+            }
+            _ => {}
+        }
+    }
+    stages.pop().map(|(_, e)| e).unwrap_or_default()
+}
+
+/// `A=1 B="x y" C='z'` → 名稱與值
+fn env_pairs(s: &str) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    let mut chars = s.chars().peekable();
+    loop {
+        while chars.peek().is_some_and(|c| c.is_whitespace()) {
+            chars.next();
+        }
+        let mut key = String::new();
+        while let Some(&c) = chars.peek() {
+            if c == '=' || c.is_whitespace() {
+                break;
+            }
+            key.push(c);
+            chars.next();
+        }
+        if key.is_empty() || chars.next() != Some('=') {
+            break;
+        }
+        let mut val = String::new();
+        let quote = chars.peek().copied().filter(|c| *c == '"' || *c == '\'');
+        if quote.is_some() {
+            chars.next();
+        }
+        while let Some(c) = chars.next() {
+            match quote {
+                Some(q) if c == q => break,
+                None if c.is_whitespace() => break,
+                _ if c == '\\' => {
+                    if let Some(n) = chars.next() {
+                        val.push(n);
+                    }
+                }
+                _ => val.push(c),
+            }
+        }
+        out.push((key, val));
+    }
+    out
 }
 
 /// 儲存庫中 compose 原文（找依據行號用）
