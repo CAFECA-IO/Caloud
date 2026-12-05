@@ -255,6 +255,11 @@ a.c-stat:hover, button.c-stat:hover { border-color: var(--color-border-strong); 
 .c-login__title { font-size: var(--text-2xl); font-weight: var(--weight-semibold); }
 .c-login__desc { color: var(--color-text-muted); }
 .c-login .c-btn { width: 100%; min-height: 44px; }
+/* ADR 0030：次要登入方式與切換帳號說明 */
+.c-login__alt { width: 100%; display: flex; flex-direction: column; gap: var(--space-2); padding: var(--space-3) var(--space-4); text-align: left; font-size: var(--text-sm); color: var(--color-text-muted); background: var(--color-surface-sunken); border-radius: var(--radius-card); }
+.c-login__alt ol { margin: 0; padding-left: var(--space-5); display: flex; flex-direction: column; gap: var(--space-1); }
+.c-qr { display: grid; place-items: center; align-self: center; padding: var(--space-2); border: var(--border); border-radius: var(--radius-card); background: var(--color-surface); }
+.c-qr > svg { display: block; width: 220px; height: 220px; }
 
 /* ───────── Switch（ADR 0024） ───────── */
 .c-switch { display: flex; align-items: center; gap: var(--space-4); cursor: pointer; font-size: var(--text-sm); }

@@ -412,6 +412,10 @@ impl Env {
             .json()
             .await
             .unwrap();
+        self.sign_with(account, nonce["nonce"].as_str().unwrap(), tamper)
+    }
+
+    fn sign_with(&self, account: Address, nonce: &str, tamper: impl FnOnce(&mut SignInMessage, &mut u64)) -> Value {
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .unwrap()
@@ -419,7 +423,7 @@ impl Env {
         let mut msg = SignInMessage {
             domain: self.origin.clone(),
             uri: format!("{}/", self.origin),
-            nonce: nonce["nonce"].as_str().unwrap().to_string(),
+            nonce: nonce.to_string(),
             issued_at: now,
             expires_at: now + 300,
             statement: "登入 Caloud 管理介面".into(),
@@ -524,6 +528,131 @@ async fn first_login_is_super_admin_and_session_cookie_is_hardened() {
         .await
         .unwrap();
     assert_eq!(n, 0);
+}
+
+// FR-AUTH-09（ADR 0030）：跨裝置 QR 登入——relay 綁定發起的瀏覽器、錢包回傳、一次性
+#[tokio::test]
+async fn qr_login_relays_through_wallet() {
+    let env = Env::new().await;
+    let wallet = env.state.verifier.wallet().trim_end_matches('/').to_string();
+    let res = env.http.post(env.url("/api/auth/relay")).send().await.unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let set = res.headers()["set-cookie"].to_str().unwrap().to_string();
+    assert!(set.contains("HttpOnly") && set.contains("Path=/api/auth/relay"), "{set}");
+    let relay = set.split(';').next().unwrap().to_string();
+    let r: Value = res.json().await.unwrap();
+    let id = r["id"].as_str().unwrap().to_string();
+    assert!(r["short_url"].as_str().unwrap().ends_with(&format!("/api/auth/relay/{id}/go")));
+    let link_url = env.url(&format!("/api/auth/relay/{id}/link"));
+    let put = |cookie: Option<String>, link: String| {
+        let mut q = env.http.put(link_url.clone()).json(&json!({ "link": link }));
+        if let Some(c) = cookie {
+            q = q.header("cookie", c);
+        }
+        q.send()
+    };
+    let good = format!("{wallet}/dl/auth?v=1&req=abc");
+    assert_eq!(put(None, good.clone()).await.unwrap().status(), StatusCode::FORBIDDEN);
+    assert_eq!(
+        put(Some(relay.clone()), "https://evil.example/dl/auth?x".into())
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        put(Some(relay.clone()), good.clone()).await.unwrap().status(),
+        StatusCode::NO_CONTENT
+    );
+    let nofollow = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap();
+    let go = nofollow.get(env.url(&format!("/api/auth/relay/{id}/go"))).send().await.unwrap();
+    assert!(go.status().is_redirection(), "{}", go.status());
+    assert_eq!(go.headers()["location"], good.as_str());
+    let missing = nofollow.get(env.url("/api/auth/relay/nope/go")).send().await.unwrap();
+    assert_eq!(missing.status(), StatusCode::NOT_FOUND);
+
+    let poll_url = env.url(&format!("/api/auth/relay/{id}/poll"));
+    let poll = |cookie: Option<&str>| {
+        let mut q = env.http.post(poll_url.clone());
+        if let Some(c) = cookie {
+            q = q.header("cookie", c);
+        }
+        q.send()
+    };
+    assert_eq!(poll(None).await.unwrap().status(), StatusCode::FORBIDDEN);
+    let w: Value = poll(Some(&relay)).await.unwrap().json().await.unwrap();
+    assert_eq!(w["status"], "waiting");
+
+    // 錢包回傳：其他網站的 Origin 被擋；錢包網域可以；錯誤的 state 被忽略
+    let mut body = env.sign_with(acct(0xc3), r["nonce"].as_str().unwrap(), |_, _| {});
+    body["state"] = json!(id);
+    let cb = |origin: &str, b: String| {
+        env.http
+            .post(env.url("/api/auth/relay/callback"))
+            .header("origin", origin)
+            .header("content-type", "text/plain")
+            .body(b)
+            .send()
+    };
+    assert_eq!(
+        cb("https://evil.example", body.to_string()).await.unwrap().status(),
+        StatusCode::FORBIDDEN
+    );
+    let mut other = body.clone();
+    other["state"] = json!("not-a-relay");
+    assert_eq!(cb(&wallet, other.to_string()).await.unwrap().status(), StatusCode::NO_CONTENT);
+    let w: Value = poll(Some(&relay)).await.unwrap().json().await.unwrap();
+    assert_eq!(w["status"], "waiting");
+    assert_eq!(cb(&wallet, body.to_string()).await.unwrap().status(), StatusCode::NO_CONTENT);
+
+    let done = poll(Some(&relay)).await.unwrap();
+    assert_eq!(done.status(), StatusCode::OK);
+    let session = done
+        .headers()
+        .get_all("set-cookie")
+        .iter()
+        .map(|v| v.to_str().unwrap().to_string())
+        .find(|c| c.starts_with("caloud_session="))
+        .unwrap();
+    let d: Value = done.json().await.unwrap();
+    assert_eq!(
+        (d["status"].as_str(), d["user"]["account"].as_str()),
+        (Some("done"), Some(format!("{:#x}", acct(0xc3)).as_str()))
+    );
+    let (st, me) = env.call("GET", "/api/me", session.split(';').next().unwrap(), None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(me["account"], format!("{:#x}", acct(0xc3)));
+    // 一次性：relay 與 nonce 都不能再用
+    assert_eq!(poll(Some(&relay)).await.unwrap().status(), StatusCode::NOT_FOUND);
+    let again = env.http.post(env.url("/api/auth/login")).json(&body).send().await.unwrap();
+    assert_eq!(again.status(), StatusCode::BAD_REQUEST);
+    let audit: String = sqlx::query_scalar("SELECT detail FROM audit_log WHERE action = 'user_login' ORDER BY rowid DESC LIMIT 1")
+        .fetch_one(&env.db)
+        .await
+        .unwrap();
+    assert!(audit.contains("via=qr"), "{audit}");
+
+    // 錢包拒絕 → 400
+    let r2: reqwest::Response = env.http.post(env.url("/api/auth/relay")).send().await.unwrap();
+    let relay2 = r2.headers()["set-cookie"].to_str().unwrap().split(';').next().unwrap().to_string();
+    let id2 = r2.json::<Value>().await.unwrap()["id"].as_str().unwrap().to_string();
+    cb(
+        &wallet,
+        json!({ "v": 1, "type": "cafeca:auth", "error": "rejected", "state": id2 }).to_string(),
+    )
+    .await
+    .unwrap();
+    let rej = env
+        .http
+        .post(env.url(&format!("/api/auth/relay/{id2}/poll")))
+        .header("cookie", &relay2)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(rej.status(), StatusCode::BAD_REQUEST);
 }
 
 // FR-AUTH-01：網域、chainId、有效期、簽章任一不符都拒絕

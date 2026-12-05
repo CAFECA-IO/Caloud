@@ -9,6 +9,7 @@
 <link rel="stylesheet" href="/assets/ds/theme.css">
 <link rel="stylesheet" href="/assets/ds/components.css">
 <script src="/assets/ds/ui.js"></script>
+<script src="/assets/ds/qrcode.js"></script>
 <script>UI.initTheme();</script>
 </head>
 <body>
@@ -20,7 +21,9 @@
     <h1 class="c-login__title">登入 Caloud</h1>
     <p class="c-login__desc" id="login-desc">使用 CAFECA 身分登入。</p>
     <button class="c-btn c-btn--primary" id="login-btn">以 CAFECA 登入</button>
+    <button class="c-btn" id="qr-btn">用其他裝置登入（QR code）</button>
     <p class="c-msg c-msg--danger" id="login-msg" role="alert"></p>
+    <div class="c-login__alt u-hidden" id="switch-help"></div>
   </section>
 </main>
 
@@ -34,6 +37,7 @@
       <p class="u-small u-muted" id="build-info"></p>
       <div class="l-row">
         <button class="c-btn c-btn--ghost c-btn--sm" id="theme-btn" aria-label="切換淺色／深色"></button>
+        <button class="c-btn c-btn--ghost c-btn--sm" id="switch-btn" aria-label="切換帳號" title="切換帳號"></button>
         <button class="c-btn c-btn--ghost c-btn--sm" id="logout-btn"></button>
       </div>
     </div>
@@ -60,6 +64,7 @@ async function loadSdk() {
   const cfg = await api("/api/auth/config");
   // ADR 0024：只在還沒有任何使用者時說明 Super Admin
   if (cfg.first_user) $("#login-desc").textContent = "使用 CAFECA 身分登入。系統還沒有使用者，第一位登入的人會成為 Super Admin。";
+  showSwitchHelp(cfg.wallet);
   await new Promise((ok, fail) => {
     const s = document.createElement("script");
     s.src = cfg.wallet + "/sdk/cafeca-connect.js";
@@ -85,6 +90,85 @@ $("#login-btn").addEventListener("click", async (e) => {
   } catch (err) { showMsg($("#login-msg"), err); }
 });
 
+// ─────────────── 切換帳號與跨裝置 QR 登入 FR-AUTH-09（ADR 0030） ───────────────
+/** 登出後回登入頁並顯示切換說明 */
+async function switchAccount() {
+  try { await api("/api/auth/logout", { method: "POST" }); } catch { /* 已登出 */ }
+  location.replace("/?switch=1");
+}
+/** 登入頁的切換說明：這個瀏覽器的 CAFECA 只會用目前的身分 */
+function showSwitchHelp(wallet) {
+  if (!new URLSearchParams(location.search).has("switch")) return;
+  history.replaceState(null, "", "/");
+  const box = $("#switch-help");
+  box.innerHTML = `<strong>切換成其他 CAFECA 身分</strong>
+    <span>這個瀏覽器的 CAFECA 錢包只會使用目前登入的身分。要換成其他身分，可以：</span>
+    <ol><li>按上方「用其他裝置登入」，用手機上的另一個 CAFECA 身分掃描 QR code；或</li>
+    <li>到 <a href="${esc(wallet)}" target="_blank" rel="noopener">CAFECA 錢包</a> 按右上角「登出此裝置」，再回來按「以 CAFECA 登入」，選擇或建立其他身分。</li></ol>`;
+  box.classList.remove("u-hidden");
+}
+$("#qr-btn").addEventListener("click", () => {
+  if (!state.cafeca) return showMsg($("#login-msg"), new Error("登入元件載入中，請稍候再按一次。"));
+  showMsg($("#login-msg"), null);
+  openQrLogin();
+});
+function openQrLogin() {
+  const d = document.createElement("dialog");
+  d.className = "c-dialog";
+  d.innerHTML = `<div class="c-dialog__body"><h2 class="c-dialog__title">用其他裝置登入</h2>
+      <p class="u-small u-muted">用手機相機或 CAFECA 錢包掃描，在手機上確認登入後，這台電腦會自動登入那個身分。</p>
+      <div class="c-qr" id="qr-box" aria-label="登入 QR code"><span class="c-skeleton"></span></div>
+      <p class="u-small u-muted" id="qr-status" role="status">正在產生…</p>
+      <div id="qr-link"></div>
+      <p class="u-small u-muted">只掃描你自己剛剛在這台電腦打開的 QR code；別人傳給你的 QR code 請不要掃。</p>
+      <p class="c-msg c-msg--danger" id="qr-msg" role="alert"></p></div>
+    <div class="c-dialog__actions"><button class="c-btn" data-close>取消</button><button class="c-btn u-hidden" id="qr-again">${icon("refresh")}<span>重新產生</span></button></div>`;
+  document.body.append(d);
+  let alive = true, timer = null;
+  const close = () => { alive = false; clearTimeout(timer); d.close(); d.remove(); };
+  d.addEventListener("cancel", (e) => { e.preventDefault(); close(); });
+  $("[data-close]", d).addEventListener("click", close);
+  $("#qr-again", d).addEventListener("click", () => start());
+  d.showModal();
+  const start = async () => {
+    clearTimeout(timer);
+    showMsg($("#qr-msg", d), null);
+    $("#qr-again", d).classList.add("u-hidden");
+    $("#qr-box", d).innerHTML = `<span class="c-skeleton"></span>`;
+    try {
+      const r = await api("/api/auth/relay", { method: "POST" });
+      const ttl = Math.min(540, r.expires_at - Math.floor(Date.now() / 1000) - 30);
+      const link = await state.cafeca.authLink({ nonce: r.nonce, mode: "post", responseUri: r.response_uri, state: r.id, ttl, statement: "登入 Caloud 管理介面", claims: ["handle"] });
+      await api(`/api/auth/relay/${encodeURIComponent(r.id)}/link`, { method: "PUT", body: { link } });
+      const qr = qrcode(0, "M"); qr.addData(r.short_url); qr.make();
+      $("#qr-box", d).innerHTML = qr.createSvgTag({ cellSize: 4, margin: 4, scalable: true });
+      $("#qr-link", d).innerHTML = copyField(r.short_url, "登入網址");
+      const until = Date.now() / 1000 + ttl;
+      const poll = async () => {
+        if (!alive) return;
+        const left = Math.round(until - Date.now() / 1000);
+        if (left <= 0) {
+          $("#qr-status", d).textContent = "QR code 已過期。";
+          $("#qr-box", d).innerHTML = `<span class="u-small u-muted">已過期</span>`;
+          return $("#qr-again", d).classList.remove("u-hidden");
+        }
+        $("#qr-status", d).textContent = `等待手機確認… 剩 ${Math.floor(left / 60)}:${String(left % 60).padStart(2, "0")}`;
+        try {
+          const p = await api(`/api/auth/relay/${encodeURIComponent(r.id)}/poll`, { method: "POST" });
+          if (p.status === "done") { close(); state.me = p.user; return boot(); }
+        } catch (err) {
+          showMsg($("#qr-msg", d), err);
+          $("#qr-status", d).textContent = "登入沒有完成。";
+          return $("#qr-again", d).classList.remove("u-hidden");
+        }
+        timer = setTimeout(poll, 2000);
+      };
+      poll();
+    } catch (err) { showMsg($("#qr-msg", d), err); $("#qr-again", d).classList.remove("u-hidden"); }
+  };
+  start();
+}
+
 // ─────────────── AppShell FR-UI-11 ───────────────
 const PAGES = [
   { id: "overview", label: "總覽", icon: "home", render: renderOverview },
@@ -105,6 +189,7 @@ function renderShell() {
   $("#account").innerHTML = `<span class="c-account__avatar" aria-hidden="true"></span><span class="c-account__text"><span class="c-account__name" title="${esc(m.account)}">${esc(m.handle || m.account.slice(0, 6) + "…" + m.account.slice(-4))}</span><span class="c-account__role">${esc(roleLabel(m.role))}</span></span>`;
   $("#theme-btn").innerHTML = `${icon("moon")}<span>主題</span>`;
   $("#logout-btn").innerHTML = `${icon("logout")}<span>登出</span>`;
+  $("#switch-btn").innerHTML = `${icon("users")}<span>切換</span>`;
   markNav();
 }
 function markNav() {
@@ -116,6 +201,7 @@ function markNav() {
 }
 $("#theme-btn").addEventListener("click", UI.toggleTheme);
 $("#logout-btn").addEventListener("click", async () => { await api("/api/auth/logout", { method: "POST" }); location.replace("/"); });
+$("#switch-btn").addEventListener("click", switchAccount);
 
 function route() {
   if (currentPage() === "github-complete") return completeGithub();
@@ -1698,7 +1784,8 @@ async function boot() {
   }
   if (state.me.role === "pending") { // FR-USER-04
     $("#login").classList.remove("u-hidden");
-    $("#login").innerHTML = `<section class="c-login__panel"><img class="c-login__mark" src="/assets/ds/logo.svg" alt="" aria-hidden="true"><h1 class="c-login__title">等待核准</h1><p class="c-login__desc">你的帳戶已建立。管理員核准後，就能部署 App 與托管網域。</p><button class="c-btn" id="pending-logout">${icon("logout")}<span>登出</span></button></section>`;
+    $("#login").innerHTML = `<section class="c-login__panel"><img class="c-login__mark" src="/assets/ds/logo.svg" alt="" aria-hidden="true"><h1 class="c-login__title">等待核准</h1><p class="c-login__desc">你的帳戶已建立。管理員核准後，就能部署 App 與托管網域。</p><button class="c-btn" id="pending-switch">${icon("users")}<span>切換帳號</span></button><button class="c-btn" id="pending-logout">${icon("logout")}<span>登出</span></button></section>`;
+    $("#pending-switch").addEventListener("click", switchAccount);
     $("#pending-logout").addEventListener("click", async () => { await api("/api/auth/logout", { method: "POST" }); location.replace("/"); });
     return;
   }

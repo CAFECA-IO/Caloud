@@ -20,6 +20,12 @@ const FILES: &[(&str, &str, &str)] = &[
     ),
     ("ds/theme.css", "text/css; charset=utf-8", include_str!("../../../web/ds/theme.css")),
     ("ds/ui.js", "text/javascript; charset=utf-8", include_str!("../../../web/ds/ui.js")),
+    // ADR 0030：跨裝置 QR 登入（qrcode-generator 1.4.4，MIT）
+    (
+        "ds/qrcode.js",
+        "text/javascript; charset=utf-8",
+        include_str!("../../../web/ds/qrcode.js"),
+    ),
     // 品牌標誌（docs/04 §4.1）
     ("ds/logo.svg", "image/svg+xml", include_str!("../../../web/ds/logo.svg")),
 ];

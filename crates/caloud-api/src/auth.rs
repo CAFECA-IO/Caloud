@@ -39,6 +39,15 @@ pub async fn nonce(State(s): State<AppState>) -> ApiResult<Json<Value>> {
 }
 
 pub async fn login(State(s): State<AppState>, jar: CookieJar, Json(res): Json<SignInResponse>) -> ApiResult<(CookieJar, Json<User>)> {
+    let (jar, user) = complete_login(&s, jar, &res, "web").await?;
+    Ok((jar, Json(user)))
+}
+
+/// 驗證錢包回傳的登入結果並建立 session；`/api/auth/login` 與 QR 登入共用（ADR 0030）
+async fn complete_login(s: &AppState, jar: CookieJar, res: &SignInResponse, via: &str) -> ApiResult<(CookieJar, User)> {
+    if let Some(e) = &res.error {
+        return Err(ApiError::BadRequest(format!("錢包回傳錯誤：{e}")));
+    }
     let nonce = res
         .message
         .as_ref()
@@ -55,7 +64,7 @@ pub async fn login(State(s): State<AppState>, jar: CookieJar, Json(res): Json<Si
 
     let v = s
         .verifier
-        .verify(&res, &s.cfg.public_origin, &nonce, now() as u64)
+        .verify(res, &s.cfg.public_origin, &nonce, now() as u64)
         .await
         .map_err(|e| ApiError::BadRequest(e.to_string()))?;
 
@@ -75,7 +84,12 @@ pub async fn login(State(s): State<AppState>, jar: CookieJar, Json(res): Json<Si
         .bind(now() + SESSION_TTL)
         .execute(&s.db)
         .await?;
-    caloud_core::db::audit(&s.db, Some(&user.account), "user_login", None, Some(&user.role)).await;
+    let detail = if via == "web" {
+        user.role.clone()
+    } else {
+        format!("{}; via={via}", user.role)
+    };
+    caloud_core::db::audit(&s.db, Some(&user.account), "user_login", None, Some(&detail)).await;
 
     let cookie = Cookie::build((COOKIE, token))
         .path("/")
@@ -84,7 +98,169 @@ pub async fn login(State(s): State<AppState>, jar: CookieJar, Json(res): Json<Si
         .same_site(SameSite::Strict)
         .max_age(time_dur(SESSION_TTL))
         .build();
-    Ok((jar.add(cookie), Json(user)))
+    Ok((jar.add(cookie), user))
+}
+
+// ───────────── 跨裝置 QR 登入（FR-AUTH-09，ADR 0030） ─────────────
+
+const RELAY_COOKIE: &str = "caloud_relay";
+const RELAY_PATH: &str = "/api/auth/relay";
+const RELAY_TTL: i64 = 10 * 60;
+/// 錢包回傳本文上限
+pub const RELAY_BODY_MAX: usize = 16 * 1024;
+
+#[derive(sqlx::FromRow)]
+struct Relay {
+    secret_hash: String,
+    link: Option<String>,
+    response: Option<String>,
+    expires_at: i64,
+}
+
+async fn relay(s: &AppState, id: &str) -> ApiResult<Relay> {
+    sqlx::query_as("SELECT secret_hash, link, response, expires_at FROM login_relays WHERE id = ?")
+        .bind(id)
+        .fetch_optional(&s.db)
+        .await?
+        .filter(|r: &Relay| r.expires_at >= now())
+        .ok_or(ApiError::NotFound)
+}
+
+/// 只有發起的瀏覽器（帶 `caloud_relay` cookie）可以操作
+async fn own_relay(s: &AppState, jar: &CookieJar, id: &str) -> ApiResult<Relay> {
+    let r = relay(s, id).await?;
+    let secret = jar.get(RELAY_COOKIE).ok_or(ApiError::Forbidden)?;
+    (hash_token(secret.value()) == r.secret_hash)
+        .then_some(r)
+        .ok_or(ApiError::Forbidden)
+}
+
+/// `POST /api/auth/relay`
+pub async fn relay_start(State(s): State<AppState>, jar: CookieJar) -> ApiResult<(CookieJar, Json<Value>)> {
+    let t = now();
+    sqlx::query("DELETE FROM login_relays WHERE expires_at < ?")
+        .bind(t)
+        .execute(&s.db)
+        .await?;
+    sqlx::query("DELETE FROM login_nonces WHERE expires_at < ?")
+        .bind(t)
+        .execute(&s.db)
+        .await?;
+    let (id, nonce, secret) = (caloud_auth::new_nonce(), caloud_auth::new_nonce(), caloud_auth::new_token());
+    sqlx::query("INSERT INTO login_nonces (nonce, expires_at) VALUES (?, ?)")
+        .bind(&nonce)
+        .bind(t + RELAY_TTL)
+        .execute(&s.db)
+        .await?;
+    sqlx::query("INSERT INTO login_relays (id, nonce, secret_hash, created_at, expires_at) VALUES (?, ?, ?, ?, ?)")
+        .bind(&id)
+        .bind(&nonce)
+        .bind(hash_token(&secret))
+        .bind(t)
+        .bind(t + RELAY_TTL)
+        .execute(&s.db)
+        .await?;
+    let cookie = Cookie::build((RELAY_COOKIE, secret))
+        .path(RELAY_PATH)
+        .http_only(true)
+        .secure(s.cfg.public_origin.starts_with("https://"))
+        .same_site(SameSite::Strict)
+        .max_age(time_dur(RELAY_TTL))
+        .build();
+    let origin = s.cfg.public_origin.trim_end_matches('/');
+    Ok((
+        jar.add(cookie),
+        Json(json!({
+            "id": id,
+            "nonce": nonce,
+            "response_uri": format!("{origin}{RELAY_PATH}/callback"),
+            "short_url": format!("{origin}{RELAY_PATH}/{id}/go"),
+            "expires_at": t + RELAY_TTL,
+        })),
+    ))
+}
+
+#[derive(serde::Deserialize)]
+pub struct LinkInput {
+    link: String,
+}
+
+/// `PUT /api/auth/relay/{id}/link`：只接受錢包的登入連結
+pub async fn relay_link(
+    State(s): State<AppState>,
+    jar: CookieJar,
+    axum::extract::Path(id): axum::extract::Path<String>,
+    Json(b): Json<LinkInput>,
+) -> ApiResult<axum::http::StatusCode> {
+    own_relay(&s, &jar, &id).await?;
+    let prefix = format!("{}/dl/auth?", s.verifier.wallet().trim_end_matches('/'));
+    if !b.link.starts_with(&prefix) || b.link.len() > 8192 {
+        return Err(ApiError::BadRequest("不是 CAFECA 錢包的登入連結。".into()));
+    }
+    sqlx::query("UPDATE login_relays SET link = ? WHERE id = ?")
+        .bind(&b.link)
+        .bind(&id)
+        .execute(&s.db)
+        .await?;
+    Ok(axum::http::StatusCode::NO_CONTENT)
+}
+
+/// `GET /api/auth/relay/{id}/go`：QR 的短網址，導向錢包
+pub async fn relay_go(State(s): State<AppState>, axum::extract::Path(id): axum::extract::Path<String>) -> axum::response::Response {
+    use axum::response::IntoResponse;
+    match relay(&s, &id).await.ok().and_then(|r| r.link) {
+        Some(link) => axum::response::Redirect::to(&link).into_response(),
+        None => (
+            axum::http::StatusCode::NOT_FOUND,
+            axum::response::Html(
+                "<!doctype html><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width\"><title>Caloud</title>\
+                 <p>這個登入 QR code 已過期或不存在。請回到電腦上的 Caloud，按「用其他裝置登入」重新產生。</p>",
+            ),
+        )
+            .into_response(),
+    }
+}
+
+/// `POST /api/auth/relay/callback`：錢包以 text/plain 送出；一律 204
+pub async fn relay_callback(State(s): State<AppState>, body: axum::body::Bytes) -> axum::http::StatusCode {
+    let ok = axum::http::StatusCode::NO_CONTENT;
+    if body.len() > RELAY_BODY_MAX {
+        return ok;
+    }
+    let Ok(v) = serde_json::from_slice::<Value>(&body) else { return ok };
+    let Some(id) = v.get("state").and_then(Value::as_str) else {
+        return ok;
+    };
+    if let Err(e) = sqlx::query("UPDATE login_relays SET response = ? WHERE id = ? AND response IS NULL AND expires_at >= ?")
+        .bind(String::from_utf8_lossy(&body).into_owned())
+        .bind(id)
+        .bind(now())
+        .execute(&s.db)
+        .await
+    {
+        tracing::warn!(error = %e, "relay callback failed");
+    }
+    ok
+}
+
+/// `POST /api/auth/relay/{id}/poll`
+pub async fn relay_poll(
+    State(s): State<AppState>,
+    jar: CookieJar,
+    axum::extract::Path(id): axum::extract::Path<String>,
+) -> ApiResult<(CookieJar, Json<Value>)> {
+    let r = own_relay(&s, &jar, &id).await?;
+    let Some(raw) = r.response else {
+        return Ok((jar, Json(json!({ "status": "waiting" }))));
+    };
+    sqlx::query("DELETE FROM login_relays WHERE id = ?")
+        .bind(&id)
+        .execute(&s.db)
+        .await?;
+    let jar = jar.remove(Cookie::build(RELAY_COOKIE).path(RELAY_PATH));
+    let res: SignInResponse = serde_json::from_str(&raw).map_err(|_| ApiError::BadRequest("錢包回傳的格式錯誤".into()))?;
+    let (jar, user) = complete_login(&s, jar, &res, "qr").await?;
+    Ok((jar, Json(json!({ "status": "done", "user": user }))))
 }
 
 fn time_dur(secs: i64) -> time::Duration {

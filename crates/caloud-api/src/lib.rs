@@ -62,6 +62,11 @@ pub fn router(state: AppState) -> Router {
         .route("/api/auth/nonce", post(auth::nonce))
         .route("/api/auth/login", post(auth::login))
         .route("/api/auth/logout", post(auth::logout))
+        .route("/api/auth/relay", post(auth::relay_start))
+        .route("/api/auth/relay/callback", post(auth::relay_callback))
+        .route("/api/auth/relay/{id}/link", put(auth::relay_link))
+        .route("/api/auth/relay/{id}/go", get(auth::relay_go))
+        .route("/api/auth/relay/{id}/poll", post(auth::relay_poll))
         .route("/api/me", get(auth::me))
         // 使用者管理（admin）
         .route("/api/users", get(users::list))

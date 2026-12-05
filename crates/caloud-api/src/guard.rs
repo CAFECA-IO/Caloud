@@ -61,7 +61,10 @@ impl Limiter {
 }
 
 pub fn classify(method: &Method, path: &str) -> Option<Class> {
-    if path == "/api/auth/nonce" || path == "/api/auth/login" {
+    if matches!(
+        path,
+        "/api/auth/nonce" | "/api/auth/login" | "/api/auth/relay" | "/api/auth/relay/callback"
+    ) {
         return Some(Class::Auth);
     }
     if path == "/api/github/webhook" {
@@ -92,7 +95,9 @@ pub async fn guard(State(s): State<AppState>, req: Request, next: Next) -> Respo
     // Origin（CSRF）：webhook 由 HMAC 保護
     if write && path.starts_with("/api/") && path != "/api/github/webhook" {
         if let Some(origin) = req.headers().get(header::ORIGIN).and_then(|v| v.to_str().ok()) {
-            if origin != s.cfg.public_origin {
+            // ADR 0030：錢包在另一台裝置上回傳 QR 登入的結果
+            let wallet = path == "/api/auth/relay/callback" && origin == s.verifier.wallet().trim_end_matches('/');
+            if origin != s.cfg.public_origin && !wallet {
                 return json_error(StatusCode::FORBIDDEN, "不允許的 Origin。");
             }
         }
