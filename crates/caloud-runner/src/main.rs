@@ -70,7 +70,8 @@ async fn main() -> anyhow::Result<()> {
         } else {
             "runsc"
         };
-        (check.gpu_ready, check.gpu_check) = selfcheck::gpu(&envs, runsc, sp.gpu_driver.as_deref()).await;
+        (check.gpu_ready, check.gpu_check) =
+            selfcheck::gpu(&envs, runsc, sp.gpu_driver.as_deref(), std::path::Path::new(selfcheck::CDI_SPEC)).await;
         match &check.gpu_check {
             None => tracing::info!(gpus = sp.gpus.len(), "GPU self-check passed (nvproxy)"),
             Some(r) => tracing::warn!(reason = %r, "GPU self-check failed; GPU environments will not be scheduled here"),

@@ -120,6 +120,30 @@ PY
   rm -f "$tmp"
 }
 
+# 驅動更新後 CDI 規格引用的函式庫會失效：版本不在規格中時重新產生（ADR 0022）
+AGENT_DROPIN=/etc/systemd/system/caloud-agent.service.d/gpu-refresh.conf
+gpu_refresh() {
+  need_root
+  local driver; driver=$(gpu_driver)
+  [ -n "$driver" ] && command -v nvidia-ctk >/dev/null || { echo "▸ GPU：沒有 NVIDIA 驅動或 nvidia-ctk，略過"; return 0; }
+  if [ -f "$CDI_SPEC" ] && grep -q "\.so\.$driver\"" "$CDI_SPEC"; then
+    echo "▸ GPU：CDI 規格已符合驅動 $driver"
+    return 0
+  fi
+  echo "▸ GPU：重新產生 CDI 規格（驅動 $driver）"
+  gpu_cdi
+}
+
+# 開機或 agent 重新啟動前自動更新 CDI 規格；失敗不影響 agent 啟動
+gpu_dropin() {
+  mkdir -p "$(dirname "$AGENT_DROPIN")"
+  cat > "$AGENT_DROPIN" <<UNIT
+[Service]
+ExecStartPre=-$PREFIX/runner-setup.sh gpu-refresh
+UNIT
+  systemctl daemon-reload
+}
+
 # 有 NVIDIA GPU 時：安裝 nvidia-container-toolkit、產生 CDI 規格、註冊 runsc-gpu；驅動不在 gVisor 支援清單時略過
 gpu_setup() {
   if ! command -v nvidia-smi >/dev/null || [ -z "$(gpu_driver)" ]; then
@@ -148,6 +172,7 @@ gpu_setup() {
   gpu_cdi
   echo "▸ GPU：註冊 Docker runtime runsc-gpu（nvproxy，驅動 $driver）"
   daemon_json add-gpu
+  gpu_dropin
 }
 
 do_install() {
@@ -236,7 +261,7 @@ UNIT
 do_uninstall() {
   need_root
   systemctl disable --now caloud-agent.service >/dev/null 2>&1 || true
-  rm -f "$AGENT_UNIT" "$AGENT_ENV"; rm -rf "$AGENT_STATE"
+  rm -f "$AGENT_UNIT" "$AGENT_ENV" "$AGENT_DROPIN"; rm -rf "$AGENT_STATE"
   docker network rm "$BUILD_NET" >/dev/null 2>&1 || true
   docker image rm "$BUILDKIT_IMAGE" "$OSV_IMAGE" >/dev/null 2>&1 || true
   systemctl disable caloud-firewall.service >/dev/null 2>&1 || true
@@ -269,7 +294,7 @@ do_status() {
     echo "GPU:          $(nvidia-smi --query-gpu=name,memory.total --format=csv,noheader 2>/dev/null | paste -sd ';') 驅動 $(gpu_driver)"
     echo "nvproxy 支援:  $("$RUNSC" nvproxy list-supported-drivers 2>/dev/null | grep -qx "$(gpu_driver)" && echo 是 || echo 否)"
     echo "nvidia-ctk:   $(command -v nvidia-ctk >/dev/null && echo 已安裝 || echo 未安裝)"
-    echo "CDI 規格:     $([ -f "$CDI_SPEC" ] && echo "$CDI_SPEC" || echo 未產生)"
+    echo "CDI 規格:     $([ -f "$CDI_SPEC" ] && echo "$CDI_SPEC" || echo 未產生)$(grep -q "\.so\.$(gpu_driver)\"" "$CDI_SPEC" 2>/dev/null || echo "（與驅動不符，請執行 gpu-refresh）")"
   fi
 }
 
@@ -291,5 +316,6 @@ case "$cmd" in
   status) do_status ;;
   firewall-up) need_root; firewall_up ;;
   firewall-down) need_root; firewall_down ;;
-  *) echo "用法：$0 install [--agent <執行檔>] [--server <網址> --join <權杖>]|status|uninstall" >&2; exit 2 ;;
+  gpu-refresh) gpu_refresh; [ -f "$AGENT_DROPIN" ] || gpu_dropin ;;
+  *) echo "用法：$0 install [--agent <執行檔>] [--server <網址> --join <權杖>]|status|gpu-refresh|uninstall" >&2; exit 2 ;;
 esac

@@ -133,10 +133,13 @@ pub async fn check(env: &EnvRunner, iptables: &str, disk_free: u64) -> SelfCheck
 
 /// GPU 探測：nvproxy 只暴露這些裝置；看得到即表示 hook 與 nvproxy 都生效
 const GPU_PROBE: &str = "test -e /dev/nvidiactl && test -e /dev/nvidia0";
+/// runner-setup.sh 產生的 CDI 規格（ADR 0022）
+pub const CDI_SPEC: &str = "/etc/cdi/caloud-gpu.json";
+const GPU_REFRESH: &str = "請執行 sudo /usr/local/lib/caloud/runner-setup.sh gpu-refresh，或重新啟動 caloud-agent（會自動更新）。";
 
 /// ADR 0022：GPU 自我檢查。`driver` 為偵測到的驅動版本（沒有 GPU 時為 None）；
 /// `runsc` 為 gVisor 執行檔，用來查詢 nvproxy 支援的驅動。回傳（就緒、未就緒原因）
-pub async fn gpu(env: &EnvRunner, runsc: &str, driver: Option<&str>) -> (bool, Option<String>) {
+pub async fn gpu(env: &EnvRunner, runsc: &str, driver: Option<&str>, cdi: &std::path::Path) -> (bool, Option<String>) {
     let Some(driver) = driver else { return (false, None) };
     let fail = |r: String| (false, Some(r));
     let supported = run(runsc, &["nvproxy", "list-supported-drivers"]).await.unwrap_or_default();
@@ -149,6 +152,14 @@ pub async fn gpu(env: &EnvRunner, runsc: &str, driver: Option<&str>) -> (bool, O
         .unwrap_or_default();
     if !runtimes.contains(&format!("\"{}\"", caloud_orchestrator::sandbox::RUNTIME_GPU)) {
         return fail("Docker 沒有 runsc-gpu runtime，請執行 scripts/runner-setup.sh install。".into());
+    }
+    // 驅動更新後規格引用的函式庫會失效，探測容器只會回「cannot start a stopped process」
+    match std::fs::read_to_string(cdi) {
+        Err(_) => return fail(format!("沒有 GPU 的 CDI 規格（{}）；{GPU_REFRESH}", cdi.display())),
+        Ok(spec) if !spec.contains(&format!(".so.{driver}\"")) => {
+            return fail(format!("驅動已更新為 {driver}，GPU 的 CDI 規格仍是舊版；{GPU_REFRESH}"))
+        }
+        Ok(_) => {}
     }
     let probe = env
         .docker(
@@ -365,19 +376,31 @@ mod tests {
             script(&base, name, &body)
         };
         let ok = EnvRunner::new(docker("g1.sh", "{\"runsc\":{},\"runsc-gpu\":{}}", true), base.join("s1"), vec![]);
-        assert_eq!(gpu(&ok, &runsc, None).await, (false, None), "沒有 GPU");
-        assert_eq!(gpu(&ok, &runsc, Some("580.178.04")).await, (true, None));
+        let cdi = base.join("caloud-gpu.json");
+        std::fs::write(&cdi, r#"{"hostPath": "/usr/lib/libcuda.so.580.178.04"}"#).unwrap();
+        assert_eq!(gpu(&ok, &runsc, None, &cdi).await, (false, None), "沒有 GPU");
+        assert_eq!(gpu(&ok, &runsc, Some("580.178.04"), &cdi).await, (true, None));
+        // 驅動更新、規格未更新：不跑探測容器，提示 gpu-refresh
+        let runsc2 = script(&base, "runsc2.sh", "printf '580.178.04\\n580.196.07\\n'");
+        let (r, why) = gpu(&ok, &runsc2, Some("580.196.07"), &cdi).await;
+        assert!(!r && why.as_deref().unwrap().contains("gpu-refresh") && why.unwrap().contains("580.196.07"));
+        let (r, why) = gpu(&ok, &runsc, Some("580.178.04"), &base.join("missing.json")).await;
+        assert!(!r && why.unwrap().contains("沒有 GPU 的 CDI 規格"));
         let log = std::fs::read_to_string(base.join("docker.log")).unwrap();
         assert!(
             log.contains("run --rm --runtime runsc-gpu --device caloud.dev/gpu=all --network none busybox:1.36"),
             "{log}"
         );
-        let (r, why) = gpu(&ok, &runsc, Some("590.1.1")).await;
+        let (r, why) = gpu(&ok, &runsc, Some("590.1.1"), &cdi).await;
         assert!(!r && why.unwrap().contains("支援清單"));
         let no_rt = EnvRunner::new(docker("g2.sh", "{\"runsc\":{}}", true), base.join("s2"), vec![]);
-        assert!(gpu(&no_rt, &runsc, Some("580.178.04")).await.1.unwrap().contains("runsc-gpu"));
+        assert!(gpu(&no_rt, &runsc, Some("580.178.04"), &cdi).await.1.unwrap().contains("runsc-gpu"));
         let bad = EnvRunner::new(docker("g3.sh", "{\"runsc-gpu\":{}}", false), base.join("s3"), vec![]);
-        assert!(gpu(&bad, &runsc, Some("580.178.04")).await.1.unwrap().contains("initialization"));
+        assert!(gpu(&bad, &runsc, Some("580.178.04"), &cdi)
+            .await
+            .1
+            .unwrap()
+            .contains("initialization"));
         let _ = std::fs::remove_dir_all(&base);
     }
 }
