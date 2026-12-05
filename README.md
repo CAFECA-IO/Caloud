@@ -201,7 +201,7 @@ ssh -L 8080:localhost:8080 <主機>
 | --- | --- | --- |
 | 1. 主金鑰 | `deploy/.env` 的 `CALOUD_MASTER_KEY` | 加密秘密變數、Cloudflare 權杖與 GitHub App 機密；用 `openssl rand -base64 32` 產生並離線備份 |
 | 2. 網域池 | 「HTTPS 憑證」→「新增網域池」 | 環境網址的根網域（例如 `caloud.example.com`），用途選 production、staging、verify。<br>DNS 加一筆 `*.<根網域>` 的 A 紀錄指向主機。<br>設定 Cloudflare 權杖後以 DNS-01 申請 wildcard 憑證 |
-| 3. Runner 節點 | 「Runner 節點」→「加入節點」 | 在 Runner 主機執行畫面上的指令：`sudo scripts/runner-setup.sh install --server <管理介面網址> --join <權杖>`。<br>權杖只顯示一次，60 分鐘內有效。<br>腳本會安裝 gVisor、環境防火牆、建置環境與 agent 服務；以 reload 生效，不重啟主機上既有的容器。<br>節點通過自我檢查後才會接工作 |
+| 3. Runner 節點 | 「Runner 節點」→「加入節點」 | 在 Runner 主機執行畫面上的指令：`sudo scripts/runner-setup.sh install --server <管理介面網址> --join <權杖>`。<br>權杖只顯示一次，60 分鐘內有效。<br>腳本會安裝 gVisor、環境防火牆、建置環境與 agent 服務；以 reload 生效，不重啟主機上既有的容器。<br>根磁碟較小時，加上 `--work-dir <較大磁碟上的目錄>`，建置目錄與建置快取會放在那裡。<br>節點通過自我檢查後才會接工作 |
 | 4. GitHub App（私有儲存庫才需要） | 「GitHub App」 | 在 GitHub 建立 App，把畫面上的 Callback URL 與 Webhook URL 填入；再把 App ID、Client ID、Client secret、Webhook secret、私鑰填回 Caloud，見下方說明 |
 
 GitHub App 的設定：
@@ -494,7 +494,6 @@ services:
   3. 註冊 Docker runtime `runsc-gpu`；
   4. 以 reload 生效，不重啟既有容器。
 - **前提**：驅動版本必須在 `runsc nvproxy list-supported-drivers` 中，否則略過 GPU 設定。
-- **更新驅動後**：重新執行 `runner-setup.sh install`，並重啟 `caloud-agent`。在這之前，GPU 自我檢查不會通過，平臺也不會排入 GPU 環境。
 - **更新驅動後**：`sudo /usr/local/lib/caloud/runner-setup.sh gpu-refresh` 重新產生 CDI 規格（開機與重新啟動 caloud-agent 時也會自動執行）。
 - **查看狀態**：`sudo scripts/runner-setup.sh status` 列出 GPU、nvproxy 支援、nvidia-ctk 與 CDI 規格；`caloud-agent --self-check` 會輸出 `gpu_ready` 與原因。
 

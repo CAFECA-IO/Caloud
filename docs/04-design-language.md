@@ -195,7 +195,12 @@ Caloud 是給維運者用的工具。設計目標是**專業、清楚、好上�
 
 ### 6.3 狀態文字
 
-由 `UI.statusPill(kind, value)` 產生，不可手寫。
+由 `UI.statusPill(kind, value)` 產生，不可手寫；其他分類標籤用 `UI.tag(icon, tone, label)`。標籤只顯示圖示（[ADR 0029](adr/0029-project-overview-toolbar.md) §5），下表文字為 `aria-label` 與滑過時的 Tooltip。圖示依色調：success → `check`、danger → `x`、warning → `alert`、accent（脈動）→ `loader`（旋轉）、accent → `info`、neutral → `circle`。以下例外：
+
+- 等待類（verify queued、domain false、tls pending、role pending）→ `clock`；
+- 暫停類（deploy paused、route idle、node draining）→ `pause`；app stopped → `stop`；
+- role super_admin／admin → `shield`、member → `user`；tls issued → `shield`、passthrough → `link`；
+- severity low → `info`。
 
 | kind | 值 → 顯示（色調） |
 | --- | --- |
@@ -228,7 +233,7 @@ Caloud 是給維運者用的工具。設計目標是**專業、清楚、好上�
 - [ ] 可互動元素是 `<button>`／`<a>`／表單元件；可點擊的表格列有 `tabindex="0"` 並支援 Enter
 - [ ] 只有圖示的按鈕有 `aria-label` 與 `title`
 - [ ] `:focus-visible` 顯示 `--focus-ring`
-- [ ] 狀態不只靠顏色（Badge 一定有文字）
+- [ ] 狀態不只靠顏色：Badge 以圖示形狀＋色調區分，並有 `aria-label` 與滑過、聚焦時的文字
 - [ ] 錯誤訊息 `role="alert"`；Toast 區域 `aria-live="polite"`
 - [ ] 目前頁面的導覽項目有 `aria-current="page"`；篩選按鈕有 `aria-pressed`；分頁有 `role="tab"` 與 `aria-selected`
 - [ ] Drawer 與 Dialog 使用原生 `<dialog>`，Esc 可關閉，開啟時焦點移入

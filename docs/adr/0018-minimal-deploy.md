@@ -79,6 +79,11 @@ docs/07 §3.6 已規定：建置以 rootless BuildKit 執行，不使用主機 D
 
 - **快取上限**：每次部署建置完成後，以同一個 BuildKit 映像在 gVisor 中執行 `buildctl prune --keep-storage 10240`，每個環境的快取保留最多 10 GB。驗證環境結束時整個銷毀，不另外整理。
 - **建置前檢查磁碟**：每個服務建置前，檢查建置目錄與 Docker 資料目錄的可用空間。少於 15 GB 時直接失敗並說明「Runner 磁碟空間不足：剩 N GB」，不再讓建置跑到一半才由 apt 等工具報錯。
+- **建置工作目錄**：agent 可用 `--work-dir`（或 `CALOUD_AGENT_WORK_DIR`）把建置目錄（原始碼、匯出的 image.tar）與建置快取放到較大的磁碟，例如 cafeca-dev-004 的 `/workspace/caloud`（獨立分割區，216 GB 可用；根磁碟只剩 41 GB）。
+  - 目錄權限 0700 root：主機上的其他使用者看不到建置內容。gVisor 的 gofer 以 root 存取，不受影響。
+  - 快取改用 `<工作目錄>/bkcache/<環境>` 目錄（擁有者 uid 1000，給 rootless BuildKit 使用），取代 `caloud-bkcache-*` volume。改用後，agent 啟動時移除舊的 volume。
+  - Docker 資料目錄（映像、App 的 volume）不動，因為主機上還有 livekit、ollama 等其他服務。
+  - 安裝時以 `runner-setup.sh install --work-dir <目錄>` 設定。
 - **清除中斷的驗證**：驗證開始時在建置目錄放標記，結束時移除。agent 啟動時，有標記的驗證環境一律銷毀，因為控制面已把中斷的驗證記為錯誤，不會繼續。沒有環境目錄、也沒有建置目錄的 `caloud-bkcache-*` volume 與 `caloud-env/<環境>/*` 映像，一併移除。
 
 ## 考慮過的方案
