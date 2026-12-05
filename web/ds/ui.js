@@ -91,19 +91,21 @@ const UI = (() => {
 
   /** ConfirmDialog：回傳 Promise<boolean>。不得使用 window.confirm。
    *  html：已轉義的內容（取代 body）；setup(dialog)：綁定事件；wide：較寬的對話框 */
-  function confirmDialog({ title, body = "", html, confirmText, tone = "danger", wide = false, setup }) {
+  function confirmDialog({ title, body = "", html, confirmText, tone = "danger", wide = false, setup, typeToConfirm }) {
     const d = document.createElement("dialog");
     d.className = `c-dialog${wide ? " c-dialog--wide" : ""}`;
-    d.innerHTML = `<div class="c-dialog__body"><h2 class="c-dialog__title">${esc(title)}</h2>${html ?? `<p class="u-muted">${esc(body)}</p>`}</div>
-      <div class="c-dialog__actions"><button class="c-btn" data-v="0">取消</button><button class="c-btn c-btn--primary ${tone === "danger" ? "c-btn--danger" : ""}" data-v="1">${esc(confirmText)}</button></div>`;
+    const typed = typeToConfirm ? `<label class="c-field"><span class="c-field__label">輸入 <code class="c-code">${esc(typeToConfirm)}</code> 以確認</span><input class="c-input" data-type-confirm autocomplete="off" spellcheck="false"></label>` : "";
+    d.innerHTML = `<div class="c-dialog__body"><h2 class="c-dialog__title">${esc(title)}</h2>${html ?? `<p class="u-muted">${esc(body)}</p>`}${typed}</div>
+      <div class="c-dialog__actions"><button class="c-btn" data-v="0">取消</button><button class="c-btn c-btn--primary ${tone === "danger" ? "c-btn--danger" : ""}" data-v="1" ${typeToConfirm ? "disabled" : ""}>${esc(confirmText)}</button></div>`;
     document.body.append(d);
+    if (typeToConfirm) $("[data-type-confirm]", d).addEventListener("input", (e) => { $("[data-v='1']", d).disabled = e.currentTarget.value.trim() !== typeToConfirm; });
     if (setup) setup(d);
     return new Promise((resolve) => {
       const done = (v) => { d.close(); d.remove(); resolve(v); };
-      d.addEventListener("click", (e) => { const v = e.target.closest("[data-v]"); if (v) done(v.dataset.v === "1"); });
+      d.addEventListener("click", (e) => { const v = e.target.closest("[data-v]"); if (v && !v.disabled) done(v.dataset.v === "1"); });
       d.addEventListener("cancel", (e) => { e.preventDefault(); done(false); });
       d.showModal();
-      $("[data-v='0']", d).focus();
+      ($("[data-type-confirm]", d) || $("[data-v='0']", d)).focus();
     });
   }
 
@@ -209,6 +211,10 @@ const UI = (() => {
     moon: '<path d="M20 14.5A8 8 0 019.5 4a8 8 0 1010.5 10.5z"/>',
     key: '<circle cx="8" cy="15" r="4"/><path d="M11 12l9-9M17 6l3 3M15 8l2 2"/>',
     shield: '<path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6l8-3z"/>',
+    verify: '<path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6l8-3z"/><path d="M8.5 12l2.5 2.5 4.5-5"/>',
+    external: '<path d="M14 4h6v6"/><path d="M20 4l-9 9"/><path d="M18 14v5a1 1 0 01-1 1H5a1 1 0 01-1-1V7a1 1 0 011-1h5"/>',
+    pause: '<rect x="7" y="5" width="3.5" height="14" rx="1"/><rect x="13.5" y="5" width="3.5" height="14" rx="1"/>',
+    bolt: '<path d="M13 3L5 14h6l-1 7 8-11h-6l1-7z"/>',
   };
   /** 圖示 SVG 字串；裝飾用時 aria-hidden */
   const icon = (name) => `<svg class="c-icon" viewBox="0 0 24 24" aria-hidden="true">${ICONS[name] || ""}</svg>`;

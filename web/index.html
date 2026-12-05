@@ -572,26 +572,90 @@ async function renderProject(id) {
   try { await loadProject(id); }
   catch (err) { return ($("#page").innerHTML = pageHeader("專案", "") + `<p class="c-msg c-msg--danger" role="alert">${esc(err.message)}</p><p><a href="#projects">回到專案列表</a></p>`); }
   if (!stillHere(id, tab)) return;
-  const { project: p, analysis: a, deployment: d } = pj.data;
-  document.title = `${p.name} · 專案 · Caloud`;
-  const live = d && d.status === "running" && d.running_commit;
-  const missing = missingVars(pj.vars).length;
-  const menu = `<details class="c-menu" id="pj-menu"><summary class="c-btn">更多</summary><div class="c-menu__list" role="menu">
-      <button class="c-menu__item" role="menuitem" data-act="verify" ${pj.data.confirmed ? "" : "disabled"}>${icon("play")}<span>立即驗證</span></button>
-      ${isAdmin() ? `<button class="c-menu__item" role="menuitem" data-act="force" ${pj.data.confirmed ? "" : "disabled"}>${icon("alert")}<span>強制部署（略過驗證）</span></button>` : ""}
-      ${d?.status === "running" && !d.in_progress ? `<button class="c-menu__item" role="menuitem" data-act="pause">${icon("stop")}<span>暫停專案</span></button>` : ""}
-      ${d?.status === "paused" ? `<button class="c-menu__item" role="menuitem" data-act="resume">${icon("play")}<span>恢復專案</span></button>` : ""}
-      <button class="c-menu__item" role="menuitem" data-act="reanalyze" ${p.status === "analyzing" ? "disabled" : ""}>${icon("refresh")}<span>重新解析</span></button>
-      <button class="c-menu__item c-menu__item--danger" role="menuitem" data-act="delete">${icon("trash")}<span>刪除專案</span></button></div></details>`;
-  $("#page").innerHTML = pageHeader(p.name,
-    `${repoShort(p.repo_url)} · ${p.git_ref || p.branch || "預設分支"}${p.root ? ` · 根目錄 ${p.root}/` : ""}${p.installation_id ? " · GitHub App" : ""}${a?.commit ? ` · 最新 ${short(a.commit)}` : ""}`,
-    `<a class="c-btn" href="#projects">專案列表</a>${live ? `<a class="c-btn" href="${esc(d.url)}" target="_blank" rel="noopener">${icon("link")}<span>開啟網站</span></a>` : ""}${menu}`) +
-    `<nav class="c-tabs" aria-label="專案分頁">${PROJECT_TABS.map(([k, label]) => `<a class="c-tabs__item" href="#projects/${esc(id)}${k ? `/${k}` : ""}" ${k === tab ? 'aria-current="page"' : ""}>${label}${k === "vars" && missing ? `<span class="c-badge c-badge--warning c-tabs__count">${missing} 未設定</span>` : ""}</a>`).join("")}</nav>
+  $("#page").innerHTML = `<header class="c-page-header" id="pj-head"></header>
+    <nav class="c-tabs" aria-label="專案分頁" id="pj-tabs"></nav>
     <div id="pj-global" class="l-stack"></div>
     <div id="pj-tab" class="l-stack"></div>`;
+  drawHead(id);
   drawGlobal();
-  bindMenu(id);
+  bindToolbar(id);
   drawTab(id, tab);
+}
+
+/** 版本狀態：工具列與概況共用（ADR 0029） */
+function projectState() {
+  const { project: p, analysis: a, confirmed: c, deployment: d } = pj.data;
+  const runs = branchRuns();
+  const live = d?.running_commit && d.status === "running" ? d.running_commit : null;
+  const next = d?.branch_commit || a?.commit;
+  const nextRun = runs.find((r) => sameCommit(r.commit, next));
+  const running = runs.find((r) => ["queued", "running"].includes(r.status));
+  const liveAt = d?.deployed_at || 0;
+  const waiting = d?.in_progress || (running && running.deploy_after) ? null
+    : runs.find((r) => r.status === "passed" && !sameCommit(r.commit, d?.running_commit) && (r.finished_at || 0) > liveAt);
+  return {
+    p, a, c, d, runs, live, next, nextRun, running, waiting,
+    deploying: !!d?.in_progress,
+    paused: ["paused", "resuming"].includes(d?.status),
+    resuming: d?.status === "resuming",
+    upToDate: !!next && sameCommit(next, d?.running_commit) && !d?.pending_changes,
+    failedNext: nextRun?.status === "failed" && !sameCommit(next, d?.running_commit) ? nextRun : null,
+  };
+}
+
+/** 頁首：麵包屑、標題、圖示工具列、分頁（輪詢時重畫，ADR 0029） */
+function drawHead(id) {
+  const head = $("#pj-head"); if (!head) return;
+  const s = projectState();
+  const { p, c, d } = s;
+  document.title = `${p.name} · 專案 · Caloud`;
+  const statusText = s.resuming ? "恢復中" : s.paused ? "已暫停" : s.deploying ? "部署中" : s.live ? "運作中" : d?.error ? "部署失敗" : "尚未上線";
+  const btn = ({ act, ic, label, tip, off, href, tone = "" }) => {
+    const cls = `c-toolbar__btn${tone ? ` c-toolbar__btn--${tone}` : ""}`;
+    const inner = `${icon(ic)}<span class="c-tooltip" role="tooltip">${esc(off || tip)}</span>`;
+    if (href && !off) return `<a class="${cls}" href="${esc(href)}" target="_blank" rel="noopener" aria-label="${esc(label)}">${inner}</a>`;
+    return `<button class="${cls}" data-act="${act}" aria-label="${esc(label)}" ${off ? "disabled" : ""}>${inner}</button>`;
+  };
+  const noConfig = !c ? "確認設定後才能使用" : "";
+  const deployOff = noConfig || (s.deploying ? "部署中…" : s.paused ? "已暫停，請先恢復" : s.running?.deploy_after ? `${short(s.running.commit)} 通過驗證後會自動部署` : "");
+  const tools = [
+    btn({ act: "open", ic: "external", label: "開啟網站", tip: `開啟 ${d?.hostname || "網站"}`, href: d?.url, off: s.live && d?.url ? "" : s.paused ? "已暫停，網址回 503" : "尚未上線" }),
+    btn({ act: "verify", ic: "verify", label: "立即驗證", tip: "立即驗證分支最新版本", off: noConfig || (s.deploying ? "部署中，完成後可驗證" : s.running ? "驗證進行中" : p.status === "analyzing" ? "解析中" : "") }),
+    s.waiting && !deployOff
+      ? btn({ act: "deploy-commit", ic: "upload", label: `部署 ${short(s.waiting.commit)}`, tip: `部署 ${short(s.waiting.commit)}（已通過驗證）`, tone: "primary" })
+      : btn({ act: "deploy", ic: "upload", label: d ? "重新部署" : "部署", off: deployOff,
+        tip: s.live && s.upToDate ? `重新部署線上版本 ${short(s.live)}` : "部署分支最新版本（未驗證時先驗證，通過後部署）" }),
+    btn({ act: "reanalyze", ic: "refresh", label: "重新解析", tip: "重新取得並解析儲存庫", off: p.status === "analyzing" ? "解析中" : s.deploying ? "部署中…" : "" }),
+    s.paused ? btn({ act: "resume", ic: "play", label: "恢復專案", tip: "恢復專案：以原容器啟動", tone: "primary", off: s.resuming ? "恢復中…" : "" }) : "",
+  ];
+  const risk = [
+    s.paused ? "" : btn({ act: "pause", ic: "pause", label: "暫停專案", tone: "risk", tip: "暫停專案：網址回 503（需確認）",
+      off: s.deploying ? "部署完成後可暫停" : d?.status !== "running" ? "尚未上線，沒有可暫停的服務" : "" }),
+    isAdmin() ? btn({ act: "force", ic: "bolt", label: "強制部署", tone: "risk",
+      tip: s.failedNext ? `強制部署 ${short(s.next)}：略過驗證（需確認）` : "",
+      off: noConfig || (s.deploying ? "部署中…" : s.paused ? "已暫停，請先恢復" : !s.failedNext ? "沒有未通過驗證的版本，不需要強制部署" : "") }) : "",
+    btn({ act: "delete", ic: "trash", label: "刪除專案", tone: "risk", tip: "刪除專案與資料（需確認）" }),
+  ];
+  const reason = p.status === "analyzing" ? "正在解析儲存庫，完成後會更新。"
+    : s.resuming ? "正在恢復專案。"
+    : s.paused ? "專案已暫停：網址回「此服務暫停中」，部署前請先恢復。"
+    : s.deploying ? `正在部署 ${short(d.target_commit)}，完成前不能驗證、重新部署或暫停。`
+    : !c ? "確認設定後才能驗證與部署。"
+    : s.running ? `${short(s.running.commit)} 驗證中${s.running.deploy_after ? "，通過後會自動部署" : ""}。`
+    : s.waiting ? `${short(s.waiting.commit)} 已通過驗證、尚未部署。`
+    : s.failedNext ? `${short(s.next)} 驗證未通過，沒有部署${isAdmin() ? "；Admin 可強制部署" : ""}。`
+    : s.live && s.upToDate ? "線上已是分支最新版本。" : "";
+  head.innerHTML = `<div class="c-page-header__text">
+      <nav class="c-breadcrumb" aria-label="位置"><a href="#projects">專案</a> / ${esc(p.name)}</nav>
+      <h1 class="c-page-header__title">${esc(p.name)}</h1>
+      <p class="c-page-header__desc">${esc(`${repoShort(p.repo_url)} · ${p.git_ref || p.branch || "預設分支"}${p.root ? ` · 根目錄 ${p.root}/` : ""}${p.installation_id ? " · GitHub App" : ""} · ${statusText}`)}</p></div>
+    <div class="c-toolbar"><div class="c-toolbar__actions" role="toolbar" aria-label="專案操作">${tools.join("")}
+      <span class="c-toolbar__divider" aria-hidden="true"></span>
+      <div class="c-toolbar__risk" role="group" aria-label="高風險操作（需確認）">${risk.join("")}</div></div>
+      <p class="c-toolbar__reason" role="status">${esc(reason)}</p></div>`;
+  const missing = missingVars(pj.vars).length;
+  const tab = projectTab();
+  $("#pj-tabs").innerHTML = PROJECT_TABS.map(([k, label]) => `<a class="c-tabs__item" href="#projects/${esc(id)}${k ? `/${k}` : ""}" ${k === tab ? 'aria-current="page"' : ""}>${label}${k === "vars" && missing ? `<span class="c-badge c-badge--warning c-tabs__count">${missing} 未設定</span>` : ""}</a>`).join("");
 }
 
 /** 解析中、解析失敗：每個分頁都顯示 */
@@ -607,47 +671,74 @@ function drawGlobal() {
 function drawTab(id, tab) {
   const box = $("#pj-tab"); if (!box) return;
   ({ "": drawOverview, settings: drawSettings, vars: drawVarsTab, history: drawHistoryTab })[tab](id, box);
-  // 進行中時更新；設定與環境變數分頁可能正在編輯，只在解析中時更新
-  const { project: p, deployment: d } = pj.data;
-  const active = p.status === "analyzing" || d?.in_progress || d?.status === "resuming" || pj.runs.some((r) => ["queued", "running"].includes(r.status));
-  if (active && (tab === "" || tab === "history" || p.status === "analyzing")) {
-    pollTimer = setTimeout(async () => {
-      if (!stillHere(id, tab)) return;
-      if (p.status === "analyzing") return renderProject(id);
-      try { await loadProject(id); } catch { return; }
-      if (stillHere(id, tab)) { drawGlobal(); drawTab(id, tab); }
-    }, 3000);
-  }
+  schedulePoll(id, tab);
 }
 
-function bindMenu(id) {
-  const m = $("#pj-menu"); if (!m) return;
-  m.addEventListener("click", async (e) => {
-    const b = e.target.closest("[data-act]"); if (!b || b.disabled) return;
-    m.open = false;
-    const p = pj.data.project;
+/** 進行中時每 3 秒更新：頁首每次重畫（ADR 0029）；設定與環境變數分頁可能正在編輯，內容只在解析中時重畫 */
+function schedulePoll(id, tab) {
+  clearTimeout(pollTimer);
+  const { project: p, deployment: d } = pj.data;
+  const active = p.status === "analyzing" || d?.in_progress || d?.status === "resuming" || pj.runs.some((r) => ["queued", "running"].includes(r.status));
+  if (!active) return;
+  pollTimer = setTimeout(async () => {
+    if (!stillHere(id, tab)) return;
+    if (pj.data.project.status === "analyzing") return renderProject(id);
+    try { await loadProject(id); } catch { return schedulePoll(id, tab); }
+    if (!stillHere(id, tab)) return;
+    drawHead(id); drawGlobal();
+    if (tab === "" || tab === "history") drawTab(id, tab); else schedulePoll(id, tab);
+  }, 3000);
+}
+
+/** 工具列按鈕處理中：換成轉圈圖示，保留 tooltip */
+async function toolBusy(b, promise) {
+  const svg = b.querySelector(".c-icon"), html = svg?.outerHTML;
+  b.disabled = true; b.classList.add("is-loading");
+  if (svg) svg.outerHTML = icon("loader");
+  try { return await promise; } finally { b.classList.remove("is-loading"); b.disabled = false; const s = b.querySelector(".c-icon"); if (s && html) s.outerHTML = html; }
+}
+
+function bindToolbar(id) {
+  const head = $("#pj-head"); if (!head) return;
+  head.addEventListener("click", async (e) => {
+    const b = e.target.closest("button[data-act]"); if (!b || b.disabled) return;
+    const s = projectState();
+    const enc = encodeURIComponent(id);
     try {
-      if (b.dataset.act === "verify") { await api(`/api/projects/${encodeURIComponent(id)}/verify`, { method: "POST", body: {} }); toast("已開始驗證"); }
-      if (b.dataset.act === "force") {
-        if (!(await confirmDialog({ title: "略過驗證直接部署？", body: "會以目前確認的設定部署最新版本，即使尚未通過驗證。強制部署會寫入稽核紀錄。", confirmText: "強制部署" }))) return;
-        await api(`/api/projects/${encodeURIComponent(id)}/deploy`, { method: "POST", body: { force: true } }); toast("已開始部署");
-      }
-      if (b.dataset.act === "pause" && !(await pauseProject(id))) return;
-      if (b.dataset.act === "resume") { await api(`/api/projects/${encodeURIComponent(id)}/resume`, { method: "POST" }); toast("正在恢復"); }
-      if (b.dataset.act === "reanalyze") { await api(`/api/projects/${encodeURIComponent(id)}/analysis`, { method: "POST" }); toast("已開始重新解析"); }
-      if (b.dataset.act === "delete") {
-        if (!(await confirmDialog({ title: `刪除 ${p.name}？`, body: "解析紀錄、取得的原始碼與部署的環境會一併刪除，無法復原。", confirmText: "刪除專案" }))) return;
-        await api(`/api/projects/${encodeURIComponent(id)}`, { method: "DELETE" }); toast(`已刪除 ${p.name}`); location.hash = "projects"; return;
+      switch (b.dataset.act) {
+        case "verify": await toolBusy(b, api(`/api/projects/${enc}/verify`, { method: "POST", body: {} })); toast("已開始驗證"); break;
+        case "deploy": return deployProject(id, null);
+        case "deploy-commit": return deployCommit(id, null, s.waiting.commit, false);
+        case "reanalyze": await toolBusy(b, api(`/api/projects/${enc}/analysis`, { method: "POST" })); toast("已開始重新解析"); break;
+        case "resume": await toolBusy(b, api(`/api/projects/${enc}/resume`, { method: "POST" })); toast("正在恢復"); break;
+        case "pause": if (!(await pauseProject(id))) return; break;
+        case "force":
+          if (!(await confirmDialog({ title: "略過驗證，強制部署？", body: `${short(s.next)} 驗證未通過。強制部署會略過驗證，以目前確認的設定直接上線，並寫入稽核紀錄。`, confirmText: "強制部署" }))) return;
+          await api(`/api/projects/${enc}/deploy`, { method: "POST", body: { force: true } }); toast("已開始部署"); break;
+        case "delete": return deleteProject(id);
+        default: return;
       }
       renderProject(id);
     } catch (err) { toast(err.message, "danger"); }
   });
 }
 
+/** 刪除專案：需輸入專案名稱（ADR 0029） */
+async function deleteProject(id) {
+  const p = pj.data.project, d = pj.data.deployment;
+  const ok = await confirmDialog({
+    title: `刪除 ${p.name}？`, confirmText: "刪除專案", typeToConfirm: p.name,
+    body: `解析紀錄、取得的原始碼、部署的環境與 volume 資料會一併刪除${d?.hostname ? `，網址 ${d.hostname} 也會釋出` : ""}，無法復原。`,
+  });
+  if (!ok) return;
+  try { await api(`/api/projects/${encodeURIComponent(id)}`, { method: "DELETE" }); toast(`已刪除 ${p.name}`); location.hash = "projects"; }
+  catch (err) { toast(err.message, "danger"); }
+}
+
 /** ADR 0026：暫停專案（停止容器，保留資料與網址） */
 async function pauseProject(id) {
   const ok = await confirmDialog({
-    title: "暫停這個專案？", tone: "primary", confirmText: "暫停專案",
+    title: `暫停 ${pj.data.project.name}？`, confirmText: "暫停專案",
     body: "容器會停止，網址回「此服務暫停中」（503）。volume 資料、網址與節點上的資源都會保留；暫停期間不會部署，push 只驗證。之後可隨時恢復。",
   });
   if (!ok) return false;
@@ -710,59 +801,52 @@ const volumeFixes = () => {
 /** 非 PR 的驗證 */
 const branchRuns = () => pj.runs.filter((r) => r.trigger !== "pr");
 
-// ── 概況 ──
+// ── 概況（ADR 0029） ──
 function drawOverview(id, box) {
-  const { project: p, analysis: a, confirmed: c, deployment: d } = pj.data;
-  const runs = branchRuns();
-  const latestRun = runs[0];
-  const running = latestRun && ["queued", "running"].includes(latestRun.status) ? latestRun : null;
-  const cards = [];
-  // 線上版本
+  const s = projectState();
+  const { p, c, d } = s;
+  const out = [];
+  // 線上版本：左側版本，右側網址、資源、紀錄
   const liveCommit = d?.running_commit;
-  const isPaused = ["paused", "resuming"].includes(d?.status);
-  cards.push(`<div class="c-stat"><span class="c-stat__label">線上版本 ${d ? statusPill("deploy", isPaused ? d.status : d.in_progress ? "deploying" : d.status === "running" && liveCommit ? "running" : d.error ? "failed" : "none") : statusPill("deploy", "none")}</span>
-    <span class="c-stat__value u-mono">${liveCommit ? esc(short(liveCommit)) : "—"}</span>
-    <span class="c-stat__meta">${liveCommit && d.deployed_at ? `${relTime(d.deployed_at)}上線` : "尚未上線"}${d?.url && liveCommit ? ` · <a class="u-mono" href="${esc(d.url)}" target="_blank" rel="noopener">${esc(d.hostname)}</a>` : ""}</span>
-    ${isPaused ? `<div class="l-row"><button class="c-btn c-btn--sm c-btn--primary" id="pj-resume" ${d.status === "resuming" ? "disabled" : ""}>${icon("play")}<span>恢復專案</span></button></div>`
-      : c ? `<div class="l-row"><button class="c-btn c-btn--sm" id="pj-redeploy" ${d?.in_progress || running ? "disabled" : ""}>${icon("upload")}<span>${d ? "重新部署" : "部署"}</span></button></div>` : ""}</div>`);
-  // 下一個版本
-  const next = d?.branch_commit || a?.commit;
-  let nextBody;
-  if (p.status === "analyzing") nextBody = `<span class="c-stat__meta">正在解析最新的 commit</span>`;
-  else if (!c) nextBody = `<span class="c-stat__meta">尚未確認設定</span><div class="l-row"><a class="c-btn c-btn--sm c-btn--primary" href="#projects/${esc(id)}/settings">前往確認設定</a></div>`;
-  else if (next && sameCommit(next, liveCommit) && !d?.pending_changes) nextBody = `<span class="c-stat__meta">${icon("check")}已是分支最新版本</span>`;
-  else {
-    const v = runs.find((r) => sameCommit(r.commit, next));
+  const liveRun = s.runs.find((r) => sameCommit(r.commit, liveCommit) && r.status === "passed");
+  const liveDep = pj.deps.find((x) => sameCommit(x.commit, liveCommit) && x.status === "success");
+  const pillState = s.paused ? d.status : s.deploying ? "deploying" : s.live ? "running" : d?.error ? "failed" : "none";
+  const counts = (r) => ["blocker", "high", "medium", "low"].filter((k) => r?.counts?.[k]).map((k) => `${k[0].toUpperCase()}${k.slice(1)} ${r.counts[k]}`).join("、");
+  let note = "";
+  if (liveCommit && s.upToDate) note = `<div class="c-version__note c-version__note--ok">${icon("check")}<span>已是分支最新版本${liveRun ? `，驗證通過${counts(liveRun) ? `（${esc(counts(liveRun))}）` : ""}` : ""}</span></div>`;
+  else if (!liveCommit) note = `<div class="c-version__note u-muted">${c ? "尚未上線" : "確認設定後才能驗證與部署"}</div>`;
+  const lim = pj.data.limits;
+  const gpu = (c?.result?.services || []).some((x) => x.gpu);
+  const fmtGb = (mb) => `${+(mb / 1024).toFixed(1)} GB`;
+  const res = lim ? `${lim.memory_mb ? `記憶體合計 ${fmtGb(lim.memory_mb)}` : "每個服務 1 GB"}、${lim.cpus ? `CPU 合計 ${+lim.cpus} 核` : "1 核"}${lim.memory_mb || lim.cpus ? "" : "（預設）"}` : "—";
+  const kv = [
+    ["網址", d?.url ? `<a class="u-mono" href="${esc(d.url)}" target="_blank" rel="noopener">${esc(d.hostname)}</a>${s.paused ? ' <span class="u-small u-muted">（暫停中，回 503）</span>' : ""}` : '<span class="u-muted">部署後產生</span>'],
+    ["資源", `${esc(res)}${gpu ? ' <span class="c-badge c-badge--accent">GPU</span>' : ""}`],
+    ["紀錄", [liveRun ? `<a href="#projects/${esc(id)}/verifications/${esc(liveRun.id)}">驗證報告</a>` : "", `<a href="#projects/${esc(id)}/history">全部紀錄</a>`].filter(Boolean).join(" · ")],
+  ];
+  out.push(`<section class="c-version" aria-label="線上版本"><div class="c-version__main">
+      <div class="c-version__head"><span>線上版本</span>${statusPill("deploy", pillState)}</div>
+      <div class="c-version__meta"><span class="c-version__commit">${liveCommit ? esc(short(liveCommit)) : "—"}</span>${liveCommit && d.deployed_at ? `<span>${relTime(d.deployed_at)}上線${liveDep ? ` · ${esc(DEPLOY_TRIGGER[liveDep.trigger] || liveDep.trigger)} 觸發` : ""}</span>` : ""}</div>
+      ${note}</div>
+    <dl class="c-kv">${kv.map(([k, v]) => `<dt class="c-kv__key">${k}</dt><dd class="c-kv__value">${v}</dd>`).join("")}</dl></section>`);
+  // 下一個版本：只在分支有更新的版本或設定有變動時
+  if (c && p.status !== "analyzing" && s.next && !s.upToDate && !(s.deploying && sameCommit(d.target_commit, s.next))) {
+    const v = s.nextRun;
     const msg = d?.pending_changes ? `設定有變動，<a href="#projects/${esc(id)}/settings">確認後</a>才會使用新設定`
-      : !v ? "尚未驗證；按「重新部署」會先驗證，通過後部署"
+      : !v ? "尚未驗證；部署時會先驗證，通過後部署"
       : ["queued", "running"].includes(v.status) ? (v.deploy_after ? "通過後會自動部署到 production" : "驗證完成後不會自動部署")
       : v.status === "passed" ? (v.deploy_note ? esc(v.deploy_note) : "已通過驗證，尚未部署")
-      : v.status === "failed" ? `未通過驗證，<a href="#projects/${esc(id)}/verifications/${esc(v.id)}">查看報告</a>` : "驗證未完成";
-    nextBody = `<span class="c-stat__meta">${v ? statusPill("verify", v.status) : ""} ${v ? `${esc(triggerLabel(v))} · ${relTime(v.created_at)}` : ""}</span><span class="c-stat__meta">${msg}</span>`;
+      : v.status === "failed" ? `未通過驗證${counts(v) ? `（${esc(counts(v))}）` : ""}，沒有部署 · <a href="#projects/${esc(id)}/verifications/${esc(v.id)}">查看報告</a>` : "驗證未完成";
+    out.push(`<section class="c-version c-version--next" aria-label="下一個版本"><div class="c-version__main">
+      <div class="c-version__head"><span>下一個版本</span>${v ? statusPill("verify", v.status) : ""}</div>
+      <div class="c-version__meta"><span class="c-version__commit">${esc(short(s.next))}</span>${v ? `<span>${esc(triggerLabel(v))} · ${relTime(v.created_at)}</span>` : ""}</div>
+      <div class="c-version__note">${msg}</div></div></section>`);
   }
-  cards.push(`<div class="c-stat"><span class="c-stat__label">下一個版本</span><span class="c-stat__value u-mono">${next && !(sameCommit(next, liveCommit) && !d?.pending_changes) ? esc(short(next)) : "—"}</span>${nextBody}</div>`);
-  // 環境
-  const gpu = (c?.result?.services || []).some((s) => s.gpu);
-  const usage = pj.data.build_usage;
-  cards.push(`<div class="c-stat"><span class="c-stat__label">環境</span>
-    <span class="c-stat__meta">production${d ? ` · <span class="u-mono">${esc(d.subdomain)}</span>` : ""}${gpu ? ' <span class="c-badge c-badge--accent">GPU</span>' : ""}</span>
-    <span class="c-stat__meta">${usage ? `本月建置 ${usage.minutes} 分鐘${usage.limit ? `／上限 ${usage.limit}` : ""}` : ""}</span>
-    <span class="c-stat__meta">${p.commit_header !== false ? "回應帶 <code class=\"c-code\">X-Caloud-Commit</code>" : "不帶版本標頭"}</span></div>`);
-
-  box.innerHTML = `<div class="l-grid" aria-label="版本現況">${cards.join("")}</div>
-    <div id="pj-flow"></div>
-    <div class="l-grid">
-      ${card(`需要處理`, `<div id="pj-todo" class="l-stack"></div>`)}
-      ${card("最近活動", `<div id="pj-activity"></div>`, `<span class="l-spacer"></span><a class="u-small" href="#projects/${esc(id)}/history">全部紀錄</a>`)}
-    </div>`;
-  drawFlow(id, running);
+  box.innerHTML = `${out.join("")}<div id="pj-flow"></div><div id="pj-todo"></div>
+    ${card("最近版本", `<ol class="c-commits" id="pj-activity"></ol>`, `<span class="l-spacer"></span><a class="u-small" href="#projects/${esc(id)}/history">全部紀錄</a>`).replace('c-card__body l-stack', "c-card__body c-card__body--flush")}`;
+  drawFlow(id, s.running);
   drawTodo(id);
   drawActivity(id);
-  $("#pj-redeploy")?.addEventListener("click", (e) => deployProject(id, e.currentTarget));
-  $("#pj-resume")?.addEventListener("click", async (e) => {
-    try { await busy(e.currentTarget, api(`/api/projects/${encodeURIComponent(id)}/resume`, { method: "POST" })); toast("正在恢復"); renderProject(id); }
-    catch (err) { toast(err.message, "danger"); }
-  });
 }
 
 /** 進行中的驗證或部署：階段、耗時、預估 */
@@ -803,6 +887,7 @@ function drawFlow(id, run) {
       d.error ? `<span class="l-spacer"></span><button class="c-btn c-btn--sm c-btn--primary" id="pj-retry">${icon("refresh")}<span>重新部署</span></button>` : ""));
   }
   box.innerHTML = out.join("");
+  box.classList.toggle("u-hidden", !out.length);
   const log = $("#pj-log"); if (log) log.scrollTop = log.scrollHeight;
   $("#pj-retry")?.addEventListener("click", (e) => deployProject(id, e.currentTarget));
   $("#pj-verify-cancel")?.addEventListener("click", async (e) => {
@@ -811,30 +896,27 @@ function drawFlow(id, run) {
   });
 }
 
-/** 需要處理：每項都可直接處理 */
+/** 需要處理：沒有事項時收合為一行；有事項時一項一列（ADR 0029） */
 function drawTodo(id) {
   const box = $("#pj-todo"); if (!box) return;
   const { project: p, analysis: a, confirmed: c, deployment: d } = pj.data;
+  const s = projectState();
   const items = [];
-  const item = (tone, label, title, body, action) => items.push(`<div class="l-stack"><div class="l-row"><span class="c-badge ${tone ? `c-badge--${tone}` : ""}">${esc(label)}</span><strong>${title}</strong></div>${body ? `<span class="u-small u-muted">${body}</span>` : ""}<div class="l-row">${action}</div></div>`);
-  if (d?.status === "paused") item("warning", "暫停", "專案已暫停", `網址回「此服務暫停中」；資料與網址保留，暫停期間不會部署。${d.error ? `<br>${esc(d.error)}` : ""}`, `<button class="c-btn c-btn--sm c-btn--primary" data-resume>恢復專案</button>`);
-  if (!c && a?.result) item("warning", "確認", "確認解析結果後才能驗證與部署", "檢查服務、對外服務與低信心的判斷。", `<a class="c-btn c-btn--sm c-btn--primary" href="#projects/${esc(id)}/settings">前往設定</a>`);
-  if (c && a && c.id !== a.id && p.status !== "analyzing") item("warning", "設定", "最新解析的設定有變動，需要確認", `確認前仍使用 ${esc(short(c.commit))} 的設定與程式碼。`, `<a class="c-btn c-btn--sm" href="#projects/${esc(id)}/settings">查看差異</a>`);
-  volumeFixes().forEach((f, i) => item("danger", "資料遺失", `重新部署時，<code class="c-code">${esc(f.volume.service)}</code> 的 <code class="c-code">${esc(f.volume.target)}</code> 會被清空`, `${fmtMsg(f.message)}`, `<button class="c-btn c-btn--sm c-btn--primary" data-vfix="${i}">加上 volume…</button>`));
-  // 已通過驗證、比線上新、沒有部署的版本
-  const live = d?.running_commit;
-  const liveAt = d?.deployed_at || 0;
-  const waiting = branchRuns().find((r) => r.status === "passed" && !sameCommit(r.commit, live) && (r.finished_at || 0) > liveAt);
-  if (waiting && !d?.in_progress && !branchRuns().some((r) => ["queued", "running"].includes(r.status) && r.deploy_after)) {
-    item("warning", "未部署", `<span class="u-mono">${esc(short(waiting.commit))}</span> 已通過驗證，但沒有部署`, waiting.deploy_note ? esc(waiting.deploy_note) : "", `<button class="c-btn c-btn--sm" data-deploy="${esc(waiting.commit)}">部署 ${esc(short(waiting.commit))}</button>`);
-  }
+  const item = (tone, label, title, body, action) => items.push(`<li class="c-todo__item"><span class="c-badge ${tone ? `c-badge--${tone}` : ""}">${esc(label)}</span><div class="c-todo__body"><span class="c-todo__title">${title}</span>${body ? `<span>${body}</span>` : ""}</div>${action}</li>`);
+  if (d?.status === "paused") item("warning", "暫停", "專案已暫停", `網址回「此服務暫停中」；資料與網址保留，暫停期間不會部署。${d.error ? `<br>${esc(d.error)}` : ""}`, `<button class="c-btn c-btn--primary" data-resume>${icon("play")}<span>恢復專案</span></button>`);
+  if (!c && a?.result) item("warning", "確認", "確認解析結果後才能驗證與部署", "檢查服務、對外服務與低信心的判斷。", `<a class="c-btn c-btn--primary" href="#projects/${esc(id)}/settings">前往設定</a>`);
+  if (c && a && c.id !== a.id && p.status !== "analyzing") item("warning", "設定", "最新解析的設定有變動，需要確認", `確認前仍使用 ${esc(short(c.commit))} 的設定與程式碼。`, `<a class="c-btn" href="#projects/${esc(id)}/settings">查看差異</a>`);
+  volumeFixes().forEach((f, i) => item("danger", "資料遺失", `重新部署時，<code class="c-code">${esc(f.volume.service)}</code> 的 <code class="c-code">${esc(f.volume.target)}</code> 會被清空`, `${fmtMsg(f.message)}`, `<button class="c-btn c-btn--primary" data-vfix="${i}">加上 volume…</button>`));
+  if (s.waiting) item("warning", "未部署", `<span class="u-mono">${esc(short(s.waiting.commit))}</span> 已通過驗證，但沒有部署`, s.waiting.deploy_note ? esc(s.waiting.deploy_note) : "", `<button class="c-btn" data-deploy="${esc(s.waiting.commit)}">${icon("upload")}<span>部署 ${esc(short(s.waiting.commit))}</span></button>`);
   const miss = missingVars(pj.vars);
-  if (miss.length) item("warning", "變數", `${miss.length} 個必填的環境變數未設定`, `<span class="u-mono">${miss.slice(0, 6).map((x) => esc(x.name)).join("、")}${miss.length > 6 ? "…" : ""}</span>；確定不需要的可以標為「不需要」。`, `<a class="c-btn c-btn--sm" href="#projects/${esc(id)}/vars">前往環境變數</a>`);
-  if (d?.vars_pending && !d.in_progress) item("", "變數", "環境變數已變更", "重新部署後生效。", `<button class="c-btn c-btn--sm" data-redeploy>重新部署</button>`);
+  if (miss.length) item("warning", "變數", `${miss.length} 個必填的環境變數未設定`, `<span class="u-mono">${miss.slice(0, 6).map((x) => esc(x.name)).join("、")}${miss.length > 6 ? "…" : ""}</span>；確定不需要的可以標為「不需要」。`, `<a class="c-btn" href="#projects/${esc(id)}/vars">前往環境變數</a>`);
+  if (d?.vars_pending && !d.in_progress) item("", "變數", "環境變數已變更", "重新部署後生效。", `<button class="c-btn" data-redeploy>${icon("upload")}<span>重新部署</span></button>`);
   // ADR 0023：容器實際的映像與執行中版本不一致
   const odd = (d?.services || []).filter((x) => x.commit && d.running_commit && !d.running_commit.startsWith(x.commit) && !d.in_progress && !d.error);
-  if (odd.length) item("warning", "版本", "容器版本與執行中版本不同", `<span class="u-mono">${odd.map((x) => `${esc(x.name)}：${esc(short(x.commit))}`).join("、")}</span>`, `<button class="c-btn c-btn--sm" data-redeploy>重新部署</button>`);
-  box.innerHTML = items.length ? items.join("") : `<p class="u-muted u-small">${icon("check")} 目前沒有需要處理的事項。</p>`;
+  if (odd.length) item("warning", "版本", "容器版本與執行中版本不同", `<span class="u-mono">${odd.map((x) => `${esc(x.name)}：${esc(short(x.commit))}`).join("、")}</span>`, `<button class="c-btn" data-redeploy>${icon("upload")}<span>重新部署</span></button>`);
+  box.innerHTML = items.length
+    ? card(`需要處理 <span class="c-badge c-badge--warning">${items.length}</span>`, `<ul class="c-todo">${items.join("")}</ul>`).replace('c-card__body l-stack', "c-card__body c-card__body--flush")
+    : `<div class="c-banner c-banner--success" role="status">${icon("check")}<div class="c-banner__body"><span>目前沒有需要處理的事項。</span></div></div>`;
   const fixes = volumeFixes();
   $$("[data-vfix]", box).forEach((b) => b.addEventListener("click", () => openVolumeFix(id, fixes[Number(b.dataset.vfix)].volume)));
   $$("[data-deploy]", box).forEach((b) => b.addEventListener("click", () => deployCommit(id, b, b.dataset.deploy, false)));
@@ -845,15 +927,35 @@ function drawTodo(id) {
   }));
 }
 
-/** 最近活動：驗證與部署合併 */
+/** 最近版本：以 commit 為單位合併驗證與部署（ADR 0029） */
 function drawActivity(id) {
   const box = $("#pj-activity"); if (!box) return;
-  const ev = [
-    ...pj.runs.slice(0, 8).map((r) => ({ at: r.created_at, html: `${statusPill("verify", r.status)} <span class="u-mono">${esc(short(r.commit))}</span> <span class="u-small">${esc(triggerLabel(r))}驗證${r.status === "passed" && r.deploy_note ? " · 未部署" : ""}</span>`, href: `#projects/${id}/verifications/${r.id}` })),
-    ...pj.deps.slice(0, 8).map((x) => ({ at: x.created_at, html: `<span class="c-badge ${x.status === "success" ? "c-badge--success" : x.status === "failure" ? "c-badge--danger" : "c-badge--accent"}">${x.status === "success" ? "上線" : x.status === "failure" ? "部署失敗" : "部署中"}</span> <span class="u-mono">${esc(short(x.commit))}</span> <span class="u-small">${esc(DEPLOY_TRIGGER[x.trigger] || x.trigger)}部署</span>` })),
-  ].sort((x, y) => y.at - x.at).slice(0, 6);
-  box.innerHTML = ev.length ? `<div class="l-stack">${ev.map((e) => `<div class="l-row">${e.href ? `<a href="${esc(e.href)}">${e.html}</a>` : e.html}<span class="l-spacer"></span><span class="u-small u-muted">${relTime(e.at)}</span></div>`).join("")}</div>`
-    : `<p class="u-muted u-small">還沒有驗證或部署。</p>`;
+  const live = pj.data.deployment?.running_commit;
+  const by = new Map();
+  const get = (commit) => { const k = commit.slice(0, 12); if (!by.has(k)) by.set(k, { commit, at: 0, run: null, dep: null }); return by.get(k); };
+  branchRuns().forEach((r) => { const g = get(r.commit); if (!g.run) g.run = r; g.at = Math.max(g.at, r.created_at); });
+  pj.deps.forEach((x) => { const g = get(x.commit); if (!g.dep) g.dep = x; g.at = Math.max(g.at, x.created_at); });
+  const badge = (tone, text) => `<span class="c-badge ${tone ? `c-badge--${tone}` : ""}"><span class="c-badge__dot" aria-hidden="true"></span>${esc(text)}</span>`;
+  const counts = (r) => ["blocker", "high", "medium", "low"].filter((k) => r?.counts?.[k]).map((k) => `${k[0].toUpperCase()}${k.slice(1)} ${r.counts[k]}`).join(" · ");
+  const rows = [...by.values()].sort((x, y) => y.at - x.at).slice(0, 6).map(({ commit, at, run, dep }) => {
+    const parts = [];
+    if (run) {
+      if (["queued", "running"].includes(run.status)) parts.push(statusPill("verify", run.status), `<span>${run.deploy_after ? "→ 通過後自動部署" : "→ 不會自動部署"}</span>`);
+      else parts.push(badge(run.status === "passed" ? "success" : run.status === "failed" || run.status === "error" ? "danger" : "", run.status === "passed" ? "驗證通過" : run.status === "failed" ? "驗證未通過" : run.status === "canceled" ? "驗證已取消" : "驗證錯誤"));
+    }
+    const isLive = sameCommit(commit, live);
+    if (dep?.status === "success") parts.push(...(run ? ["<span>→</span>"] : []), isLive ? badge("success", "線上") : badge("", "已部署 · 已被取代"));
+    else if (dep?.status === "failure") parts.push(badge("danger", "部署失敗"));
+    else if (dep) parts.push(badge("accent", "部署中"));
+    else if (isLive) parts.push("<span>→</span>", badge("success", "線上"));
+    else if (run?.status === "failed") parts.push(`<span>${esc([counts(run), "沒有部署"].filter(Boolean).join(" · "))}</span>`);
+    else if (run?.status === "passed") parts.push(`<span>${esc(run.deploy_note || "未部署")}</span>`);
+    const via = dep ? `${DEPLOY_TRIGGER[dep.trigger] || dep.trigger} ${dep.trigger === "forced" ? "部署" : "觸發"}` : run ? `${triggerLabel(run)} 觸發` : "";
+    if (via) parts.push(`<span>${esc(via)}</span>`);
+    const sha = run ? `<a class="c-commits__sha" href="#projects/${esc(id)}/verifications/${esc(run.id)}">${esc(short(commit))}</a>` : `<span class="c-commits__sha">${esc(short(commit))}</span>`;
+    return `<li class="c-commits__item">${sha}<div class="c-commits__status">${parts.join("")}</div><span class="c-commits__time">${relTime(at)}</span></li>`;
+  });
+  box.outerHTML = rows.length ? `<ol class="c-commits" id="pj-activity">${rows.join("")}</ol>` : `<div class="c-card__body"><p class="u-muted u-small" id="pj-activity">還沒有驗證或部署。</p></div>`;
 }
 
 // ── 設定 ──
@@ -1011,11 +1113,7 @@ function drawSettings(id, box) {
   });
   drawProjectKeys(id);
   $("#pk-new").addEventListener("click", () => openNewProjectKey(id));
-  $("#ps-delete").addEventListener("click", async () => {
-    if (!(await confirmDialog({ title: `刪除 ${p.name}？`, body: "解析紀錄、取得的原始碼與部署的環境會一併刪除，無法復原。", confirmText: "刪除專案" }))) return;
-    try { await api(`/api/projects/${id}`, { method: "DELETE" }); toast(`已刪除 ${p.name}`); location.hash = "projects"; }
-    catch (err) { toast(err.message, "danger"); }
-  });
+  $("#ps-delete").addEventListener("click", () => deleteProject(id));
 }
 
 // ── 環境變數 FR-ENV-05（ADR 0019）、FR-AN-12（ADR 0024） ──
