@@ -61,11 +61,11 @@ Caloud 是自架的容器托管平台。管理者以 CAFECA 身分登入 Web 介
 
 | 編號 | 需求 | 優先 | 里程碑 |
 | --- | --- | --- | --- |
-| FR-APP-01 | Member 以上可上傳 compose 檔（選檔或貼上 YAML）並命名，建立 App | P0 | M1 |
+| FR-APP-01 | Admin 以上可上傳 compose 檔（選檔或貼上 YAML）並命名，建立 App（系統服務）；Member 一律以專案部署，既有的 Member App 照常執行，擁有者只能檢視、停止、刪除（[ADR 0033](adr/0033-system-services.md)） | P0 | M1 |
 | FR-APP-02 | 建立與更新前依 [07 安全規範](07-security.md#3-compose-政策) 檢查 compose 檔，不合規時回傳**指出 service 與欄位**的錯誤訊息 | P0 | M1 |
 | FR-APP-03 | 建立後預設**立即在背景部署**；狀態依序為 `stopped → deploying → running / failed`，失敗時保存錯誤訊息 | P0 | M1 |
-| FR-APP-04 | 可編輯 compose 檔並重新部署 | P0 | M1 |
-| FR-APP-05 | 可停止、重新部署、刪除 App；刪除預設保留資料 volume，需明確選擇才一併刪除 | P0 | M1 |
+| FR-APP-04 | Admin 以上可編輯 compose 檔並重新部署 | P0 | M1 |
+| FR-APP-05 | 可停止、刪除 App（擁有者或 Admin），重新部署限 Admin 以上；刪除預設保留資料 volume，需明確選擇才一併刪除 | P0 | M1 |
 | FR-APP-06 | 可檢視每個容器的狀態與健康度，以及最近 N 行 log（預設 200，上限 5000） | P0 | M1 |
 | FR-APP-07 | 每個 App 為獨立 compose project，彼此網路隔離；容器不對主機開 port，只經由 Edge 網路被代理 | P0 | M1 |
 | FR-APP-08 | 同一 App 同時只能有一個部署作業，後到的請求排隊或回 409 | P0 | M2 |
@@ -82,9 +82,9 @@ Caloud 是自架的容器托管平台。管理者以 CAFECA 身分登入 Web 介
 
 | 編號 | 需求 | 優先 | 里程碑 |
 | --- | --- | --- | --- |
-| FR-DOM-01 | Member 以上可新增網域；主機名稱正規化（小寫、去結尾點）並驗證格式；全站唯一 | P0 | M1 |
+| FR-DOM-01 | Admin 以上可新增網域（Member 的自訂網域由專案提供，FR-DOM-11）；既有的 Member 網域擁有者可檢視、刪除；主機名稱正規化（小寫、去結尾點）並驗證格式；全站唯一 | P0 | M1 |
 | FR-DOM-02 | 新增後顯示需設定的 DNS 紀錄（A/AAAA 與 TXT `_caloud-challenge.<host>`）；使用者按「驗證」後系統查詢 TXT，相符才標記已驗證 | P0 | M1 |
-| FR-DOM-03 | 可把網域綁定到自己有權管理的 App 的某個 service 與 port；service 必須存在於 compose 檔 | P0 | M1 |
+| FR-DOM-03 | Admin 以上可把網域綁定到 App 的某個 service 與 port；service 必須存在於 compose 檔 | P0 | M1 |
 | FR-DOM-04 | 網域驗證、綁定、App 狀態改變後，路由**不需重啟即時生效**（≤ 1 秒） | P0 | M1 |
 | FR-DOM-05 | 已驗證、非直通且綁定運作中 App 的網域，自動申請並續簽 TLS 憑證（ACME HTTP-01，到期前 30 天）；有憑證的網域 HTTP 以 308 轉 HTTPS（[ADR 0016](adr/0016-edge-tls.md)） | P0 | M4 |
 | FR-DOM-06 | 支援 WebSocket／HTTP Upgrade 轉發 | P0 | M2 |
@@ -105,7 +105,7 @@ Caloud 是自架的容器托管平台。管理者以 CAFECA 身分登入 Web 介
 | FR-MCP-01 | 提供 MCP 伺服器，傳輸為 Streamable HTTP，端點 `POST /mcp`（JSON-RPC 2.0），支援 `initialize`、`ping`、`tools/list`、`tools/call` | P0 | M1 |
 | FR-MCP-02 | Member 以上可在介面建立具名 API 權杖（可設有效天數），權杖**只在建立時顯示一次**；可檢視自己的權杖（名稱、建立、最後使用、到期）並撤銷 | P0 | M1 |
 | FR-MCP-03 | `/mcp` 只接受 `Authorization: Bearer <權杖>`，不接受 session cookie；權杖代表建立者本人，權限與其目前角色相同；角色變為 pending／disabled 後權杖立即失效 | P0 | M1 |
-| FR-MCP-04 | 提供工具：查詢身分；App 的列表、詳細、建立、更新、部署、停止、刪除、log；網域的列表、新增、驗證、綁定、刪除；Admin 以上另有使用者列表與角色變更。行為與權限和 REST API 相同 | P0 | M1 |
+| FR-MCP-04 | 提供工具：查詢身分；Admin 以上另有 App 的列表、詳細、建立、更新、部署、停止、刪除、log，網域的列表、新增、驗證、綁定、刪除，以及使用者列表與角色變更（ADR 0033）。行為與權限和 REST API 相同；伺服器說明依角色調整 | P0 | M1 |
 | FR-MCP-05 | 每個工具標示 `readOnlyHint`／`destructiveHint`／`idempotentHint`；刪除類工具需傳入 `confirm: true` 才執行 | P0 | M1 |
 | FR-MCP-06 | 工具錯誤以 `isError: true` 與人看得懂的訊息回傳（同 REST 錯誤訊息），協定錯誤以 JSON-RPC error 回傳 | P0 | M1 |
 | FR-MCP-07 | 經由 MCP 的操作寫入稽核紀錄，細節標示 `via=mcp` 與權杖名稱；權杖建立與撤銷亦寫入稽核 | P0 | M1 |
@@ -142,6 +142,7 @@ Caloud 是自架的容器托管平台。管理者以 CAFECA 身分登入 Web 介
 | FR-UI-13 | 採用單一正式介面風格「企業儀表板」，不保留其他風格與切換機制（[ADR 0007](adr/0007-ui-style-proposals.md)） | P0 | M1 |
 | FR-UI-14 | 專案頁分為「概況」（預設）、「設定」、「環境變數」、「紀錄」分頁：概況顯示線上版本、下一個版本與會不會自動部署、進行中的流程（耗時與預估）、需要處理的事項；開關一律使用 toggle switch（[ADR 0024](adr/0024-project-page.md)） | P0 | M7 |
 | FR-UI-15 | 專案頁首以 SVG 圖示工具列展開所有操作（不收進選單），滑過顯示文字說明，停用時說明原因；暫停、強制部署、刪除等高風險操作以紅底群組區隔並一律經確認視窗（刪除需輸入專案名稱）；輪詢時頁首隨狀態更新（[ADR 0029](adr/0029-project-overview-toolbar.md)） | P0 | M7 |
+| FR-UI-16 | Admin 專屬功能以「Admin 區域」樣式區隔：側欄「系統管理」群組、系統管理頁整頁、共用頁面中的 Admin 控制項皆為淡紫底；Admin 檢視他人的專案時提示身分（ADR 0033 §2） | P0 | M7 |
 
 ### 2.8 平臺：帳號與訂閱 ACC
 

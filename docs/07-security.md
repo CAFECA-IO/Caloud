@@ -124,6 +124,8 @@
 
 ### 3.5 特權 App 政策
 
+控制面主機只執行 Admin 建立的 App（系統服務）；用戶的服務一律是專案，在 Runner 以 gVisor 隔離執行（[ADR 0033](adr/0033-system-services.md)）。
+
 特權 App（FR-APP-16，[ADR 0009](adr/0009-system-apps.md)）只有 Admin 以上可以建立或啟用，用於部署需要主機網路的基礎服務（例如 LiveKit、iroh-relay）。特權 App 套用以下例外，**§3.1～3.3 其餘規則仍然適用**。
 
 #### 允許的鍵（PRIVILEGED_ALLOWED）

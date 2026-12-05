@@ -136,10 +136,10 @@
 | Method | Path | 權限 | 需求 |
 | --- | --- | --- | --- |
 | GET | `/api/domains` | member+ | FR-DOM-01（admin+ 看全部，其餘看自己的） |
-| POST | `/api/domains` | member+ | FR-DOM-01 |
+| POST | `/api/domains` | admin+ | FR-DOM-01（ADR 0033） |
 | DELETE | `/api/domains/{hostname}` | 擁有者 | FR-DOM-01 |
-| POST | `/api/domains/{hostname}/verify` | 擁有者 | FR-DOM-02 |
-| PUT | `/api/domains/{hostname}/bind` | 擁有者（且為 App 擁有者） | FR-DOM-03 |
+| POST | `/api/domains/{hostname}/verify` | admin+ | FR-DOM-02 |
+| PUT | `/api/domains/{hostname}/bind` | admin+ | FR-DOM-03 |
 
 **POST /api/domains** `{ "hostname": "Blog.Example.com." }` → `201 Domain`（hostname 已正規化）；`400` 格式錯誤；`409` 已存在
 
@@ -151,16 +151,16 @@
 
 | Method | Path | 權限 | 需求 |
 | --- | --- | --- | --- |
-| GET | `/api/apps` | member+ | FR-APP-01（admin+ 看全部） |
-| POST | `/api/apps` | member+ | FR-APP-01～03 |
+| GET | `/api/apps` | member+ | FR-APP-01（admin+ 看全部，其餘只看自己既有的） |
+| POST | `/api/apps` | admin+ | FR-APP-01～03（ADR 0033） |
 | GET | `/api/apps/{id}` | 擁有者 | FR-APP-06 |
-| PUT | `/api/apps/{id}` | 擁有者 | FR-APP-04 |
+| PUT | `/api/apps/{id}` | admin+ | FR-APP-04 |
 | DELETE | `/api/apps/{id}` | 擁有者 | FR-APP-05 |
-| POST | `/api/apps/{id}/deploy` | 擁有者（member+） | FR-APP-03 |
+| POST | `/api/apps/{id}/deploy` | admin+ | FR-APP-03 |
 | POST | `/api/apps/{id}/stop` | 擁有者 | FR-APP-05 |
 | GET | `/api/apps/{id}/logs` | 擁有者 | FR-APP-06 |
 
-**POST /api/apps** → `201 App`（`deploy` 預設 true，背景執行）；`400` compose 不合規（訊息指出 service 與欄位）、Git 取得失敗；`403` 非 Admin 使用 Git 來源或特權。
+**POST /api/apps** → `201 App`（`deploy` 預設 true，背景執行）；`400` compose 不合規（訊息指出 service 與欄位）、Git 取得失敗；`403` 非 Admin（訊息「App 與網域只開放 Admin 管理，請改用專案部署。」，ADR 0033）。
 
 | 欄位 | 型別 | 說明 |
 | --- | --- | --- |
@@ -606,22 +606,24 @@
 | 工具 | 參數 | 回傳 | 標記 | 對應 REST | 權限 |
 | --- | --- | --- | --- | --- | --- |
 | `whoami` | — | User | R | `GET /api/me` | member+ |
-| `list_apps` | `status?` | `{ apps: [App] }` | R | `GET /api/apps` | member+ |
-| `get_app` | `app_id` | 同 `GET /api/apps/{id}` | R | `GET /api/apps/{id}` | 擁有者 |
-| `create_app` | `compose_yaml`、`name?`、`env?`、`services?`、`deploy?`（預設 true） | App | — | `POST /api/apps` | member+ |
+| `list_apps` | `status?` | `{ apps: [App] }` | R | `GET /api/apps` | admin+ |
+| `get_app` | `app_id` | 同 `GET /api/apps/{id}` | R | `GET /api/apps/{id}` | admin+ |
+| `create_app` | `compose_yaml`、`name?`、`env?`、`services?`、`deploy?`（預設 true） | App | — | `POST /api/apps` | admin+ |
 | `create_git_app` | `git_url`、`git_ref?`、`git_path?`、`compose_file?`、`name?`、`env?`、`services?`、`privileged?`、`deploy?` | App | — | `POST /api/apps`（`source: git`） | admin+ |
-| `update_app` | `app_id`、`compose_yaml?`、`git_ref?`、`name?`、`env?`、`services?`、`deploy?` | App | — | `PUT /api/apps/{id}` | 擁有者（Git 來源需 admin+） |
-| `deploy_app` | `app_id` | `{ app_id, status: "deploying" }` | I | `POST /api/apps/{id}/deploy` | 擁有者 |
-| `stop_app` | `app_id` | `{ app_id, status: "stopped" }` | I | `POST /api/apps/{id}/stop` | 擁有者 |
-| `delete_app` | `app_id`、`confirm: true`、`purge_volumes?` | `{ deleted: app_id }` | D | `DELETE /api/apps/{id}` | 擁有者 |
-| `get_app_logs` | `app_id`、`service?`、`tail?`（預設 200，上限 5000） | `{ logs }` | R | `GET /api/apps/{id}/logs` | 擁有者 |
-| `list_domains` | — | `{ domains: [Domain] }` | R | `GET /api/domains` | member+ |
-| `create_domain` | `hostname` | Domain ＋ `dns_records`（需設定的 A 與 TXT） | — | `POST /api/domains` | member+ |
-| `verify_domain` | `hostname` | Domain | I | `POST /api/domains/{hostname}/verify` | 擁有者 |
-| `bind_domain` | `hostname`、`app_id?`（null 解除）、`service?`、`port?`、`tls_passthrough_port?` | Domain | I | `PUT /api/domains/{hostname}/bind` | 擁有者 |
-| `delete_domain` | `hostname`、`confirm: true` | `{ deleted: hostname }` | D | `DELETE /api/domains/{hostname}` | 擁有者 |
+| `update_app` | `app_id`、`compose_yaml?`、`git_ref?`、`name?`、`env?`、`services?`、`deploy?` | App | — | `PUT /api/apps/{id}` | admin+ |
+| `deploy_app` | `app_id` | `{ app_id, status: "deploying" }` | I | `POST /api/apps/{id}/deploy` | admin+ |
+| `stop_app` | `app_id` | `{ app_id, status: "stopped" }` | I | `POST /api/apps/{id}/stop` | admin+ |
+| `delete_app` | `app_id`、`confirm: true`、`purge_volumes?` | `{ deleted: app_id }` | D | `DELETE /api/apps/{id}` | admin+ |
+| `get_app_logs` | `app_id`、`service?`、`tail?`（預設 200，上限 5000） | `{ logs }` | R | `GET /api/apps/{id}/logs` | admin+ |
+| `list_domains` | — | `{ domains: [Domain] }` | R | `GET /api/domains` | admin+ |
+| `create_domain` | `hostname` | Domain ＋ `dns_records`（需設定的 A 與 TXT） | — | `POST /api/domains` | admin+ |
+| `verify_domain` | `hostname` | Domain | I | `POST /api/domains/{hostname}/verify` | admin+ |
+| `bind_domain` | `hostname`、`app_id?`（null 解除）、`service?`、`port?`、`tls_passthrough_port?` | Domain | I | `PUT /api/domains/{hostname}/bind` | admin+ |
+| `delete_domain` | `hostname`、`confirm: true` | `{ deleted: hostname }` | D | `DELETE /api/domains/{hostname}` | admin+ |
 | `list_users` | — | `{ users: [User] }` | R | `GET /api/users` | admin+ |
 | `set_user_role` | `account`、`role` | User | I | `PUT /api/users/{account}` | admin+ |
+
+上表權限為 admin+ 的工具只列給 Admin 以上的個人權杖（ADR 0033）；`initialize` 的 `instructions` 依角色不同：Member 版以專案流程為主，Admin 版另含 App 與網域流程。
 | `deploy_staging` | `project_id`、`commit`（40 碼） | `Staging` | — | `POST /api/projects/{id}/staging` | 擁有者（只有個人權杖；只能部署通過驗證的版本，ADR 0032） |
 
 **專案驗證工具**（FR-MCP-13，ADR 0028）：全部唯讀（R）。以使用者權杖呼叫時必須帶 `project_id`（專案擁有者或 admin+）；以專案唯讀金鑰呼叫時不接受 `project_id`，固定為金鑰所屬專案。

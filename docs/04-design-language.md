@@ -81,6 +81,11 @@ Caloud 是給維運者用的工具。設計目標是**專業、清楚、好上�
 | `--color-sidebar-active-bg` | `#1e293b` | `#162030` |
 | `--color-sidebar-border` | `#1e293b` | `#161d29` |
 | `--color-overlay` | `rgb(15 23 42 / 0.45)` | `rgb(0 0 0 / 0.6)` |
+| `--color-admin` | `#6d28d9` | `#c4b5fd` |
+| `--color-admin-subtle` | `#f6f2ff` | `#1a1530` |
+| `--color-admin-border` | `#ddd1fb` | `#3a2e63` |
+| `--color-sidebar-admin-bg` | `rgb(139 92 246 / 0.16)` | `rgb(139 92 246 / 0.14)` |
+| `--color-sidebar-admin-text` | `#c4b5fd` | `#c4b5fd` |
 
 | Token | 用途 |
 | --- | --- |
@@ -97,6 +102,8 @@ Caloud 是給維運者用的工具。設計目標是**專業、清楚、好上�
 | `--color-focus` | 焦點環 |
 | `--color-sidebar-bg` / `--color-sidebar-text` / `--color-sidebar-text-active` / `--color-sidebar-active-bg` / `--color-sidebar-border` | 深色側欄 |
 | `--color-overlay` | Drawer／Dialog 背後遮罩 |
+| `--color-admin` / `--color-admin-subtle` / `--color-admin-border` | Admin 區域（§3.1）：圖示與文字、淡紫底、邊線；只用於 Admin 專屬功能 |
+| `--color-sidebar-admin-bg` / `--color-sidebar-admin-text` | 側欄「系統管理」群組的底色與標題文字（側欄兩種主題都是深色） |
 
 ### 2.3 語意 Token：字體、形狀、陰影
 
@@ -115,7 +122,7 @@ Caloud 是給維運者用的工具。設計目標是**專業、清楚、好上�
 
 ### 2.4 對比驗證
 
-所有文字色（text、muted、subtle、accent、success、warning、danger）對 `bg`、`surface`、`surface-raised`、`surface-hover` 的對比皆 ≥ 4.5:1；狀態色對自己的 `-subtle` 底、`on-accent` 對 `accent` 與 `accent-hover`、側欄文字對側欄底亦同（NFR-A11Y-01）。調整色值後須重新驗證。
+所有文字色（text、muted、subtle、accent、success、warning、danger、admin）對 `bg`、`surface`、`surface-raised`、`surface-hover` 的對比皆 ≥ 4.5:1；狀態色與 admin 對自己的 `-subtle` 底、`on-accent` 對 `accent` 與 `accent-hover`、側欄文字（含 `sidebar-admin-text`）對側欄底亦同（NFR-A11Y-01）。調整色值後須重新驗證。
 
 ## 3. 版面
 
@@ -124,6 +131,19 @@ Caloud 是給維運者用的工具。設計目標是**專業、清楚、好上�
 - **Drawer**：右側滑出，寬 `--drawer-width`，手機為全寬；Header（標題＋狀態）／Body（可捲動）／Footer（操作，破壞性在左、主要在右）。
 - 頁面不得橫向捲動；表格在 `c-table-wrap` 內捲動。
 - 間距用 `gap`，不靠元素外距。
+
+### 3.1 Admin 區域
+
+Admin 專屬功能以「整區換底色」與一般功能區隔（FR-UI-16，[ADR 0033](adr/0033-system-services.md) §2）。紫色只用於 Admin 區域，不表示狀態。
+
+| 位置 | 樣式 |
+| --- | --- |
+| 側欄 | 一般項目在上；Admin 以上看到 `c-sidebar__group--admin`：淡紫底區塊，標題 `c-sidebar__group-title` 為盾牌圖示＋「系統管理」，內含系統服務、網域、使用者、Runner 節點、HTTPS 憑證、GitHub App |
+| 系統管理頁 | `#page` 加 `c-page--admin`：整頁淡紫底；頁首標題旁 `UI.tag("shield", "admin", "Admin 專用")` |
+| 共用頁面的 Admin 控制項 | 放在 `c-admin-zone`（淡紫底、紫色邊線），標題 `c-admin-zone__title` 為盾牌圖示＋說明；工具列按鈕用 `c-toolbar__btn--admin` |
+| Admin 檢視他人的專案 | 頁首下方 `c-admin-zone` 提示「你以 Admin 身分檢視 <擁有者> 的專案」；專案列表中他人的專案加 Admin 色調的擁有者標籤 |
+
+Member 看不到任何 Admin 區域。Admin 區域內的卡片、表格維持一般樣式，只有外層換底色。
 
 ## 4. 正式風格：企業儀表板
 

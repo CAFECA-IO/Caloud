@@ -41,9 +41,10 @@
 | --- | --- | --- | --- |
 | Icon | `c-icon` | 24×24 線條圖示（§A.5） | — |
 | AppShell | `c-shell`、`c-shell__main` | 側欄＋內容的頁面骨架 | FR-UI-11 |
-| Sidebar | `c-sidebar`、`c-sidebar__brand`、`c-sidebar__mark`、`c-sidebar__nav`、`c-sidebar__item`、`c-sidebar__count`、`c-sidebar__footer` | 主導覽；`__count` 顯示待處理數；`__mark` 為品牌標誌圖（04 §4.1） | FR-UI-11 |
+| Sidebar | `c-sidebar`、`c-sidebar__brand`、`c-sidebar__mark`、`c-sidebar__nav`、`c-sidebar__item`、`c-sidebar__count`、`c-sidebar__footer`、`c-sidebar__group`、`c-sidebar__group--admin`、`c-sidebar__group-title` | 主導覽；`__count` 顯示待處理數；`__mark` 為品牌標誌圖（04 §4.1）；`__group--admin` 為「系統管理」群組（04 §3.1） | FR-UI-11、FR-UI-16 |
 | Account | `c-account`、`c-account__avatar`、`c-account__text`、`c-account__name`、`c-account__role` | 側欄中的登入者 | — |
-| Page | `c-page` | 內容容器 | — |
+| Page | `c-page`、`c-page--admin` | 內容容器；`--admin` 為系統管理頁的整頁淡紫底（04 §3.1） | FR-UI-16 |
+| AdminZone | `c-admin-zone`、`c-admin-zone__title` | 共用頁面中只有 Admin 看得到的區塊：淡紫底、紫色邊線，標題為盾牌圖示＋說明（04 §3.1） | FR-UI-16 |
 | PageHeader | `c-page-header`、`c-page-header__text`、`c-page-header__title`、`c-page-header__desc`、`c-page-header__actions` | 頁面標題、說明、主要操作 | FR-UI-01 |
 | SectionTitle / Label | `c-section-title`、`c-label` | 區塊標題／小標籤 | — |
 | Button | `c-btn`、`c-btn--primary`、`c-btn--ghost`、`c-btn--danger`、`c-btn--sm`、`c-btn--icon` | 操作 | — |
@@ -56,7 +57,7 @@
 | Switch | `c-switch`、`c-switch__track`、`c-switch__text` | 開關設定（`<input type="checkbox" role="switch">`）；取代開關用途的 Checkbox | FR-UI-14 |
 | Diff | `c-diff`、`c-diff__line`、`c-diff__line--add`、`c-diff__line--del` | compose 等文字的逐行差異 | FR-UI-14、FR-ENV-15 |
 | Flow | `c-flow`、`c-flow__step`、`c-flow__label`、`c-flow__meta` | 驗證、部署的階段流程條；步驟加 `is-done`／`is-current`／`is-failed` | FR-UI-14 |
-| Toolbar | `c-toolbar`、`c-toolbar__actions`、`c-toolbar__btn`、`c-toolbar__btn--primary`、`c-toolbar__btn--risk`、`c-toolbar__divider`、`c-toolbar__risk`、`c-toolbar__reason` | 頁首 44×44 圖示操作列（`role="toolbar"`）；`__risk` 為紅底的高風險群組（`role="group"`），`__reason` 說明停用原因 | FR-UI-15 |
+| Toolbar | `c-toolbar`、`c-toolbar__actions`、`c-toolbar__btn`、`c-toolbar__btn--primary`、`c-toolbar__btn--risk`、`c-toolbar__btn--admin`、`c-toolbar__divider`、`c-toolbar__risk`、`c-toolbar__admin`、`c-toolbar__reason` | 頁首 44×44 圖示操作列（`role="toolbar"`）；`__risk` 為紅底的高風險群組（`role="group"`），`__admin` 為紫底的 Admin 專用群組（04 §3.1），`__reason` 說明停用原因 | FR-UI-15 |
 | ActionBar | `c-actionbar`、`c-actionbar__text` | 頁面底部固定的操作列：有待確認或未儲存的修改時，說明範圍並提供唯一的主要按鈕 | FR-UI-15 |
 | Tooltip | `c-tooltip`、`c-tooltip--float`、`is-visible` | 圖示按鈕內的文字說明（`role="tooltip"`），滑過或聚焦時顯示；`--float` 為頁面層級的浮動 Tooltip，顯示任何帶 `data-tip` 元素的文字 | FR-UI-15 |
 | Breadcrumb | `c-breadcrumb` | 頁面標題上方的上層連結 | FR-UI-15 |
@@ -67,7 +68,7 @@
 | Card | `c-card`、`c-card__header`、`c-card__title`、`c-card__body`、`c-card__body--flush` | 內容分區；`--flush` 給表格 | — |
 | Stat | `c-stat`、`c-stat__label`、`c-stat__value`、`c-stat__meta` | 總覽數字卡，可為連結 | FR-UI-09 |
 | Table | `c-table-wrap`、`c-table`、`c-table__primary`、`c-table__secondary`、`c-table__actions` | 資料列表；可點擊列加 `is-clickable` | — |
-| Badge | `c-badge`、`c-badge__dot`、`c-badge--success`、`c-badge--warning`、`c-badge--danger`、`c-badge--accent`、`c-badge--pulse`、`c-badge--icon` | 狀態（StatusPill）與分類標籤（`UI.tag`）；`--icon` 只顯示圖示，文字在 `aria-label` 與浮動 Tooltip（ADR 0029 §5）；數字類維持文字 | FR-UI-04、FR-UI-15 |
+| Badge | `c-badge`、`c-badge__dot`、`c-badge--success`、`c-badge--warning`、`c-badge--danger`、`c-badge--accent`、`c-badge--admin`、`c-badge--pulse`、`c-badge--icon` | 狀態（StatusPill）與分類標籤（`UI.tag`）；`--icon` 只顯示圖示，文字在 `aria-label` 與浮動 Tooltip（ADR 0029 §5）；數字類維持文字 | FR-UI-04、FR-UI-15 |
 | Banner | `c-banner`、`c-banner__body`、`c-banner--success`、`c-banner--warning`、`c-banner--danger` | 頁面層級提示、待處理事項；`--success` 為「沒有需要處理的事項」 | FR-UI-09 |
 | InlineMessage | `c-msg`、`c-msg--danger` | 頁面載入錯誤 | — |
 | EmptyState | `c-empty`、`c-empty__title` | 空列表＋下一步 | — |
