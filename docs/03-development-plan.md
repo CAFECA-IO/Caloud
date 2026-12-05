@@ -151,13 +151,14 @@
 | M7-20 | 專案頁改版：分頁（概況／設定／環境變數／紀錄）、設定沿用與自動部署修正、部署指定版本與回滾、環境變數分類、加上 volume、驗證預估時間（[ADR 0024](adr/0024-project-page.md)）；提前 M7-01 的回滾 | FR-UI-14、FR-AN-12、FR-ENV-15 | ✅ |
 | M7-21 | 專案資源上限：Admin 設定合計上限、compose 宣告服務用量、依宣告排程與套用（[ADR 0025](adr/0025-project-limits.md)） | FR-ENV-16 | ✅ |
 | M7-22 | 專案暫停與恢復（[ADR 0026](adr/0026-project-pause.md)） | FR-ENV-17 | ✅ |
-| M7-23 | 多位成員共用 GitHub 安裝：OAuth 連結已安裝的組織、依成員權限篩選儲存庫、移除連結、私有儲存庫錯誤提示（[ADR 0027](adr/0027-shared-installations.md)） | FR-GH-01 | 🚧 |
+| M7-23 | 多位成員共用 GitHub 安裝：OAuth 連結已安裝的組織、依成員權限篩選儲存庫、移除連結、私有儲存庫錯誤提示（[ADR 0027](adr/0027-shared-installations.md)） | FR-GH-01 | ✅ |
 | M7-24 | AI Agent 讀取驗證結果：專案唯讀金鑰、MCP 驗證工具、問題的程式碼片段（[ADR 0028](adr/0028-agent-read-keys.md)） | FR-MCP-13 | ✅ |
 | M7-25 | 專案概況改版：頁首圖示工具列、高風險操作確認、版本卡片合併、需要處理收合、最近版本以 commit 合併、輪詢時重畫頁首（[ADR 0029](adr/0029-project-overview-toolbar.md)） | FR-UI-15 | ✅ |
 | M7-26 | 切換登入帳號與跨裝置 QR 登入（[ADR 0030](adr/0030-switch-account-qr-login.md)） | FR-AUTH-09 | ✅ |
 | M7-27 | 設定分頁儲存動作分範圍（底部操作列、按鈕寫明範圍、沒有修改時停用）；驅動更新後自動重新產生 GPU CDI 規格與自我檢查提示（ADR 0029 §4、ADR 0022） | FR-UI-15、FR-ENV-13 | ✅ |
 | M7-28 | 建置快取上限（每個環境 10 GB）、建置前磁碟檢查（15 GB）、agent 啟動時清除中斷的驗證與孤兒快取、建置工作目錄（`--work-dir`，cafeca-dev-004 用 /workspace/caloud）（ADR 0018 補充） | FR-CI-06、FR-OPS-04 | ✅ |
 | M7-29 | 標籤一律為圖示、滑過顯示文字（浮動 Tooltip）；開啟網站使用地球圖示（ADR 0029 §5） | FR-UI-04、FR-UI-15 | ✅ |
+| M7-30 | MCP 顯示名稱「Caloud MCP」與 Caloud 標誌（serverInfo.title、icons、favicon） | FR-MCP-01 | ✅ |
 
 ### M8 訂閱與上線
 

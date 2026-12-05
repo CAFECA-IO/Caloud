@@ -540,7 +540,8 @@
 | `POST /mcp` | MCP 端點（§5） |
 | `GET /agent/v1/connect` | Runner agent 的 WebSocket 連線（§6，[ADR 0011](adr/0011-runner-websocket.md)） |
 | `GET /agent/v1/tunnel` | Runner 通道：Edge 經此轉發到節點上的環境（§6.1） |
-| `GET /assets/{*path}` | Design System 靜態檔，只提供 `caloud-api::assets::FILES` 白名單：`ds/tokens.css`、`ds/components.css`、`ds/theme.css`、`ds/ui.js`、`ds/qrcode.js`（QR 登入，ADR 0030）、`ds/logo.svg`（品牌標誌，04 §4.1）；其餘回 404 |
+| `GET /assets/{*path}` | Design System 靜態檔，只提供 `caloud-api::assets::FILES` 白名單：`ds/tokens.css`、`ds/components.css`、`ds/theme.css`、`ds/ui.js`、`ds/qrcode.js`（QR 登入，ADR 0030）、`ds/logo.svg`（品牌標誌，04 §4.1）、`ds/logo-512.png`（PNG 標誌，給 MCP 用戶端）、`ds/favicon.ico`；其餘回 404 |
+| `GET /favicon.ico` | 同 `ds/favicon.ico`（瀏覽器與 MCP 用戶端以網域圖示顯示 Caloud 標誌） |
 | 代理 `:80` `/.well-known/acme-challenge/{token}` | ACME HTTP-01 回應（M2） |
 | 代理 `:80` 其他路徑 | 依 Host 轉發至容器（FR-DOM-04、FR-DOM-07）；路由帶節點時經該節點通道（FR-OPS-09）；WebSocket／Upgrade 雙向轉接（FR-DOM-06） |
 | 代理 `:443` | 依 TLS SNI：直通網域轉發整條 TCP 連線到 `tls_port`（FR-DOM-09）；有 Edge 憑證的網域終結 TLS 後依 Host 轉發（ADR 0016）；`CALOUD_PUBLIC_ORIGIN` 的 host 轉到管理介面本身（ADR 0017）；其他關閉 |
@@ -558,7 +559,7 @@
 | 協定版本 | `2025-11-25`、`2025-06-18`、`2025-03-26`；`initialize` 時回應用戶端要求的版本（若支援），否則 `2025-11-25` |
 | 驗證 | `Authorization: Bearer cld_…`（§3.5）或專案唯讀金鑰 `cld_ro_…`（§3.7，ADR 0028）；缺少、無效、撤銷或過期 → `401` 並帶 `WWW-Authenticate: Bearer`；不接受 cookie。唯讀金鑰只看得到「專案驗證」工具，且只限所屬專案 |
 | Origin | 帶有 `Origin` 且不等於 `CALOUD_PUBLIC_ORIGIN` → `403` |
-| 能力 | `initialize` 回傳 `capabilities: { tools: { listChanged: false } }`、`serverInfo: { name: "caloud", version }` 與使用說明 `instructions` |
+| 能力 | `initialize` 回傳 `capabilities: { tools: { listChanged: false } }`、`serverInfo: { name: "caloud", title: "Caloud MCP", version, websiteUrl, icons }` 與使用說明 `instructions`。`icons` 為 Caloud 標誌：`<PUBLIC_ORIGIN>/assets/ds/logo.svg`（`image/svg+xml`，sizes `any`）與 `<PUBLIC_ORIGIN>/assets/ds/logo-512.png`（`image/png`，`512x512`）。用戶端設定範例的伺服器名稱為 `caloud`；在 claude.ai 新增自訂連接器時，顯示名稱填「Caloud MCP」 |
 | 方法 | `initialize`、`notifications/initialized`、`ping`、`tools/list`、`tools/call`；其他 → `-32601` |
 
 ### 5.2 錯誤

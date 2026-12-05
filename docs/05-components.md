@@ -16,6 +16,7 @@
 | `web/ds/theme.css` | 語意 Token（[04 §2.2–2.3](04-design-language.md#22-語意-token色彩)） |
 | `web/ds/components.css` | 本節所有元件 |
 | `web/ds/ui.js` | 共用函式與圖示（§A.4、§A.5） |
+| `web/ds/logo-512.png`、`web/ds/favicon.ico` | 由 `logo.svg` 以 rsvg-convert 產生的 PNG（512）與 ICO（16／32／48），給 MCP 用戶端與瀏覽器分頁圖示 |
 | `web/ds/qrcode.js` | 第三方 QR 產生器 qrcode-generator 1.4.4（MIT，保留授權標頭）；只在登入頁使用（ADR 0030） |
 | `web/index.html` | 管理介面：只組合元件，不另寫樣式 |
 | `web/styleguide.html` | 元件總覽與風格比較（§A.6） |
