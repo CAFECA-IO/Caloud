@@ -53,6 +53,7 @@
 | 網域托管與轉發 | DNS TXT 驗證擁有權後，把網域轉發到 App 的 service:port，不需重啟 | ✅ |
 | 管理介面 | 總覽、Apps、網域、使用者、API 權杖；淺色／深色 | ✅ |
 | MCP 介面 | AI 助手以個人 API 權杖經 `POST /mcp` 操作 16 個工具 | ✅ |
+| AI Agent 修正迴圈 | 專案唯讀金鑰讓 Claude Code 等讀取驗證問題、程式碼片段與 log，修正後 push 自動重新驗證 | ✅ |
 | 稽核紀錄 | 登入、部署、網域、角色、權杖變更皆有紀錄，標示來源（網頁／MCP） | ✅ |
 | HTTPS 自動憑證 | Let's Encrypt：網域池 wildcard（Cloudflare DNS-01）與已驗證網域（HTTP-01），`:80` 轉 HTTPS | ✅ |
 | WebSocket 轉發 | WebSocket 與 HTTP Upgrade；回應以串流轉發（SSE 可用） | ✅ |

@@ -183,6 +183,7 @@ PR 驗證（[ADR 0021](adr/0021-checks-quota-release.md)）的程式碼可能來
 | 項目 | 規則 |
 | --- | --- |
 | session token | 256 bit，`new_token()` 產生；DB 存 keccak256 雜湊 |
+| 專案唯讀金鑰 | `cld_ro_` ＋ 256 bit，`new_token()` 產生；DB 只存 keccak256 雜湊與前 12 字元；只在建立時回傳一次；只能經 MCP 讀取所屬專案的驗證結果，不能寫入或部署；有效期 1–365 天、可撤銷（ADR 0028） |
 | API 權杖 | `cld_` ＋ 256 bit，`new_token()` 產生；DB 存 keccak256 雜湊與前 8 字元（供辨識）；只在建立時回傳一次 |
 | nonce | 128 bit，`new_nonce()` 產生 |
 | Runner 加入權杖 | `caloud_join_` ＋ 256 bit；一次性、最長 1 小時；DB 只存 keccak256 雜湊 |

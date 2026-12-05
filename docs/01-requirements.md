@@ -113,6 +113,7 @@ Caloud 是自架的容器托管平台。管理者以 CAFECA 身分登入 Web 介
 | FR-MCP-10 | AI 可觸發驗證（指定 ref，或送出套用在某 commit 上的 patch，≤ 1 MB）、讀報告、問題與日誌；patch 驗證產生的發布只能部署到 staging | P0 | M7 |
 | FR-MCP-11 | 權杖含 `staging` 範圍可部署與停止 staging；含 `production` 範圍可發布與回滾 production，仍須 `confirm: true`，且未通過驗證的發布一律拒絕 | P0 | M7 |
 | FR-MCP-12 | MCP 設定頁提供 Claude Code、Cursor 等工具可直接貼上的設定 | P1 | M7 |
+| FR-MCP-13 | AI Agent 以專案唯讀金鑰（`cld_ro_…`，專案擁有者產生、可撤銷、有效期）連上 MCP，讀取專案狀態、驗證結果、問題（附程式碼片段與修正方向，秘密外洩問題不附片段）、log 與報告，並可等待某個 commit 的驗證結束；不提供任何寫入或部署動作（[ADR 0028](adr/0028-agent-read-keys.md)；FR-MCP-09、10 延後） | P1 | M7 |
 
 ### 2.6 稽核 AUD
 

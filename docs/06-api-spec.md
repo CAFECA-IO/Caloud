@@ -326,6 +326,9 @@
 | PUT | `/api/projects/{id}/limits` | admin+ | FR-ENV-16 |
 | POST | `/api/projects/{id}/pause` | 擁有者 | FR-ENV-17 |
 | POST | `/api/projects/{id}/resume` | 擁有者 | FR-ENV-17 |
+| GET | `/api/projects/{id}/keys` | 擁有者 | FR-MCP-13 |
+| POST | `/api/projects/{id}/keys` | 擁有者 | FR-MCP-13 |
+| DELETE | `/api/projects/{id}/keys/{kid}` | 擁有者 | FR-MCP-13 |
 | POST | `/api/projects/{id}/volume-fix` | 擁有者 | FR-ENV-15 |
 
 **Project**
@@ -460,6 +463,12 @@
 
 **PUT /api/projects/{id}/vars** `{ "env": "production", "set": { "NAME": "value" }, "unset": ["NAME"] }` → `200`（同 GET）。名稱須為 `[A-Za-z_][A-Za-z0-9_]*`，`CALOUD_` 開頭保留給平臺（`400`）；值最長 32 KB、每個環境最多 200 個（`400`）；未設定主金鑰回 `409`。值不出現在回應、稽核與 log。另可帶 `"ignore": ["NAME"]`、`"unignore": ["NAME"]` 標記或取消「不需要」（不影響 `rev` 與部署注入）。
 
+**專案唯讀金鑰**（FR-MCP-13，[ADR 0028](adr/0028-agent-read-keys.md)）：給 AI Agent 經 MCP 讀取驗證結果。
+
+- **GET /api/projects/{id}/keys** → `200 [ { "id", "name", "prefix": "cld_ro_AbCd", "created_by", "created_at", "expires_at", "last_used_at" } ]`。
+- **POST /api/projects/{id}/keys** `{ "name", "days"?: 30 }` → `201 { "key": "cld_ro_…", "id", "name", "prefix", "expires_at", "mcp": { "url": "<PUBLIC_ORIGIN>/mcp", "claude_code": "claude mcp add …" } }`：金鑰只在此時回傳；名稱 1–64 字；`days` 1–365（`400`）；每個專案最多 10 把（`409`）。稽核 `project_key_create`。
+- **DELETE /api/projects/{id}/keys/{kid}** → `204`；稽核 `project_key_revoke`。
+
 **資源上限**（FR-ENV-16，[ADR 0025](adr/0025-project-limits.md)）：`GET /api/projects/{id}` 另回 `limits`：
 
 ```json
@@ -535,7 +544,7 @@
 | 端點 | `POST /mcp`，`Content-Type: application/json`，本文為單一 JSON-RPC 2.0 訊息（不支援批次） |
 | 回應 | request → `200 application/json`；notification → `202` 無本文；`GET`／`DELETE /mcp` → `405` |
 | 協定版本 | `2025-11-25`、`2025-06-18`、`2025-03-26`；`initialize` 時回應用戶端要求的版本（若支援），否則 `2025-11-25` |
-| 驗證 | `Authorization: Bearer cld_…`（§3.5）；缺少或無效 → `401` 並帶 `WWW-Authenticate: Bearer`；不接受 cookie |
+| 驗證 | `Authorization: Bearer cld_…`（§3.5）或專案唯讀金鑰 `cld_ro_…`（§3.7，ADR 0028）；缺少、無效、撤銷或過期 → `401` 並帶 `WWW-Authenticate: Bearer`；不接受 cookie。唯讀金鑰只看得到「專案驗證」工具，且只限所屬專案 |
 | Origin | 帶有 `Origin` 且不等於 `CALOUD_PUBLIC_ORIGIN` → `403` |
 | 能力 | `initialize` 回傳 `capabilities: { tools: { listChanged: false } }`、`serverInfo: { name: "caloud", version }` 與使用說明 `instructions` |
 | 方法 | `initialize`、`notifications/initialized`、`ping`、`tools/list`、`tools/call`；其他 → `-32601` |
@@ -574,6 +583,23 @@
 | `list_users` | — | `{ users: [User] }` | R | `GET /api/users` | admin+ |
 | `set_user_role` | `account`、`role` | User | I | `PUT /api/users/{account}` | admin+ |
 
+**專案驗證工具**（FR-MCP-13，ADR 0028）：全部唯讀（R）。以使用者權杖呼叫時必須帶 `project_id`（專案擁有者或 admin+）；以專案唯讀金鑰呼叫時不接受 `project_id`，固定為金鑰所屬專案。
+
+| 工具 | 參數 | 回傳 | 標記 | 對應 REST | 權限 |
+| --- | --- | --- | --- | --- | --- |
+| `get_project_status` | `project_id`¹ | `{ project, branch, running_commit, deployed_at, branch_commit, latest_verification, verify_plan }` | R | `GET /api/projects/{id}` | 擁有者／金鑰 |
+| `list_verifications` | `project_id`¹、`commit?`（前綴）、`branch?`、`limit?`（預設 10，上限 50） | `{ verifications: [Verification] }` | R | `GET /api/projects/{id}/verifications` | 擁有者／金鑰 |
+| `get_verification` | `project_id`¹、`verification_id?`、`commit?`（都沒有時為最新一次） | `{ verification, failed_stages, stage_times, compare: { new, existing, fixed } }` | R | `GET /api/verifications/{id}` | 擁有者／金鑰 |
+| `get_issues` | `project_id`¹、`verification_id`、`min_severity?`、`stage?`、`change?`（`new`／`existing`） | `{ issues: [Issue＋snippet＋hint], fixed: [Issue] }` | R | `GET /api/verifications/{id}` | 擁有者／金鑰 |
+| `get_logs` | `project_id`¹、`verification_id`、`stage?`、`contains?`、`tail?`（預設 200，上限 2000） | `{ logs: [ { stage, line, at } ] }` | R | `GET /api/verifications/{id}` | 擁有者／金鑰 |
+| `wait_for_verification` | `project_id`¹、`commit`（前綴 ≥ 7 碼）、`timeout_secs?`（預設 30，上限 55） | `{ done, verification? , hint }` | R | — | 擁有者／金鑰 |
+| `get_report` | `project_id`¹、`verification_id` | `{ markdown }` | R | `GET /api/verifications/{id}/report?format=md` | 擁有者／金鑰 |
+
+¹ 只在以使用者權杖呼叫時需要。
+
+- `snippet`：問題所在行前後 5 行（附行號，秘密已遮蔽）；`secret/*` 規則與沒有檔案位置的問題為 null。`hint`：依規則前綴的修正方向。
+- `wait_for_verification`：這個 commit 還沒有驗證或仍在進行時等待（每秒檢查），結束即回傳 `done: true`；逾時回傳 `done: false` 與目前狀態，Agent 可再呼叫。
+
 - 刪除類工具未傳 `confirm: true` → `isError: true`，訊息提示需確認（FR-MCP-05）。
 - `tools/list` 對 member 不列出 admin 專用工具。
 - 每個工具都有 `title`、`description`（繁體中文，說明用途與注意事項）與 `inputSchema`（JSON Schema，`additionalProperties: false`）。
@@ -591,7 +617,7 @@
 | `env_status` | `env_id`、`status`（`deploying`／`running`／`failed`／`destroyed`／`paused`／`resumed`，後兩者回應 `stop`／`start`，ADR 0026）、`stage`?（`fetch`／`build`／`release`／`start`；`failed` 時為失敗的階段）、`error`?、`services`（`[{name, ip, image?}]`；`image` 為 `up` 之後容器實際的映像，ADR 0023） | 部署進度與結果；`deploying` 只用於回報目前階段（ADR 0018） |
 | `env_log` | `env_id`、`stage`、`line` | 部署過程的輸出，逐行；每行最多 500 字、每階段最多 2000 行 |
 | `verify_stage` | `id`、`stage`、`status`（`running`／`passed`／`failed`／`skipped`） | 驗證階段（ADR 0020） |
-| `verify_issue` | `id`、`issue`（`severity`、`stage`、`rule`、`title`、`detail`、`file`?、`line`?） | 驗證發現的問題；值已遮蔽 |
+| `verify_issue` | `id`、`issue`（`severity`、`stage`、`rule`、`title`、`detail`、`file`?、`line`?、`snippet`?） | 驗證發現的問題；值已遮蔽。`snippet`（ADR 0028）：前後 5 行程式碼（附行號、遮蔽秘密，最多 2 KB）；`secret/*` 不附 |
 | `verify_log` | `id`、`stage`、`line` | 驗證過程的輸出；上限同 `env_log` |
 | `verify_done` | `id`、`error`?、`kept` | 驗證結束；`kept` 表示環境保留未銷毀 |
 | `build_usage` | `kind`（`deploy`／`verify`）、`id`（環境或驗證 ID）、`secs` | 建置與沙箱累計秒數（ADR 0021）；在部署切換前與驗證結束時送出 |

@@ -187,7 +187,8 @@ MCP 用戶端 ──POST /mcp (Bearer cld_…)──► mcp.rs ──► service
 | `project_vars` | `(project, env, name)` | 秘密變數：值以主金鑰加密、提示（末 4 碼）、是否平臺產生、更新者與時間；`projects.vars_rev` 每次變更加 1，`environments.vars_rev` 記錄部署時的版本（ADR 0019） | FR-ENV-05、FR-APP-11 |
 | `project_var_ignores` | `(project, name)` | 用戶標為「不需要」的變數、標記者與時間（ADR 0024） | FR-AN-12 |
 | `verifications` | `id`（UUID） | 驗證執行（另含 GitHub check run ID、PR 編號、建置秒數，ADR 0021）：專案、commit、分支、觸發（push／manual／deploy）、狀態（queued／running／passed／failed／canceled／error）、目前階段、各階段狀態、驗證環境與節點、驗證後部署、設定指紋、未自動部署的原因、各階段起訖時間（ADR 0024）、保留到期、問題計數、時間（ADR 0020） | FR-CI-01～05、FR-RPT-01 |
-| `verification_issues` | 自增 `id` | 問題：驗證、指紋、等級、階段、規則、標題、說明、檔案與行號；同一執行內指紋唯一 | FR-RPT-01、FR-RPT-02 |
+| `verification_issues` | 自增 `id` | 問題：驗證、指紋、等級、階段、規則、標題、說明、檔案與行號、程式碼片段（ADR 0028）；同一執行內指紋唯一 | FR-RPT-01、FR-RPT-02 |
+| `project_keys` | `id`（UUID） | 專案唯讀金鑰（ADR 0028）：專案、名稱、keccak256 雜湊、前 12 字元、建立者、建立／到期／最後使用時間 | FR-MCP-13 |
 | `verification_logs` | 自增 `id` | 驗證 log：驗證、階段、內容、時間；每次執行最多 2000 行 | FR-CI-02 |
 | `build_settings` | `id`（固定 1） | 建置資源：CPU、記憶體（MB）、每位用戶每月建置分鐘（0＝不限）（ADR 0021） | FR-CI-06 |
 | `build_usage` | 自增 `id` | 建置用量：帳號（專案擁有者）、專案、類型（verify／deploy）、來源 ID、秒數、時間 | FR-CI-06 |
