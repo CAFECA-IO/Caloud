@@ -214,6 +214,7 @@ pub async fn get(s: &AppState, me: &CurrentUser, id: &str) -> ApiResult<Value> {
     };
     let limits = super::limits::view(&p, super::deploy::confirmed_compose(s, &p).await?.as_ref());
     let deployment = super::deploy::deployment(s, &p).await?;
+    let staging = super::staging::info(s, &p).await?;
     let verification = super::verify::summary(s, &p).await?;
     let build_usage = json!({
         "minutes": super::build::minutes(s, &p.owner).await?,
@@ -226,6 +227,7 @@ pub async fn get(s: &AppState, me: &CurrentUser, id: &str) -> ApiResult<Value> {
         "confirmed_diff": confirmed_diff,
         "limits": limits,
         "deployment": deployment,
+        "staging": staging,
         "verification": verification,
         "build_usage": build_usage,
     }))

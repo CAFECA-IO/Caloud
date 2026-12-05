@@ -135,6 +135,8 @@ pub struct Route {
     pub commit: Option<String>,
     /// 專案已暫停：Edge 回 503（ADR 0026）
     pub paused: bool,
+    /// Staging 休眠中：Edge 先喚醒再轉發（ADR 0032）
+    pub sleeping: bool,
 }
 
 /// host 網路 service 的轉發目標（FR-DOM-10）

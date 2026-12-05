@@ -136,6 +136,25 @@ pub async fn resume(State(s): State<AppState>, me: CurrentUser, Path(id): Path<S
     Ok((StatusCode::ACCEPTED, Json(crate::service::deploy::resume(&s, &me, &id).await?)))
 }
 
+/// ADR 0032：部署 staging
+pub async fn deploy_staging(
+    State(s): State<AppState>,
+    me: CurrentUser,
+    Path(id): Path<String>,
+    Json(input): Json<crate::service::staging::StagingInput>,
+) -> ApiResult<(StatusCode, Json<Value>)> {
+    Ok((
+        StatusCode::ACCEPTED,
+        Json(crate::service::staging::deploy(&s, &me, &id, input).await?),
+    ))
+}
+
+/// ADR 0032：刪除 staging
+pub async fn delete_staging(State(s): State<AppState>, me: CurrentUser, Path(id): Path<String>) -> ApiResult<StatusCode> {
+    crate::service::staging::delete(&s, &me, &id).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 /// ADR 0025：專案資源上限（admin+）
 pub async fn set_limits(
     State(s): State<AppState>,

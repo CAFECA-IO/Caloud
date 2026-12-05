@@ -408,6 +408,17 @@ fn tools() -> Vec<Tool> {
             &["hostname", "confirm"],
             D,
         ),
+        tool(
+            "deploy_staging",
+            "部署到 staging",
+            "把通過驗證的 commit 部署到專案的 staging 環境（第一次部署時建立，12 字元子網域）。只能部署已通過驗證的版本；之後用 get_project_status 的 staging 欄位查看狀態與網址。",
+            json!({
+                "project_id": { "type": "string", "description": "專案 ID（UUID）" },
+                "commit": { "type": "string", "description": "40 碼 commit sha（需已通過驗證，可用 list_verifications 查詢）" },
+            }),
+            &["project_id", "commit"],
+            W,
+        ),
         tool("list_users", "列出使用者", "（Admin）列出所有使用者與角色。", json!({}), &[], R),
         tool(
             "set_user_role",
@@ -714,6 +725,13 @@ async fn call(s: &AppState, me: &CurrentUser, name: &str, a: Args<'_>) -> CallRe
             biz(service::app_logs(s, me, a.str("app_id")?, a.opt_str("service")?, tail)
                 .await
                 .map(|logs| json!({ "logs": logs })))
+        }
+        "deploy_staging" => {
+            let input = service::staging::StagingInput {
+                commit: a.str("commit")?.to_string(),
+                force: false,
+            };
+            biz(service::staging::deploy(s, me, a.str("project_id")?, input).await)
         }
         "list_domains" => biz(service::list_domains(s, me).await.map(|d| json!({ "domains": d }))),
         "create_domain" => biz(service::create_domain(s, me, a.str("hostname")?).await.map(|d| {

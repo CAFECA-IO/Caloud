@@ -346,7 +346,7 @@ pub(crate) async fn report(
     match (status, stage.as_deref()) {
         // ADR 0026：暫停、恢復
         ("paused", _) => {
-            sqlx::query("UPDATE environments SET error = NULL, updated_at = ? WHERE subdomain = ? AND status = 'paused'")
+            sqlx::query("UPDATE environments SET error = NULL, updated_at = ? WHERE subdomain = ? AND status IN ('paused', 'sleeping')")
                 .bind(t)
                 .bind(env_id)
                 .execute(&s.db)
@@ -354,7 +354,7 @@ pub(crate) async fn report(
         }
         ("resumed", _) => {
             sqlx::query(
-                "UPDATE environments SET status = 'running', error = NULL, updated_at = ? WHERE subdomain = ? AND status = 'resuming'",
+                "UPDATE environments SET status = 'running', error = NULL, updated_at = ?1, last_request_at = ?1 WHERE subdomain = ?2 AND status IN ('resuming', 'waking')",
             )
             .bind(t)
             .bind(env_id)
@@ -364,19 +364,22 @@ pub(crate) async fn report(
         ("failed", Some(st @ ("pause" | "resume"))) => {
             let err: String = error.unwrap_or_else(|| "操作失敗".into()).chars().take(2000).collect();
             // 暫停失敗：仍在執行；恢復失敗：維持暫停
-            let (from, to) = if st == "pause" {
-                ("paused", "running")
+            // staging 休眠、喚醒（ADR 0032）同理
+            let pairs: &[(&str, &str)] = if st == "pause" {
+                &[("paused", "running"), ("sleeping", "running")]
             } else {
-                ("resuming", "paused")
+                &[("resuming", "paused"), ("waking", "sleeping")]
             };
-            sqlx::query("UPDATE environments SET status = ?, error = ?, updated_at = ? WHERE subdomain = ? AND status = ?")
-                .bind(to)
-                .bind(format!("{}失敗：{err}", if st == "pause" { "暫停" } else { "恢復" }))
-                .bind(t)
-                .bind(env_id)
-                .bind(from)
-                .execute(&s.db)
-                .await?;
+            for (from, to) in pairs {
+                sqlx::query("UPDATE environments SET status = ?, error = ?, updated_at = ? WHERE subdomain = ? AND status = ?")
+                    .bind(to)
+                    .bind(format!("{}失敗：{err}", if st == "pause" { "暫停" } else { "恢復" }))
+                    .bind(t)
+                    .bind(env_id)
+                    .bind(from)
+                    .execute(&s.db)
+                    .await?;
+            }
         }
         _ => report_deploy(s, &env, env_id, status, stage, error, services, t).await?,
     }

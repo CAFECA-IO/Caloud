@@ -268,6 +268,7 @@ mod tests {
             node: None,
             commit: None,
             paused: false,
+            sleeping: false,
         }]);
         let front = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let front_addr = front.local_addr().unwrap();
@@ -360,6 +361,7 @@ mod tests {
             node: None,
             commit: None,
             paused: false,
+            sleeping: false,
         }]);
         let certs = CertStore::default();
         let (cert, key) = self_signed(&["caloud.tw", "*.caloud.tw"]);

@@ -359,6 +359,7 @@ impl Env {
             github_web: format!("{mock_base}/ghweb"),
             // 測試的服務 IP 不存在；健康檢查另以單元測試驗證
             deploy_health_secs: 0,
+            staging_idle_secs: 7200,
         };
         let db = caloud_core::db::connect(&cfg.data_dir).await.unwrap();
         let routes = RouteTable::default();
@@ -2036,13 +2037,34 @@ async fn edge_forwards_through_runner_tunnel_and_upgrades() {
         node,
         commit: None,
         paused: host.starts_with("paused."),
+        sleeping: host.starts_with("sleepy."),
     };
     routes.replace(vec![
         route("tun.test", format!("http://{app}"), Some(id.clone())),
         route("direct.test", format!("http://{app}"), None),
         route("meta.test", "http://169.254.169.254:80".into(), Some(id.clone())),
         route("paused.test", format!("http://{app}"), Some(id.clone())),
+        route("sleepy.test", format!("http://{app}"), Some(id.clone())),
     ]);
+    // ADR 0032：休眠中的 staging 由 Edge 通知喚醒；控制面喚醒後照常轉發
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+    routes.set_waker(tx);
+    let (r2, node2) = (routes.clone(), id.clone());
+    let woke = tokio::spawn(async move {
+        let host = rx.recv().await.unwrap();
+        tokio::time::sleep(Duration::from_millis(600)).await;
+        r2.replace(vec![
+            route("tun.test", format!("http://{app}"), Some(node2.clone())),
+            route("direct.test", format!("http://{app}"), None),
+            route("meta.test", "http://169.254.169.254:80".into(), Some(node2.clone())),
+            route("paused.test", format!("http://{app}"), Some(node2.clone())),
+            Route {
+                sleeping: false,
+                ..route("sleepy.test", format!("http://{app}"), Some(node2))
+            },
+        ]);
+        host
+    });
     let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let edge = l.local_addr().unwrap();
     let tunnels = env.tunnels.clone();
@@ -2054,6 +2076,11 @@ async fn edge_forwards_through_runner_tunnel_and_upgrades() {
     assert_eq!(r.status(), StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(r.headers()["retry-after"], "3600");
     assert!(r.text().await.unwrap().contains("暫停中"));
+
+    let r = get("sleepy.test", "/hello").await.unwrap();
+    assert_eq!(r.status(), StatusCode::OK, "喚醒後轉發");
+    assert_eq!(r.text().await.unwrap(), "hi sleepy.test sleepy.test");
+    assert_eq!(woke.await.unwrap(), "sleepy.test");
 
     // HTTP 經通道：Host 與 X-Forwarded-Host 保留
     let r = get("tun.test", "/hello").await.unwrap();
@@ -3852,6 +3879,254 @@ async fn project_pause_and_resume() {
             .await
             .unwrap();
     assert_eq!(audit, ["project_pause", "project_resume"]);
+    agent.abort();
+}
+
+// FR-ENV-02（ADR 0032）：staging 部署通過驗證的版本、變數沿用 production 可覆寫、休眠與喚醒、MCP、刪除
+#[tokio::test]
+async fn staging_deploys_sleeps_and_wakes() {
+    use caloud_runner::client::{run_once, Options};
+    use caloud_runner::envs::EnvRunner;
+    use caloud_runner::selfcheck::SelfCheck;
+    let env = Env::new().await;
+    let (admin, member) = admin_and_member(&env).await;
+    env.call(
+        "POST",
+        "/api/admin/domain-pools",
+        &admin,
+        Some(json!({ "root": "caloud.tw", "purposes": ["production", "staging", "verify"] })),
+    )
+    .await;
+    set_repo(
+        &env,
+        &[
+            (
+                "package.json",
+                "{\n  \"scripts\": { \"build\": \"next build\", \"start\": \"next start\" },\n  \"dependencies\": { \"next\": \"15\" }\n}\n",
+            ),
+            ("src/a.ts", "const s = process.env.SESSION_SECRET;\n"),
+        ],
+    );
+    let (_, p) = env
+        .call(
+            "POST",
+            "/api/projects",
+            &member,
+            Some(json!({ "repo_url": "https://github.com/CAFECA-IO/SwarmStorage" })),
+        )
+        .await;
+    let id = p["id"].as_str().unwrap().to_string();
+    wait_project(&env, &member, &id).await;
+    env.call(
+        "PUT",
+        &format!("/api/projects/{id}/analysis"),
+        &member,
+        Some(json!({ "public_service": "web" })),
+    )
+    .await;
+    let vars = format!("/api/projects/{id}/vars");
+    let (st, l) = env
+        .call(
+            "PUT",
+            &vars,
+            &member,
+            Some(json!({ "set": { "SESSION_SECRET": "prod-secret-value-1" } })),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK, "{l}");
+
+    let (_, jt) = env.call("POST", "/api/admin/nodes/join-tokens", &admin, Some(json!({}))).await;
+    let mut runner = EnvRunner::new(
+        env.dir.join("fake-docker.sh").display().to_string(),
+        env.dir.join("runner-s"),
+        vec!["1.1.1.1".into()],
+    );
+    runner.git_bin = env.dir.join("fake-git.sh").display().to_string();
+    runner.smoke_target = Some(smoke_server().await);
+    let opts = Options {
+        server: env.base.clone(),
+        join_token: Some(jt["token"].as_str().unwrap().to_string()),
+        name: "runner-s".into(),
+        state_dir: env.dir.join("runner-s"),
+        envs: runner,
+        check: SelfCheck {
+            gvisor: true,
+            isolation: true,
+            buildkit: true,
+            reason: None,
+            ..Default::default()
+        },
+    };
+    let agent = tokio::spawn(async move { run_once(&opts).await });
+    wait_node(&env, &admin, "runner-s", "active").await;
+    env.call(
+        "POST",
+        &format!("/api/projects/{id}/deploy"),
+        &admin,
+        Some(json!({ "force": true })),
+    )
+    .await;
+    let dep = wait_deploy(&env, &member, &id, |d| d["status"] == "running" && d["stage"] == "done").await;
+    let commit = dep["running_commit"].as_str().unwrap().to_string();
+
+    let staging = format!("/api/projects/{id}/staging");
+    let wait_staging = |want: &'static str| {
+        let (env, member, id) = (&env, member.clone(), id.clone());
+        async move {
+            for _ in 0..300 {
+                let (_, v) = env.call("GET", &format!("/api/projects/{id}"), &member, None).await;
+                let s = &v["staging"];
+                if s["status"] == want && (want != "running" || s["stage"] == "done") {
+                    return s.clone();
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+            let (_, v) = env.call("GET", &format!("/api/projects/{id}"), &member, None).await;
+            panic!("staging never {want}: {}", v["staging"]);
+        }
+    };
+    // 輸入與版本檢查
+    let (st, _) = env.call("POST", &staging, &member, Some(json!({ "commit": "xyz" }))).await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    let (st, e) = env
+        .call("POST", &staging, &member, Some(json!({ "commit": "ab".repeat(20) })))
+        .await;
+    assert_eq!(st, StatusCode::CONFLICT, "沒有通過驗證：{e}");
+    let (st, _) = env
+        .call("POST", &staging, &member, Some(json!({ "commit": "ab".repeat(20), "force": true })))
+        .await;
+    assert_eq!(st, StatusCode::FORBIDDEN, "force 只給 admin");
+    let (st, _) = env.call("DELETE", &staging, &member, None).await;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+
+    // 部署曾上線的版本：12 字元子網域、先停後啟、沿用 production 的變數
+    let (st, s) = env.call("POST", &staging, &member, Some(json!({ "commit": commit }))).await;
+    assert_eq!(st, StatusCode::ACCEPTED, "{s}");
+    let sub = s["subdomain"].as_str().unwrap().to_string();
+    assert_eq!(sub.len(), 12);
+    assert_ne!(Some(sub.as_str()), dep["subdomain"].as_str());
+    let s = wait_staging("running").await;
+    let host = s["hostname"].as_str().unwrap().to_string();
+    let ups: Vec<String> = env
+        .docker_log()
+        .lines()
+        .filter(|l| l.starts_with(&format!("UPENV P=caloud-env-{sub} ")))
+        .map(str::to_string)
+        .collect();
+    assert_eq!(ups.len(), 1, "{ups:?}");
+    assert!(ups[0].contains("S=prod-secret-value-1"), "{ups:?}");
+    assert!(env.docker_log().contains("PLATFORM C=") && env.docker_log().contains("E=staging"));
+    let (_, h) = env.call("GET", &format!("/api/projects/{id}/deployments"), &member, None).await;
+    let first = &h.as_array().unwrap()[0];
+    assert_eq!(
+        (first["kind"].as_str(), first["strategy"].as_str()),
+        (Some("staging"), Some("recreate"))
+    );
+
+    // 變數：staging 列出沿用的值，覆寫後只影響 staging
+    let item = |l: &Value, n: &str| l["items"].as_array().unwrap().iter().find(|i| i["name"] == n).cloned().unwrap();
+    let (st, l) = env.call("GET", &format!("{vars}?env=staging"), &member, None).await;
+    assert_eq!(st, StatusCode::OK, "{l}");
+    assert_eq!(
+        (
+            item(&l, "SESSION_SECRET")["set"].as_bool(),
+            item(&l, "SESSION_SECRET")["inherited"].as_bool()
+        ),
+        (Some(true), Some(true))
+    );
+    let (_, l) = env
+        .call(
+            "PUT",
+            &vars,
+            &member,
+            Some(json!({ "env": "staging", "set": { "SESSION_SECRET": "staging-secret-value-2" } })),
+        )
+        .await;
+    assert_eq!(item(&l, "SESSION_SECRET")["inherited"], false, "{l}");
+    let (_, l) = env.call("GET", &vars, &member, None).await;
+    assert_eq!(item(&l, "SESSION_SECRET")["hint"], "…ue-1", "production 不變");
+    env.call("POST", &staging, &member, Some(json!({ "commit": commit }))).await;
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    wait_staging("running").await;
+    let last = env
+        .docker_log()
+        .lines()
+        .rfind(|l| l.starts_with(&format!("UPENV P=caloud-env-{sub} ")))
+        .unwrap()
+        .to_string();
+    assert!(last.contains("S=staging-secret-value-2"), "{last}");
+
+    // 休眠：停止容器、路由標記休眠
+    caloud_api::service::staging::sweep(&env.state, 3600, true).await.unwrap();
+    assert_eq!(wait_staging("running").await["status"], "running", "還沒閒置");
+    caloud_api::service::staging::sweep(&env.state, -1, true).await.unwrap();
+    wait_staging("sleeping").await;
+    for _ in 0..200 {
+        if env.docker_log().lines().any(|l| l.contains(&sub) && l.ends_with(" stop")) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert!(env.docker_log().lines().any(|l| l.contains(&sub) && l.ends_with(" stop")));
+    assert!(env.routes.lookup_route(&host).expect("路由保留").sleeping);
+    assert!(
+        !env.routes.lookup_route(dep["hostname"].as_str().unwrap()).unwrap().sleeping,
+        "production 不受影響"
+    );
+
+    // 喚醒：以原容器啟動
+    assert!(caloud_api::service::staging::wake(&env.state, &host).await.unwrap());
+    assert!(!caloud_api::service::staging::wake(&env.state, &host).await.unwrap(), "只觸發一次");
+    let s = wait_staging("running").await;
+    assert!(s["last_request_at"].as_i64().is_some());
+    assert!(!env.routes.lookup_route(&host).unwrap().sleeping);
+
+    // MCP：個人權杖可部署 staging；get_project_status 有 staging
+    let token = env.create_token(&member, "cli").await;
+    let tl = env.rpc(&token, "tools/list", json!({})).await;
+    assert!(tl["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|t| t["name"] == "deploy_staging"));
+    let r = env
+        .tool(&token, "deploy_staging", json!({ "project_id": id, "commit": "ab".repeat(20) }))
+        .await;
+    assert_eq!(r["isError"], true, "{r}");
+    let r = env
+        .tool(&token, "deploy_staging", json!({ "project_id": id, "commit": commit }))
+        .await;
+    assert_eq!(r["isError"], false, "{r}");
+    wait_staging("running").await;
+    let st = env.tool(&token, "get_project_status", json!({ "project_id": id })).await;
+    assert_eq!(st["structuredContent"]["staging"]["url"], format!("https://{host}"), "{st}");
+
+    // 刪除 staging；production 不受影響
+    let (st, _) = env.call("DELETE", &staging, &member, None).await;
+    assert_eq!(st, StatusCode::NO_CONTENT);
+    let (_, v) = env.call("GET", &format!("/api/projects/{id}"), &member, None).await;
+    assert!(v["staging"].is_null() || v["staging"]["status"] == "destroying", "{}", v["staging"]);
+    assert_eq!(v["deployment"]["status"], "running");
+
+    let audit: Vec<(String, String)> = sqlx::query_as(
+        "SELECT action, COALESCE(detail, '') FROM audit_log WHERE action LIKE 'project_staging%' OR action LIKE 'staging_%' ORDER BY id",
+    )
+    .fetch_all(&env.db)
+    .await
+    .unwrap();
+    let actions: Vec<&str> = audit.iter().map(|(a, _)| a.as_str()).collect();
+    assert_eq!(
+        actions,
+        [
+            "project_staging_deploy",
+            "project_staging_deploy",
+            "staging_sleep",
+            "staging_wake",
+            "project_staging_deploy",
+            "project_staging_delete"
+        ]
+    );
+    assert!(audit[4].1.starts_with("via=mcp"), "{:?}", audit[4]);
     agent.abort();
 }
 

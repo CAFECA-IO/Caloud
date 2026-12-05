@@ -21,7 +21,7 @@ use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 /// 專案頁顯示的 log 行數
-const SHOW_LOGS: i64 = 300;
+pub(crate) const SHOW_LOGS: i64 = 300;
 
 fn conflict(m: impl Into<String>) -> ApiError {
     ApiError::Conflict(m.into())
@@ -176,8 +176,14 @@ pub(crate) fn target_for(p: &Project, c: &AnalysisRow, commit: String, pending_c
 }
 
 pub(crate) async fn production(s: &AppState, project: &str) -> ApiResult<Option<Environment>> {
-    let sub: Option<String> = sqlx::query_scalar("SELECT subdomain FROM environments WHERE project = ? AND kind = 'production'")
+    env_of(s, project, EnvKind::Production).await
+}
+
+/// 專案某種環境（production／staging，ADR 0032）
+pub(crate) async fn env_of(s: &AppState, project: &str, kind: EnvKind) -> ApiResult<Option<Environment>> {
+    let sub: Option<String> = sqlx::query_scalar("SELECT subdomain FROM environments WHERE project = ? AND kind = ?")
         .bind(project)
+        .bind(kind.as_str())
         .fetch_optional(&s.db)
         .await?;
     match sub {
@@ -190,7 +196,7 @@ pub(crate) async fn production(s: &AppState, project: &str) -> ApiResult<Option<
 const STALE_SECS: i64 = 40 * 60;
 
 /// 部署進行中：在某個階段、尚未失敗且仍有進展
-fn in_progress(e: &Environment) -> bool {
+pub(crate) fn in_progress(e: &Environment) -> bool {
     e.error.is_none()
         && now() - e.updated_at < STALE_SECS
         && e.status != "failed"
@@ -318,7 +324,7 @@ pub struct DeployInput {
 
 /// 指定版本使用的設定（ADR 0024）：最近一次通過驗證所用的解析；沒有時用曾成功部署時的解析。
 /// 回傳（解析、是否為回到舊版）
-async fn analysis_for_commit(s: &AppState, project: &str, commit: &str) -> ApiResult<(AnalysisRow, bool)> {
+pub(crate) async fn analysis_for_commit(s: &AppState, project: &str, commit: &str) -> ApiResult<(AnalysisRow, bool)> {
     let verified: Option<String> = sqlx::query_scalar(
         "SELECT analysis FROM verifications WHERE project = ? AND commit_sha = ? AND status = 'passed' AND trigger != 'pr' \
          ORDER BY created_at DESC, rowid DESC LIMIT 1",
@@ -465,20 +471,40 @@ pub(crate) async fn start(s: &AppState, p: &Project, trigger: &str, by: Option<&
 
 /// 以指定的部署內容開始部署
 pub(crate) async fn start_target(s: &AppState, p: &Project, t: Target, trigger: &str, by: Option<&str>) -> ApiResult<Environment> {
+    start_target_kind(s, p, t, trigger, by, EnvKind::Production).await
+}
+
+/// 同 [`start_target`]，指定環境種類（staging，ADR 0032）
+pub(crate) async fn start_target_kind(
+    s: &AppState,
+    p: &Project,
+    t: Target,
+    trigger: &str,
+    by: Option<&str>,
+    kind: EnvKind,
+) -> ApiResult<Environment> {
+    let staging = kind == EnvKind::Staging;
     // ADR 0021：建置分鐘上限與建置資源
     super::build::check_quota(s, &p.owner).await?;
     let build = super::build::limits(s).await?;
     // ADR 0019：秘密變數（先讀版本，產生資料庫密碼不算變更）
     let vars_rev = super::vars::rev(s, &p.id).await?;
-    let vars = super::vars::for_deploy(s, &p.id, "production", &t.compose).await?;
+    let vars = super::vars::for_deploy(s, &p.id, kind.as_str(), &t.compose).await?;
     let need = t.need;
     let ts = now();
-    let existing = production(s, &p.id).await?;
-    // ADR 0031：藍綠或先停後啟
-    let strat = super::strategy::decide(s, p, existing.as_ref(), &t).await?;
+    let existing = env_of(s, &p.id, kind).await?;
+    // ADR 0031：藍綠或先停後啟；staging 一律先停後啟（ADR 0032）
+    let strat = if staging {
+        super::strategy::Strategy {
+            mode: caloud_core::agent::STRATEGY_RECREATE,
+            reasons: vec!["staging 一律先停後啟".into()],
+        }
+    } else {
+        super::strategy::decide(s, p, existing.as_ref(), &t).await?
+    };
     let env = match existing {
         Some(e) => {
-            if paused(&e) {
+            if paused(&e) && !staging {
                 return Err(conflict(PAUSED));
             }
             if in_progress(&e) || e.status == "destroying" {
@@ -510,14 +536,15 @@ pub(crate) async fn start_target(s: &AppState, p: &Project, t: Target, trigger: 
         }
         None => {
             let (node, index) = envs::place(s, need, None, true, t.gpu).await?;
-            let (subdomain, hostname) = super::admin::new_env_id(s, EnvKind::Production).await?;
+            let (subdomain, hostname) = super::admin::new_env_id(s, kind).await?;
             sqlx::query(
                 "INSERT INTO environments (subdomain, hostname, kind, node, subnet_index, compose, public_service, public_port, cpu_millis, memory_bytes, \
                  status, created_by, created_at, updated_at, project, commit_sha, stage, vars_rev) \
-                 VALUES (?, ?, 'production', ?, ?, ?, ?, ?, ?, ?, 'deploying', ?, ?, ?, ?, ?, 'fetch', ?)",
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'deploying', ?, ?, ?, ?, ?, 'fetch', ?)",
             )
             .bind(&subdomain)
             .bind(&hostname)
+            .bind(kind.as_str())
             .bind(&node)
             .bind(index)
             .bind(&t.compose)
@@ -568,9 +595,11 @@ pub(crate) async fn start_target(s: &AppState, p: &Project, t: Target, trigger: 
     .execute(&s.db)
     .await?;
     let env_url = format!("https://{}", env.hostname);
-    crate::github::deployments::spawn_create(s.clone(), p.clone(), dep_id, t.commit.clone(), env_url);
+    if !staging {
+        crate::github::deployments::spawn_create(s.clone(), p.clone(), dep_id, t.commit.clone(), env_url);
+    }
     let branch = p.git_ref.clone().or_else(|| p.branch.clone()).unwrap_or_default();
-    let platform_vars = platform_vars(&t.commit, &branch, "production");
+    let platform_vars = platform_vars(&t.commit, &branch, kind.as_str());
 
     // ADR 0018 §3：installation token 只在 Deploy 訊息中
     let auth_header = match p.installation_id {
@@ -587,7 +616,7 @@ pub(crate) async fn start_target(s: &AppState, p: &Project, t: Target, trigger: 
         ServerMsg::Deploy {
             env: Box::new(EnvSpec {
                 id: env.subdomain.clone(),
-                kind: "production".into(),
+                kind: kind.as_str().into(),
                 compose: t.compose,
                 subnet_index: env.subnet_index as u16,
                 public_service: t.public_service,
@@ -754,6 +783,8 @@ pub struct DeploymentRecord {
     /// 藍綠或先停後啟，與改用先停後啟的原因（ADR 0031）
     pub strategy: Option<String>,
     pub strategy_reason: Option<String>,
+    /// `production` 或 `staging`（ADR 0032）
+    pub kind: Option<String>,
 }
 
 /// `GET /api/projects/{id}/deployments`：最近 20 筆
@@ -764,7 +795,7 @@ pub async fn history(s: &AppState, me: &CurrentUser, id: &str) -> ApiResult<Vec<
         "SELECT d.id, d.env, d.commit_sha, d.trigger, d.status, d.stage, d.error, d.created_by, d.created_at, d.finished_at, \
          (d.status = 'success' AND d.commit_sha != COALESCE(?, '') AND (d.analysis IS NOT NULL OR EXISTS ( \
             SELECT 1 FROM verifications v WHERE v.project = d.project AND v.commit_sha = d.commit_sha AND v.status = 'passed' AND v.trigger != 'pr'))) AS rollback, \
-         d.strategy, d.strategy_reason \
+         d.strategy, d.strategy_reason, (SELECT kind FROM environments e WHERE e.subdomain = d.env) AS kind \
          FROM deployments d WHERE d.project = ? ORDER BY d.created_at DESC, d.rowid DESC LIMIT 20",
     )
     .bind(running)

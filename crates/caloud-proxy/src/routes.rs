@@ -14,7 +14,12 @@ pub struct Upstream {
     pub commit: Option<String>,
     /// 專案已暫停：回 503（ADR 0026）
     pub paused: bool,
+    /// Staging 休眠中：先喚醒（ADR 0032）
+    pub sleeping: bool,
 }
+
+/// 同一個主機名稱多久內只通知一次喚醒（ADR 0032）
+const WAKE_EVERY: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// hostname → upstream，無鎖讀取
 #[derive(Default, Clone)]
@@ -27,6 +32,11 @@ pub struct RouteTable {
     changed: Arc<tokio::sync::Notify>,
     /// 系統路由（例：管理介面網域，ADR 0017）：每次 `replace` 都一併載入
     fixed: Arc<ArcSwap<Vec<Route>>>,
+    /// 每個主機名稱最近一次請求（Unix 秒，ADR 0032）
+    last_seen: Arc<std::sync::Mutex<HashMap<String, i64>>>,
+    /// 喚醒休眠的 staging：送出主機名稱（ADR 0032）
+    waker: Arc<std::sync::Mutex<Option<tokio::sync::mpsc::UnboundedSender<String>>>>,
+    woken: Arc<std::sync::Mutex<HashMap<String, std::time::Instant>>>,
 }
 
 impl RouteTable {
@@ -66,6 +76,7 @@ impl RouteTable {
                             node: r.node.clone(),
                             commit: None,
                             paused: r.paused,
+                            sleeping: r.sleeping,
                         },
                     )
                 })
@@ -81,6 +92,7 @@ impl RouteTable {
                         node: r.node,
                         commit: r.commit,
                         paused: r.paused,
+                        sleeping: r.sleeping,
                     },
                 )
             })
@@ -113,6 +125,43 @@ impl RouteTable {
         self.acme.store(Arc::new(m));
     }
 
+    /// 記錄主機名稱收到請求（ADR 0032）
+    pub fn touch(&self, host: &str) {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or_default();
+        self.last_seen
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(normalize(host), now);
+    }
+
+    /// 取出並清空請求時間
+    pub fn take_last_seen(&self) -> HashMap<String, i64> {
+        std::mem::take(&mut *self.last_seen.lock().unwrap_or_else(|e| e.into_inner()))
+    }
+
+    /// 控制面接收喚醒通知的通道
+    pub fn set_waker(&self, tx: tokio::sync::mpsc::UnboundedSender<String>) {
+        *self.waker.lock().unwrap_or_else(|e| e.into_inner()) = Some(tx);
+    }
+
+    /// 通知控制面喚醒；同一主機名稱 30 秒內只通知一次
+    pub fn wake(&self, host: &str) {
+        let host = normalize(host);
+        {
+            let mut w = self.woken.lock().unwrap_or_else(|e| e.into_inner());
+            if w.get(&host).is_some_and(|t| t.elapsed() < WAKE_EVERY) {
+                return;
+            }
+            w.insert(host.clone(), std::time::Instant::now());
+        }
+        if let Some(tx) = &*self.waker.lock().unwrap_or_else(|e| e.into_inner()) {
+            let _ = tx.send(host);
+        }
+    }
+
     /// 路由表變動通知（憑證管理據此重新檢查，ADR 0016）
     pub fn changed(&self) -> Arc<tokio::sync::Notify> {
         self.changed.clone()
@@ -138,6 +187,7 @@ mod tests {
             node: Some("n1".into()),
             commit: None,
             paused: false,
+            sleeping: false,
         }]);
         assert_eq!(t.lookup("App.Example.com:443").as_deref(), Some("http://x:80"));
         assert_eq!(t.lookup("app.example.com.").as_deref(), Some("http://x:80"));
@@ -157,6 +207,7 @@ mod tests {
             node: None,
             commit: None,
             paused: false,
+            sleeping: false,
         }]);
         t.replace(vec![]);
         assert_eq!(t.lookup("caloud.cafeca.io").as_deref(), Some("http://127.0.0.1:8080"));
@@ -167,6 +218,7 @@ mod tests {
             node: None,
             commit: None,
             paused: false,
+            sleeping: false,
         }]);
         assert!(t.lookup("caloud.cafeca.io").is_some() && t.lookup("a.example.com").is_some());
     }

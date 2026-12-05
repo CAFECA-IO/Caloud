@@ -101,6 +101,9 @@ pub async fn status(s: &AppState, pid: &str) -> ApiResult<Value> {
             .map(|r| r["verify"].clone()),
         None => None,
     };
+    let staging = super::staging::staging(s, pid)
+        .await?
+        .map(|e| json!({ "url": format!("https://{}", e.hostname), "status": e.status, "commit": e.running_commit.or(e.commit_sha) }));
     Ok(json!({
         "project": { "name": p.name, "repo": p.repo_full_name.clone().unwrap_or(p.repo_url.clone()), "root": p.root },
         "branch": p.git_ref.clone().or(p.branch.clone()),
@@ -111,6 +114,7 @@ pub async fn status(s: &AppState, pid: &str) -> ApiResult<Value> {
         "branch_commit": latest.map(|(c, _)| c),
         "latest_verification": last_run.as_ref().map(summary),
         "verify_plan": plan,
+        "staging": staging,
     }))
 }
 

@@ -43,6 +43,8 @@ pub struct Config {
     pub github_web: String,
     /// 部署後健康檢查的等待秒數（ADR 0018）；0 表示不檢查（測試用）
     pub deploy_health_secs: u64,
+    /// Staging 閒置多久後休眠（ADR 0032）
+    pub staging_idle_secs: u64,
 }
 
 impl Config {
@@ -90,6 +92,7 @@ impl Config {
             github_api: get("GITHUB_API", "https://api.github.com"),
             github_web: get("GITHUB_WEB", "https://github.com"),
             deploy_health_secs: get("DEPLOY_HEALTH_SECS", "60").parse().unwrap_or(60),
+            staging_idle_secs: get("STAGING_IDLE_SECS", "7200").parse().unwrap_or(7200),
         })
     }
 }

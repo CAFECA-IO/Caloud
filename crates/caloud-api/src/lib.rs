@@ -103,6 +103,10 @@ pub fn router(state: AppState) -> Router {
         .route("/api/projects/{id}/limits", put(projects::set_limits))
         .route("/api/projects/{id}/pause", post(projects::pause))
         .route("/api/projects/{id}/resume", post(projects::resume))
+        .route(
+            "/api/projects/{id}/staging",
+            post(projects::deploy_staging).delete(projects::delete_staging),
+        )
         .route("/api/projects/{id}/keys", get(projects::keys).post(projects::create_key))
         .route("/api/projects/{id}/keys/{kid}", delete(projects::revoke_key))
         .route("/api/version", get(assets::version))

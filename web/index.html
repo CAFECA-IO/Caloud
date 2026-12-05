@@ -636,19 +636,21 @@ const banner = (tone, ic, title, body = "", actions = "") => `<div class="c-bann
 document.addEventListener("click", (e) => $$("details.c-menu[open]").forEach((m) => { if (!m.contains(e.target)) m.open = false; }));
 
 /** 目前的專案資料（分頁共用） */
-const pj = { id: null, data: null, vars: null, runs: [], deps: [] };
+const pj = { id: null, data: null, vars: null, runs: [], deps: [], stagingDeps: [] };
 
 /** 需要用戶提供、未設定的必填變數 */
 const missingVars = (vars) => (vars?.items || []).filter((i) => i.needed && !i.optional && !i.set && !i.ignored && i.source === "user");
 
 async function loadProject(id) {
-  const [data, runs, deps] = await Promise.all([
+  const [data, runs, allDeps] = await Promise.all([
     api(`/api/projects/${encodeURIComponent(id)}`),
     api(`/api/projects/${encodeURIComponent(id)}/verifications`).catch(() => []),
     api(`/api/projects/${encodeURIComponent(id)}/deployments`).catch(() => []),
   ]);
   const vars = data.confirmed ? await api(`/api/projects/${encodeURIComponent(id)}/vars?env=production`).catch(() => null) : null;
-  Object.assign(pj, { id, data, runs, deps, vars });
+  // ADR 0032：production 與 staging 的部署分開
+  const deps = allDeps.filter((x) => x.kind !== "staging"), stagingDeps = allDeps.filter((x) => x.kind === "staging");
+  Object.assign(pj, { id, data, runs, deps, stagingDeps, vars });
 }
 const stillHere = (id, tab) => currentPage() === "projects" && pageArg() === id && !pageSub() && (tab === undefined || projectTab() === tab);
 
@@ -765,8 +767,8 @@ function drawTab(id, tab) {
 /** 進行中時每 3 秒更新：頁首每次重畫（ADR 0029）；設定與環境變數分頁可能正在編輯，內容只在解析中時重畫 */
 function schedulePoll(id, tab) {
   clearTimeout(pollTimer);
-  const { project: p, deployment: d } = pj.data;
-  const active = p.status === "analyzing" || d?.in_progress || d?.status === "resuming" || pj.runs.some((r) => ["queued", "running"].includes(r.status));
+  const { project: p, deployment: d, staging: sg } = pj.data;
+  const active = p.status === "analyzing" || d?.in_progress || d?.status === "resuming" || sg?.in_progress || ["waking", "destroying"].includes(sg?.status) || pj.runs.some((r) => ["queued", "running"].includes(r.status));
   if (!active) return;
   pollTimer = setTimeout(async () => {
     if (!stillHere(id, tab)) return;
@@ -930,11 +932,73 @@ function drawOverview(id, box) {
       <div class="c-version__meta"><span class="c-version__commit">${esc(short(s.next))}</span>${v ? `<span>${esc(triggerLabel(v))} · ${relTime(v.created_at)}</span>` : ""}</div>
       <div class="c-version__note">${msg}</div></div></section>`);
   }
+  if (c) out.push(stagingSection(id));
   box.innerHTML = `${out.join("")}<div id="pj-flow"></div><div id="pj-todo"></div>
     ${card("最近版本", `<ol class="c-commits" id="pj-activity"></ol>`, `<span class="l-spacer"></span><a class="u-small" href="#projects/${esc(id)}/history">全部紀錄</a>`).replace('c-card__body l-stack', "c-card__body c-card__body--flush")}`;
   drawFlow(id, s.running);
   drawTodo(id);
   drawActivity(id);
+  $("#pj-staging-deploy")?.addEventListener("click", (e) => deployStaging(id, e.currentTarget));
+  $("#pj-staging-delete")?.addEventListener("click", () => deleteStaging(id));
+}
+
+/** ADR 0032：Staging 卡——版本、狀態、網址、部署與刪除 */
+function stagingSection(id) {
+  const st = pj.data.staging;
+  const passed = branchRuns().some((r) => r.status === "passed");
+  if (!st && !passed) return "";
+  const deployBtn = `<button class="c-btn c-btn--sm" id="pj-staging-deploy" ${st?.in_progress ? "disabled" : ""}>${icon("upload")}<span>部署到 staging</span></button>`;
+  if (!st) {
+    return `<section class="c-version" aria-label="Staging"><div class="c-version__main">
+      <div class="c-version__head"><span>Staging</span>${statusPill("deploy", "none")}</div>
+      <div class="c-version__note u-muted">把通過驗證的版本部署到獨立的測試網址；變數沿用 production，閒置 2 小時自動休眠。</div></div>
+      <div class="c-table__actions">${deployBtn}</div></section>`;
+  }
+  const state = st.in_progress ? "deploying" : st.error && st.status !== "running" ? "failed" : st.status;
+  const commit = st.running_commit || st.commit;
+  const note = st.error ? `<p class="c-msg c-msg--danger" role="alert">${esc(st.error)}</p>`
+    : st.status === "sleeping" ? `<div class="c-version__note u-muted">${icon("moon")}<span>閒置休眠中；打開網址就會喚醒，約需幾十秒。</span></div>` : "";
+  const kv = [
+    ["網址", `<a class="u-mono" href="${esc(st.url)}" target="_blank" rel="noopener">${esc(st.hostname)}</a>`],
+    ["上次請求", st.last_request_at ? relTime(st.last_request_at) : '<span class="u-muted">—</span>'],
+    ["操作", `<div class="l-row">${deployBtn}<button class="c-btn c-btn--sm c-btn--danger" id="pj-staging-delete" ${st.in_progress ? "disabled" : ""}>${icon("trash")}<span>刪除</span></button></div>`],
+  ];
+  return `<section class="c-version" aria-label="Staging"><div class="c-version__main">
+      <div class="c-version__head"><span>Staging</span>${statusPill("deploy", state)}</div>
+      <div class="c-version__meta"><span class="c-version__commit">${commit ? esc(short(commit)) : "—"}</span>${st.deployed_at ? `<span>${relTime(st.deployed_at)}部署</span>` : ""}</div>
+      ${note}</div>
+    <dl class="c-kv">${kv.map(([k, v]) => `<dt class="c-kv__key">${k}</dt><dd class="c-kv__value">${v}</dd>`).join("")}</dl></section>`;
+}
+
+/** ADR 0032：選一個通過驗證的版本部署到 staging */
+async function deployStaging(id, btn, commit) {
+  const seen = new Set();
+  const opts = branchRuns().filter((r) => r.status === "passed" && !seen.has(r.commit) && seen.add(r.commit)).slice(0, 20);
+  if (!opts.length) return toast("還沒有通過驗證的版本", "danger");
+  let pick = commit || opts[0].commit;
+  const ok = await confirmDialog({
+    title: "部署到 staging", confirmText: "部署到 staging", tone: "primary",
+    html: `<p class="u-muted">以這個版本通過驗證時的設定部署到 staging（先停後啟）。環境變數沿用 production，可在「環境變數」分頁覆寫。</p>
+      <label class="c-field"><span class="c-field__label">版本</span><select class="c-select u-mono" id="stg-commit">${opts.map((r) => `<option value="${esc(r.commit)}" ${sameCommit(r.commit, pick) ? "selected" : ""}>${esc(short(r.commit))} · ${esc(r.branch || "")} · ${esc(new Date(r.created_at * 1000).toLocaleString("zh-TW", { hour12: false }))}</option>`).join("")}</select></label>`,
+    setup: (dlg) => $("#stg-commit", dlg).addEventListener("change", (e) => { pick = e.currentTarget.value; }),
+  });
+  if (!ok) return;
+  try {
+    await busy(btn, api(`/api/projects/${encodeURIComponent(id)}/staging`, { method: "POST", body: { commit: pick } }));
+    toast("已開始部署 staging");
+    if (projectTab() !== "") location.hash = `projects/${id}`; else renderProject(id);
+  } catch (err) { toast(err.message, "danger"); }
+}
+
+async function deleteStaging(id) {
+  const st = pj.data.staging;
+  const ok = await confirmDialog({
+    title: "刪除 staging？", confirmText: "刪除 staging",
+    body: `staging 的容器與 volume 資料會刪除，網址 ${st?.hostname || ""} 會釋出，無法復原。production 不受影響；staging 覆寫的變數會保留。`,
+  });
+  if (!ok) return;
+  try { await api(`/api/projects/${encodeURIComponent(id)}/staging`, { method: "DELETE" }); toast("已刪除 staging"); renderProject(id); }
+  catch (err) { toast(err.message, "danger"); }
 }
 
 /** 進行中的驗證或部署：階段、耗時、預估 */
@@ -1235,16 +1299,24 @@ function drawSettings(id, box) {
 }
 
 // ── 環境變數 FR-ENV-05（ADR 0019）、FR-AN-12（ADR 0024） ──
-function drawVarsTab(id, box) {
+/** ADR 0032：環境變數分頁顯示的環境 */
+let varsEnv = "production";
+async function drawVarsTab(id, box) {
   const c = pj.data.confirmed;
   if (!c) return (box.innerHTML = empty({ iconName: "key", title: "確認設定後才能設定環境變數", body: "解析結果確認後，這裡會列出 App 需要的變數。", action: `<a class="c-btn c-btn--primary" href="#projects/${esc(id)}/settings">前往設定</a>` }));
-  const v = pj.vars;
+  const env = varsEnv, staging = env === "staging";
+  let v = pj.vars;
+  if (staging) {
+    box.innerHTML = `<span class="c-skeleton"></span>`;
+    v = await api(`/api/projects/${encodeURIComponent(id)}/vars?env=staging`).catch(() => null);
+    if (varsEnv !== env || !box.isConnected) return;
+  }
   if (!v) return (box.innerHTML = `<p class="c-msg c-msg--danger" role="alert">無法載入環境變數。</p>`);
   const meta = Object.fromEntries((c.result?.env || []).map((e) => [e.name, e]));
   const platform = (c.result?.env || []).filter((e) => e.provider === "platform");
   const badges = (e) => `${e?.build_time ? ` ${tag("box", "", "建置時：值在建置時寫入映像，不要放秘密")}` : ""}${e?.varies_by_env ? ` ${tag("alert", "warning", "隨環境不同：staging 與 production 需各自建置")}` : ""}`;
   const evid = (it) => (it.evidence?.length ? it.evidence : meta[it.name]?.evidence || []).map((ev) => evidenceLink(pj.data.project, c.commit, ev)).join("<br>") || '<span class="u-muted">—</span>';
-  const setBtn = (it) => `<button class="c-btn c-btn--sm" data-var-set="${esc(it.name)}">${icon("key")}<span>${it.set ? "更新" : "設定"}</span></button>`;
+  const setBtn = (it) => `<button class="c-btn c-btn--sm" data-var-set="${esc(it.name)}">${icon("key")}<span>${it.inherited ? "覆寫" : it.set ? "更新" : "設定"}</span></button>`;
   const required = v.items.filter((i) => i.source === "user" && i.needed && !i.optional && !i.set && !i.ignored);
   const optional = v.items.filter((i) => i.source === "user" && i.needed && i.optional && !i.set && !i.ignored);
   const provided = v.items.filter((i) => i.set || i.source === "compose" || i.source === "generated");
@@ -1255,24 +1327,27 @@ function drawVarsTab(id, box) {
       <td><div class="c-table__actions">${setBtn(it)}<button class="c-btn c-btn--ghost c-btn--sm" data-var-ignore="${esc(it.name)}">標為不需要</button></div></td></tr>`);
   const providedRows = provided.map((it) => {
     const state = it.source === "generated" ? tag("check", "success", "平臺產生")
+      : it.inherited ? `${tag("link", "", "沿用 production")} <span class="u-small u-muted">沿用 production</span>${it.hint ? ` <span class="u-mono u-small">${esc(it.hint)}</span>` : ""}`
       : it.set ? `${tag("key", "success", "秘密變數")}${it.hint ? ` <span class="u-mono u-small">${esc(it.hint)}</span>` : ""}`
       : `${tag("tag", "", "compose 的值")} <span class="u-mono u-small">${esc(it.value || "")}</span>`;
     const actions = it.source === "generated" ? '<span class="u-muted u-small">不可修改</span>'
-      : `${setBtn(it)}${it.set ? `<button class="c-btn c-btn--ghost c-btn--sm" data-var-unset="${esc(it.name)}">${icon("trash")}<span>清除</span></button>` : ""}`;
+      : `${setBtn(it)}${it.set && !it.inherited ? `<button class="c-btn c-btn--ghost c-btn--sm" data-var-unset="${esc(it.name)}">${icon("trash")}<span>${staging ? "清除覆寫" : "清除"}</span></button>` : ""}`;
     return `<tr><td><span class="c-table__primary u-mono">${esc(it.name)}</span>${badges(meta[it.name] || it)}</td><td>${state}</td><td><div class="c-table__actions">${actions}</div></td></tr>`;
   }).concat(platform.map((e) => `<tr><td><span class="c-table__primary u-mono">${esc(e.name)}</span>${badges(e)}</td><td>${tag("shield", "", "平臺提供")}</td><td></td></tr>`));
   const ignoredRows = ignored.map((it) => `<tr><td><span class="c-table__primary u-mono">${esc(it.name)}</span></td><td>${evid(it)}</td><td><div class="c-table__actions"><button class="c-btn c-btn--ghost c-btn--sm" data-var-unignore="${esc(it.name)}">還原</button></div></td></tr>`);
-  box.innerHTML = `<div class="l-row"><span class="u-small u-muted l-spacer">production · 值加密保存、只寫不讀；變更後重新部署生效。「需要／選填」依程式中是否有預設值判斷。</span>
+  const envSwitch = `<div class="c-segmented" role="group" aria-label="環境" id="pv-env">${[["production", "Production"], ["staging", "Staging"]].map(([k, l]) => `<button class="c-segmented__item ${env === k ? "is-active" : ""}" data-v="${k}" aria-pressed="${env === k}">${l}</button>`).join("")}</div>`;
+  box.innerHTML = `<div class="l-row">${envSwitch}<span class="u-small u-muted l-spacer">${staging ? "staging · 沒有覆寫的變數沿用 production 的值；資料庫密碼各自產生。變更後重新部署 staging 生效。" : "production · 值加密保存、只寫不讀；變更後重新部署生效。「需要／選填」依程式中是否有預設值判斷。"}</span>
       <button class="c-btn" id="pj-var-new">${icon("plus")}<span>新增變數</span></button></div>
     ${required.length ? "" : banner("", "check", "必填的變數都已提供", "")}
     ${sec("需要你提供", "程式中讀取、沒有預設值。未設定也能部署，但 App 可能無法正常運作。", pendingRows(required), ["名稱", "依據", '<span class="u-sr-only">操作</span>'])}
     ${sec("選填", "程式中有預設值，不設定時使用預設值。", pendingRows(optional), ["名稱", "依據", '<span class="u-sr-only">操作</span>'])}
     ${sec("已提供", "", providedRows, ["名稱", "來源", '<span class="u-sr-only">操作</span>'])}
     ${sec("已標為不需要", "不再提醒；不影響部署時注入的變數。", ignoredRows, ["名稱", "依據", '<span class="u-sr-only">操作</span>'])}`;
-  const save = async (body, msg) => { pj.vars = await api(`/api/projects/${encodeURIComponent(id)}/vars`, { method: "PUT", body: { env: "production", ...body } }); toast(msg); renderProject(id); };
+  const save = async (body, msg) => { const r = await api(`/api/projects/${encodeURIComponent(id)}/vars`, { method: "PUT", body: { env, ...body } }); if (!staging) pj.vars = r; toast(msg); renderProject(id); };
+  $("#pv-env", box).addEventListener("click", (e) => { const b = e.target.closest("[data-v]"); if (!b || b.dataset.v === varsEnv) return; varsEnv = b.dataset.v; drawVarsTab(id, box); });
   const open = (name) => {
     const m = meta[name];
-    const dr = drawer({ title: name ? `設定 ${name}` : "新增變數", subtitle: "值以主金鑰加密保存，之後不會再顯示；重新部署後生效。" });
+    const dr = drawer({ title: `${name ? `設定 ${name}` : "新增變數"}${staging ? "（staging）" : ""}`, subtitle: staging ? "只用於 staging，覆寫 production 的同名變數；值加密保存，之後不會再顯示。" : "值以主金鑰加密保存，之後不會再顯示；重新部署後生效。" });
     dr.body.innerHTML = `
       ${name ? "" : `<label class="c-field"><span class="c-field__label">名稱</span><input class="c-input u-mono" id="pv-name" placeholder="例如 SESSION_SECRET" autocomplete="off" spellcheck="false"><span class="c-field__hint">英數與底線，不可以數字開頭；CALOUD_ 開頭保留給平臺。</span></label>`}
       <label class="c-field"><span class="c-field__label">值</span><input class="c-input u-mono" type="password" id="pv-value" autocomplete="new-password" spellcheck="false"></label>
@@ -1309,6 +1384,7 @@ function drawHistoryTab(id, box) {
   const d = pj.data.deployment;
   const live = d?.running_commit;
   const busyNow = d?.in_progress;
+  const st = pj.data.staging, stagingLive = st?.running_commit, stagingBusy = st?.in_progress;
   const rows = new Map();
   const row = (commit, pr) => {
     const k = `${pr ? `pr${pr}:` : ""}${commit}`;
@@ -1329,12 +1405,18 @@ function drawHistoryTab(id, box) {
     const r = x.runs[0], dp = x.deps[0];
     const isLive = sameCommit(x.commit, live);
     const verify = r ? `${statusPill("verify", r.status)}<div class="c-table__secondary">${esc(triggerLabel(r))} · ${relTime(r.created_at)} · <a href="#projects/${esc(id)}/verifications/${esc(r.id)}">報告</a></div>${r.status !== "queued" && r.status !== "running" ? `<div class="c-table__secondary u-nowrap">${countBadges(r.counts)}</div>` : ""}${x.runs.length > 1 ? `<div class="c-table__secondary">另有 ${x.runs.length - 1} 次：${x.runs.slice(1, 4).map((o) => `<a href="#projects/${esc(id)}/verifications/${esc(o.id)}">${esc(STATUS_TEXT[o.status] || o.status)}</a>`).join("、")}</div>` : ""}` : '<span class="u-muted">—</span>';
-    const deploy = dp ? `${depBadge(dp)}${isLive && dp.status === "success" ? ` ${tag("globe", "success", "線上")}` : ""}<div class="c-table__secondary">${esc(DEPLOY_TRIGGER[dp.trigger] || dp.trigger)} · ${relTime(dp.created_at)}${dp.strategy ? ` · <span tabindex="0" data-tip="${esc(dp.strategy === "blue_green" ? "藍綠：新版就緒後才切換，沒有停機" : `先停後啟：${dp.strategy_reason || ""}`)}">${dp.strategy === "blue_green" ? "藍綠" : "先停後啟"}</span>` : ""}</div>${dp.error ? `<div class="c-table__secondary u-truncate" title="${esc(dp.error)}">${esc(dp.error)}</div>` : ""}`
+    const onStaging = !x.pr && sameCommit(x.commit, stagingLive);
+    const sg = onStaging ? ` ${tag("box", "accent", "staging 執行中")}` : "";
+    const deploy = dp ? `${depBadge(dp)}${isLive && dp.status === "success" ? ` ${tag("globe", "success", "線上")}` : ""}${sg}<div class="c-table__secondary">${esc(DEPLOY_TRIGGER[dp.trigger] || dp.trigger)} · ${relTime(dp.created_at)}${dp.strategy ? ` · <span tabindex="0" data-tip="${esc(dp.strategy === "blue_green" ? "藍綠：新版就緒後才切換，沒有停機" : `先停後啟：${dp.strategy_reason || ""}`)}">${dp.strategy === "blue_green" ? "藍綠" : "先停後啟"}</span>` : ""}</div>${dp.error ? `<div class="c-table__secondary u-truncate" title="${esc(dp.error)}">${esc(dp.error)}</div>` : ""}`
       : x.pr ? '<span class="u-muted u-small">PR 不部署</span>'
-      : r?.status === "passed" ? `${tag("alert", "warning", "未部署")}${r.deploy_note ? `<div class="c-table__secondary">${esc(r.deploy_note)}</div>` : ""}`
+      : r?.status === "passed" ? `${tag("alert", "warning", "未部署")}${sg}${r.deploy_note ? `<div class="c-table__secondary">${esc(r.deploy_note)}</div>` : ""}`
       : r && ["queued", "running"].includes(r.status) && r.deploy_after ? tag("clock", "", "通過後自動部署") : '<span class="u-muted">—</span>';
-    const action = canDeploy(x) ? `<button class="c-btn c-btn--sm c-btn--primary" data-deploy="${esc(x.commit)}" ${busyNow ? "disabled" : ""}>部署這個版本</button>`
+    const prodAction = canDeploy(x) ? `<button class="c-btn c-btn--sm c-btn--primary" data-deploy="${esc(x.commit)}" ${busyNow ? "disabled" : ""}>部署這個版本</button>`
       : canRollback(x) ? `<button class="c-btn c-btn--sm" data-rollback="${esc(x.commit)}" ${busyNow ? "disabled" : ""}>回到這個版本</button>` : "";
+    // ADR 0032：通過驗證的版本可以部署到 staging
+    const stagingAction = !x.pr && x.runs.some((r) => r.status === "passed") && !onStaging
+      ? `<button class="c-btn c-btn--sm c-btn--icon" data-staging="${esc(x.commit)}" aria-label="部署到 staging" title="部署到 staging" ${stagingBusy ? "disabled" : ""}>${icon("box")}</button>` : "";
+    const action = prodAction + stagingAction;
     return `<tr><td><span class="c-table__primary u-mono">${esc(short(x.commit))}</span>${x.pr ? ` ${tag("branch", "", `PR #${x.pr}`)}` : ""}</td><td>${verify}</td><td>${deploy}</td><td><div class="c-table__actions">${action}</div></td></tr>`;
   });
   box.innerHTML = `<div class="l-row"><div class="c-segmented" role="group" aria-label="篩選" id="ph-filter">${[["all", "全部"], ["deployable", "可部署"], ["pr", "PR"]].map(([k, l]) => `<button class="c-segmented__item ${historyFilter === k ? "is-active" : ""}" data-v="${k}" aria-pressed="${historyFilter === k}">${l}</button>`).join("")}</div>
@@ -1346,6 +1428,7 @@ function drawHistoryTab(id, box) {
   $("#ph-filter").addEventListener("click", (e) => { const b = e.target.closest("[data-v]"); if (!b) return; historyFilter = b.dataset.v; drawHistoryTab(id, box); });
   $$("[data-deploy]", box).forEach((b) => b.addEventListener("click", () => deployCommit(id, b, b.dataset.deploy, false)));
   $$("[data-rollback]", box).forEach((b) => b.addEventListener("click", () => deployCommit(id, b, b.dataset.rollback, true)));
+  $$("[data-staging]", box).forEach((b) => b.addEventListener("click", () => deployStaging(id, b, b.dataset.staging)));
 }
 const STATUS_TEXT = { queued: "排隊中", running: "驗證中", passed: "通過", failed: "未通過", canceled: "已取消", error: "錯誤" };
 

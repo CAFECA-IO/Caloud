@@ -77,6 +77,7 @@ pub async fn load_routes(db: &Db) -> anyhow::Result<Vec<Route>> {
                 node: None,
                 commit: None,
                 paused: false,
+                sleeping: false,
             }
         })
         .chain(load_env_routes(db).await?)
@@ -87,22 +88,24 @@ pub async fn load_routes(db: &Db) -> anyhow::Result<Vec<Route>> {
 async fn load_env_routes(db: &Db) -> anyhow::Result<Vec<Route>> {
     // ADR 0023：專案環境帶執行中的 commit（專案可關閉）
     // ADR 0026：暫停中的環境保留路由（憑證續期），Edge 回 503
-    let rows: Vec<(String, String, i64, String, Option<String>, bool)> = sqlx::query_as(
-        "SELECT e.hostname, e.public_ip, e.public_port, e.node, CASE WHEN p.commit_header = 1 THEN e.running_commit END, e.status != 'running' \
+    // ADR 0032：休眠中的 staging 也保留路由，Edge 先喚醒
+    let rows: Vec<(String, String, i64, String, Option<String>, String)> = sqlx::query_as(
+        "SELECT e.hostname, e.public_ip, e.public_port, e.node, CASE WHEN p.commit_header = 1 THEN e.running_commit END, e.status \
          FROM environments e LEFT JOIN projects p ON p.id = e.project \
-         WHERE e.status IN ('running', 'paused', 'resuming') AND e.public_ip IS NOT NULL",
+         WHERE e.status IN ('running', 'paused', 'resuming', 'sleeping', 'waking') AND e.public_ip IS NOT NULL",
     )
     .fetch_all(db)
     .await?;
     Ok(rows
         .into_iter()
-        .map(|(hostname, ip, port, node, commit, paused)| Route {
+        .map(|(hostname, ip, port, node, commit, status)| Route {
             hostname,
             upstream: format!("http://{ip}:{port}"),
             passthrough: None,
             node: Some(node),
             commit: commit.map(|c| c.chars().take(7).collect()),
-            paused,
+            paused: matches!(status.as_str(), "paused" | "resuming"),
+            sleeping: matches!(status.as_str(), "sleeping" | "waking"),
         })
         .collect())
 }

@@ -13,8 +13,8 @@ use caloud_core::now;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-/// 目前只有 production（staging 在 M7-02）
-pub const ENVS: &[&str] = &["production"];
+/// staging 沿用 production、可覆寫（ADR 0032）
+pub const ENVS: &[&str] = &["production", "staging"];
 /// 值的長度上限
 pub const MAX_VALUE: usize = 32 * 1024;
 /// 每個環境的變數上限
@@ -46,6 +46,8 @@ pub struct VarItem {
     pub build_time: bool,
     pub evidence: Vec<Evidence>,
     pub updated_at: Option<i64>,
+    /// staging 沒有覆寫、值來自 production（ADR 0032）
+    pub inherited: bool,
 }
 
 #[derive(Debug, Serialize)]
@@ -84,7 +86,9 @@ struct Row {
 }
 
 fn check_env(env: &str) -> ApiResult<()> {
-    ENVS.contains(&env).then_some(()).ok_or_else(|| bad("env 需為 production。"))
+    ENVS.contains(&env)
+        .then_some(())
+        .ok_or_else(|| bad("env 需為 production 或 staging。"))
 }
 
 pub fn valid_name(n: &str) -> bool {
@@ -177,6 +181,23 @@ pub(crate) async fn rev(s: &AppState, project: &str) -> ApiResult<i64> {
         .await?)
 }
 
+fn blank(name: &str) -> VarItem {
+    VarItem {
+        name: name.to_string(),
+        set: false,
+        hint: None,
+        source: "user",
+        value: None,
+        needed: false,
+        optional: false,
+        ignored: false,
+        build_time: false,
+        evidence: vec![],
+        updated_at: None,
+        inherited: false,
+    }
+}
+
 /// 解析需要的用戶變數＋已設定＋平臺產生
 async fn items(s: &AppState, project: &str, env: &str) -> ApiResult<Vec<VarItem>> {
     let mut out: BTreeMap<String, VarItem> = BTreeMap::new();
@@ -198,11 +219,25 @@ async fn items(s: &AppState, project: &str, env: &str) -> ApiResult<Vec<VarItem>
                     build_time: e.build_time,
                     evidence: e.evidence,
                     updated_at: None,
+                    inherited: false,
                 },
             );
         }
     }
-    for r in rows(s, project, env).await? {
+    // ADR 0032：staging 先列出 production 的用戶變數（沿用），再以 staging 的覆寫
+    let mut own = rows(s, project, env).await?;
+    if env == "staging" {
+        let base: Vec<Row> = rows(s, project, "production").await?.into_iter().filter(|r| !r.generated).collect();
+        let overridden: Vec<String> = own.iter().map(|r| r.name.clone()).collect();
+        for r in base.into_iter().filter(|r| !overridden.contains(&r.name)) {
+            let it = out.entry(r.name.clone()).or_insert_with(|| blank(&r.name));
+            it.set = true;
+            it.hint = r.hint;
+            it.updated_at = Some(r.updated_at);
+            it.inherited = true;
+        }
+    }
+    for r in own.drain(..) {
         let it = out.entry(r.name.clone()).or_insert_with(|| VarItem {
             name: r.name.clone(),
             set: false,
@@ -215,6 +250,7 @@ async fn items(s: &AppState, project: &str, env: &str) -> ApiResult<Vec<VarItem>
             build_time: false,
             evidence: vec![],
             updated_at: None,
+            inherited: false,
         });
         it.set = true;
         it.hint = r.hint;
@@ -392,7 +428,12 @@ async fn mark_ignored(s: &AppState, me: &CurrentUser, id: &str, ignore: &[String
 pub(crate) async fn for_deploy(s: &AppState, project: &str, env: &str, compose: &str) -> ApiResult<Vec<EnvValue>> {
     let mut list = rows(s, project, env).await?;
     let needs_db = compose.contains(&format!("${{{DB_PASSWORD}}}")) || compose.contains(&format!("${DB_PASSWORD}"));
-    if list.is_empty() && !needs_db {
+    let inherit: Vec<Row> = if env == "staging" {
+        rows(s, project, "production").await?.into_iter().filter(|r| !r.generated).collect()
+    } else {
+        vec![]
+    };
+    if list.is_empty() && inherit.is_empty() && !needs_db {
         return Ok(vec![]);
     }
     let key = s
@@ -420,10 +461,18 @@ pub(crate) async fn for_deploy(s: &AppState, project: &str, env: &str, compose: 
         .await?;
         list = rows(s, project, env).await?;
     }
+    // ADR 0032：staging 沿用 production 的用戶變數，同名以 staging 覆寫
+    let mut list: Vec<(String, Row)> = list.into_iter().map(|r| (env.to_string(), r)).collect();
+    for r in inherit {
+        if !list.iter().any(|(_, x)| x.name == r.name) {
+            list.push(("production".into(), r));
+        }
+    }
+    list.sort_by(|a, b| a.1.name.cmp(&b.1.name));
     list.into_iter()
-        .map(|r| {
+        .map(|(from, r)| {
             let plain = key
-                .open(PURPOSE, &aad_id(project, env, &r.name), &r.value_enc)
+                .open(PURPOSE, &aad_id(project, &from, &r.name), &r.value_enc)
                 .map_err(|e| ApiError::Conflict(format!("無法解密變數 `{}`：{e}；請重新設定。", r.name)))?;
             Ok(EnvValue {
                 value: String::from_utf8(plain).map_err(|_| ApiError::Conflict(format!("變數 `{}` 不是有效的文字。", r.name)))?,

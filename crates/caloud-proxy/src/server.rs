@@ -84,10 +84,27 @@ async fn handle(mut req: Request<Incoming>, peer: SocketAddr, https: bool, p: Pr
         return Ok(redirect_https(&host, &req));
     }
 
-    let Some(up) = p.routes.lookup_route(&host) else {
+    let Some(mut up) = p.routes.lookup_route(&host) else {
         // FR-DOM-07
         return Ok(text(StatusCode::NOT_FOUND, format!("此網域尚未綁定運作中的 App：{host}")));
     };
+    p.routes.touch(&host);
+    // ADR 0032：休眠中的 staging——通知喚醒，最多等 25 秒
+    if up.sleeping {
+        p.routes.wake(&host);
+        let deadline = tokio::time::Instant::now() + WAKE_WAIT;
+        loop {
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+            match p.routes.lookup_route(&host) {
+                Some(u) if !u.sleeping => {
+                    up = u;
+                    break;
+                }
+                Some(_) if tokio::time::Instant::now() < deadline => continue,
+                _ => return Ok(waking_page()),
+            }
+        }
+    }
     // ADR 0026：專案暫停中
     if up.paused {
         let mut r = text(StatusCode::SERVICE_UNAVAILABLE, "此服務暫停中，請稍後再試。".into());
@@ -235,6 +252,19 @@ fn bad_gateway() -> Response<Body> {
     text(StatusCode::BAD_GATEWAY, "App 沒有回應，請稍後再試。".into())
 }
 
+/// 休眠中的 staging 最多等多久（ADR 0032）
+const WAKE_WAIT: std::time::Duration = std::time::Duration::from_secs(25);
+
+/// 喚醒中：不含環境的任何資訊，5 秒後自動重新整理
+fn waking_page() -> Response<Body> {
+    let html = "<!doctype html><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width\"><meta http-equiv=\"refresh\" content=\"5\"><title>正在喚醒</title><p>正在喚醒測試環境，通常在一分鐘內完成。這個頁面會自動重新整理。</p>";
+    let mut r = text(StatusCode::SERVICE_UNAVAILABLE, html.into());
+    r.headers_mut()
+        .insert(hyper::header::CONTENT_TYPE, HeaderValue::from_static("text/html; charset=utf-8"));
+    r.headers_mut().insert(hyper::header::RETRY_AFTER, HeaderValue::from_static("5"));
+    r
+}
+
 fn text(status: StatusCode, body: String) -> Response<Body> {
     let mut r = Response::new(Full::new(Bytes::from(body)).map_err(|never| match never {}).boxed());
     *r.status_mut() = status;
@@ -250,6 +280,7 @@ mod tests {
     fn adds_commit_header_for_project_environments() {
         let up = |commit: Option<&str>| Upstream {
             paused: false,
+            sleeping: false,
             target: "http://x:80".into(),
             node: None,
             commit: commit.map(Into::into),
