@@ -54,12 +54,18 @@
 | Switch | `c-switch`、`c-switch__track`、`c-switch__text` | 開關設定（`<input type="checkbox" role="switch">`）；取代開關用途的 Checkbox | FR-UI-14 |
 | Diff | `c-diff`、`c-diff__line`、`c-diff__line--add`、`c-diff__line--del` | compose 等文字的逐行差異 | FR-UI-14、FR-ENV-15 |
 | Flow | `c-flow`、`c-flow__step`、`c-flow__label`、`c-flow__meta` | 驗證、部署的階段流程條；步驟加 `is-done`／`is-current`／`is-failed` | FR-UI-14 |
+| Toolbar | `c-toolbar`、`c-toolbar__actions`、`c-toolbar__btn`、`c-toolbar__btn--primary`、`c-toolbar__btn--risk`、`c-toolbar__divider`、`c-toolbar__risk`、`c-toolbar__reason` | 頁首 44×44 圖示操作列（`role="toolbar"`）；`__risk` 為紅底的高風險群組（`role="group"`），`__reason` 說明停用原因 | FR-UI-15 |
+| Tooltip | `c-tooltip` | 圖示按鈕內的文字說明（`role="tooltip"`），滑過或聚焦時顯示 | FR-UI-15 |
+| Breadcrumb | `c-breadcrumb` | 頁面標題上方的上層連結 | FR-UI-15 |
+| VersionCard | `c-version`、`c-version--next`、`c-version__main`、`c-version__head`、`c-version__commit`、`c-version__meta`、`c-version__note`、`c-version__note--ok` | 專案的線上版本／下一個版本 | FR-UI-15 |
+| TodoList | `c-todo`、`c-todo__item`、`c-todo__body`、`c-todo__title` | 需要處理的事項，一項一列 | FR-UI-15 |
+| CommitList | `c-commits`、`c-commits__item`、`c-commits__sha`、`c-commits__status`、`c-commits__time` | 以 commit 為單位的最近版本 | FR-UI-15 |
 | Menu | `c-menu`、`c-menu__list`、`c-menu__item`、`c-menu__item--danger` | 「更多」選單（`<details>`） | FR-UI-14 |
 | Card | `c-card`、`c-card__header`、`c-card__title`、`c-card__body`、`c-card__body--flush` | 內容分區；`--flush` 給表格 | — |
 | Stat | `c-stat`、`c-stat__label`、`c-stat__value`、`c-stat__meta` | 總覽數字卡，可為連結 | FR-UI-09 |
 | Table | `c-table-wrap`、`c-table`、`c-table__primary`、`c-table__secondary`、`c-table__actions` | 資料列表；可點擊列加 `is-clickable` | — |
 | Badge | `c-badge`、`c-badge__dot`、`c-badge--success`、`c-badge--warning`、`c-badge--danger`、`c-badge--accent`、`c-badge--pulse` | 狀態（StatusPill） | FR-UI-04 |
-| Banner | `c-banner`、`c-banner__body`、`c-banner--warning`、`c-banner--danger` | 頁面層級提示、待處理事項 | FR-UI-09 |
+| Banner | `c-banner`、`c-banner__body`、`c-banner--success`、`c-banner--warning`、`c-banner--danger` | 頁面層級提示、待處理事項；`--success` 為「沒有需要處理的事項」 | FR-UI-09 |
 | InlineMessage | `c-msg`、`c-msg--danger` | 頁面載入錯誤 | — |
 | EmptyState | `c-empty`、`c-empty__title` | 空列表＋下一步 | — |
 | Skeleton | `c-skeleton` | 載入中佔位 | FR-UI-05 |
@@ -219,6 +225,7 @@
 | `copy(text, label)`、`copyField(value, label)` | 複製／CopyField HTML |
 | `empty({ iconName, title, body, action })` | EmptyState HTML |
 | `skeletonRows(cols, rows)` | 表格 Skeleton 列 |
+| `confirmDialog({ …, typeToConfirm })` | 需輸入指定文字（例如專案名稱）才能確認（ADR 0029） |
 | `icon(name)` | 圖示 SVG |
 | `initTheme()`、`toggleTheme()` | 淺色／深色（記在本機） |
 
@@ -230,6 +237,7 @@
 | --- | --- |
 | `home` `branch` `box` `globe` `users` | 導覽：總覽、專案、Apps、網域、使用者 |
 | `plus` `upload` `play` `stop` `refresh` `trash` `link` `check` `x` `copy` `search` | 操作 |
+| `external` `verify` `pause` `bolt` | 專案工具列：開啟網站、立即驗證、暫停、強制部署（ADR 0029） |
 | `alert` `info` `shield` `inbox` `loader` | 狀態與提示 |
 | `logout` `sun` `moon` `key` | 帳戶與設定、API 權杖 |
 

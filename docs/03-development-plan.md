@@ -153,6 +153,7 @@
 | M7-22 | 專案暫停與恢復（[ADR 0026](adr/0026-project-pause.md)） | FR-ENV-17 | ✅ |
 | M7-23 | 多位成員共用 GitHub 安裝：OAuth 連結已安裝的組織、依成員權限篩選儲存庫、移除連結、私有儲存庫錯誤提示（[ADR 0027](adr/0027-shared-installations.md)） | FR-GH-01 | 🚧 |
 | M7-24 | AI Agent 讀取驗證結果：專案唯讀金鑰、MCP 驗證工具、問題的程式碼片段（[ADR 0028](adr/0028-agent-read-keys.md)） | FR-MCP-13 | ✅ |
+| M7-25 | 專案概況改版：頁首圖示工具列、高風險操作確認、版本卡片合併、需要處理收合、最近版本以 commit 合併、輪詢時重畫頁首（[ADR 0029](adr/0029-project-overview-toolbar.md)） | FR-UI-15 | ✅ |
 
 ### M8 訂閱與上線
 
