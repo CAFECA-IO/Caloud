@@ -237,7 +237,7 @@ agent_install() {
   mkdir -p "$(dirname "$AGENT_ENV")" "$AGENT_STATE"
   chmod 700 "$AGENT_STATE"
   ( umask 077
-    { echo "CALOUD_AGENT_SERVER=$SERVER"; [ -n "$JOIN" ] && echo "CALOUD_AGENT_JOIN=$JOIN"; } > "$AGENT_ENV" )
+    { echo "CALOUD_AGENT_SERVER=$SERVER"; [ -n "$JOIN" ] && echo "CALOUD_AGENT_JOIN=$JOIN"; [ -n "$WORK" ] && echo "CALOUD_AGENT_WORK_DIR=$WORK"; } > "$AGENT_ENV" )
   cat > "$AGENT_UNIT" <<UNIT
 [Unit]
 Description=Caloud Runner agent (ADR 0012, ADR 0018)
@@ -261,6 +261,9 @@ UNIT
 do_uninstall() {
   need_root
   systemctl disable --now caloud-agent.service >/dev/null 2>&1 || true
+  # 建置工作目錄（ADR 0018 補充）：只移除 Caloud 自己的子目錄
+  local work; work=$(sed -n 's/^CALOUD_AGENT_WORK_DIR=//p' "$AGENT_ENV" 2>/dev/null || true)
+  [ -n "$work" ] && rm -rf "$work/builds" "$work/bkcache" && rmdir "$work" 2>/dev/null || true
   rm -f "$AGENT_UNIT" "$AGENT_ENV" "$AGENT_DROPIN"; rm -rf "$AGENT_STATE"
   docker network rm "$BUILD_NET" >/dev/null 2>&1 || true
   docker image rm "$BUILDKIT_IMAGE" "$OSV_IMAGE" >/dev/null 2>&1 || true
@@ -298,17 +301,19 @@ do_status() {
   fi
 }
 
-AGENT_BIN="" SERVER="" JOIN=""
+AGENT_BIN="" SERVER="" JOIN="" WORK=""
 cmd="${1:-}"; [ $# -gt 0 ] && shift
 while [ $# -gt 0 ]; do
   case "$1" in
     --agent) AGENT_BIN="${2:?}"; shift 2 ;;
     --server) SERVER="${2:?}"; shift 2 ;;
     --join) JOIN="${2:?}"; shift 2 ;;
+    --work-dir) WORK="${2:?}"; shift 2 ;;
     *) echo "未知參數：$1" >&2; exit 2 ;;
   esac
 done
 case "$SERVER" in ""|https://*) ;; *) echo "--server 需以 https:// 開頭。" >&2; exit 2 ;; esac
+case "$WORK" in ""|/*) ;; *) echo "--work-dir 需為絕對路徑。" >&2; exit 2 ;; esac
 
 case "$cmd" in
   install) do_install ;;
@@ -317,5 +322,5 @@ case "$cmd" in
   firewall-up) need_root; firewall_up ;;
   firewall-down) need_root; firewall_down ;;
   gpu-refresh) gpu_refresh; [ -f "$AGENT_DROPIN" ] || gpu_dropin ;;
-  *) echo "用法：$0 install [--agent <執行檔>] [--server <網址> --join <權杖>]|status|gpu-refresh|uninstall" >&2; exit 2 ;;
+  *) echo "用法：$0 install [--agent <執行檔>] [--server <網址> --join <權杖>] [--work-dir <建置目錄>]|status|gpu-refresh|uninstall" >&2; exit 2 ;;
 esac

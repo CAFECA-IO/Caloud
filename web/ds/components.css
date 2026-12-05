@@ -172,6 +172,12 @@ a.c-stat:hover, button.c-stat:hover { border-color: var(--color-border-strong); 
 .c-badge--danger { color: var(--color-danger); background: var(--color-danger-subtle); }
 .c-badge--accent { color: var(--color-accent); background: var(--color-accent-subtle); }
 .c-badge--pulse .c-badge__dot { animation: kf-pulse 1.4s var(--ease) infinite; }
+/* ADR 0029 §5：只有圖示的標籤，文字在浮動 Tooltip */
+.c-badge--icon { justify-content: center; width: 24px; height: 24px; padding: 0; vertical-align: middle; cursor: default; }
+.c-badge--icon > .c-icon { width: 15px; height: 15px; }
+.c-badge--icon:focus-visible { outline: var(--focus-ring); outline-offset: 2px; }
+.c-badge--icon.c-badge--pulse > .c-icon { animation: kf-spin 1s linear infinite; }
+@media (prefers-reduced-motion: reduce) { .c-badge--icon.c-badge--pulse > .c-icon { animation: none; } }
 @keyframes kf-pulse { 50% { opacity: 0.3; } }
 @media (prefers-reduced-motion: reduce) { .c-badge--pulse .c-badge__dot { animation: none; } }
 
@@ -369,3 +375,6 @@ a.c-stat:hover, button.c-stat:hover { border-color: var(--color-border-strong); 
 /* ADR 0029 §4：底部固定的操作列 */
 .c-actionbar { position: sticky; bottom: var(--space-4); z-index: var(--z-sticky); display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3) var(--space-4); padding: var(--space-3) var(--space-5); background: var(--color-surface-raised); border: 1px solid var(--color-accent); border-radius: var(--radius-card); box-shadow: var(--shadow-overlay); }
 .c-actionbar__text { flex: 1 1 320px; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+
+.c-tooltip--float { position: fixed; top: 0; left: 0; right: auto; z-index: var(--z-toast); max-width: min(360px, calc(100vw - 16px)); white-space: normal; }
+.c-tooltip--float.is-visible { opacity: 1; }

@@ -37,8 +37,9 @@ pub fn cache_volume(env_id: &str) -> String {
     format!("caloud-bkcache-{env_id}")
 }
 
-/// 把環境的建置快取整理到 `keep_mb` 以下：同一個 BuildKit 映像，在 gVisor 中執行 `buildctl prune`
-pub fn prune_command(env_id: &str, image: &str, keep_mb: u64) -> Vec<String> {
+/// 把環境的建置快取整理到 `keep_mb` 以下：同一個 BuildKit 映像，在 gVisor 中執行 `buildctl prune`；
+/// `cache` 為 volume 名稱或主機目錄（`EnvRunner::cache_source`）
+pub fn prune_command(cache: &str, image: &str, keep_mb: u64) -> Vec<String> {
     [
         "run",
         "--rm",
@@ -49,7 +50,7 @@ pub fn prune_command(env_id: &str, image: &str, keep_mb: u64) -> Vec<String> {
         "--label",
         "caloud.build=1",
         "-v",
-        &format!("{}:/home/user/.local/share/buildkit", cache_volume(env_id)),
+        &format!("{cache}:/home/user/.local/share/buildkit"),
         "-e",
         "BUILDKITD_FLAGS=--oci-worker-no-process-sandbox",
         "--entrypoint",
@@ -397,6 +398,7 @@ pub fn build_command(
     limits: caloud_core::agent::BuildLimits,
     job: &BuildJob,
     env_id: &str,
+    cache: &str,
     image: &str,
     resolv: &Path,
     df_dir: &Path,
@@ -430,7 +432,7 @@ pub fn build_command(
         (job.context.display().to_string(), "/ctx", ":ro"),
         (df_dir.display().to_string(), "/df", ":ro"),
         (out.display().to_string(), "/out", ""),
-        (cache_volume(env_id), "/home/user/.local/share/buildkit", ""),
+        (cache.to_string(), "/home/user/.local/share/buildkit", ""),
     ] {
         a.push("-v".into());
         a.push(format!("{src}:{dst}{mode}"));
@@ -515,6 +517,7 @@ mod tests {
             Default::default(),
             web,
             "k2m9xq7a",
+            &cache_volume("k2m9xq7a"),
             BUILDKIT_IMAGE,
             Path::new("/r"),
             &dfdir,
@@ -534,7 +537,7 @@ mod tests {
             assert!(args.contains(want), "{want}\n{args}");
         }
 
-        let prune = prune_command("k2m9xq7a", BUILDKIT_IMAGE, CACHE_KEEP_MB).join(" ");
+        let prune = prune_command(&cache_volume("k2m9xq7a"), BUILDKIT_IMAGE, CACHE_KEEP_MB).join(" ");
         assert!(
             prune.contains("--runtime runsc --network none")
                 && prune.contains("caloud-bkcache-k2m9xq7a:/home/user/.local/share/buildkit")

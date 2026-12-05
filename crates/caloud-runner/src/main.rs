@@ -10,7 +10,7 @@ use std::path::PathBuf;
 
 fn usage() -> ! {
     eprintln!(
-        "用法：caloud-agent --server <https://控制面> [--join <加入權杖>] [--name <節點名稱>] [--state-dir <目錄>] \
+        "用法：caloud-agent --server <https://控制面> [--join <加入權杖>] [--name <節點名稱>] [--state-dir <目錄>] [--work-dir <建置目錄>] \
          [--docker <docker 路徑>] [--iptables <iptables 路徑>] [--dns 1.1.1.1,8.8.8.8]\n      caloud-agent --self-check [--state-dir <目錄>]"
     );
     std::process::exit(2)
@@ -36,6 +36,10 @@ async fn main() -> anyhow::Result<()> {
     let mut join = std::env::var("CALOUD_AGENT_JOIN").ok();
     let mut name = None;
     let mut dir = None;
+    let mut work = std::env::var("CALOUD_AGENT_WORK_DIR")
+        .ok()
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from);
     let mut docker = "docker".to_string();
     let mut iptables = "iptables".to_string();
     let mut dns: Vec<String> = DEFAULT_DNS.iter().map(|s| s.to_string()).collect();
@@ -48,6 +52,7 @@ async fn main() -> anyhow::Result<()> {
             "--join" => join = Some(val()),
             "--name" => name = Some(val()),
             "--state-dir" => dir = Some(PathBuf::from(val())),
+            "--work-dir" => work = Some(PathBuf::from(val())),
             "--docker" => docker = val(),
             "--iptables" => iptables = val(),
             "--dns" => dns = val().split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect(),
@@ -56,7 +61,18 @@ async fn main() -> anyhow::Result<()> {
         }
     }
     let state_dir = dir.unwrap_or_else(state::default_dir);
-    let envs = EnvRunner::new(docker, state_dir.clone(), dns);
+    let mut envs = EnvRunner::new(docker, state_dir.clone(), dns);
+    // ADR 0018 補充：建置目錄與快取放到較大的磁碟（例如 /workspace/caloud）；只有 root 可進入
+    if let Some(w) = work {
+        std::fs::create_dir_all(&w)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&w, std::fs::Permissions::from_mode(0o700))?;
+        }
+        tracing::info!(dir = %w.display(), "build work dir");
+        envs.work_dir = Some(w);
+    }
     let sp = specs::detect();
     let mut check = selfcheck::check(&envs, &iptables, sp.disk_free_bytes).await;
     match &check.reason {

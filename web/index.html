@@ -47,7 +47,7 @@
 
 <script>
 "use strict";
-const { $, $$, esc, api, relTime, statusPill, showMsg, toast, confirmDialog, drawer, busy, copyField, empty, skeletonRows, icon } = UI;
+const { $, $$, esc, api, relTime, statusPill, tag, showMsg, toast, confirmDialog, drawer, busy, copyField, empty, skeletonRows, icon } = UI;
 
 // ─────────────── 狀態 ───────────────
 const state = { me: null, apps: [], domains: [], users: [], cafeca: null, appFilter: "all", appQuery: "", domainQuery: "" };
@@ -427,7 +427,7 @@ async function openApp(id) {
       const doms = state.domains.filter((d) => d.app_id === id);
       const a = detail.app;
       const src = a.source === "git" ? `<span class="u-mono">${esc(a.git_url)}</span><br><span class="u-muted u-small">ref <code class="c-code">${esc(a.git_ref)}</code> · 目錄 <code class="c-code">${esc(a.git_path || "/")}</code> · <code class="c-code">${esc(a.compose_file)}</code></span>` : "上傳的 compose";
-      panel.innerHTML = `<dl class="c-kv"><dt class="c-kv__key">狀態</dt><dd class="c-kv__value">${statusPill("app", app.status)}${a.privileged ? ` <span class="c-badge c-badge--accent"><span class="c-badge__dot" aria-hidden="true"></span>特權</span>` : ""}</dd>
+      panel.innerHTML = `<dl class="c-kv"><dt class="c-kv__key">狀態</dt><dd class="c-kv__value">${statusPill("app", app.status)}${a.privileged ? ` ${tag("alert", "accent", "特權（privileged）")}` : ""}</dd>
         <dt class="c-kv__key">來源</dt><dd class="c-kv__value">${src}</dd>
         <dt class="c-kv__key">Services</dt><dd class="c-kv__value u-mono">${detail.services.map((x) => !a.services || a.services.includes(x) ? esc(x) : `<span class="u-muted">${esc(x)}（不啟動）</span>`).join(", ")}</dd>
         <dt class="c-kv__key">環境變數</dt><dd class="c-kv__value u-mono">${a.env_keys.length ? a.env_keys.map(esc).join(", ") : '<span class="u-muted">無</span>'}</dd>
@@ -619,10 +619,11 @@ const dur = (s) => (s == null || s < 0 ? "" : `${Math.floor(s / 60)}:${String(Ma
 let verifyTimer = null;
 
 function stageBadges(stages) {
-  const cls = { passed: "c-badge--success", failed: "c-badge--danger", running: "c-badge--accent c-badge--pulse", skipped: "", pending: "" };
+  const tone = { passed: ["check", "success", "通過"], failed: ["x", "danger", "未通過"], running: ["loader", "accent", "進行中"], skipped: ["circle", "", "略過"], pending: ["clock", "", "等待"] };
   return `<div class="l-row" role="list" aria-label="驗證階段">${VERIFY_STAGES.map(([k, label]) => {
     const st = stages?.[k] || "pending";
-    return `<span role="listitem" class="c-badge ${cls[st] || ""}" title="${esc(st)}"><span class="c-badge__dot" aria-hidden="true"></span>${label}${st === "skipped" ? "（略過）" : ""}</span>`;
+    const [ic, tn, word] = tone[st] || tone.pending;
+    return `<span role="listitem">${tag(ic, tn, `${label}：${word}`, { pulse: st === "running" })}</span>`;
   }).join("")}</div>`;
 }
 function countBadges(c) {
@@ -706,7 +707,7 @@ function drawHead(id) {
   const noConfig = !c ? "確認設定後才能使用" : "";
   const deployOff = noConfig || (s.deploying ? "部署中…" : s.paused ? "已暫停，請先恢復" : s.running?.deploy_after ? `${short(s.running.commit)} 通過驗證後會自動部署` : "");
   const tools = [
-    btn({ act: "open", ic: "external", label: "開啟網站", tip: `開啟 ${d?.hostname || "網站"}`, href: d?.url, off: s.live && d?.url ? "" : s.paused ? "已暫停，網址回 503" : "尚未上線" }),
+    btn({ act: "open", ic: "globe", label: "開啟網站", tip: `開啟 ${d?.hostname || "網站"}`, href: d?.url, off: s.live && d?.url ? "" : s.paused ? "已暫停，網址回 503" : "尚未上線" }),
     btn({ act: "verify", ic: "verify", label: "立即驗證", tip: "立即驗證分支最新版本", off: noConfig || (s.deploying ? "部署中，完成後可驗證" : s.running ? "驗證進行中" : p.status === "analyzing" ? "解析中" : "") }),
     s.waiting && !deployOff
       ? btn({ act: "deploy-commit", ic: "upload", label: `部署 ${short(s.waiting.commit)}`, tip: `部署 ${short(s.waiting.commit)}（已通過驗證）`, tone: "primary" })
@@ -908,7 +909,7 @@ function drawOverview(id, box) {
   const res = lim ? `${lim.memory_mb ? `記憶體合計 ${fmtGb(lim.memory_mb)}` : "每個服務 1 GB"}、${lim.cpus ? `CPU 合計 ${+lim.cpus} 核` : "1 核"}${lim.memory_mb || lim.cpus ? "" : "（預設）"}` : "—";
   const kv = [
     ["網址", d?.url ? `<a class="u-mono" href="${esc(d.url)}" target="_blank" rel="noopener">${esc(d.hostname)}</a>${s.paused ? ' <span class="u-small u-muted">（暫停中，回 503）</span>' : ""}` : '<span class="u-muted">部署後產生</span>'],
-    ["資源", `${esc(res)}${gpu ? ' <span class="c-badge c-badge--accent">GPU</span>' : ""}`],
+    ["資源", `${esc(res)}${gpu ? ` ${tag("cpu", "accent", "使用 GPU")}` : ""}`],
     ["紀錄", [liveRun ? `<a href="#projects/${esc(id)}/verifications/${esc(liveRun.id)}">驗證報告</a>` : "", `<a href="#projects/${esc(id)}/history">全部紀錄</a>`].filter(Boolean).join(" · ")],
   ];
   out.push(`<section class="c-version" aria-label="線上版本"><div class="c-version__main">
@@ -989,7 +990,7 @@ function drawTodo(id) {
   const { project: p, analysis: a, confirmed: c, deployment: d } = pj.data;
   const s = projectState();
   const items = [];
-  const item = (tone, label, title, body, action) => items.push(`<li class="c-todo__item"><span class="c-badge ${tone ? `c-badge--${tone}` : ""}">${esc(label)}</span><div class="c-todo__body"><span class="c-todo__title">${title}</span>${body ? `<span>${body}</span>` : ""}</div>${action}</li>`);
+  const item = (tone, label, title, body, action) => items.push(`<li class="c-todo__item">${tag({ danger: "alert", warning: "alert" }[tone] || "info", tone, label)}<div class="c-todo__body"><span class="c-todo__title">${title}</span>${body ? `<span>${body}</span>` : ""}</div>${action}</li>`);
   if (d?.status === "paused") item("warning", "暫停", "專案已暫停", `網址回「此服務暫停中」；資料與網址保留，暫停期間不會部署。${d.error ? `<br>${esc(d.error)}` : ""}`, `<button class="c-btn c-btn--primary" data-resume>${icon("play")}<span>恢復專案</span></button>`);
   if (!c && a?.result) item("warning", "確認", "確認解析結果後才能驗證與部署", "檢查服務、對外服務與低信心的判斷。", `<a class="c-btn c-btn--primary" href="#projects/${esc(id)}/settings">前往設定</a>`);
   if (c && a && c.id !== a.id && p.status !== "analyzing") item("warning", "設定", "最新解析的設定有變動，需要確認", `確認前仍使用 ${esc(short(c.commit))} 的設定與程式碼。`, `<a class="c-btn" href="#projects/${esc(id)}/settings">查看差異</a>`);
@@ -1022,7 +1023,7 @@ function drawActivity(id) {
   const get = (commit) => { const k = commit.slice(0, 12); if (!by.has(k)) by.set(k, { commit, at: 0, run: null, dep: null }); return by.get(k); };
   branchRuns().forEach((r) => { const g = get(r.commit); if (!g.run) g.run = r; g.at = Math.max(g.at, r.created_at); });
   pj.deps.forEach((x) => { const g = get(x.commit); if (!g.dep) g.dep = x; g.at = Math.max(g.at, x.created_at); });
-  const badge = (tone, text) => `<span class="c-badge ${tone ? `c-badge--${tone}` : ""}"><span class="c-badge__dot" aria-hidden="true"></span>${esc(text)}</span>`;
+  const badge = (tone, text) => tag({ success: "check", danger: "x", accent: "loader" }[tone] || "circle", tone, text, { pulse: tone === "accent" });
   const counts = (r) => ["blocker", "high", "medium", "low"].filter((k) => r?.counts?.[k]).map((k) => `${k[0].toUpperCase()}${k.slice(1)} ${r.counts[k]}`).join(" · ");
   const rows = [...by.values()].sort((x, y) => y.at - x.at).slice(0, 6).map(({ commit, at, run, dep }) => {
     const parts = [];
@@ -1031,10 +1032,10 @@ function drawActivity(id) {
       else parts.push(badge(run.status === "passed" ? "success" : run.status === "failed" || run.status === "error" ? "danger" : "", run.status === "passed" ? "驗證通過" : run.status === "failed" ? "驗證未通過" : run.status === "canceled" ? "驗證已取消" : "驗證錯誤"));
     }
     const isLive = sameCommit(commit, live);
-    if (dep?.status === "success") parts.push(...(run ? ["<span>→</span>"] : []), isLive ? badge("success", "線上") : badge("", "已部署 · 已被取代"));
+    if (dep?.status === "success") parts.push(...(run ? ["<span>→</span>"] : []), isLive ? tag("globe", "success", "線上") : badge("", "已部署 · 已被取代"));
     else if (dep?.status === "failure") parts.push(badge("danger", "部署失敗"));
     else if (dep) parts.push(badge("accent", "部署中"));
-    else if (isLive) parts.push("<span>→</span>", badge("success", "線上"));
+    else if (isLive) parts.push("<span>→</span>", tag("globe", "success", "線上"));
     else if (run?.status === "failed") parts.push(`<span>${esc([counts(run), "沒有部署"].filter(Boolean).join(" · "))}</span>`);
     else if (run?.status === "passed") parts.push(`<span>${esc(run.deploy_note || "未部署")}</span>`);
     const via = dep ? `${DEPLOY_TRIGGER[dep.trigger] || dep.trigger} ${dep.trigger === "forced" ? "部署" : "觸發"}` : run ? `${triggerLabel(run)} 觸發` : "";
@@ -1076,7 +1077,7 @@ function drawSettings(id, box) {
   if (r) {
     const fixes = isConfirmedLatest ? volumeFixes() : [];
     const svcRows = r.services.map((s) => `<tr>
-        <td class="c-table__primary u-mono">${esc(s.name)}${s.gpu ? ' <span class="c-badge c-badge--accent" title="以 GPU 節點執行；GPU 由同一節點上的環境分時共用，顯示記憶體不隔離">GPU</span>' : ""}</td><td>${esc(ROLE_LABEL[s.role] || s.role)}</td><td class="u-mono">${s.port ?? '<span class="u-muted">—</span>'}</td>
+        <td class="c-table__primary u-mono">${esc(s.name)}${s.gpu ? ` ${tag("cpu", "accent", "GPU：以 GPU 節點執行；同一節點上的環境分時共用，顯示記憶體不隔離")}` : ""}</td><td>${esc(ROLE_LABEL[s.role] || s.role)}</td><td class="u-mono">${s.port ?? '<span class="u-muted">—</span>'}</td>
         <td>${s.role === "database" || s.role === "cache" ? '<span class="u-muted u-small">僅內部</span>' : `<label class="c-check"><input type="radio" name="pj-public" value="${esc(s.name)}" ${s.name === publicDefault ? "checked" : ""}><span class="u-sr-only">以 ${esc(s.name)} 為對外服務</span><span>路徑 /</span></label>`}</td></tr>`).join("");
     const findingRows = r.findings.map((f, i) => {
       const fi = fixes.findIndex((x) => x.message === f.message);
@@ -1226,7 +1227,7 @@ function drawVarsTab(id, box) {
   if (!v) return (box.innerHTML = `<p class="c-msg c-msg--danger" role="alert">無法載入環境變數。</p>`);
   const meta = Object.fromEntries((c.result?.env || []).map((e) => [e.name, e]));
   const platform = (c.result?.env || []).filter((e) => e.provider === "platform");
-  const badges = (e) => `${e?.build_time ? ' <span class="c-badge" title="值在建置時寫入映像，不要放秘密">建置時</span>' : ""}${e?.varies_by_env ? ' <span class="c-badge c-badge--warning" title="staging 與 production 需各自建置">隨環境不同</span>' : ""}`;
+  const badges = (e) => `${e?.build_time ? ` ${tag("box", "", "建置時：值在建置時寫入映像，不要放秘密")}` : ""}${e?.varies_by_env ? ` ${tag("alert", "warning", "隨環境不同：staging 與 production 需各自建置")}` : ""}`;
   const evid = (it) => (it.evidence?.length ? it.evidence : meta[it.name]?.evidence || []).map((ev) => evidenceLink(pj.data.project, c.commit, ev)).join("<br>") || '<span class="u-muted">—</span>';
   const setBtn = (it) => `<button class="c-btn c-btn--sm" data-var-set="${esc(it.name)}">${icon("key")}<span>${it.set ? "更新" : "設定"}</span></button>`;
   const required = v.items.filter((i) => i.source === "user" && i.needed && !i.optional && !i.set && !i.ignored);
@@ -1238,13 +1239,13 @@ function drawVarsTab(id, box) {
   const pendingRows = (list) => list.map((it) => `<tr><td><span class="c-table__primary u-mono">${esc(it.name)}</span>${badges(meta[it.name] || it)}</td><td>${evid(it)}</td>
       <td><div class="c-table__actions">${setBtn(it)}<button class="c-btn c-btn--ghost c-btn--sm" data-var-ignore="${esc(it.name)}">標為不需要</button></div></td></tr>`);
   const providedRows = provided.map((it) => {
-    const state = it.source === "generated" ? '<span class="c-badge c-badge--success">平臺產生</span>'
-      : it.set ? `<span class="c-badge c-badge--success">秘密變數</span>${it.hint ? ` <span class="u-mono u-small">${esc(it.hint)}</span>` : ""}`
-      : `<span class="c-badge">compose</span> <span class="u-mono u-small">${esc(it.value || "")}</span>`;
+    const state = it.source === "generated" ? tag("check", "success", "平臺產生")
+      : it.set ? `${tag("key", "success", "秘密變數")}${it.hint ? ` <span class="u-mono u-small">${esc(it.hint)}</span>` : ""}`
+      : `${tag("tag", "", "compose 的值")} <span class="u-mono u-small">${esc(it.value || "")}</span>`;
     const actions = it.source === "generated" ? '<span class="u-muted u-small">不可修改</span>'
       : `${setBtn(it)}${it.set ? `<button class="c-btn c-btn--ghost c-btn--sm" data-var-unset="${esc(it.name)}">${icon("trash")}<span>清除</span></button>` : ""}`;
     return `<tr><td><span class="c-table__primary u-mono">${esc(it.name)}</span>${badges(meta[it.name] || it)}</td><td>${state}</td><td><div class="c-table__actions">${actions}</div></td></tr>`;
-  }).concat(platform.map((e) => `<tr><td><span class="c-table__primary u-mono">${esc(e.name)}</span>${badges(e)}</td><td><span class="c-badge">平臺</span></td><td></td></tr>`));
+  }).concat(platform.map((e) => `<tr><td><span class="c-table__primary u-mono">${esc(e.name)}</span>${badges(e)}</td><td>${tag("shield", "", "平臺提供")}</td><td></td></tr>`));
   const ignoredRows = ignored.map((it) => `<tr><td><span class="c-table__primary u-mono">${esc(it.name)}</span></td><td>${evid(it)}</td><td><div class="c-table__actions"><button class="c-btn c-btn--ghost c-btn--sm" data-var-unignore="${esc(it.name)}">還原</button></div></td></tr>`);
   box.innerHTML = `<div class="l-row"><span class="u-small u-muted l-spacer">production · 值加密保存、只寫不讀；變更後重新部署生效。「需要／選填」依程式中是否有預設值判斷。</span>
       <button class="c-btn" id="pj-var-new">${icon("plus")}<span>新增變數</span></button></div>
@@ -1308,18 +1309,18 @@ function drawHistoryTab(id, box) {
   const canDeploy = (x) => !x.pr && !canRollback(x) && x.runs.some((r) => r.status === "passed") && !sameCommit(x.commit, live);
   if (historyFilter === "deployable") list = list.filter((x) => canDeploy(x) || canRollback(x));
   if (historyFilter === "pr") list = list.filter((x) => x.pr);
-  const depBadge = (dp) => dp.status === "success" ? '<span class="c-badge c-badge--success">成功</span>' : dp.status === "failure" ? `<span class="c-badge c-badge--danger">失敗${dp.stage ? `（${esc(dp.stage)}）` : ""}</span>` : '<span class="c-badge c-badge--accent c-badge--pulse">進行中</span>';
+  const depBadge = (dp) => dp.status === "success" ? tag("check", "success", "部署成功") : dp.status === "failure" ? tag("x", "danger", `部署失敗${dp.stage ? `（${dp.stage}）` : ""}`) : tag("loader", "accent", "部署中", { pulse: true });
   const tr = list.map((x) => {
     const r = x.runs[0], dp = x.deps[0];
     const isLive = sameCommit(x.commit, live);
     const verify = r ? `${statusPill("verify", r.status)}<div class="c-table__secondary">${esc(triggerLabel(r))} · ${relTime(r.created_at)} · <a href="#projects/${esc(id)}/verifications/${esc(r.id)}">報告</a></div>${r.status !== "queued" && r.status !== "running" ? `<div class="c-table__secondary u-nowrap">${countBadges(r.counts)}</div>` : ""}${x.runs.length > 1 ? `<div class="c-table__secondary">另有 ${x.runs.length - 1} 次：${x.runs.slice(1, 4).map((o) => `<a href="#projects/${esc(id)}/verifications/${esc(o.id)}">${esc(STATUS_TEXT[o.status] || o.status)}</a>`).join("、")}</div>` : ""}` : '<span class="u-muted">—</span>';
-    const deploy = dp ? `${depBadge(dp)}${isLive && dp.status === "success" ? ' <span class="c-badge c-badge--success">線上</span>' : ""}<div class="c-table__secondary">${esc(DEPLOY_TRIGGER[dp.trigger] || dp.trigger)} · ${relTime(dp.created_at)}</div>${dp.error ? `<div class="c-table__secondary u-truncate" title="${esc(dp.error)}">${esc(dp.error)}</div>` : ""}`
+    const deploy = dp ? `${depBadge(dp)}${isLive && dp.status === "success" ? ` ${tag("globe", "success", "線上")}` : ""}<div class="c-table__secondary">${esc(DEPLOY_TRIGGER[dp.trigger] || dp.trigger)} · ${relTime(dp.created_at)}</div>${dp.error ? `<div class="c-table__secondary u-truncate" title="${esc(dp.error)}">${esc(dp.error)}</div>` : ""}`
       : x.pr ? '<span class="u-muted u-small">PR 不部署</span>'
-      : r?.status === "passed" ? `<span class="c-badge c-badge--warning">未部署</span>${r.deploy_note ? `<div class="c-table__secondary">${esc(r.deploy_note)}</div>` : ""}`
-      : r && ["queued", "running"].includes(r.status) && r.deploy_after ? '<span class="c-badge">通過後自動部署</span>' : '<span class="u-muted">—</span>';
+      : r?.status === "passed" ? `${tag("alert", "warning", "未部署")}${r.deploy_note ? `<div class="c-table__secondary">${esc(r.deploy_note)}</div>` : ""}`
+      : r && ["queued", "running"].includes(r.status) && r.deploy_after ? tag("clock", "", "通過後自動部署") : '<span class="u-muted">—</span>';
     const action = canDeploy(x) ? `<button class="c-btn c-btn--sm c-btn--primary" data-deploy="${esc(x.commit)}" ${busyNow ? "disabled" : ""}>部署這個版本</button>`
       : canRollback(x) ? `<button class="c-btn c-btn--sm" data-rollback="${esc(x.commit)}" ${busyNow ? "disabled" : ""}>回到這個版本</button>` : "";
-    return `<tr><td><span class="c-table__primary u-mono">${esc(short(x.commit))}</span>${x.pr ? ` <span class="c-badge">PR #${esc(x.pr)}</span>` : ""}</td><td>${verify}</td><td>${deploy}</td><td><div class="c-table__actions">${action}</div></td></tr>`;
+    return `<tr><td><span class="c-table__primary u-mono">${esc(short(x.commit))}</span>${x.pr ? ` ${tag("branch", "", `PR #${x.pr}`)}` : ""}</td><td>${verify}</td><td>${deploy}</td><td><div class="c-table__actions">${action}</div></td></tr>`;
   });
   box.innerHTML = `<div class="l-row"><div class="c-segmented" role="group" aria-label="篩選" id="ph-filter">${[["all", "全部"], ["deployable", "可部署"], ["pr", "PR"]].map(([k, l]) => `<button class="c-segmented__item ${historyFilter === k ? "is-active" : ""}" data-v="${k}" aria-pressed="${historyFilter === k}">${l}</button>`).join("")}</div>
       <span class="u-small u-muted">每個 commit 一列；最近 50 次驗證與 20 次部署。</span></div>
@@ -1359,7 +1360,7 @@ async function renderReport(pid, vid) {
   const draw = (f) => {
     const rows = f === "fixed" ? d.fixed.map((i) => ({ ...i, change: "fixed" })) : d.issues.filter((i) => f === "all" || i.change === f);
     $("#rp-issues").innerHTML = rows.map((i) => `<tr>
-        <td>${statusPill("severity", i.severity)}${i.change === "new" && d.previous ? ' <span class="c-badge c-badge--accent">新增</span>' : i.change === "fixed" ? ' <span class="c-badge c-badge--success">已修正</span>' : ""}</td>
+        <td>${statusPill("severity", i.severity)}${i.change === "new" && d.previous ? ` ${tag("plus", "accent", "新增")}` : i.change === "fixed" ? ` ${tag("check", "success", "已修正")}` : ""}</td>
         <td class="u-small">${esc(VERIFY_STAGES.find(([k]) => k === i.stage)?.[1] || i.stage)}</td>
         <td><div class="c-table__primary">${esc(i.title)}</div>${i.detail ? `<div class="c-table__secondary">${esc(i.detail)}</div>` : ""}<div class="c-table__secondary u-mono">${esc(i.rule)}</div>${i.snippet ? `<details><summary class="u-small">程式碼</summary><pre class="c-log">${esc(i.snippet)}</pre></details>` : ""}</td>
         <td>${i.file ? evidenceLink(p, v.commit, { file: i.file, line: i.line }) : '<span class="u-muted">—</span>'}</td></tr>`).join("")
@@ -1540,16 +1541,16 @@ async function renderNodes() {
   $("#nodes").innerHTML = nodes.map((n) => {
     const sp = n.specs;
     const check = sp.isolation
-      ? `<span class="c-badge c-badge--success">隔離通過</span> ${sp.buildkit ? '<span class="c-badge c-badge--success">可建置</span>' : '<span class="c-badge c-badge--warning">未安裝建置環境</span>'}`
-      : `<span class="c-badge c-badge--danger">未通過</span><div class="c-table__secondary">${esc(sp.self_check || "")}</div>`;
+      ? `${tag("shield", "success", "隔離通過（gVisor、防火牆）")} ${sp.buildkit ? tag("box", "success", "可建置") : tag("box", "warning", "未安裝建置環境")}`
+      : `${tag("x", "danger", "自我檢查未通過")}<div class="c-table__secondary">${esc(sp.self_check || "")}</div>`;
     // ADR 0022：GPU
     const gpus = sp.gpus || [];
     const gpu = !gpus.length ? ""
       : sp.gpu_ready
-        ? ` <span class="c-badge c-badge--success" title="驅動 ${esc(sp.gpu_driver || "")}，以 gVisor nvproxy 執行">GPU 就緒</span><div class="c-table__secondary">${gpus.map((g) => `${esc(g.name)} · ${Math.round(g.memory_mb / 1024)} GB`).join("、")}</div>`
-        : ` <span class="c-badge c-badge--warning">GPU 未就緒</span><div class="c-table__secondary">${esc(gpus.map((g) => g.name).join("、"))}：${esc(sp.gpu_check || "")}</div>`;
+        ? ` ${tag("cpu", "success", `GPU 就緒：驅動 ${sp.gpu_driver || ""}，以 gVisor nvproxy 執行`)}<div class="c-table__secondary">${gpus.map((g) => `${esc(g.name)} · ${Math.round(g.memory_mb / 1024)} GB`).join("、")}</div>`
+        : ` ${tag("cpu", "warning", "GPU 未就緒")}<div class="c-table__secondary">${esc(gpus.map((g) => g.name).join("、"))}：${esc(sp.gpu_check || "")}</div>`;
     return `<tr data-node="${esc(n.id)}">
-      <td><div class="c-table__primary">${esc(n.name)}</div><div class="c-table__secondary u-mono">${esc(n.id)} · ${sp.cpu_cores} 核 · ${(sp.memory_bytes / GB).toFixed(0)} GB · 磁碟剩 ${(sp.disk_free_bytes / GB).toFixed(0)} GB · agent ${esc(sp.agent_version)}${sp.agent_commit ? ` ${esc(sp.agent_commit)}` : ""}${sp.agent_commit && sp.agent_commit !== "dev" && BUILD !== "dev" && sp.agent_commit !== BUILD ? ` <span class="c-badge c-badge--warning" title="控制面為 ${esc(BUILD)}">需要更新</span>` : ""}</div></td>
+      <td><div class="c-table__primary">${esc(n.name)}</div><div class="c-table__secondary u-mono">${esc(n.id)} · ${sp.cpu_cores} 核 · ${(sp.memory_bytes / GB).toFixed(0)} GB · 磁碟剩 ${(sp.disk_free_bytes / GB).toFixed(0)} GB · agent ${esc(sp.agent_version)}${sp.agent_commit ? ` ${esc(sp.agent_commit)}` : ""}${sp.agent_commit && sp.agent_commit !== "dev" && BUILD !== "dev" && sp.agent_commit !== BUILD ? ` ${tag("refresh", "warning", `需要更新：控制面為 ${BUILD}`)}` : ""}</div></td>
       <td>${statusPill("node", n.status)}</td>
       <td class="u-small">${check}${gpu}</td>
       <td class="u-small u-nowrap u-mono">${n.allocated.cpu_millis}m / ${n.allocatable.cpu_millis}m<br>${(n.allocated.memory_bytes / GB).toFixed(1)} / ${(n.allocatable.memory_bytes / GB).toFixed(1)} GB</td>
@@ -1597,7 +1598,7 @@ async function renderTls() {
     || `<tr><td colspan="4">${empty({ iconName: "globe", title: "還沒有網域池", body: "新增根網域（例如 caloud.tw）並設定 Cloudflare 權杖，即可為環境網址自動申請 HTTPS 憑證。" })}</td></tr>`;
   $("#certs").innerHTML = certs.map((c) => `<tr>
       <td><div class="c-table__primary u-mono">${esc(c.name)}</div><div class="c-table__secondary u-mono">${c.names.map(esc).join(", ")}</div>${c.error ? `<p class="c-msg c-msg--danger">${esc(c.error)}</p>` : ""}</td>
-      <td class="u-small">${c.kind === "dns01" ? "DNS-01（Cloudflare）" : "HTTP-01"}${c.staging ? ' <span class="c-badge c-badge--warning">staging</span>' : ""}</td>
+      <td class="u-small">${c.kind === "dns01" ? "DNS-01（Cloudflare）" : "HTTP-01"}${c.staging ? ` ${tag("alert", "warning", "staging 憑證（瀏覽器不信任）")}` : ""}</td>
       <td>${statusPill("tls", c.status)}${c.next_attempt ? `<div class="c-table__secondary">下次重試 ${relTime(c.next_attempt)}</div>` : ""}</td>
       <td class="u-small u-nowrap">${c.not_after ? relTime(c.not_after) : "—"}</td></tr>`).join("")
     || `<tr><td colspan="4">${empty({ iconName: "shield", title: "還沒有憑證", body: "設定網域池權杖，或驗證並綁定網域後，憑證會在數分鐘內出現在這裡。" })}</td></tr>`;
@@ -1707,7 +1708,7 @@ async function renderTokens() {
       <td><div class="c-table__primary">${esc(t.name)}</div><div class="c-table__secondary u-mono">${esc(t.prefix)}…</div></td>
       <td class="u-muted u-small u-nowrap">${relTime(t.created_at)}</td>
       <td class="u-muted u-small u-nowrap">${t.last_used_at ? relTime(t.last_used_at) : "從未使用"}</td>
-      <td class="u-small u-nowrap">${t.expires_at < now ? '<span class="c-badge c-badge--danger"><span class="c-badge__dot" aria-hidden="true"></span>已過期</span>' : relTime(t.expires_at)}</td>
+      <td class="u-small u-nowrap">${t.expires_at < now ? tag("clock", "danger", "已過期") : relTime(t.expires_at)}</td>
       <td><div class="c-table__actions"><button class="c-btn c-btn--ghost c-btn--icon c-btn--sm c-btn--danger" data-revoke aria-label="撤銷 ${esc(t.name)}" title="撤銷">${icon("trash")}</button></div></td></tr>`).join("")
     || `<tr><td colspan="5">${empty({ iconName: "key", title: "還沒有 API 權杖", body: "建立權杖後，就能在 Claude 等 MCP 用戶端部署 App、查 log、設定網域。", action: `<button class="c-btn c-btn--primary" data-new-token>${icon("plus")}<span>建立權杖</span></button>` })}</td></tr>`;
 }
@@ -1756,7 +1757,7 @@ async function drawProjectKeys(id) {
       <td><div class="c-table__primary">${esc(k.name)}</div><div class="c-table__secondary u-mono">${esc(k.prefix)}…</div></td>
       <td class="u-muted u-small u-nowrap">${relTime(k.created_at)}</td>
       <td class="u-muted u-small u-nowrap">${k.last_used_at ? relTime(k.last_used_at) : "從未使用"}</td>
-      <td class="u-small u-nowrap">${k.expires_at < now ? '<span class="c-badge c-badge--danger"><span class="c-badge__dot" aria-hidden="true"></span>已過期</span>' : relTime(k.expires_at)}</td>
+      <td class="u-small u-nowrap">${k.expires_at < now ? tag("clock", "danger", "已過期") : relTime(k.expires_at)}</td>
       <td><div class="c-table__actions"><button class="c-btn c-btn--ghost c-btn--icon c-btn--sm c-btn--danger" data-pk-revoke aria-label="撤銷 ${esc(k.name)}" title="撤銷">${icon("trash")}</button></div></td></tr>`).join("")
     || `<tr><td colspan="5" class="u-small u-muted">還沒有唯讀金鑰。</td></tr>`;
   $$("[data-pk-revoke]", box).forEach((b) => b.addEventListener("click", async () => {

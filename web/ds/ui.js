@@ -60,12 +60,56 @@ const UI = (() => {
     severity: { blocker: ["Blocker", "danger"], high: ["High", "danger"], medium: ["Medium", "warning"], low: ["Low", ""] },
     node: { active: ["運作中", "success"], draining: ["排空中", "warning"], offline: ["離線", "danger"] },
   };
+  // 狀態圖示的例外（ADR 0029 §5）；其餘依色調
+  const STATUS_ICON = {
+    app: { stopped: "stop" },
+    domain: { false: "clock" },
+    route: { idle: "pause" },
+    tls: { issued: "shield", pending: "clock", passthrough: "link" },
+    role: { super_admin: "shield", admin: "shield", member: "user", pending: "clock" },
+    deploy: { paused: "pause" },
+    verify: { queued: "clock" },
+    severity: { low: "info" },
+    node: { draining: "pause" },
+  };
+  const TONE_ICON = { success: "check", danger: "x", warning: "alert", accent: "info", "": "circle" };
+
+  /** 只有圖示的標籤：文字在 aria-label 與滑過／聚焦時的浮動 Tooltip（ADR 0029 §5） */
+  function tag(iconName, tone, label, { pulse = false } = {}) {
+    const cls = ["c-badge", "c-badge--icon", tone && `c-badge--${tone}`, pulse && "c-badge--pulse"].filter(Boolean).join(" ");
+    return `<span class="${cls}" role="img" tabindex="0" aria-label="${esc(label)}" data-tip="${esc(label)}">${icon(iconName)}</span>`;
+  }
+
   /** 產生 Badge（StatusPill）HTML；kind 為 app／domain／route／tls／role／project／confidence／deploy／node／verify／severity */
   function statusPill(kind, value) {
-    const [label, tone, pulse] = STATUS[kind][String(value)] || [String(value), ""];
-    const cls = ["c-badge", tone && `c-badge--${tone}`, pulse && "c-badge--pulse"].filter(Boolean).join(" ");
-    return `<span class="${cls}"><span class="c-badge__dot" aria-hidden="true"></span>${esc(label)}</span>`;
+    const [label, tone = "", pulse] = STATUS[kind][String(value)] || [String(value), ""];
+    const name = STATUS_ICON[kind]?.[String(value)] || (pulse ? "loader" : TONE_ICON[tone] || "circle");
+    return tag(name, tone, label, { pulse: !!pulse });
   }
+
+  /** 頁面層級的浮動 Tooltip：顯示任何帶 data-tip 元素的文字，不會被捲動區域裁掉 */
+  function initTips() {
+    const tip = document.createElement("div");
+    tip.className = "c-tooltip c-tooltip--float";
+    tip.setAttribute("role", "tooltip");
+    document.body.append(tip);
+    const show = (el) => {
+      tip.textContent = el.dataset.tip;
+      tip.classList.add("is-visible");
+      const r = el.getBoundingClientRect(), w = tip.offsetWidth, h = tip.offsetHeight;
+      const left = Math.min(Math.max(8, r.left + r.width / 2 - w / 2), window.innerWidth - w - 8);
+      const top = r.bottom + 8 + h > window.innerHeight ? r.top - h - 8 : r.bottom + 8;
+      tip.style.left = `${left}px`;
+      tip.style.top = `${top}px`;
+    };
+    const hide = () => tip.classList.remove("is-visible");
+    for (const [on, off] of [["mouseover", "mouseout"], ["focusin", "focusout"]]) {
+      document.addEventListener(on, (e) => { const el = e.target.closest?.("[data-tip]"); if (el) show(el); });
+      document.addEventListener(off, (e) => { if (e.target.closest?.("[data-tip]")) hide(); });
+    }
+    window.addEventListener("scroll", hide, true);
+  }
+  if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", initTips); else initTips();
 
   /** 在 InlineMessage 顯示錯誤；err 為 null 時清除 */
   function showMsg(el, err) {
@@ -212,7 +256,11 @@ const UI = (() => {
     key: '<circle cx="8" cy="15" r="4"/><path d="M11 12l9-9M17 6l3 3M15 8l2 2"/>',
     shield: '<path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6l8-3z"/>',
     verify: '<path d="M12 3l8 3v6c0 5-3.5 8-8 9-4.5-1-8-4-8-9V6l8-3z"/><path d="M8.5 12l2.5 2.5 4.5-5"/>',
-    external: '<path d="M14 4h6v6"/><path d="M20 4l-9 9"/><path d="M18 14v5a1 1 0 01-1 1H5a1 1 0 01-1-1V7a1 1 0 011-1h5"/>',
+    clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+    circle: '<circle cx="12" cy="12" r="7"/>',
+    user: '<circle cx="12" cy="8" r="3.5"/><path d="M5 20c.9-3.6 3.7-5.5 7-5.5s6.1 1.9 7 5.5"/>',
+    cpu: '<rect x="6" y="6" width="12" height="12" rx="1.5"/><rect x="9.5" y="9.5" width="5" height="5"/><path d="M9 3v3M15 3v3M9 18v3M15 18v3M3 9h3M3 15h3M18 9h3M18 15h3"/>',
+    tag: '<path d="M3 12V4h8l10 10-8 8L3 12z"/><circle cx="7.5" cy="7.5" r="1.25"/>',
     pause: '<rect x="7" y="5" width="3.5" height="14" rx="1"/><rect x="13.5" y="5" width="3.5" height="14" rx="1"/>',
     bolt: '<path d="M13 3L5 14h6l-1 7 8-11h-6l1-7z"/>',
   };
@@ -233,5 +281,5 @@ const UI = (() => {
   }
 
 
-  return { $, $$, esc, api, ts, relTime, statusPill, showMsg, toast, confirmDialog, switchHtml, diffLines, drawer, busy, copy, copyField, empty, skeletonRows, icon, initTheme, toggleTheme };
+  return { $, $$, esc, api, ts, relTime, statusPill, tag, showMsg, toast, confirmDialog, switchHtml, diffLines, drawer, busy, copy, copyField, empty, skeletonRows, icon, initTheme, toggleTheme };
 })();

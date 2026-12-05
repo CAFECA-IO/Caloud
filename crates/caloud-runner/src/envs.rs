@@ -39,6 +39,8 @@ pub struct EnvRunner {
     pub(crate) runs: Arc<Mutex<HashMap<String, tokio::sync::watch::Sender<bool>>>>,
     /// 建置與沙箱的累計秒數（ADR 0021）：環境 ID → 秒
     usage: Arc<Mutex<HashMap<String, u64>>>,
+    /// 建置工作目錄（原始碼、匯出的映像、建置快取）；None 時建置目錄在狀態目錄、快取用 Docker volume（ADR 0018 補充）
+    pub work_dir: Option<PathBuf>,
 }
 
 impl Default for EnvRunner {
@@ -133,6 +135,7 @@ impl EnvRunner {
             locks: Default::default(),
             runs: Default::default(),
             usage: Default::default(),
+            work_dir: None,
         }
     }
 
@@ -152,7 +155,40 @@ impl EnvRunner {
     }
 
     pub(crate) fn builds_dir(&self, env_id: &str) -> PathBuf {
-        self.dir.with_file_name("builds").join(env_id)
+        match &self.work_dir {
+            Some(w) => w.join("builds").join(env_id),
+            None => self.dir.with_file_name("builds").join(env_id),
+        }
+    }
+
+    /// 建置快取：有工作目錄時為 `<工作目錄>/bkcache/<環境>`，否則為 Docker volume
+    pub(crate) fn cache_source(&self, env_id: &str) -> String {
+        match &self.work_dir {
+            Some(w) => w.join("bkcache").join(env_id).display().to_string(),
+            None => build::cache_volume(env_id),
+        }
+    }
+
+    /// 快取目錄給 rootless BuildKit（uid 1000）寫入；上層工作目錄只有 root 可進入
+    async fn prepare_cache(&self, env_id: &str) -> anyhow::Result<()> {
+        let Some(w) = &self.work_dir else { return Ok(()) };
+        let d = w.join("bkcache").join(env_id);
+        tokio::fs::create_dir_all(&d).await?;
+        #[cfg(unix)]
+        if let Err(e) = std::os::unix::fs::chown(&d, Some(1000), Some(1000)) {
+            tracing::warn!(error = %e, dir = %d.display(), "chown build cache failed");
+        }
+        Ok(())
+    }
+
+    /// 移除環境的建置快取（目錄與舊的 Docker volume）
+    async fn remove_cache(&self, env_id: &str) {
+        if let Some(w) = &self.work_dir {
+            let _ = tokio::fs::remove_dir_all(w.join("bkcache").join(env_id)).await;
+        }
+        let _ = self
+            .docker(&["volume", "rm", "-f", &build::cache_volume(env_id)], Duration::from_secs(60))
+            .await;
     }
 
     /// 進行中驗證的標記（ADR 0018 補充）：agent 啟動時，有標記的驗證環境已中斷
@@ -206,9 +242,23 @@ impl EnvRunner {
         {
             for v in list.split_whitespace() {
                 let Some(id) = v.strip_prefix("caloud-bkcache-") else { continue };
-                if valid_env_id(id) && !known(id) && !gone.iter().any(|g| g == id) {
+                // 改用工作目錄後，舊的 Docker volume 快取一律移除
+                if valid_env_id(id) && (self.work_dir.is_some() || !known(id)) && !gone.iter().any(|g| g == id) {
                     let _ = self.docker(&["volume", "rm", "-f", v], Duration::from_secs(60)).await;
                     gone.push(id.to_string());
+                }
+            }
+        }
+        if let Some(w) = &self.work_dir {
+            if let Ok(mut rd) = tokio::fs::read_dir(w.join("bkcache")).await {
+                while let Ok(Some(e)) = rd.next_entry().await {
+                    let id = e.file_name().to_string_lossy().into_owned();
+                    if valid_env_id(&id) && !known(&id) {
+                        let _ = tokio::fs::remove_dir_all(e.path()).await;
+                        if !gone.iter().any(|g| g == &id) {
+                            gone.push(id);
+                        }
+                    }
                 }
             }
         }
@@ -472,7 +522,9 @@ impl EnvRunner {
                     (None, Some((d, f))) => (d.clone(), f.clone()),
                     (None, None) => anyhow::bail!("service `{}` 沒有 Dockerfile", j.service),
                 };
-                let args = build::build_command(limits, j, &env.id, &self.buildkit_image, &resolv, &df_dir, &df_name, &out);
+                self.prepare_cache(&env.id).await?;
+                let cache = self.cache_source(&env.id);
+                let args = build::build_command(limits, j, &env.id, &cache, &self.buildkit_image, &resolv, &df_dir, &df_name, &out);
                 let mut cmd = Command::new(&self.docker_bin);
                 cmd.args(&args);
                 build::run_logged(cmd, &mut log).await?;
@@ -498,7 +550,7 @@ impl EnvRunner {
             let _ = tokio::fs::remove_dir_all(&work).await;
             // 部署環境的建置快取保留上限（驗證環境結束時整個銷毀）
             log.line(&format!("▶ 整理建置快取（每個環境最多 {} GB）", build::CACHE_KEEP_MB / 1024));
-            let args = build::prune_command(&env.id, &self.buildkit_image, build::CACHE_KEEP_MB);
+            let args = build::prune_command(&self.cache_source(&env.id), &self.buildkit_image, build::CACHE_KEEP_MB);
             let refs: Vec<&str> = args.iter().map(String::as_str).collect();
             if let Err(e) = self.docker(&refs, Duration::from_secs(300)).await {
                 log.line(&format!("⚠ 整理建置快取失敗：{}", short(&e.to_string())));
@@ -742,12 +794,7 @@ impl EnvRunner {
                         let _ = self.docker(&args, Duration::from_secs(120)).await;
                     }
                 }
-                let _ = self
-                    .docker(
-                        &["volume", "rm", "-f", &format!("caloud-bkcache-{env_id}")],
-                        Duration::from_secs(60),
-                    )
-                    .await;
+                self.remove_cache(env_id).await;
                 status(env_id, "destroyed", None, vec![])
             }
             Err(e) => status(env_id, "failed", Some(short(&e.to_string())), vec![]),
@@ -813,6 +860,23 @@ mod tests {
             !log.contains("caloud-bkcache-live1234 ") && !log.contains("rmi -f caloud-env/live1234"),
             "{log}"
         );
+
+        // 工作目錄：快取改用目錄；舊的 volume 一律移除，沒有環境的快取目錄也移除
+        let mut w = EnvRunner::new(fake_docker(&base.join("w"), extra), base.join("state2"), vec![]);
+        w.work_dir = Some(base.join("work"));
+        std::fs::create_dir_all(w.dir.join("live1234")).unwrap();
+        assert_eq!(w.cache_source("live1234"), base.join("work/bkcache/live1234").display().to_string());
+        assert_eq!(w.builds_dir("live1234"), base.join("work/builds/live1234"));
+        w.prepare_cache("live1234").await.unwrap();
+        std::fs::create_dir_all(base.join("work/bkcache/old99999")).unwrap();
+        let gone = w.cleanup_interrupted().await;
+        assert!(
+            gone.contains(&"old99999".to_string()) && gone.contains(&"live1234".to_string()),
+            "{gone:?}"
+        );
+        assert!(base.join("work/bkcache/live1234").exists() && !base.join("work/bkcache/old99999").exists());
+        let log = std::fs::read_to_string(base.join("w/docker.log")).unwrap();
+        assert!(log.contains("volume rm -f caloud-bkcache-live1234"), "{log}");
         let _ = std::fs::remove_dir_all(&base);
     }
 
