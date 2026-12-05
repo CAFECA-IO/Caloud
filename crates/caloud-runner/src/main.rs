@@ -93,6 +93,11 @@ async fn main() -> anyhow::Result<()> {
     let Some(server) = server.or_else(|| std::env::var("CALOUD_AGENT_SERVER").ok()) else {
         usage()
     };
+    // ADR 0018 補充：上次執行中斷的驗證環境與沒有環境的建置快取
+    let gone = envs.cleanup_interrupted().await;
+    if !gone.is_empty() {
+        tracing::info!(envs = ?gone, "cleaned up interrupted verifications and orphaned build caches");
+    }
     client::run(Options {
         server,
         join_token: join,

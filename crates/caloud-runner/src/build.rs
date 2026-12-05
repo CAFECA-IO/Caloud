@@ -27,6 +27,49 @@ pub const MAX_LINE: usize = 500;
 pub const MAX_LINES: usize = 2000;
 /// 每個環境保留的映像數
 pub const KEEP_IMAGES: usize = 2;
+/// 每個環境的建置快取上限（MB，ADR 0018 補充）
+pub const CACHE_KEEP_MB: u64 = 10 * 1024;
+/// 建置前至少要有的可用磁碟（MB）
+pub const MIN_FREE_MB: u64 = 15 * 1024;
+
+/// 建置快取 volume 名稱
+pub fn cache_volume(env_id: &str) -> String {
+    format!("caloud-bkcache-{env_id}")
+}
+
+/// 把環境的建置快取整理到 `keep_mb` 以下：同一個 BuildKit 映像，在 gVisor 中執行 `buildctl prune`
+pub fn prune_command(env_id: &str, image: &str, keep_mb: u64) -> Vec<String> {
+    [
+        "run",
+        "--rm",
+        "--runtime",
+        "runsc",
+        "--network",
+        "none",
+        "--label",
+        "caloud.build=1",
+        "-v",
+        &format!("{}:/home/user/.local/share/buildkit", cache_volume(env_id)),
+        "-e",
+        "BUILDKITD_FLAGS=--oci-worker-no-process-sandbox",
+        "--entrypoint",
+        "buildctl-daemonless.sh",
+        image,
+        "prune",
+        "--keep-storage",
+        &keep_mb.to_string(),
+    ]
+    .iter()
+    .map(|s| s.to_string())
+    .collect()
+}
+
+/// `df -Pm` 的可用 MB；讀不到時為 None
+pub async fn free_mb(path: &Path) -> Option<u64> {
+    let out = tokio::process::Command::new("df").arg("-Pm").arg(path).output().await.ok()?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    text.lines().nth(1)?.split_whitespace().nth(3)?.parse().ok()
+}
 
 /// 逐行回報 log（ADR 0018 §3）
 pub struct Log<'a> {
@@ -387,7 +430,7 @@ pub fn build_command(
         (job.context.display().to_string(), "/ctx", ":ro"),
         (df_dir.display().to_string(), "/df", ":ro"),
         (out.display().to_string(), "/out", ""),
-        (format!("caloud-bkcache-{env_id}"), "/home/user/.local/share/buildkit", ""),
+        (cache_volume(env_id), "/home/user/.local/share/buildkit", ""),
     ] {
         a.push("-v".into());
         a.push(format!("{src}:{dst}{mode}"));
@@ -490,6 +533,14 @@ mod tests {
         ] {
             assert!(args.contains(want), "{want}\n{args}");
         }
+
+        let prune = prune_command("k2m9xq7a", BUILDKIT_IMAGE, CACHE_KEEP_MB).join(" ");
+        assert!(
+            prune.contains("--runtime runsc --network none")
+                && prune.contains("caloud-bkcache-k2m9xq7a:/home/user/.local/share/buildkit")
+                && prune.ends_with("prune --keep-storage 10240"),
+            "{prune}"
+        );
 
         // 拒絕：平臺保留映像、跳出儲存庫、主機路徑、缺少的 Dockerfile
         for bad in [

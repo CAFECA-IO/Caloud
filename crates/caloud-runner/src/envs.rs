@@ -155,6 +155,87 @@ impl EnvRunner {
         self.dir.with_file_name("builds").join(env_id)
     }
 
+    /// 進行中驗證的標記（ADR 0018 補充）：agent 啟動時，有標記的驗證環境已中斷
+    pub(crate) fn verify_marker(&self, env_id: &str) -> PathBuf {
+        self.builds_dir(env_id).join(".caloud-verify-running")
+    }
+
+    /// 建置前的磁碟檢查：Docker 資料目錄（映像、建置快取）與建置目錄都要有 `MIN_FREE_MB`；
+    /// 查不到 Docker 資料目錄時不檢查
+    async fn check_disk(&self, work: &std::path::Path) -> anyhow::Result<()> {
+        let Some(root) = self
+            .docker(&["info", "--format", "{{.DockerRootDir}}"], Duration::from_secs(30))
+            .await
+            .ok()
+            .map(|s| PathBuf::from(s.trim()))
+            .filter(|r| r.is_absolute())
+        else {
+            return Ok(());
+        };
+        let mut free = build::free_mb(&root).await;
+        if let Some(f) = build::free_mb(work).await {
+            free = Some(free.map_or(f, |x| x.min(f)));
+        }
+        match free {
+            Some(f) if f < build::MIN_FREE_MB => anyhow::bail!(
+                "Runner 磁碟空間不足：剩 {:.1} GB，每次建置至少需要 {} GB 可用空間。請 Admin 清理這個節點的磁碟（例如 docker system df）後重試。",
+                f as f64 / 1024.0,
+                build::MIN_FREE_MB / 1024
+            ),
+            _ => Ok(()),
+        }
+    }
+
+    /// agent 啟動時：銷毀中斷的驗證環境，移除沒有環境的建置快取與映像；回傳清除的環境
+    pub async fn cleanup_interrupted(&self) -> Vec<String> {
+        let mut gone = Vec::new();
+        if let Ok(mut rd) = tokio::fs::read_dir(self.dir.with_file_name("builds")).await {
+            while let Ok(Some(e)) = rd.next_entry().await {
+                let id = e.file_name().to_string_lossy().into_owned();
+                if valid_env_id(&id) && tokio::fs::try_exists(self.verify_marker(&id)).await.unwrap_or(false) {
+                    self.destroy(&id).await;
+                    let _ = tokio::fs::remove_dir_all(self.builds_dir(&id)).await;
+                    gone.push(id);
+                }
+            }
+        }
+        let known = |id: &str| self.dir.join(id).exists() || self.builds_dir(id).exists();
+        if let Ok(list) = self
+            .docker(&["volume", "ls", "-q", "--filter", "name=caloud-bkcache-"], Duration::from_secs(30))
+            .await
+        {
+            for v in list.split_whitespace() {
+                let Some(id) = v.strip_prefix("caloud-bkcache-") else { continue };
+                if valid_env_id(id) && !known(id) && !gone.iter().any(|g| g == id) {
+                    let _ = self.docker(&["volume", "rm", "-f", v], Duration::from_secs(60)).await;
+                    gone.push(id.to_string());
+                }
+            }
+        }
+        let filter = format!("reference={}*/*", build::IMAGE_PREFIX);
+        if let Ok(list) = self
+            .docker(
+                &["image", "ls", "--format", "{{.Repository}}:{{.Tag}}", "--filter", &filter],
+                Duration::from_secs(30),
+            )
+            .await
+        {
+            for img in list.split_whitespace() {
+                let id = img
+                    .strip_prefix(build::IMAGE_PREFIX)
+                    .and_then(|r| r.split('/').next())
+                    .unwrap_or_default();
+                if valid_env_id(id) && !known(id) {
+                    let _ = self.docker(&["rmi", "-f", img], Duration::from_secs(120)).await;
+                    if !gone.iter().any(|g| g == id) {
+                        gone.push(id.to_string());
+                    }
+                }
+            }
+        }
+        gone
+    }
+
     pub(crate) fn lock(&self, id: &str) -> Arc<tokio::sync::Mutex<()>> {
         self.locks
             .lock()
@@ -374,6 +455,8 @@ impl EnvRunner {
             let resolv = work.join("resolv.conf");
             tokio::fs::write(&resolv, sandbox::resolv_conf(&self.dns)).await?;
             for j in &jobs {
+                // ADR 0018 補充：空間不足時先說清楚，不讓 apt 等工具在建置中途報錯
+                self.check_disk(&work).await?;
                 log.line(&format!("▶ 建置 {} → {}", j.service, j.tag));
                 let out = work.join("out");
                 let _ = tokio::fs::remove_dir_all(&out).await;
@@ -413,6 +496,13 @@ impl EnvRunner {
         }
         if verify.is_none() {
             let _ = tokio::fs::remove_dir_all(&work).await;
+            // 部署環境的建置快取保留上限（驗證環境結束時整個銷毀）
+            log.line(&format!("▶ 整理建置快取（每個環境最多 {} GB）", build::CACHE_KEEP_MB / 1024));
+            let args = build::prune_command(&env.id, &self.buildkit_image, build::CACHE_KEEP_MB);
+            let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+            if let Err(e) = self.docker(&refs, Duration::from_secs(300)).await {
+                log.line(&format!("⚠ 整理建置快取失敗：{}", short(&e.to_string())));
+            }
         } else {
             let _ = tokio::fs::remove_dir_all(work.join("out")).await;
             let _ = tokio::fs::remove_dir_all(work.join("inline")).await;
@@ -695,6 +785,35 @@ mod tests {
         .unwrap();
         std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
         p.display().to_string()
+    }
+
+    // ADR 0018 補充：agent 啟動時清除中斷的驗證、沒有環境的建置快取與映像；保留現有環境的
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn cleans_up_interrupted_verifications_and_orphans() {
+        let base = std::env::temp_dir().join(format!("caloud-orphans-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let extra = "case \"$*\" in 'volume ls'*) printf 'caloud-bkcache-live1234\\ncaloud-bkcache-gone5678\\ncaloud-bkcache-verify12345678ab\\n'; exit 0;; 'image ls --format'*) printf 'caloud-env/live1234/web:1\\ncaloud-env/gone5678/web:1\\n'; exit 0;; esac";
+        let r = EnvRunner::new(fake_docker(&base, extra), base.join("state").join("envs"), vec![]);
+        std::fs::create_dir_all(r.dir.join("live1234")).unwrap();
+        std::fs::create_dir_all(r.builds_dir("verify12345678ab")).unwrap();
+        std::fs::write(r.verify_marker("verify12345678ab"), "v1").unwrap();
+        let mut gone = r.cleanup_interrupted().await;
+        gone.sort();
+        assert_eq!(gone, ["gone5678", "verify12345678ab"]);
+        assert!(!r.builds_dir("verify12345678ab").exists());
+        let log = std::fs::read_to_string(base.join("docker.log")).unwrap();
+        assert!(log.contains("compose -p caloud-env-verify12345678ab down -v"), "{log}");
+        assert!(log.contains("volume rm -f caloud-bkcache-verify12345678ab"), "{log}");
+        assert!(
+            log.contains("volume rm -f caloud-bkcache-gone5678") && log.contains("rmi -f caloud-env/gone5678/web:1"),
+            "{log}"
+        );
+        assert!(
+            !log.contains("caloud-bkcache-live1234 ") && !log.contains("rmi -f caloud-env/live1234"),
+            "{log}"
+        );
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     // ADR 0023：`docker compose ps --format json` 的兩種格式

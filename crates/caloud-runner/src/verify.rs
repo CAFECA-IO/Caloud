@@ -274,7 +274,9 @@ impl EnvRunner {
     /// 執行驗證並逐步回報；一定以 `VerifyDone` 結束
     pub async fn verify(&self, spec: &VerifySpec, tx: &UnboundedSender<AgentMsg>) {
         let env_id = spec.env.id.clone();
+        let marker = self.verify_marker(&env_id);
         let done = |error: Option<String>, kept: bool| {
+            let _ = std::fs::remove_file(&marker);
             // ADR 0021：建置與沙箱的用量在結束前回報
             self.send_usage(Some(tx), "verify", &env_id, &spec.id);
             let _ = tx.send(AgentMsg::VerifyDone {
@@ -286,6 +288,11 @@ impl EnvRunner {
         if !valid_env_id(&env_id) || spec.env.subnet_index > sandbox::MAX_ALLOC_INDEX || spec.env.source.is_none() {
             return done(Some("驗證規格錯誤。".into()), false);
         }
+        // ADR 0018 補充：agent 中途重新啟動時，啟動後據此清除這個驗證環境
+        if let Some(d) = marker.parent() {
+            let _ = std::fs::create_dir_all(d);
+        }
+        let _ = std::fs::write(&marker, &spec.id);
         let (cancel_tx, mut cancel_rx) = tokio::sync::watch::channel(false);
         self.runs
             .lock()
