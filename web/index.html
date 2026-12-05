@@ -53,6 +53,8 @@ const { $, $$, esc, api, relTime, statusPill, tag, showMsg, toast, confirmDialog
 const state = { me: null, apps: [], domains: [], users: [], cafeca: null, appFilter: "all", appQuery: "", domainQuery: "" };
 const isAdmin = () => ["super_admin", "admin"].includes(state.me?.role);
 const appName = (id) => state.apps.find((a) => a.id === id)?.name ?? "（已刪除）";
+/** 帳戶的顯示名稱：代稱或縮短的地址 */
+const userName = (account) => { const u = state.users.find((x) => x.account === account); return u?.handle || `${account.slice(0, 6)}…${account.slice(-4)}`; };
 const roleLabel = (r) => ({ super_admin: "Super Admin", admin: "Admin", member: "Member", pending: "待核准", disabled: "已停用" }[r] || r);
 const currentPage = () => (location.hash.slice(1) || "overview").split("/")[0];
 const pageArg = () => decodeURIComponent(location.hash.slice(1).split("/")[1] || "");
@@ -173,18 +175,27 @@ function openQrLogin() {
 const PAGES = [
   { id: "overview", label: "總覽", icon: "home", render: renderOverview },
   { id: "projects", label: "專案", icon: "branch", render: renderProjects },
-  { id: "apps", label: "Apps", icon: "box", render: renderApps },
-  { id: "domains", label: "網域", icon: "globe", render: renderDomains },
+  { id: "tokens", label: "API 權杖", icon: "key", render: renderTokens },
+  // ADR 0033：系統管理（Admin 以上）；Member 只在擁有既有 App／網域時看到「舊版」項目
+  { id: "apps", label: "系統服務", icon: "box", render: renderApps, admin: true, legacy: "Apps（舊版）" },
+  { id: "domains", label: "網域", icon: "globe", render: renderDomains, admin: true, legacy: "網域（舊版）" },
   { id: "users", label: "使用者", icon: "users", render: renderUsers, admin: true },
-  { id: "nodes", label: "Runner 節點", icon: "box", render: renderNodes, admin: true },
+  { id: "nodes", label: "Runner 節點", icon: "cpu", render: renderNodes, admin: true },
   { id: "tls", label: "HTTPS 憑證", icon: "shield", render: renderTls, admin: true },
   { id: "github", label: "GitHub App", icon: "key", render: renderGithubApp, admin: true },
-  { id: "tokens", label: "API 權杖", icon: "key", render: renderTokens },
 ];
+/** Member 擁有既有 App／網域時，可看到「舊版」頁面（ADR 0033 §1） */
+const legacyVisible = (p) => !isAdmin() && p.legacy && (p.id === "apps" ? state.apps.length : state.domains.length) > 0;
+const pageVisible = (p) => !p.admin || isAdmin() || legacyVisible(p);
+/** 目前頁面是 Admin 的系統管理頁 */
+const onAdminPage = () => { const p = PAGES.find((x) => x.id === currentPage()); return !!p?.admin && isAdmin(); };
 function renderShell() {
   const pendingUsers = state.users.filter((u) => u.role === "pending").length;
-  $("#nav").innerHTML = PAGES.filter((p) => !p.admin || isAdmin()).map((p) =>
-    `<a class="c-sidebar__item" href="#${p.id}" data-page="${p.id}">${icon(p.icon)}<span>${p.label}</span>${p.id === "users" && pendingUsers ? `<span class="c-sidebar__count" aria-label="${pendingUsers} 位待核准">${pendingUsers}</span>` : ""}</a>`).join("");
+  const item = (p, label = p.label) =>
+    `<a class="c-sidebar__item" href="#${p.id}" data-page="${p.id}">${icon(p.icon)}<span>${label}</span>${p.id === "users" && pendingUsers ? `<span class="c-sidebar__count" aria-label="${pendingUsers} 位待核准">${pendingUsers}</span>` : ""}</a>`;
+  const normal = PAGES.filter((p) => !p.admin).map((p) => item(p)).concat(PAGES.filter(legacyVisible).map((p) => item(p, p.legacy)));
+  const admin = isAdmin() ? `<div class="c-sidebar__group c-sidebar__group--admin" role="group" aria-label="系統管理（Admin 專用）"><div class="c-sidebar__group-title">${icon("shield")}<span>系統管理</span></div>${PAGES.filter((p) => p.admin).map((p) => item(p)).join("")}</div>` : "";
+  $("#nav").innerHTML = normal.join("") + admin;
   const m = state.me;
   $("#account").innerHTML = `<span class="c-account__avatar" aria-hidden="true"></span><span class="c-account__text"><span class="c-account__name" title="${esc(m.account)}">${esc(m.handle || m.account.slice(0, 6) + "…" + m.account.slice(-4))}</span><span class="c-account__role">${esc(roleLabel(m.role))}</span></span>`;
   // 側欄寬度有限：只顯示圖示，文字在 title 與 aria-label
@@ -206,15 +217,17 @@ $("#switch-btn").addEventListener("click", switchAccount);
 
 function route() {
   if (currentPage() === "github-complete") return completeGithub();
-  const page = PAGES.find((p) => p.id === currentPage() && (!p.admin || isAdmin())) || PAGES[0];
+  const page = PAGES.find((p) => p.id === currentPage() && pageVisible(p)) || PAGES[0];
   markNav();
+  $("#page").classList.toggle("c-page--admin", !!page.admin && isAdmin());
   document.title = `${page.label} · Caloud`;
   page.render();
 }
 window.addEventListener("hashchange", route);
 
 function pageHeader(title, desc, actions = "") {
-  return `<header class="c-page-header"><div class="c-page-header__text"><h1 class="c-page-header__title">${esc(title)}</h1><p class="c-page-header__desc">${esc(desc)}</p></div>${actions ? `<div class="c-page-header__actions">${actions}</div>` : ""}</header>`;
+  const badge = onAdminPage() ? ` ${tag("shield", "admin", "Admin 專用")}` : "";
+  return `<header class="c-page-header"><div class="c-page-header__text"><h1 class="c-page-header__title">${esc(title)}${badge}</h1><p class="c-page-header__desc">${esc(desc)}</p></div>${actions ? `<div class="c-page-header__actions">${actions}</div>` : ""}</header>`;
 }
 
 async function refresh(...what) {
@@ -224,45 +237,59 @@ async function refresh(...what) {
 }
 
 // ─────────────── 總覽 FR-UI-09 ───────────────
+/** 總覽：專案摘要；Admin 另有「系統」區塊（ADR 0033） */
 async function renderOverview() {
   const page = $("#page");
-  page.innerHTML = pageHeader("總覽", "所有 App 與網域的目前狀態，以及需要你處理的事項。") +
-    `<div class="l-grid" id="stats">${Array(4).fill('<div class="c-stat"><span class="c-skeleton"></span><span class="c-skeleton"></span></div>').join("")}</div><div id="todo"></div>`;
-  try { await refresh("apps", "domains", "users"); renderShell(); }
-  catch (err) { return page.insertAdjacentHTML("beforeend", `<p class="c-msg c-msg--danger" role="alert">${esc(err.message)}</p>`); }
+  page.innerHTML = pageHeader("總覽", isAdmin() ? "你的專案，以及系統服務、網域與使用者的狀態。" : "你的專案與需要處理的事項。") +
+    `<div class="l-grid" id="stats">${Array(3).fill('<div class="c-stat"><span class="c-skeleton"></span><span class="c-skeleton"></span></div>').join("")}</div><div id="todo"></div><div id="sys"></div>`;
+  let projects;
+  try {
+    [projects] = await Promise.all([api("/api/projects"), isAdmin() ? refresh("apps", "domains", "users") : null]);
+    renderShell();
+  } catch (err) { return page.insertAdjacentHTML("beforeend", `<p class="c-msg c-msg--danger" role="alert">${esc(err.message)}</p>`); }
+  const mine = isAdmin() ? projects.filter((p) => p.owner === state.me.account) : projects;
+  const badVerify = mine.filter((p) => ["failed", "error"].includes(p.verify_status));
+  const review = mine.filter((p) => p.status === "needs_review");
+  const stat = (label, value, total, meta, href) => `<a class="c-stat" href="${href}"><span class="c-stat__label">${label}</span><span class="c-stat__value">${value}${total !== null ? `<span class="u-muted u-small"> / ${total}</span>` : ""}</span><span class="c-stat__meta">${meta}</span></a>`;
+  $("#stats").innerHTML =
+    stat("我的專案", mine.length, null, review.length ? `${statusPill("project", "needs_review")} ${review.length} 個待確認` : "沒有待確認的設定", "#projects") +
+    stat("驗證通過", mine.filter((p) => p.verify_status === "passed").length, mine.length, badVerify.length ? `${statusPill("verify", "failed")} ${badVerify.length} 個未通過` : "沒有未通過的驗證", "#projects") +
+    stat("待處理", badVerify.length + review.length, null, badVerify.length + review.length ? "見下方清單" : "目前沒有", "#overview");
+  const row = (i) => `<div class="c-banner ${i.tone ? "c-banner--" + i.tone : ""}">${icon(i.icon)}<div class="c-banner__body"><strong>${esc(i.title)}</strong><span class="u-muted u-small">${esc(i.body)}</span></div><a class="c-btn c-btn--sm" href="${i.href}">${i.action}</a></div>`;
+  const items = [
+    ...badVerify.map((p) => ({ tone: "danger", icon: "alert", title: `${p.name} 驗證未通過`, body: "查看驗證報告中的 Blocker 與 High 問題。", href: `#projects/${p.id}`, action: "查看" })),
+    ...review.map((p) => ({ tone: "warning", icon: "alert", title: `${p.name} 需要確認設定`, body: "確認解析結果後才能驗證與部署。", href: `#projects/${p.id}/settings`, action: "前往設定" })),
+  ];
+  $("#todo").innerHTML = `<section class="c-card"><div class="c-card__header"><h2 class="c-card__title">需要處理</h2></div><div class="c-card__body">${
+    items.length ? items.map(row).join("") : empty({ iconName: "check", title: "目前沒有待處理事項", body: mine.length ? "你的專案都運作正常。" : "從 GitHub 匯入第一個專案開始。", action: mine.length ? "" : `<a class="c-btn c-btn--primary" href="#projects">前往專案</a>` })}</div></section>`;
+  if (!isAdmin()) return;
+  // Admin：系統服務、網域、使用者與他人的專案
   const running = state.apps.filter((a) => a.status === "running").length;
   const failed = state.apps.filter((a) => a.status === "failed");
   const live = state.domains.filter((d) => routeState(d) === "live").length;
   const unverified = state.domains.filter((d) => !d.verified);
   const unbound = state.domains.filter((d) => d.verified && !d.app_id);
   const pending = state.users.filter((u) => u.role === "pending");
-  const todoCount = failed.length + unverified.length + unbound.length + pending.length;
-  const stat = (label, value, total, meta, href) => `<a class="c-stat" href="${href}"><span class="c-stat__label">${label}</span><span class="c-stat__value">${value}${total !== null ? `<span class="u-muted u-small"> / ${total}</span>` : ""}</span><span class="c-stat__meta">${meta}</span></a>`;
-  $("#stats").innerHTML =
-    stat("運作中的 App", running, state.apps.length, failed.length ? `${statusPill("app", "failed")} ${failed.length} 個` : "沒有失敗的 App", "#apps") +
-    stat("轉發中的網域", live, state.domains.length, unverified.length ? `${statusPill("domain", false)} ${unverified.length} 個` : "全部已驗證", "#domains") +
-    stat("待處理", todoCount, null, todoCount ? "見下方清單" : "目前沒有", "#overview") +
-    (isAdmin() ? stat("使用者", state.users.length, null, pending.length ? `${statusPill("role", "pending")} ${pending.length} 位` : "沒有待核准", "#users") : "");
-  const projects = await api("/api/projects").catch(() => []);
-  const badVerify = projects.filter((p) => ["failed", "error"].includes(p.verify_status));
-  const items = [
-    ...badVerify.map((p) => ({ tone: "danger", icon: "alert", title: `${p.name} 驗證未通過`, body: "查看驗證報告中的 Blocker 與 High 問題。", href: `#projects/${p.id}`, action: "查看" })),
-    ...failed.map((a) => ({ tone: "danger", icon: "alert", title: `${a.name} 部署失敗`, body: a.last_error || "請查看 log 了解原因。", href: "#apps", action: "查看" })),
+  const others = projects.filter((p) => p.owner !== state.me.account);
+  const sysItems = [
+    ...failed.map((a) => ({ tone: "danger", icon: "alert", title: `系統服務 ${a.name} 部署失敗`, body: a.last_error || "請查看 log 了解原因。", href: "#apps", action: "查看" })),
     ...unverified.map((d) => ({ tone: "warning", icon: "globe", title: `${d.hostname} 尚未驗證`, body: "設定 DNS TXT 紀錄後按「驗證」。", href: "#domains", action: "前往設定" })),
-    ...unbound.map((d) => ({ tone: "", icon: "link", title: `${d.hostname} 尚未綁定 App`, body: "選擇要轉發的 App 與 port。", href: "#domains", action: "綁定" })),
-    ...pending.map((u) => ({ tone: "warning", icon: "users", title: `${u.handle || u.account.slice(0, 10) + "…"} 等待核准`, body: "核准後才能部署 App 與托管網域。", href: "#users", action: "審核" })),
+    ...unbound.map((d) => ({ tone: "", icon: "link", title: `${d.hostname} 尚未綁定`, body: "選擇要轉發的系統服務與 port。", href: "#domains", action: "綁定" })),
+    ...pending.map((u) => ({ tone: "warning", icon: "users", title: `${u.handle || u.account.slice(0, 10) + "…"} 等待核准`, body: "核准後才能匯入與部署專案。", href: "#users", action: "審核" })),
   ];
-  $("#todo").innerHTML = `<section class="c-card"><div class="c-card__header"><h2 class="c-card__title">需要處理</h2></div><div class="c-card__body">${
-    items.length
-      ? items.map((i) => `<div class="c-banner ${i.tone ? "c-banner--" + i.tone : ""}">${icon(i.icon)}<div class="c-banner__body"><strong>${esc(i.title)}</strong><span class="u-muted u-small">${esc(i.body)}</span></div><a class="c-btn c-btn--sm" href="${i.href}">${i.action}</a></div>`).join("")
-      : empty({ iconName: "check", title: "目前沒有待處理事項", body: "所有 App 與網域都運作正常。" })}</div></section>`;
+  $("#sys").innerHTML = `<section class="c-admin-zone" aria-label="系統（Admin 專用）"><div class="c-admin-zone__title">${icon("shield")}<span>系統（Admin 專用）</span></div>
+    <div class="l-grid">${stat("運作中的系統服務", running, state.apps.length, failed.length ? `${statusPill("app", "failed")} ${failed.length} 個` : "沒有失敗的服務", "#apps")}${stat("轉發中的網域", live, state.domains.length, unverified.length ? `${statusPill("domain", false)} ${unverified.length} 個` : "全部已驗證", "#domains")}${stat("使用者", state.users.length, null, pending.length ? `${statusPill("role", "pending")} ${pending.length} 位` : "沒有待核准", "#users")}${stat("其他人的專案", others.length, null, others.filter((p) => ["failed", "error"].includes(p.verify_status)).length ? `${statusPill("verify", "failed")} ${others.filter((p) => ["failed", "error"].includes(p.verify_status)).length} 個未通過` : "沒有未通過的驗證", "#projects")}</div>
+    ${sysItems.length ? `<div class="l-stack">${sysItems.map(row).join("")}</div>` : ""}</section>`;
 }
 
 // ─────────────── Apps FR-APP-* / FR-UI-08 / FR-UI-10 ───────────────
+/** ADR 0033：Member 的既有 App／網域頁說明 */
+const legacyBanner = `<div class="c-banner c-banner--warning">${icon("alert")}<div class="c-banner__body"><strong>App 與網域已改為 Admin 管理的系統服務</strong><span class="u-small">你既有的 App 與網域會繼續運作，可以檢視、停止或刪除，但不能再建立、修改或重新部署。新的服務請改用專案部署；自訂網域之後由專案提供。</span><div class="l-row"><a class="c-btn c-btn--sm c-btn--primary" href="#projects">前往專案</a></div></div></div>`;
 let pollTimer = null;
 async function renderApps() {
-  $("#page").innerHTML = pageHeader("Apps", "每個 App 是一份 docker compose。上傳後立即部署，再到「網域」把流量轉過來。",
-    `<button class="c-btn c-btn--primary" id="new-app">${icon("plus")}<span>新增 App</span></button>`) +
+  $("#page").innerHTML = (isAdmin() ? pageHeader("系統服務", "平臺自己的服務（App）：docker compose 直接在控制面主機執行，可用特權、主機網路與 TLS 直通。用戶的服務請用專案。",
+    `<button class="c-btn c-btn--primary" id="new-app">${icon("plus")}<span>新增系統服務</span></button>`)
+    : pageHeader("Apps（舊版）", "") + legacyBanner) +
     `<section class="c-card"><div class="c-card__header">
       <label class="c-search">${icon("search")}<span class="u-sr-only">搜尋 App</span><input class="c-input" id="app-q" placeholder="搜尋名稱" value="${esc(state.appQuery)}"></label>
       <div class="c-segmented" role="group" aria-label="狀態篩選" id="app-filter">${[["all", "全部"], ["running", "運作中"], ["deploying", "部署中"], ["failed", "失敗"], ["stopped", "已停止"]].map(([v, l]) => `<button class="c-segmented__item ${state.appFilter === v ? "is-active" : ""}" data-v="${v}" aria-pressed="${state.appFilter === v}">${l}</button>`).join("")}</div>
@@ -270,7 +297,7 @@ async function renderApps() {
       <thead><tr><th>名稱</th><th>狀態</th><th>網域</th><th>更新</th><th><span class="u-sr-only">操作</span></th></tr></thead>
       <tbody id="apps">${skeletonRows(5)}</tbody></table></div></div></section>
     <p class="c-msg c-msg--danger" id="apps-msg" role="alert"></p>`;
-  $("#new-app").addEventListener("click", openNewApp);
+  $("#new-app")?.addEventListener("click", openNewApp);
   $("#app-q").addEventListener("input", (e) => { state.appQuery = e.target.value; drawApps(); });
   $("#app-filter").addEventListener("click", (e) => {
     const b = e.target.closest("[data-v]"); if (!b) return;
@@ -301,7 +328,7 @@ function drawApps() {
       <td class="u-small">${doms.length ? doms.map((d) => esc(d.hostname)).join("<br>") : '<span class="u-muted">—</span>'}</td>
       <td class="u-muted u-small u-nowrap">${relTime(a.updated_at)}</td>
       <td><div class="c-table__actions">
-        <button class="c-btn c-btn--ghost c-btn--icon c-btn--sm" data-act="deploy" aria-label="部署 ${esc(a.name)}" title="部署">${icon(a.status === "running" ? "refresh" : "play")}</button>
+        ${isAdmin() ? `<button class="c-btn c-btn--ghost c-btn--icon c-btn--sm" data-act="deploy" aria-label="部署 ${esc(a.name)}" title="部署">${icon(a.status === "running" ? "refresh" : "play")}</button>` : ""}
         <button class="c-btn c-btn--ghost c-btn--icon c-btn--sm" data-act="stop" aria-label="停止 ${esc(a.name)}" title="停止" ${a.status === "stopped" ? "disabled" : ""}>${icon("stop")}</button>
         <button class="c-btn c-btn--ghost c-btn--icon c-btn--sm c-btn--danger" data-act="delete" aria-label="刪除 ${esc(a.name)}" title="刪除">${icon("trash")}</button>
       </div></td></tr>`;
@@ -412,7 +439,7 @@ async function openApp(id) {
   const dr = drawer({ title: app.name, subtitle: `${statusPill("app", app.status)} <span class="u-mono">${esc(app.id)}</span>` });
   dr.body.innerHTML = `<div class="c-tabs" role="tablist">${[["info", "概覽"], ["compose", "compose"], ["logs", "Logs"]].map(([v, l], i) => `<button class="c-tabs__item ${i ? "" : "is-active"}" role="tab" data-tab="${v}" aria-selected="${!i}">${l}</button>`).join("")}</div><div id="ad-panel" class="l-stack"></div>`;
   dr.footer.classList.remove("u-hidden");
-  dr.footer.innerHTML = `<button class="c-btn c-btn--danger" data-a="delete">${icon("trash")}<span>刪除</span></button><span class="l-spacer"></span><button class="c-btn" data-a="stop">${icon("stop")}<span>停止</span></button><button class="c-btn c-btn--primary" data-a="deploy">${icon("refresh")}<span>重新部署</span></button>`;
+  dr.footer.innerHTML = `<button class="c-btn c-btn--danger" data-a="delete">${icon("trash")}<span>刪除</span></button><span class="l-spacer"></span><button class="c-btn" data-a="stop">${icon("stop")}<span>停止</span></button>${isAdmin() ? `<button class="c-btn c-btn--primary" data-a="deploy">${icon("refresh")}<span>重新部署</span></button>` : ""}`;
   dr.footer.addEventListener("click", async (e) => {
     const b = e.target.closest("[data-a]"); if (!b) return;
     if ((await appAction(b.dataset.a, app, b)) && b.dataset.a === "delete") dr.close();
@@ -493,7 +520,7 @@ async function loadProjects() {
   try { list = await api("/api/projects"); } catch (err) { return showMsg($("#projects-msg"), err); }
   const tbody = $("#projects"); if (!tbody) return;
   tbody.innerHTML = list.length ? list.map((p) => `<tr class="is-clickable" data-id="${esc(p.id)}" tabindex="0">
-      <td><div class="c-table__primary">${esc(p.name)}</div>${p.root ? `<div class="c-table__secondary u-mono">${esc(p.root)}/</div>` : ""}</td>
+      <td><div class="c-table__primary">${esc(p.name)}${isAdmin() && p.owner !== state.me.account ? ` ${tag("user", "admin", `Admin 檢視：${userName(p.owner)} 的專案`)}` : ""}</div>${p.root ? `<div class="c-table__secondary u-mono">${esc(p.root)}/</div>` : ""}</td>
       <td><span class="u-mono u-small">${esc(repoShort(p.repo_url))}</span><div class="c-table__secondary u-mono">${esc(p.git_ref || p.branch || "預設分支")}</div></td>
       <td>${statusPill("project", p.status)}${p.verify_status ? ` ${statusPill("verify", p.verify_status)}` : ""}${p.error ? `<div class="c-table__secondary u-truncate" title="${esc(p.error)}">${esc(p.error)}</div>` : ""}</td>
       <td class="u-muted u-small u-nowrap">${relTime(p.updated_at)}</td></tr>`).join("")
@@ -721,11 +748,12 @@ function drawHead(id) {
   const risk = [
     s.paused ? "" : btn({ act: "pause", ic: "pause", label: "暫停專案", tone: "risk", tip: "暫停專案：網址回 503（需確認）",
       off: s.deploying ? "部署完成後可暫停" : d?.status !== "running" ? "尚未上線，沒有可暫停的服務" : "" }),
-    isAdmin() ? btn({ act: "force", ic: "bolt", label: "強制部署", tone: "risk",
-      tip: s.failedNext ? `強制部署 ${short(s.next)}：略過驗證（需確認）` : "",
-      off: noConfig || (s.deploying ? "部署中…" : s.paused ? "已暫停，請先恢復" : !s.failedNext ? "沒有未通過驗證的版本，不需要強制部署" : "") }) : "",
     btn({ act: "delete", ic: "trash", label: "刪除專案", tone: "risk", tip: "刪除專案與資料（需確認）" }),
   ];
+  // ADR 0033：Admin 專用操作放在紫色群組
+  const adminTools = isAdmin() ? [btn({ act: "force", ic: "bolt", label: "強制部署（Admin）", tone: "admin",
+      tip: s.failedNext ? `Admin：強制部署 ${short(s.next)}，略過驗證（需確認）` : "",
+      off: noConfig || (s.deploying ? "部署中…" : s.paused ? "已暫停，請先恢復" : !s.failedNext ? "沒有未通過驗證的版本，不需要強制部署" : "") })] : [];
   const reason = p.status === "analyzing" ? "正在解析儲存庫，完成後會更新。"
     : s.resuming ? "正在恢復專案。"
     : s.paused ? "專案已暫停：網址回「此服務暫停中」，部署前請先恢復。"
@@ -741,7 +769,8 @@ function drawHead(id) {
       <p class="c-page-header__desc">${esc(`${repoShort(p.repo_url)} · ${p.git_ref || p.branch || "預設分支"}${p.root ? ` · 根目錄 ${p.root}/` : ""}${p.installation_id ? " · GitHub App" : ""} · ${statusText}`)}</p></div>
     <div class="c-toolbar"><div class="c-toolbar__actions" role="toolbar" aria-label="專案操作">${tools.join("")}
       <span class="c-toolbar__divider" aria-hidden="true"></span>
-      <div class="c-toolbar__risk" role="group" aria-label="高風險操作（需確認）">${risk.join("")}</div></div>
+      <div class="c-toolbar__risk" role="group" aria-label="高風險操作（需確認）">${risk.join("")}</div>
+      ${adminTools.length ? `<div class="c-toolbar__admin" role="group" aria-label="Admin 專用操作">${adminTools.join("")}</div>` : ""}</div>
       <p class="c-toolbar__reason" role="status">${esc(reason)}</p></div>`;
   const missing = missingVars(pj.vars).length;
   const tab = projectTab();
@@ -752,6 +781,8 @@ function drawHead(id) {
 function drawGlobal() {
   const { project: p } = pj.data;
   const out = [];
+  // ADR 0033：Admin 檢視他人的專案
+  if (isAdmin() && p.owner !== state.me.account) out.push(`<div class="c-admin-zone"><div class="c-admin-zone__title">${icon("shield")}<span>你以 Admin 身分檢視 ${esc(userName(p.owner))} 的專案</span></div><span class="u-small u-muted">你的操作會以你的帳戶寫入稽核紀錄。</span></div>`);
   if (p.status === "analyzing") out.push(banner("", "loader", "正在取得並解析儲存庫", "通常在一分鐘內完成，這頁會自動更新。"));
   if (p.status === "error") out.push(banner("danger", "alert", "解析失敗", esc(p.error)));
   $("#pj-global").innerHTML = out.join("");
@@ -1180,10 +1211,10 @@ function drawSettings(id, box) {
       ${rows ? `<div class="c-table-wrap"><table class="c-table"><thead><tr><th>服務</th><th>記憶體</th><th>CPU</th><th>來源</th></tr></thead><tbody>${rows}
         <tr><td class="c-table__primary">合計</td><td>${fmtGb(lim.total_memory_mb)}</td><td>${fmtCpu(lim.total_cpus)}</td><td></td></tr></tbody></table></div>` : '<p class="u-small u-muted">確認設定後顯示各服務的資源。</p>'}
       <p class="u-small u-muted">${esc(capText)}。服務在 compose 以 <code class="c-code">mem_limit</code>、<code class="c-code">cpus</code>（或 <code class="c-code">deploy.resources.limits</code>）宣告用量，沒有宣告以 1 GB、1 核計。${isAdmin() ? "" : "需要更多請聯絡 Admin。"}</p>
-      ${isAdmin() ? `<div class="l-grid">
+      ${isAdmin() ? `<div class="c-admin-zone"><div class="c-admin-zone__title">${icon("shield")}<span>Admin：放寬這個專案的資源上限</span></div><div class="l-grid">
         <label class="c-field"><span class="c-field__label">記憶體合計上限（GB）</span><input class="c-input" id="pl-mem" type="number" min="1" max="128" step="1" value="${lim.memory_mb ? lim.memory_mb / 1024 : ""}" placeholder="預設：每個服務 1 GB"></label>
         <label class="c-field"><span class="c-field__label">CPU 合計上限（核）</span><input class="c-input" id="pl-cpu" type="number" min="1" max="64" step="0.5" value="${lim.cpus ?? ""}" placeholder="預設：每個服務 1 核"></label></div>
-        <div class="l-row"><span class="c-field__error" id="pl-err" role="alert"></span><span class="l-spacer"></span><span class="u-small u-muted">只有 Admin 能調整；留空恢復預設。</span><button class="c-btn" id="pl-save" disabled>儲存資源上限</button></div>` : ""}`));
+        <div class="l-row"><span class="c-field__error" id="pl-err" role="alert"></span><span class="l-spacer"></span><span class="u-small u-muted">只有 Admin 能調整；留空恢復預設。</span><button class="c-btn" id="pl-save" disabled>儲存資源上限</button></div></div>` : ""}`));
   }
 
   // ADR 0031：部署策略
@@ -1479,13 +1510,14 @@ function routeState(d) {
   return state.apps.find((a) => a.id === d.app_id)?.status === "running" ? "live" : "idle";
 }
 async function renderDomains() {
-  $("#page").innerHTML = pageHeader("網域", "托管網域並轉發到 App。新增後依步驟設定 DNS、驗證擁有權，再綁定 App。",
-    `<button class="c-btn c-btn--primary" id="new-dom">${icon("plus")}<span>新增網域</span></button>`) +
+  $("#page").innerHTML = (isAdmin() ? pageHeader("網域", "托管網域並轉發到系統服務。新增後依步驟設定 DNS、驗證擁有權，再綁定。",
+    `<button class="c-btn c-btn--primary" id="new-dom">${icon("plus")}<span>新增網域</span></button>`)
+    : pageHeader("網域（舊版）", "") + legacyBanner) +
     `<section class="c-card"><div class="c-card__header"><label class="c-search">${icon("search")}<span class="u-sr-only">搜尋網域</span><input class="c-input" id="dom-q" placeholder="搜尋網域" value="${esc(state.domainQuery)}"></label></div>
     <div class="c-card__body c-card__body--flush"><div class="c-table-wrap"><table class="c-table">
       <thead><tr><th>網域</th><th>驗證</th><th>轉發</th><th>TLS</th></tr></thead><tbody id="domains">${skeletonRows(4)}</tbody></table></div></div></section>
     <p class="c-msg c-msg--danger" id="domains-msg" role="alert"></p>`;
-  $("#new-dom").addEventListener("click", () => openDomain(null));
+  $("#new-dom")?.addEventListener("click", () => openDomain(null));
   $("#dom-q").addEventListener("input", (e) => { state.domainQuery = e.target.value; drawDomains(); });
   try { await refresh("domains", "apps"); showMsg($("#domains-msg"), null); } catch (err) { return showMsg($("#domains-msg"), err); }
   drawDomains();
@@ -1907,6 +1939,8 @@ async function boot() {
   $("#login").classList.add("u-hidden");
   $("#shell").classList.remove("u-hidden");
   if (isAdmin()) state.users = await api("/api/users").catch(() => []);
+  // ADR 0033：Member 只在擁有既有 App／網域時顯示「舊版」頁面
+  else [state.apps, state.domains] = await Promise.all([api("/api/apps").catch(() => []), api("/api/domains").catch(() => [])]);
   renderShell();
   route();
 }

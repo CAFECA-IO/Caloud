@@ -8,6 +8,9 @@ pub enum ApiError {
     Unauthorized,
     #[error("權限不足")]
     Forbidden,
+    /// 403，附說明
+    #[error("{0}")]
+    ForbiddenMsg(String),
     #[error("找不到資源")]
     NotFound,
     #[error("{0}")]
@@ -41,7 +44,7 @@ impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
         let status = match &self {
             ApiError::Unauthorized => StatusCode::UNAUTHORIZED,
-            ApiError::Forbidden => StatusCode::FORBIDDEN,
+            ApiError::Forbidden | ApiError::ForbiddenMsg(_) => StatusCode::FORBIDDEN,
             ApiError::NotFound => StatusCode::NOT_FOUND,
             ApiError::BadRequest(_) => StatusCode::BAD_REQUEST,
             ApiError::Conflict(_) => StatusCode::CONFLICT,

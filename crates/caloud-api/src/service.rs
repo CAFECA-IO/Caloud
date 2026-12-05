@@ -26,6 +26,16 @@ pub mod volume;
 
 // ───────────────────────── App ─────────────────────────
 
+/// ADR 0033：建立、變更 App 與網域只給 Admin 以上（系統服務）
+pub fn require_system(me: &CurrentUser) -> ApiResult<()> {
+    me.require_deploy()?;
+    if me.role().is_admin() {
+        Ok(())
+    } else {
+        Err(ApiError::ForbiddenMsg("App 與網域只開放 Admin 管理，請改用專案部署。".into()))
+    }
+}
+
 /// FR-APP-01：admin+ 看全部，其餘只看自己的
 pub async fn list_apps(s: &AppState, me: &CurrentUser) -> ApiResult<Vec<App>> {
     me.require_deploy()?;
@@ -207,7 +217,7 @@ pub async fn get_app(s: &AppState, me: &CurrentUser, id: &str) -> ApiResult<Valu
 
 /// FR-APP-01～03、FR-APP-13～16：建立 App；`deploy` 為 true 時立即在背景部署
 pub async fn create_app(s: &AppState, me: &CurrentUser, input: AppInput) -> ApiResult<App> {
-    me.require_deploy()?;
+    require_system(me)?;
     let source = input
         .source
         .clone()
@@ -302,6 +312,7 @@ pub async fn create_app(s: &AppState, me: &CurrentUser, input: AppInput) -> ApiR
 
 /// FR-APP-04、FR-APP-13～16：更新 App；省略的欄位維持原值；`deploy` 為 true 時立即重新部署
 pub async fn update_app(s: &AppState, me: &CurrentUser, id: &str, input: AppInput) -> ApiResult<App> {
+    require_system(me)?;
     let old = owned_app(s, me, id).await?;
     let privileged = input.privileged.unwrap_or(old.privileged);
     if old.source == "git" || privileged || old.privileged {
@@ -388,6 +399,7 @@ pub async fn update_app(s: &AppState, me: &CurrentUser, id: &str, input: AppInpu
 
 /// FR-APP-03：重新部署（背景執行；Git 來源會重新取得指定 ref）
 pub async fn deploy_app(s: &AppState, me: &CurrentUser, id: &str) -> ApiResult<()> {
+    require_system(me)?;
     let app = owned_app(s, me, id).await?;
     let compose = match git_source(&app) {
         Some(_) => None,
@@ -547,7 +559,7 @@ pub fn dns_records(d: &Domain) -> Value {
 
 /// FR-DOM-01、FR-DOM-02
 pub async fn create_domain(s: &AppState, me: &CurrentUser, hostname: &str) -> ApiResult<Domain> {
-    me.require_deploy()?;
+    require_system(me)?;
     let hostname = normalize_hostname(hostname)?;
     let token = format!("caloud-{}", uuid::Uuid::new_v4().simple());
     let d: Domain = sqlx::query_as("INSERT INTO domains (hostname, owner, verify_token, created_at) VALUES (?, ?, ?, ?) RETURNING *")
@@ -582,6 +594,7 @@ async fn owned_domain(s: &AppState, me: &CurrentUser, hostname: &str) -> ApiResu
 
 /// FR-DOM-02：透過 DNS-over-HTTPS 查詢 TXT 紀錄驗證擁有權
 pub async fn verify_domain(s: &AppState, me: &CurrentUser, hostname: &str) -> ApiResult<Domain> {
+    require_system(me)?;
     let d = owned_domain(s, me, hostname).await?;
     let name = format!("_caloud-challenge.{}", d.hostname);
     let v: Value = s
@@ -635,6 +648,7 @@ pub struct BindInput {
 
 /// FR-DOM-03、FR-DOM-09、FR-DOM-10：將網域轉向某個 App 的 service:port；`app_id` 為 None 表示解除綁定
 pub async fn bind_domain(s: &AppState, me: &CurrentUser, hostname: &str, b: BindInput) -> ApiResult<Domain> {
+    require_system(me)?;
     let d = owned_domain(s, me, hostname).await?;
     let tls_mode = b.tls_mode.clone().unwrap_or_else(|| "none".into());
     if tls_mode != "none" && tls_mode != "passthrough" {

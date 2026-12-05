@@ -16,6 +16,16 @@ use serde_json::{json, Map, Value};
 /// 支援的協定版本，第一個為最新
 pub const PROTOCOL_VERSIONS: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26"];
 
+/// Member 的個人權杖（ADR 0033）：以專案流程為主
+const MEMBER_INSTRUCTIONS: &str =
+    "這是 Caloud MCP。Caloud 從 GitHub 儲存庫解析、驗證並部署你的專案；所有專案工具都需帶 project_id（專案 ID 見 Caloud 專案頁網址）。\n\
+建議流程：\n\
+1. get_project_status：看線上版本、分支最新 commit 與它的驗證摘要、驗證計畫，以及 staging 狀態。\n\
+2. get_verification → get_issues：每個問題有位置、程式碼片段與修正方向；需要時用 get_logs、get_report。\n\
+3. 修正後 commit、push 到專案追蹤的分支；wait_for_verification 帶新的 commit 等待結果。\n\
+4. 通過驗證後可用 deploy_staging 部署到 staging 測試；production 由專案設定自動或在網頁部署。";
+
+/// Admin 以上的個人權杖：系統服務（App）、網域與專案
 const INSTRUCTIONS: &str = "這是 Caloud MCP。Caloud 是自架容器托管平台：上傳 docker compose 檔建立 App 並立即部署，再把網域轉發到 App 的 service:port。\n\
 常見流程：\n\
 1. 部署：create_app（compose 不可使用 ports、privileged、主機路徑掛載、build）→ list_apps／get_app 查看狀態（deploying → running／failed）→ get_app_logs 排查。\n\
@@ -151,7 +161,11 @@ async fn dispatch(s: &AppState, me: &Caller, method: &str, params: &Value) -> Re
                 "protocolVersion": version,
                 "capabilities": { "tools": { "listChanged": false } },
                 "serverInfo": server_info(&s.cfg.public_origin),
-                "instructions": match me { Caller::User(_) => INSTRUCTIONS, Caller::Project(_) => AGENT_INSTRUCTIONS },
+                "instructions": match me {
+                    Caller::User(u) if u.role().is_admin() => INSTRUCTIONS,
+                    Caller::User(_) => MEMBER_INSTRUCTIONS,
+                    Caller::Project(_) => AGENT_INSTRUCTIONS,
+                },
             }))
         }
         "ping" => Ok(json!({})),
@@ -215,7 +229,28 @@ struct Tool {
 }
 
 fn is_admin_tool(t: &Tool) -> bool {
-    matches!(t.def["name"].as_str(), Some("list_users" | "set_user_role" | "create_git_app"))
+    // ADR 0033：App 與網域工具只給 Admin 以上
+    matches!(
+        t.def["name"].as_str(),
+        Some(
+            "list_users"
+                | "set_user_role"
+                | "list_apps"
+                | "get_app"
+                | "create_app"
+                | "create_git_app"
+                | "update_app"
+                | "deploy_app"
+                | "stop_app"
+                | "delete_app"
+                | "get_app_logs"
+                | "list_domains"
+                | "create_domain"
+                | "verify_domain"
+                | "bind_domain"
+                | "delete_domain"
+        )
+    )
 }
 
 #[derive(Clone, Copy, Default)]

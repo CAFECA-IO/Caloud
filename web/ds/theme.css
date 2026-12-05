@@ -41,6 +41,11 @@
   --color-sidebar-active-bg: #1e293b;
   --color-sidebar-border: #1e293b;
   --color-overlay: rgb(15 23 42 / 0.45);
+  --color-admin: #6d28d9;
+  --color-admin-subtle: #f6f2ff;
+  --color-admin-border: #ddd1fb;
+  --color-sidebar-admin-bg: rgb(139 92 246 / 0.16);
+  --color-sidebar-admin-text: #c4b5fd;
   --shadow-card: 0 1px 2px rgb(16 24 40 / 0.06);
   --shadow-overlay: 0 16px 40px rgb(16 24 40 / 0.18);
   color-scheme: light;
@@ -75,6 +80,11 @@
     --color-sidebar-active-bg: #162030;
     --color-sidebar-border: #161d29;
     --color-overlay: rgb(0 0 0 / 0.6);
+    --color-admin: #c4b5fd;
+    --color-admin-subtle: #1a1530;
+    --color-admin-border: #3a2e63;
+    --color-sidebar-admin-bg: rgb(139 92 246 / 0.14);
+    --color-sidebar-admin-text: #c4b5fd;
     --shadow-card: none;
     --shadow-overlay: 0 16px 40px rgb(0 0 0 / 0.5);
     color-scheme: dark;
@@ -109,6 +119,11 @@
   --color-sidebar-active-bg: #162030;
   --color-sidebar-border: #161d29;
   --color-overlay: rgb(0 0 0 / 0.6);
+  --color-admin: #c4b5fd;
+  --color-admin-subtle: #1a1530;
+  --color-admin-border: #3a2e63;
+  --color-sidebar-admin-bg: rgb(139 92 246 / 0.14);
+  --color-sidebar-admin-text: #c4b5fd;
   --shadow-card: none;
   --shadow-overlay: 0 16px 40px rgb(0 0 0 / 0.5);
   color-scheme: dark;

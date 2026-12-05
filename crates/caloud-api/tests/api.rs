@@ -833,14 +833,14 @@ async fn unsafe_compose_is_rejected_with_reason() {
 #[tokio::test]
 async fn app_lifecycle_runs_compose_with_isolated_project() {
     let env = Env::new().await;
-    let (_, member) = admin_and_member(&env).await;
+    let (admin, _) = admin_and_member(&env).await;
     let yaml = "services:\n  web:\n    image: nginx:alpine\n  db:\n    image: postgres:17\n";
     let (st, app) = env
-        .call("POST", "/api/apps", &member, Some(json!({ "name": "blog", "compose_yaml": yaml })))
+        .call("POST", "/api/apps", &admin, Some(json!({ "name": "blog", "compose_yaml": yaml })))
         .await;
     assert_eq!(st, StatusCode::CREATED);
     let id = app["id"].as_str().unwrap().to_string();
-    env.wait_app_status(&member, &id, "running").await;
+    env.wait_app_status(&admin, &id, "running").await;
 
     let project = caloud_core::project_name(&id);
     let log = env.docker_log();
@@ -854,22 +854,22 @@ async fn app_lifecycle_runs_compose_with_isolated_project() {
         "{ov}"
     );
 
-    let (st, detail) = env.call("GET", &format!("/api/apps/{id}"), &member, None).await;
+    let (st, detail) = env.call("GET", &format!("/api/apps/{id}"), &admin, None).await;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(detail["services"], json!(["web", "db"]));
     assert_eq!(detail["containers"][0]["State"], "running");
 
-    let (st, logs) = env.call("GET", &format!("/api/apps/{id}/logs?tail=999999"), &member, None).await;
+    let (st, logs) = env.call("GET", &format!("/api/apps/{id}/logs?tail=999999"), &admin, None).await;
     assert_eq!(st, StatusCode::OK);
     assert!(logs.as_str().unwrap().contains("ready"));
     assert!(env.docker_log().contains("--tail 5000"), "tail 上限 5000（FR-APP-06）");
 
     assert_eq!(
-        env.call("POST", &format!("/api/apps/{id}/stop"), &member, None).await.0,
+        env.call("POST", &format!("/api/apps/{id}/stop"), &admin, None).await.0,
         StatusCode::NO_CONTENT
     );
     assert_eq!(
-        env.call("DELETE", &format!("/api/apps/{id}"), &member, None).await.0,
+        env.call("DELETE", &format!("/api/apps/{id}"), &admin, None).await.0,
         StatusCode::NO_CONTENT
     );
     let log = env.docker_log();
@@ -928,6 +928,68 @@ async fn member_cannot_touch_others_apps() {
     }
     let (_, list) = env.call("GET", "/api/apps", &member, None).await;
     assert!(list.as_array().unwrap().is_empty(), "member 只看得到自己的 App");
+}
+
+// ADR 0033：App 與網域只給 Admin 建立與變更；member 既有的 App 可檢視、停止、刪除
+#[tokio::test]
+async fn apps_and_domains_are_admin_only() {
+    let env = Env::new().await;
+    let (admin, member) = admin_and_member(&env).await;
+    let yaml = "services: {web: {image: nginx}}";
+    let (st, e) = env
+        .call("POST", "/api/apps", &member, Some(json!({ "compose_yaml": yaml, "deploy": false })))
+        .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+    assert!(e["error"].as_str().unwrap().contains("改用專案"), "{e}");
+    let (st, _) = env
+        .call("POST", "/api/domains", &member, Some(json!({ "hostname": "m.example.com" })))
+        .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+
+    // 自架部署的既有資料：admin 建立後把擁有者改為 member
+    let (_, app) = env
+        .call("POST", "/api/apps", &admin, Some(json!({ "compose_yaml": yaml, "deploy": false })))
+        .await;
+    let id = app["id"].as_str().unwrap().to_string();
+    let (_, d) = env
+        .call("POST", "/api/domains", &admin, Some(json!({ "hostname": "legacy.example.com" })))
+        .await;
+    assert!(d["hostname"].is_string());
+    let (_, me) = env.call("GET", "/api/me", &member, None).await;
+    for t in ["apps", "domains"] {
+        sqlx::query(&format!("UPDATE {t} SET owner = ?"))
+            .bind(me["account"].as_str().unwrap())
+            .execute(&env.db)
+            .await
+            .unwrap();
+    }
+    let (st, list) = env.call("GET", "/api/apps", &member, None).await;
+    assert_eq!((st, list.as_array().unwrap().len()), (StatusCode::OK, 1));
+    assert_eq!(env.call("GET", &format!("/api/apps/{id}"), &member, None).await.0, StatusCode::OK);
+    for (m, p, body) in [
+        ("POST", format!("/api/apps/{id}/deploy"), None),
+        ("PUT", format!("/api/apps/{id}"), Some(json!({ "compose_yaml": yaml }))),
+        ("POST", "/api/domains/legacy.example.com/verify".to_string(), None),
+        (
+            "PUT",
+            "/api/domains/legacy.example.com/bind".to_string(),
+            Some(json!({ "app_id": id, "service": "web", "port": 80 })),
+        ),
+    ] {
+        assert_eq!(env.call(m, &p, &member, body).await.0, StatusCode::FORBIDDEN, "{m} {p}");
+    }
+    assert_eq!(
+        env.call("POST", &format!("/api/apps/{id}/stop"), &member, None).await.0,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        env.call("DELETE", "/api/domains/legacy.example.com", &member, None).await.0,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        env.call("DELETE", &format!("/api/apps/{id}"), &member, None).await.0,
+        StatusCode::NO_CONTENT
+    );
 }
 
 // ───────────────────────── 網域與路由 ─────────────────────────
@@ -1195,7 +1257,33 @@ async fn mcp_tools_follow_user_role() {
     let admin_tools = names(env.rpc(&admin_token, "tools/list", json!({})).await);
     let member_tools = names(env.rpc(&member_token, "tools/list", json!({})).await);
     assert!(admin_tools.contains(&"set_user_role".to_string()));
-    assert!(!member_tools.contains(&"list_users".to_string()) && member_tools.contains(&"create_app".to_string()));
+    // ADR 0033：App 與網域工具只列給 Admin 以上
+    for t in [
+        "list_users",
+        "create_app",
+        "list_apps",
+        "get_app_logs",
+        "list_domains",
+        "bind_domain",
+    ] {
+        assert!(!member_tools.contains(&t.to_string()), "{t}");
+        assert!(admin_tools.contains(&t.to_string()), "{t}");
+    }
+    assert!(member_tools.contains(&"deploy_staging".to_string()) && member_tools.contains(&"get_project_status".to_string()));
+    let init = env
+        .rpc(&member_token, "initialize", json!({ "protocolVersion": "2025-06-18" }))
+        .await;
+    let ins = init["result"]["instructions"].as_str().unwrap();
+    assert!(ins.contains("deploy_staging") && !ins.contains("create_app"), "{ins}");
+    let init = env
+        .rpc(&admin_token, "initialize", json!({ "protocolVersion": "2025-06-18" }))
+        .await;
+    assert!(init["result"]["instructions"].as_str().unwrap().contains("create_app"));
+    assert_eq!(
+        env.rpc(&member_token, "tools/call", json!({ "name": "list_apps", "arguments": {} }))
+            .await["error"]["code"],
+        -32602
+    );
     assert_eq!(
         env.rpc(&member_token, "tools/call", json!({ "name": "list_users" })).await["error"]["code"],
         -32602
