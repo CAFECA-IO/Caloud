@@ -93,6 +93,17 @@
   
   同一個變數只要有一處沒有預設值，就是必填。
 
+**補充（2026-12-06，Unimatrix 誤判）**：Unimatrix 的 `UNIMATRIX_BIND`、`UNIMATRIX_LOG_FORMAT`、`UNIMATRIX_PDFIUM_LIB` 被列為必填，但 Dockerfile 最終階段以 `ENV` 提供了值，程式也有預設值。原因與修正：
+
+- **跨行的方法鏈**：`std::env::var("X")` 換行後才接 `.ok()`、`.unwrap_or…`。判斷預設值時，接著看後續以 `.`、`?`、`||`、`??`、`or ` 開頭的續行。
+- **Rust 改為「明確必填才必填」**：`env::var(` 回傳 `Result`，方法鏈中先出現 `?`、`.unwrap()`、`.expect(`、`.context(`、`.with_context(`、`.ok_or` 才是必填；先出現 `.unwrap_or…`、`.ok()`、`.transpose()`、`.map_or`、`.is_ok()`、與 `Ok(…)` 比較等則是選填；都沒有也是選填。
+- **條件讀取**：位於 `match` 分支、`if`／`else` 區塊中，或另一個變數 `.or_else(|| …)` 備援中的讀取，只在某些條件下需要，視為選填（例如「有 endpoint 時才需要 access key」）。
+- **Rust 包裝函式**：同一個檔案定義了以 `env::var` 實作、參數為 `&str` 的函式（例如 `fn var(name: &str) -> Option<String>`）時，`var("X")` 也算讀取環境變數，依同樣的規則判斷。
+- **clap**：`#[arg(env = "X")]` 算讀取；欄位型別是 `Option<…>`、有 `default_value`、或是 `bool` 時為選填。
+- **只出現在 `.env` 範例檔**（程式中找不到讀取處）：無法判斷，視為選填，不計入未設定。
+- **映像已提供**：build 服務的 Dockerfile 最終階段（含它 `FROM` 的前面階段）以 `ENV` 設定的變數，`EnvVar.image_value` 記錄值；API 的 `source` 為 `image` 並附 `value`，不計入未設定（與 compose 提供相同）。
+- **只分析部署的程式**：Dockerfile 以 `cargo build --bin <名稱>` 或 `-p <名稱>` 建置時，只掃描該 crate 與它的路徑依賴（`path = "…"`）中的 Rust 程式；工作區中其他執行檔（例如評測工具）不算。
+
 **API**（`GET /api/projects/{id}/vars`）：
 
 - 確認的 compose 中任一服務的 `environment` 已提供值（不是 `${NAME}` 引用自己），`source` 為 `compose`，並附上 `value`（compose 內容本來就可見，不是秘密）。

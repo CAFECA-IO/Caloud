@@ -376,7 +376,7 @@
 - `result` 為 `caloud_analyzer::Analysis`；`compose` 為用戶編輯版（null 表示使用 `result.compose`）。
 - `env[].build_time`：建置時寫入前端的變數（FR-AN-09）；`env[].varies_by_env`：值隨環境不同（網址、origin 類），staging 與 production 需各自建置。舊紀錄缺少時視為 false。
 - M5-08 新增的 finding `key`：`persistent_dir`（FR-AN-07）、`system_package`、`native_module`（FR-AN-08）、`build_env`（FR-AN-09）。
-- ADR 0024：`env[].optional` 為程式中有預設值的變數（FR-AN-12）；`persistent_dir` 能確定容器內路徑時附 `volume: { service, target }`，可用 `volume-fix` 加上 volume。舊紀錄缺少時視為 false／無。
+- ADR 0024：`env[].optional` 為程式中有預設值的變數（FR-AN-12）；`env[].image_value` 為 Dockerfile 最終階段 `ENV` 提供的值（沒有時省略）；`persistent_dir` 能確定容器內路徑時附 `volume: { service, target }`，可用 `volume-fix` 加上 volume。舊紀錄缺少時視為 false／無。
 - `confirmed_via`：`user`（用戶確認）或 `auto`（設定相同，沿用上一份確認，ADR 0024）。
 - 回應另有 `confirmed_diff`：最新解析未自動沿用確認時（設定有變動），最新與確認版本有效 compose 的差異 `{ "before", "after" }`；相同或沒有確認時為 null。
 
@@ -417,7 +417,7 @@
 - `strategy`：`{ "mode": "blue_green" | "recreate", "reasons": ["…"] }`，下次部署會採用的策略與改用先停後啟的原因（ADR 0031）。
 - `pending_changes`：最新解析的設定與確認版本不同（未自動沿用確認，ADR 0024）；確認前部署仍使用確認時的 commit。設定相同時部署最新解析的 commit。
 - 需要有通過自我檢查且具備建置環境（`specs.buildkit`）的平臺節點；compose 宣告 GPU 時另需 `specs.gpu_ready`，沒有時回 `409`「沒有可用 GPU 的 Runner 節點」（ADR 0022）。
-- `vars_pending`：秘密變數在上次部署後有變更，重新部署後生效；`missing_vars`：必填（provider `user`、非 `optional`）、未設定、不是 compose 提供、沒有標為「不需要」的變數名稱，不阻擋部署（ADR 0024）。
+- `vars_pending`：秘密變數在上次部署後有變更，重新部署後生效；`missing_vars`：必填（provider `user`、非 `optional`）、未設定、不是 compose 或映像提供、沒有標為「不需要」的變數名稱，不阻擋部署（ADR 0024）。
 
 **部署關卡**（ADR 0020）：`POST /api/projects/{id}/deploy` 可帶 `{ "force": true }`（admin+，略過驗證，稽核記錄 `forced`；member 帶 `force` 回 `403`）。目標 commit 尚未在相同設定（設定指紋，ADR 0024）下通過驗證時不部署，改為啟動驗證並在通過後部署，回 `202 { "verification": Verification }`；已通過時回 `202 Deployment`。`deployment` 另有 `verified`（目標 commit 是否已通過驗證）。
 
@@ -498,7 +498,7 @@
 ```
 
 - 列出確認的解析中需要用戶提供的變數（未設定時 `set: false`）、已設定的變數與平臺產生的變數；`hint` 只在值長度 ≥ 12 時為末 4 碼。
-- ADR 0024（FR-AN-12）：`optional` 為程式中有預設值（選填）；確認的 compose 任一服務 `environment` 已提供值（不是 `${NAME}` 引用）且未設定秘密值時，`source` 為 `compose` 並附 `value`；`ignored` 為用戶標為「不需要」。
+- ADR 0024（FR-AN-12）：`optional` 為程式中有預設值（選填）；確認的 compose 任一服務 `environment` 已提供值（不是 `${NAME}` 引用）且未設定秘密值時，`source` 為 `compose` 並附 `value`；compose 沒有提供、但 build 服務的 Dockerfile 最終階段 `ENV` 已設定時，`source` 為 `image` 並附 `value`；`ignored` 為用戶標為「不需要」。
 
 **PUT /api/projects/{id}/vars** `{ "env": "production", "set": { "NAME": "value" }, "unset": ["NAME"] }` → `200`（同 GET）。名稱須為 `[A-Za-z_][A-Za-z0-9_]*`，`CALOUD_` 開頭保留給平臺（`400`）；值最長 32 KB、每個環境最多 200 個（`400`）；未設定主金鑰回 `409`。值不出現在回應、稽核與 log。另可帶 `"ignore": ["NAME"]`、`"unignore": ["NAME"]` 標記或取消「不需要」（不影響 `rev` 與部署注入）。
 

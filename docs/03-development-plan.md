@@ -163,6 +163,7 @@
 | M7-32 | 評估非特權 App 搬成專案（第一個：`caloud-tw-site`）；排在 M7-04 自訂網域之後（ADR 0033 §5） | FR-DOM-11 | ⬜ |
 | M7-33 | caloud.tw 送審 Public Suffix List：`_psl.caloud.tw` TXT、publicsuffix/list PR、記錄瀏覽器生效時間（[ADR 0034](adr/0034-console-domain.md)） | FR-OPS-03 | ⬜ |
 | M7-34 | Session 與 QR 登入 cookie 加 `__Host-` 前綴（HTTPS 時）、登出清除舊名稱（ADR 0034） | FR-AUTH-05 | ⬜ |
+| M7-35 | 環境變數判斷修正：跨行方法鏈、Rust 明確必填才必填、包裝函式與 clap、Dockerfile `ENV` 提供（`source: image`）、只掃描建置的 Rust crate（ADR 0024 補充） | FR-AN-12 | ✅ |
 
 ### M8 訂閱與上線
 

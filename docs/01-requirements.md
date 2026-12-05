@@ -179,7 +179,7 @@ Caloud 是自架的容器托管平台。管理者以 CAFECA 身分登入 Web 介
 | FR-AN-09 | 偵測建置時變數（`NEXT_PUBLIC_*`、`VITE_*` 等），標示其值是否隨環境不同（網址、origin 類） | P1 | M5 |
 | FR-AN-10 | 解析在背景執行，每次解析保存為一筆紀錄（ref、commit、結果、時間）；用戶確認的版本（含編輯過的 compose、對外服務、已確認的低信心項目）保留，不被之後的重新解析覆蓋；每位用戶最多 20 個專案 | P0 | M5 |
 | FR-AN-11 | 偵測服務之間的位址：程式或環境變數預設值以 `localhost`／`127.0.0.1` 連到同一份 compose 中其他服務的 port（例：`http://127.0.0.1:5001` 對應 `ipfs_bootstrap` 的 5001），可由環境變數設定時在產生的 compose 自動填入服務名稱位址（`http://ipfs_bootstrap:5001`），列為中信心需確認；寫死無法設定時列為 High 並附依據與修改建議 | P1 | M5 |
-| FR-AN-12 | 環境變數分類：呼叫形式（`os.getenv(`、`env::var(` 等）只接受字串字面量參數；程式中有預設值者為選填；compose `environment` 已提供者不需填寫；用戶可標為「不需要」；未設定提示只計算必填者（[ADR 0024](adr/0024-project-page.md)） | P1 | M7 |
+| FR-AN-12 | 環境變數分類：呼叫形式（`os.getenv(`、`env::var(` 等）只接受字串字面量參數；程式中有預設值者為選填；compose `environment` 或 Dockerfile 最終階段 `ENV` 已提供者不需填寫；只分析實際建置的 Rust crate；用戶可標為「不需要」；未設定提示只計算必填者（[ADR 0024](adr/0024-project-page.md)） | P1 | M7 |
 
 ### 2.11 平臺：環境 ENV
 
