@@ -184,7 +184,7 @@ Caloud 是自架的容器托管平台。管理者以 CAFECA 身分登入 Web 介
 
 | 編號 | 需求 | 優先 | 里程碑 |
 | --- | --- | --- | --- |
-| FR-ENV-01 | Production：8 字元子網域、永久不變；發布以藍綠方式零停機切換 | P0 | M7 |
+| FR-ENV-01 | Production：8 字元子網域、永久不變；發布以藍綠方式零停機切換：建置的服務在另一個 slot 啟動並探測成功後才切換路由，舊版寬限 20 秒再移除（[ADR 0031](adr/0031-blue-green.md)） | P0 | M7 |
 | FR-ENV-02 | Staging：12 字元子網域，可隨選部署任一已驗證的發布；閒置 2 小時休眠，下次請求喚醒 | P0 | M7 |
 | FR-ENV-03 | 一鍵回滾到前一個發布 | P0 | M7 |
 | FR-ENV-04 | 只有沒有 Blocker、High 的發布可上 production；強制發布需二次確認並寫稽核 | P0 | M7 |
@@ -192,7 +192,7 @@ Caloud 是自架的容器托管平台。管理者以 CAFECA 身分登入 Web 介
 | FR-ENV-06 | Production 資料 volume 每日備份、可還原 | P1 | M8 |
 | FR-ENV-08 | 發布前任務（資料庫 migration、seed 等）：在切換流量前以一次性容器執行，失敗則中止發布並保留舊版；任務來自 `.caloud/verify.yml` 的 `release`、帶 profiles 的 migrate／seed 服務或 Prisma migrations，以新設定執行成功後才啟動新版（ADR 0021） | P0 | M7 |
 | FR-ENV-09 | 常駐 worker（無對外 port 的長駐服務）與排程任務（cron 式，呼叫環境內的 HTTP 端點或執行指令）；排程結果與日誌可查 | P0 | M7 |
-| FR-ENV-10 | 部署策略：預設藍綠；有以檔案為資料庫的 volume 或用戶指定時，改為「先停舊版再啟新版」，避免兩版同時寫入 | P1 | M7 |
+| FR-ENV-10 | 部署策略：預設藍綠；有以檔案為資料庫的 volume、GPU 服務、非建置服務依賴建置服務、節點資源不足或用戶指定時，改為「先停舊版再啟新版」，並在部署紀錄寫明原因（ADR 0031） | P1 | M7 |
 | FR-ENV-11 | 建置時變數隨環境不同時，依環境分別建置；發布記錄每個環境的映像 digest，報告註明 | P1 | M7 |
 | FR-ENV-12 | 專案確認後可一鍵部署到 production 環境（8 字元子網域）：在 Runner 以 gVisor 隔離的 BuildKit 建置、gVisor 執行、健康檢查通過後對外；顯示階段（取得原始碼、建置、啟動、健康檢查）與 log；以 GitHub 安裝匯入的專案 push 到該分支時自動重新部署。部署前須通過驗證（未驗證時先驗證再部署；admin 可強制並留稽核，ADR 0020）。M6／M7 完成前的簡化流程（[ADR 0018](adr/0018-minimal-deploy.md)） | P0 | M7 |
 | FR-ENV-13 | GPU 服務：compose 以 `deploy.resources.reservations.devices`（`capabilities: [gpu]`）宣告，或由解析器依 CUDA 基底映像與 GPU 依賴產生（低信心、須確認）；在 `gpu_ready` 的平臺節點以 gVisor nvproxy（runtime `runsc-gpu`）執行，多個環境分時共用、不隔離顯示記憶體；執行期與驗證（含測試沙箱）可用，建置不給（[ADR 0022](adr/0022-gpu.md)） | P1 | M7 |

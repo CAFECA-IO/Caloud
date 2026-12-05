@@ -378,7 +378,7 @@
 - `confirmed_via`：`user`（用戶確認）或 `auto`（設定相同，沿用上一份確認，ADR 0024）。
 - 回應另有 `confirmed_diff`：最新解析未自動沿用確認時（設定有變動），最新與確認版本有效 compose 的差異 `{ "before", "after" }`；相同或沒有確認時為 null。
 
-**PATCH /api/projects/{id}** `{ "name"?, "git_ref"?, "root"?, "commit_header"? }` → `200 Project`；`commit_header`（布林，預設 true）控制專案環境的回應是否帶 `X-Caloud-Commit`（ADR 0023）；`git_ref` 或 `root` 改變時重新解析（`git_ref` 給空字串表示預設分支）。
+**PATCH /api/projects/{id}** `{ "name"?, "git_ref"?, "root"?, "commit_header"?, "deploy_strategy"? }` → `200 Project`；`deploy_strategy`：`auto`（預設藍綠，必要時改先停後啟）或 `recreate`（一律先停後啟，ADR 0031）；`commit_header`（布林，預設 true）控制專案環境的回應是否帶 `X-Caloud-Commit`（ADR 0023）；`git_ref` 或 `root` 改變時重新解析（`git_ref` 給空字串表示預設分支）。
 
 **DELETE /api/projects/{id}** → `204`；同時刪除解析紀錄與取得的原始碼。
 
@@ -401,6 +401,7 @@
   "branch_commit": "98b705d…", "branch_verify": "passed",
   "error": null, "node": "uuid", "updated_at": 0,
   "vars_pending": false, "missing_vars": [ "SESSION_SECRET" ],
+  "strategy": { "mode": "blue_green", "reasons": [] },
   "logs": [ { "stage": "build", "line": "#5 [2/4] RUN npm ci", "at": 0 } ] }
 ```
 
@@ -408,7 +409,10 @@
 
 **POST /api/projects/{id}/pause** → `202 Deployment`（FR-ENV-17，[ADR 0026](adr/0026-project-pause.md)）：環境須為 `running`、沒有部署進行中、節點在線（否則 `409`）；停止容器，保留 volume、子網域與節點預留量；Edge 對該網址回 `503`。暫停期間 `deploy`（含指定 commit）與 `volume-fix` 的 `deploy: true` 回 `409`，push 只驗證不部署，通過後的自動部署改記 `deploy_note`。**POST /api/projects/{id}/resume** → `202 Deployment`：環境須為 `paused`；以原容器啟動（不重新建置），完成後回到 `running`。稽核 `project_pause`、`project_resume`。
 - 版本（ADR 0023）：`target_commit`（同 `commit`）是本次部署的目標；`running_commit` 與 `deployed_at` 只在健康檢查通過時更新，部署失敗時仍是上一個成功的版本（從未成功為 null）；`services[].image` 是容器實際的映像，`commit` 由平臺映像標籤取得（現成映像為 null）；`branch_commit` 為最新解析的 commit，`branch_verify` 為它最近一次驗證的狀態（沒有時為 null）。`logs` 為最近 300 行。
-- 重新部署時，`fetch`、`build` 階段舊版仍在執行（`status` 維持 `running`）；這兩個階段失敗時 `status` 仍為 `running`，`error` 與 `stage` 指出失敗的階段。進入 `start` 後舊版停止，路由暫時移除，健康檢查通過後恢復。
+- 重新部署時，`fetch`、`build` 階段舊版仍在執行（`status` 維持 `running`）；這兩個階段失敗時 `status` 仍為 `running`，`error` 與 `stage` 指出失敗的階段。
+- 先停後啟：進入 `start` 後舊版停止，路由暫時移除，健康檢查通過後恢復。
+- 藍綠（ADR 0031）：`start` 與 `health` 階段 `status` 維持 `running`，舊版持續服務；新 slot 探測成功後路由立即切換；`start` 失敗時舊版仍在執行。
+- `strategy`：`{ "mode": "blue_green" | "recreate", "reasons": ["…"] }`，下次部署會採用的策略與改用先停後啟的原因（ADR 0031）。
 - `pending_changes`：最新解析的設定與確認版本不同（未自動沿用確認，ADR 0024）；確認前部署仍使用確認時的 commit。設定相同時部署最新解析的 commit。
 - 需要有通過自我檢查且具備建置環境（`specs.buildkit`）的平臺節點；compose 宣告 GPU 時另需 `specs.gpu_ready`，沒有時回 `409`「沒有可用 GPU 的 Runner 節點」（ADR 0022）。
 - `vars_pending`：秘密變數在上次部署後有變更，重新部署後生效；`missing_vars`：必填（provider `user`、非 `optional`）、未設定、不是 compose 提供、沒有標為「不需要」的變數名稱，不阻擋部署（ADR 0024）。
@@ -439,7 +443,7 @@
 
 **GET /api/projects/{id}/verifications** → `200 [Verification]`（新到舊，最多 50 筆）。
 
-**GET /api/projects/{id}/deployments** → `200 [{ "id", "env", "commit", "trigger", "status", "stage", "error", "created_by", "created_at", "finished_at", "rollback" }]`（新到舊，最多 20 筆，ADR 0023）；`rollback`：可「回到這個版本」（成功、有記錄設定、不是目前執行中的版本，ADR 0024）。`trigger`：`manual`、`forced`、`push`；`status`：`in_progress`、`success`、`failure`；失敗時 `stage` 為失敗的階段。
+**GET /api/projects/{id}/deployments** → `200 [{ "id", "env", "commit", "trigger", "status", "stage", "error", "created_by", "created_at", "finished_at", "rollback", "strategy", "strategy_reason" }]`（新到舊，最多 20 筆，ADR 0023）；`strategy`：`blue_green` 或 `recreate`，`strategy_reason` 為改用先停後啟的原因（ADR 0031）；`rollback`：可「回到這個版本」（成功、有記錄設定、不是目前執行中的版本，ADR 0024）。`trigger`：`manual`、`forced`、`push`；`status`：`in_progress`、`success`、`failure`；失敗時 `stage` 為失敗的階段。
 
 **GET /api/verifications/{id}** → `200 { "verification": Verification, "issues": [Issue], "fixed": [Issue], "previous": "uuid" | null, "logs": [ { "stage", "line", "at" } ] }`；`Issue`：
 

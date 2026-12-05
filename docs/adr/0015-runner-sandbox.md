@@ -39,7 +39,7 @@
 
 | 方案 | 優點 | 缺點 |
 | --- | --- | --- |
-| **固定 IP＋extra_hosts＋自產 resolv.conf**（採用） | 不依賴 Docker 內建 DNS，runsc 與 runc 行為一致 | 環境內服務數上限 244；服務的 IP 由 Caloud 管理 |
+| **固定 IP＋extra_hosts＋自產 resolv.conf**（採用） | 不依賴 Docker 內建 DNS，runsc 與 runc 行為一致 | 環境內服務數上限 244（ADR 0031 起為 122，另一半給藍綠的 slot B）；服務的 IP 由 Caloud 管理 |
 | 每個環境一個 DNS sidecar | 支援動態名稱 | 多一個容器與攻擊面；sidecar 本身也要被隔離 |
 | 改用 runsc `--network=host` | DNS 可用 | 完全失去網路隔離 |
 | 每個環境動態加防火牆規則 | 規則可更精細 | 規則數量隨環境增長，清除失敗會殘留 |
