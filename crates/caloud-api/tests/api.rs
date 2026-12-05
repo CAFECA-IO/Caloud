@@ -2955,6 +2955,105 @@ async fn verification_reports_gate_and_compare() {
         .unwrap();
     assert!(r.headers()["content-disposition"].to_str().unwrap().contains(".json"));
 
+    // FR-MCP-13（ADR 0028）：專案唯讀金鑰讀取驗證結果
+    let keys = format!("/api/projects/{id}/keys");
+    let (st, k) = env
+        .call("POST", &keys, &member, Some(json!({ "name": "Claude Code", "days": 7 })))
+        .await;
+    assert_eq!(st, StatusCode::CREATED, "{k}");
+    let key = k["key"].as_str().unwrap().to_string();
+    assert!(key.starts_with("cld_ro_") && k["mcp"]["claude_code"].as_str().unwrap().contains(&key));
+    let (_, list) = env.call("GET", &keys, &member, None).await;
+    assert_eq!(list.as_array().unwrap().len(), 1);
+    assert!(!list.to_string().contains(&key), "列表不含金鑰");
+    let (st, _) = env.call("POST", &keys, &admin, Some(json!({ "name": "x", "days": 0 }))).await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    let member_token = env.create_token(&member, "cli").await;
+    let st = env
+        .http
+        .post(env.url(&keys))
+        .header("authorization", format!("Bearer {member_token}"))
+        .json(&json!({ "name": "x" }))
+        .send()
+        .await
+        .unwrap()
+        .status();
+    assert!(
+        st == StatusCode::FORBIDDEN || st == StatusCode::UNAUTHORIZED,
+        "只能從網頁建立：{st}"
+    );
+    let init = env.rpc(&key, "initialize", json!({ "protocolVersion": "2025-06-18" })).await;
+    assert!(init["result"]["instructions"].as_str().unwrap().contains("wait_for_verification"));
+    let tl = env.rpc(&key, "tools/list", json!({})).await;
+    let names: Vec<&str> = tl["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names.len(), 7, "{names:?}");
+    assert!(names.contains(&"get_issues") && !names.contains(&"list_apps"));
+    let denied = env.rpc(&key, "tools/call", json!({ "name": "list_apps", "arguments": {} })).await;
+    assert_eq!(denied["error"]["code"], -32602);
+    let denied = env
+        .rpc(
+            &key,
+            "tools/call",
+            json!({ "name": "get_project_status", "arguments": { "project_id": id } }),
+        )
+        .await;
+    assert_eq!(denied["error"]["code"], -32602, "金鑰不接受 project_id");
+    let st = env.tool(&key, "get_project_status", json!({})).await;
+    assert_eq!(st["isError"], false, "{st}");
+    assert_eq!(st["structuredContent"]["verify_plan"]["test"]["command"], "npm run test", "{st}");
+    let gv = env.tool(&key, "get_verification", json!({ "verification_id": vid1 })).await;
+    assert_eq!(gv["structuredContent"]["verification"]["failed_stages"], json!(["static"]), "{gv}");
+    assert_eq!(gv["structuredContent"]["compare"]["new"], 1, "{gv}");
+    let is = env
+        .tool(&key, "get_issues", json!({ "verification_id": vid1, "min_severity": "high" }))
+        .await;
+    let sec = &is["structuredContent"]["issues"][0];
+    assert_eq!(sec["rule"], "secret/aws-access-key", "{is}");
+    assert!(sec["snippet"].is_null(), "秘密外洩不附片段：{sec}");
+    assert!(sec["hint"].as_str().unwrap().contains("撤銷"));
+    let lg = env
+        .tool(&key, "get_logs", json!({ "verification_id": vid1, "stage": "test", "tail": 5 }))
+        .await;
+    let lines = lg["structuredContent"]["logs"].as_array().unwrap();
+    assert!(
+        !lines.is_empty() && lines.len() <= 5 && lines.iter().all(|l| l["stage"] == "test"),
+        "{lg}"
+    );
+    let commit = r1["commit"].as_str().unwrap();
+    let w = env.tool(&key, "wait_for_verification", json!({ "commit": &commit[..7] })).await;
+    assert_eq!(w["structuredContent"]["done"], true, "{w}");
+    let w = env
+        .tool(&key, "wait_for_verification", json!({ "commit": "deadbee", "timeout_secs": 1 }))
+        .await;
+    assert_eq!(w["structuredContent"]["done"], false, "{w}");
+    let rp = env.tool(&key, "get_report", json!({ "verification_id": vid1 })).await;
+    assert!(rp["structuredContent"]["markdown"].as_str().unwrap().contains("# 驗證報告"));
+    // 使用者權杖：需帶 project_id，且只能讀自己的專案
+    let ut = env
+        .tool(&member_token, "list_verifications", json!({ "project_id": id, "limit": 5 }))
+        .await;
+    assert_eq!(ut["structuredContent"]["verifications"][0]["id"], vid1.as_str(), "{ut}");
+    let missing = env
+        .rpc(
+            &member_token,
+            "tools/call",
+            json!({ "name": "get_project_status", "arguments": {} }),
+        )
+        .await;
+    assert_eq!(missing["error"]["code"], -32602);
+    // 撤銷後 401
+    let kid = list[0]["id"].as_str().unwrap();
+    let (st, _) = env.call("DELETE", &format!("{keys}/{kid}"), &member, None).await;
+    assert_eq!(st, StatusCode::NO_CONTENT);
+    let body = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/list" }).to_string();
+    let (st, _, _) = env.mcp_raw(Some(&key), &body, &[]).await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED);
+
     // 權限
     let (other, o) = env.login(acct(0xd1)).await;
     env.call(

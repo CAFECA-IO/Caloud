@@ -20,7 +20,17 @@ const INSTRUCTIONS: &str = "Caloud 是自架容器托管平台：上傳 docker c
 常見流程：\n\
 1. 部署：create_app（compose 不可使用 ports、privileged、主機路徑掛載、build）→ list_apps／get_app 查看狀態（deploying → running／failed）→ get_app_logs 排查。\n\
 2. 網域：create_domain → 請使用者依回傳的 dns_records 設定 DNS → verify_domain → bind_domain 指定 app_id、service、port。\n\
-刪除類工具需要 confirm: true，執行前請先向使用者確認。";
+刪除類工具需要 confirm: true，執行前請先向使用者確認。\n\
+專案驗證工具（get_project_status 等）需帶 project_id，用法見下方唯讀金鑰的流程。";
+
+/// 以專案唯讀金鑰連線時的說明（FR-MCP-13，ADR 0028）
+const AGENT_INSTRUCTIONS: &str = "這個連線只能讀取一個 Caloud 專案的驗證結果；Caloud 不會修改程式碼、不會部署，也無法由這裡觸發任何動作。\n\
+建議流程：\n\
+1. get_project_status：看線上版本、分支最新 commit 與它的驗證摘要、驗證計畫（測試與 lint 指令）。\n\
+2. get_verification → get_issues：每個問題有位置、前後程式碼片段（snippet）與修正方向（hint）；需要時用 get_logs 看該階段輸出，get_report 取完整報告。\n\
+3. 在你的工作目錄修正程式碼並 commit、push 到專案追蹤的分支（或 PR）；Caloud 會自動重新驗證。\n\
+4. wait_for_verification 帶新的 commit 等待結果（done: false 就再呼叫），再用 get_issues 確認 fixed 與 change 欄位。\n\
+秘密外洩的問題不附程式碼片段：請撤銷並更換該秘密。";
 
 // ───────────────────────── HTTP 進入點 ─────────────────────────
 
@@ -33,17 +43,29 @@ pub async fn post(State(s): State<AppState>, headers: HeaderMap, body: Bytes) ->
         }
     }
     let auth = headers.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok());
-    let me =
-        match tokens::authenticate(&s, auth).await {
-            Ok(me) => me,
-            Err(ApiError::Unauthorized) => return (
-                StatusCode::UNAUTHORIZED,
-                [(header::WWW_AUTHENTICATE, "Bearer realm=\"caloud\"")],
-                Json(json!({ "error": "請在 Authorization 標頭帶入有效的 API 權杖（Bearer cld_…）。可在 Caloud 的「API 權杖」頁建立。" })),
-            )
-                .into_response(),
+    let unauthorized = || {
+        (
+            StatusCode::UNAUTHORIZED,
+            [(header::WWW_AUTHENTICATE, "Bearer realm=\"caloud\"")],
+            Json(json!({ "error": "請在 Authorization 標頭帶入有效的 API 權杖（Bearer cld_…）或專案唯讀金鑰（Bearer cld_ro_…）。可在 Caloud 的「API 權杖」頁或專案設定建立。" })),
+        )
+            .into_response()
+    };
+    let bearer = auth.and_then(|a| a.strip_prefix("Bearer ")).map(str::trim);
+    // 專案唯讀金鑰也以 cld_ 開頭，必須先判斷（ADR 0028）
+    let me = if let Some(key) = bearer.filter(|k| k.starts_with(service::keys::KEY_PREFIX)) {
+        match service::keys::authenticate(&s, key).await {
+            Ok((project, _)) => Caller::Project(project),
+            Err(ApiError::Unauthorized) => return unauthorized(),
             Err(e) => return e.into_response(),
-        };
+        }
+    } else {
+        match tokens::authenticate(&s, auth).await {
+            Ok(me) => Caller::User(me),
+            Err(ApiError::Unauthorized) => return unauthorized(),
+            Err(e) => return e.into_response(),
+        }
+    };
 
     let msg: Value = match serde_json::from_slice(&body) {
         Ok(v) => v,
@@ -85,7 +107,27 @@ fn invalid_params(msg: impl Into<String>) -> RpcError {
     RpcError(-32602, msg.into())
 }
 
-async fn dispatch(s: &AppState, me: &CurrentUser, method: &str, params: &Value) -> Result<Value, RpcError> {
+/// 呼叫者：使用者權杖，或專案唯讀金鑰（只能讀這個專案的驗證）
+enum Caller {
+    User(CurrentUser),
+    Project(String),
+}
+
+impl Caller {
+    /// 這個呼叫者可用的工具
+    fn tools(&self) -> Vec<Tool> {
+        match self {
+            Caller::User(me) => tools()
+                .into_iter()
+                .filter(|t| me.role().is_admin() || !is_admin_tool(t))
+                .chain(agent_tools(true))
+                .collect(),
+            Caller::Project(_) => agent_tools(false),
+        }
+    }
+}
+
+async fn dispatch(s: &AppState, me: &Caller, method: &str, params: &Value) -> Result<Value, RpcError> {
     match method {
         "initialize" => {
             let requested = params.get("protocolVersion").and_then(Value::as_str).unwrap_or_default();
@@ -94,16 +136,12 @@ async fn dispatch(s: &AppState, me: &CurrentUser, method: &str, params: &Value) 
                 "protocolVersion": version,
                 "capabilities": { "tools": { "listChanged": false } },
                 "serverInfo": { "name": "caloud", "title": "Caloud", "version": format!("{}+{}", caloud_core::build::VERSION, caloud_core::build::COMMIT) },
-                "instructions": INSTRUCTIONS,
+                "instructions": match me { Caller::User(_) => INSTRUCTIONS, Caller::Project(_) => AGENT_INSTRUCTIONS },
             }))
         }
         "ping" => Ok(json!({})),
         "tools/list" => {
-            let list: Vec<Value> = tools()
-                .into_iter()
-                .filter(|t| me.role().is_admin() || !is_admin_tool(t))
-                .map(|t| t.def)
-                .collect();
+            let list: Vec<Value> = me.tools().into_iter().map(|t| t.def).collect();
             Ok(json!({ "tools": list }))
         }
         "tools/call" => {
@@ -111,13 +149,11 @@ async fn dispatch(s: &AppState, me: &CurrentUser, method: &str, params: &Value) 
                 .get("name")
                 .and_then(Value::as_str)
                 .ok_or_else(|| invalid_params("缺少工具名稱 name"))?;
-            let tool = tools()
+            let tool = me
+                .tools()
                 .into_iter()
                 .find(|t| t.def["name"] == name)
                 .ok_or_else(|| invalid_params(format!("未知的工具：{name}")))?;
-            if is_admin_tool(&tool) && !me.role().is_admin() {
-                return Err(invalid_params(format!("未知的工具：{name}")));
-            }
             let empty = Map::new();
             let args = match params.get("arguments") {
                 None | Some(Value::Null) => &empty,
@@ -125,7 +161,25 @@ async fn dispatch(s: &AppState, me: &CurrentUser, method: &str, params: &Value) 
                 Some(_) => return Err(invalid_params("arguments 必須是物件")),
             };
             check_arguments(&tool.def, args)?;
-            Ok(match call(s, me, name, Args(args)).await? {
+            let out = if is_agent_tool(name) {
+                let pid = match me {
+                    Caller::Project(p) => Ok(p.clone()),
+                    Caller::User(u) => {
+                        let id = args.get("project_id").and_then(Value::as_str).unwrap_or_default();
+                        service::projects::owned(s, u, id).await.map(|p| p.id)
+                    }
+                };
+                match pid {
+                    Ok(pid) => agent_call(s, &pid, name, Args(args)).await?,
+                    Err(e) => Err(e.public_message()),
+                }
+            } else {
+                match me {
+                    Caller::User(u) => call(s, u, name, Args(args)).await?,
+                    Caller::Project(_) => return Err(invalid_params(format!("未知的工具：{name}"))),
+                }
+            };
+            Ok(match out {
                 Ok(v) => json!({
                     "content": [{ "type": "text", "text": serde_json::to_string_pretty(&v).unwrap_or_default() }],
                     "structuredContent": v,
@@ -354,6 +408,147 @@ fn tools() -> Vec<Tool> {
     ]
 }
 
+const AGENT_TOOLS: [&str; 7] = [
+    "get_project_status",
+    "list_verifications",
+    "get_verification",
+    "get_issues",
+    "get_logs",
+    "wait_for_verification",
+    "get_report",
+];
+
+fn is_agent_tool(name: &str) -> bool {
+    AGENT_TOOLS.contains(&name)
+}
+
+/// 專案驗證工具（FR-MCP-13）；`with_project` 時加上必填的 `project_id`（使用者權杖）
+fn agent_tools(with_project: bool) -> Vec<Tool> {
+    let vid = json!({ "type": "string", "description": "驗證 ID，可由 list_verifications 或 get_verification 取得" });
+    let commit = json!({ "type": "string", "description": "commit sha，可只給前綴（至少 7 碼）" });
+    let stage = json!({ "type": "string", "enum": caloud_core::agent::VERIFY_STAGES, "description": "驗證階段" });
+    let list = vec![
+        tool(
+            "get_project_status",
+            "專案狀態",
+            "專案的儲存庫與分支、線上版本、分支最新 commit 與它最近一次驗證的摘要，以及驗證計畫（測試、lint 等指令）。開始修正前先呼叫。",
+            json!({}),
+            &[],
+            R,
+        ),
+        tool(
+            "list_verifications",
+            "列出驗證",
+            "最近的驗證（新到舊），可依 commit 前綴或分支篩選；PR 驗證的 branch 為 pr/<編號>。",
+            json!({
+                "commit": commit,
+                "branch": { "type": "string", "description": "分支名稱，或 pr/<編號>" },
+                "limit": { "type": "integer", "minimum": 1, "maximum": 50, "description": "筆數，預設 10" },
+            }),
+            &[],
+            R,
+        ),
+        tool(
+            "get_verification",
+            "驗證摘要",
+            "一次驗證的狀態、各階段結果與耗時、失敗的階段，以及與前一次比較的新增／仍存在／已修正問題數。不給參數時為最新一次。",
+            json!({ "verification_id": vid, "commit": commit }),
+            &[],
+            R,
+        ),
+        tool(
+            "get_issues",
+            "驗證問題",
+            "一次驗證的問題列表：嚴重度、階段、規則、位置、前後程式碼片段（snippet，秘密外洩類不附）與修正方向（hint）；另附這次已修正的問題（fixed）。",
+            json!({
+                "verification_id": vid,
+                "min_severity": { "type": "string", "enum": ["low", "medium", "high", "blocker"], "description": "最低嚴重度" },
+                "stage": stage,
+                "change": { "type": "string", "enum": ["new", "existing"], "description": "只看新增或仍存在的問題" },
+            }),
+            &["verification_id"],
+            R,
+        ),
+        tool(
+            "get_logs",
+            "驗證 log",
+            "一次驗證各階段的輸出（舊到新的最後幾行），可依階段與關鍵字篩選。",
+            json!({
+                "verification_id": vid,
+                "stage": stage,
+                "contains": { "type": "string", "description": "只回傳包含這段文字的行" },
+                "tail": { "type": "integer", "minimum": 1, "maximum": 2000, "description": "行數，預設 200" },
+            }),
+            &["verification_id"],
+            R,
+        ),
+        tool(
+            "wait_for_verification",
+            "等待驗證",
+            "push 修正後，等這個 commit 的驗證結束（每秒檢查）。結束回傳 done: true 與摘要；逾時回傳 done: false，請再呼叫一次。",
+            json!({
+                "commit": commit,
+                "timeout_secs": { "type": "integer", "minimum": 1, "maximum": 55, "description": "最多等待秒數，預設 30" },
+            }),
+            &["commit"],
+            R,
+        ),
+        tool(
+            "get_report",
+            "驗證報告",
+            "一次驗證的完整 Markdown 報告（與網頁「匯出 Markdown」相同）。",
+            json!({ "verification_id": vid }),
+            &["verification_id"],
+            R,
+        ),
+    ];
+    if !with_project {
+        return list;
+    }
+    list.into_iter()
+        .map(|mut t| {
+            let schema = &mut t.def["inputSchema"];
+            schema["properties"]["project_id"] = json!({ "type": "string", "description": "專案 ID（UUID）" });
+            if let Some(r) = schema["required"].as_array_mut() {
+                r.insert(0, json!("project_id"));
+            }
+            t
+        })
+        .collect()
+}
+
+async fn agent_call(s: &AppState, pid: &str, name: &str, a: Args<'_>) -> CallResult {
+    use service::agent;
+    let int = |k: &str, max: u64| a.opt_u64(k, max).map(|v| v.map(|n| n as i64));
+    Ok(match name {
+        "get_project_status" => biz(agent::status(s, pid).await),
+        "list_verifications" => {
+            let limit = int("limit", 50)?;
+            biz(agent::list(s, pid, a.opt_str("commit")?, a.opt_str("branch")?, limit).await)
+        }
+        "get_verification" => biz(agent::get(s, pid, a.opt_str("verification_id")?, a.opt_str("commit")?).await),
+        "get_issues" => biz(agent::issues(
+            s,
+            pid,
+            a.str("verification_id")?,
+            a.opt_str("min_severity")?,
+            a.opt_str("stage")?,
+            a.opt_str("change")?,
+        )
+        .await),
+        "get_logs" => {
+            let tail = int("tail", 2000)?;
+            biz(agent::logs(s, pid, a.str("verification_id")?, a.opt_str("stage")?, a.opt_str("contains")?, tail).await)
+        }
+        "wait_for_verification" => {
+            let timeout = int("timeout_secs", 55)?;
+            biz(agent::wait(s, pid, a.str("commit")?, timeout).await)
+        }
+        "get_report" => biz(agent::report(s, pid, a.str("verification_id")?).await),
+        _ => return Err(invalid_params(format!("未知的工具：{name}"))),
+    })
+}
+
 /// 依 inputSchema 檢查必填與未知欄位（FR-MCP-06：參數錯誤為協定錯誤 -32602）
 fn check_arguments(def: &Value, args: &Map<String, Value>) -> Result<(), RpcError> {
     let schema = &def["inputSchema"];
@@ -551,7 +746,7 @@ mod tests {
     // FR-MCP-04、FR-MCP-05：每個工具都有完整中繼資料，刪除類工具標示 destructive 且要求 confirm
     #[test]
     fn tool_definitions_are_complete() {
-        let list = tools();
+        let list: Vec<Tool> = tools().into_iter().chain(agent_tools(true)).collect();
         let mut names: Vec<&str> = list.iter().map(|t| t.def["name"].as_str().unwrap()).collect();
         let n = names.len();
         names.sort_unstable();

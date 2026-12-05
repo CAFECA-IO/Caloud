@@ -933,6 +933,11 @@ function drawSettings(id, box) {
       <label class="c-field"><span class="c-field__label">根目錄</span><input class="c-input u-mono" id="ps-root" value="${esc(p.root || "")}" placeholder="儲存庫根目錄"><span class="c-field__hint">改變分支或根目錄會重新解析。</span></label></div>
     <div class="l-row"><span class="c-field__error" id="ps-err" role="alert"></span><span class="l-spacer"></span><button class="c-btn" id="ps-save">儲存</button></div>
     ${UI.switchHtml({ id: "ps-header", label: "網站回應帶 X-Caloud-Commit", hint: "值為執行中版本的前 7 碼，方便確認線上版本；變更立即生效。", checked: p.commit_header !== false })}`));
+  // ADR 0028：AI Agent 存取
+  out.push(card("AI Agent 存取", `<p class="u-small u-muted">讓 Claude Code 等 AI Agent 經 MCP 讀取這個專案的驗證結果（問題、程式碼片段、log），在自己的工作目錄修正後 push，Caloud 會自動重新驗證。唯讀金鑰只能讀取這個專案，不能修改、部署或觸發任何動作。</p>
+    <div class="c-table-wrap"><table class="c-table"><thead><tr><th>名稱</th><th>建立</th><th>最後使用</th><th>到期</th><th><span class="u-sr-only">操作</span></th></tr></thead>
+      <tbody id="pk-list">${skeletonRows(5)}</tbody></table></div>`,
+    `<span class="l-spacer"></span><button class="c-btn" id="pk-new">${icon("key")}<span>建立唯讀金鑰</span></button>`));
   out.push(card("刪除專案", `<div class="l-row"><span class="u-small u-muted l-spacer">解析紀錄、取得的原始碼與部署的環境會一併刪除，無法復原。</span><button class="c-btn c-btn--danger" id="ps-delete">${icon("trash")}<span>刪除專案</span></button></div>`));
   box.innerHTML = out.join("");
 
@@ -1004,6 +1009,8 @@ function drawSettings(id, box) {
     try { await api(`/api/projects/${encodeURIComponent(id)}`, { method: "PATCH", body: { commit_header: el.checked } }); toast(el.checked ? "已開啟版本標頭" : "已關閉版本標頭"); pj.data.project.commit_header = el.checked; }
     catch (err) { el.checked = !el.checked; toast(err.message, "danger"); }
   });
+  drawProjectKeys(id);
+  $("#pk-new").addEventListener("click", () => openNewProjectKey(id));
   $("#ps-delete").addEventListener("click", async () => {
     if (!(await confirmDialog({ title: `刪除 ${p.name}？`, body: "解析紀錄、取得的原始碼與部署的環境會一併刪除，無法復原。", confirmText: "刪除專案" }))) return;
     try { await api(`/api/projects/${id}`, { method: "DELETE" }); toast(`已刪除 ${p.name}`); location.hash = "projects"; }
@@ -1154,7 +1161,7 @@ async function renderReport(pid, vid) {
     $("#rp-issues").innerHTML = rows.map((i) => `<tr>
         <td>${statusPill("severity", i.severity)}${i.change === "new" && d.previous ? ' <span class="c-badge c-badge--accent">新增</span>' : i.change === "fixed" ? ' <span class="c-badge c-badge--success">已修正</span>' : ""}</td>
         <td class="u-small">${esc(VERIFY_STAGES.find(([k]) => k === i.stage)?.[1] || i.stage)}</td>
-        <td><div class="c-table__primary">${esc(i.title)}</div>${i.detail ? `<div class="c-table__secondary">${esc(i.detail)}</div>` : ""}<div class="c-table__secondary u-mono">${esc(i.rule)}</div></td>
+        <td><div class="c-table__primary">${esc(i.title)}</div>${i.detail ? `<div class="c-table__secondary">${esc(i.detail)}</div>` : ""}<div class="c-table__secondary u-mono">${esc(i.rule)}</div>${i.snippet ? `<details><summary class="u-small">程式碼</summary><pre class="c-log">${esc(i.snippet)}</pre></details>` : ""}</td>
         <td>${i.file ? evidenceLink(p, v.commit, { file: i.file, line: i.line }) : '<span class="u-muted">—</span>'}</td></tr>`).join("")
       || `<tr><td colspan="4">${empty({ iconName: "check", title: f === "fixed" ? "沒有已修正的問題" : "沒有問題", body: "" })}</td></tr>`;
   };
@@ -1535,6 +1542,52 @@ function openNewToken() {
         <div class="c-field"><div class="l-row"><span class="c-label">.mcp.json（其他支援 HTTP 傳輸的 MCP 用戶端）</span><span class="l-spacer"></span><button class="c-btn c-btn--ghost c-btn--sm" data-copy="${esc(mcpJson)}" data-copy-label="設定">${icon("copy")}<span>複製</span></button></div><pre class="c-log">${esc(mcpJson)}</pre></div>`;
       dr.footer.innerHTML = `<span class="l-spacer"></span><button class="c-btn c-btn--primary" data-close>我已複製，完成</button>`;
     } catch (err) { input.setAttribute("aria-invalid", "true"); showMsg($("#tk-err", dr.el), err); }
+  });
+}
+
+// ─────────────── 專案唯讀金鑰 FR-MCP-13（ADR 0028） ───────────────
+async function drawProjectKeys(id) {
+  const box = $("#pk-list"); if (!box) return;
+  let list;
+  try { list = await api(`/api/projects/${encodeURIComponent(id)}/keys`); }
+  catch (err) { box.innerHTML = `<tr><td colspan="5" class="u-small u-muted">${esc(err.message)}</td></tr>`; return; }
+  const now = Date.now() / 1000;
+  box.innerHTML = list.map((k) => `<tr data-kid="${esc(k.id)}">
+      <td><div class="c-table__primary">${esc(k.name)}</div><div class="c-table__secondary u-mono">${esc(k.prefix)}…</div></td>
+      <td class="u-muted u-small u-nowrap">${relTime(k.created_at)}</td>
+      <td class="u-muted u-small u-nowrap">${k.last_used_at ? relTime(k.last_used_at) : "從未使用"}</td>
+      <td class="u-small u-nowrap">${k.expires_at < now ? '<span class="c-badge c-badge--danger"><span class="c-badge__dot" aria-hidden="true"></span>已過期</span>' : relTime(k.expires_at)}</td>
+      <td><div class="c-table__actions"><button class="c-btn c-btn--ghost c-btn--icon c-btn--sm c-btn--danger" data-pk-revoke aria-label="撤銷 ${esc(k.name)}" title="撤銷">${icon("trash")}</button></div></td></tr>`).join("")
+    || `<tr><td colspan="5" class="u-small u-muted">還沒有唯讀金鑰。</td></tr>`;
+  $$("[data-pk-revoke]", box).forEach((b) => b.addEventListener("click", async () => {
+    const tr = b.closest("tr"), name = tr.querySelector(".c-table__primary").textContent;
+    if (!(await confirmDialog({ title: `撤銷 ${name}？`, body: "使用這把金鑰的 AI Agent 會立即無法讀取。", confirmText: "撤銷金鑰" }))) return;
+    try { await api(`/api/projects/${encodeURIComponent(id)}/keys/${encodeURIComponent(tr.dataset.kid)}`, { method: "DELETE" }); toast(`已撤銷 ${name}`); drawProjectKeys(id); }
+    catch (err) { toast(err.message, "danger"); }
+  }));
+}
+function openNewProjectKey(id) {
+  const dr = drawer({ title: "建立唯讀金鑰", subtitle: "金鑰只會顯示一次，請立即複製到 AI Agent 的 MCP 設定。", onClose: () => drawProjectKeys(id) });
+  dr.body.innerHTML = `
+    <label class="c-field"><span class="c-field__label">名稱</span><input class="c-input" id="pk-name" placeholder="例如 Claude Code" maxlength="64" autocomplete="off"><span class="c-field__hint">用來辨識是哪個 Agent。</span><span class="c-field__error" id="pk-err" role="alert"></span></label>
+    <label class="c-field"><span class="c-field__label">有效期限</span><select class="c-select" id="pk-days"><option value="7">7 天</option><option value="30" selected>30 天</option><option value="90">90 天</option><option value="365">365 天</option></select></label>`;
+  dr.footer.classList.remove("u-hidden");
+  dr.footer.innerHTML = `<button class="c-btn" data-close>取消</button><button class="c-btn c-btn--primary" id="pk-submit">${icon("key")}<span>建立金鑰</span></button>`;
+  $("#pk-name", dr.el).focus();
+  $("#pk-submit", dr.el).addEventListener("click", async (e) => {
+    const input = $("#pk-name", dr.el);
+    showMsg($("#pk-err", dr.el), null); input.removeAttribute("aria-invalid");
+    try {
+      const res = await busy(e.currentTarget, api(`/api/projects/${encodeURIComponent(id)}/keys`, { method: "POST", body: { name: input.value, days: Number($("#pk-days", dr.el).value) } }));
+      const mcpJson = JSON.stringify({ mcpServers: { caloud: { type: "http", url: res.mcp.url, headers: { Authorization: `Bearer ${res.key}` } } } }, null, 2);
+      dr.body.innerHTML = `
+        <div class="c-banner c-banner--warning">${icon("alert")}<div class="c-banner__body"><strong>金鑰只顯示這一次</strong><span class="u-small">關閉後無法再查看。遺失時請撤銷並重新建立。</span></div></div>
+        <div class="c-field"><span class="c-label">唯讀金鑰 · ${esc(res.name)}</span>${copyField(res.key, "金鑰")}</div>
+        <div class="c-field"><span class="c-label">Claude Code（在專案的工作目錄執行）</span>${copyField(res.mcp.claude_code, "指令")}</div>
+        <div class="c-field"><div class="l-row"><span class="c-label">.mcp.json（其他支援 HTTP 傳輸的 MCP 用戶端）</span><span class="l-spacer"></span><button class="c-btn c-btn--ghost c-btn--sm" data-copy="${esc(mcpJson)}" data-copy-label="設定">${icon("copy")}<span>複製</span></button></div><pre class="c-log">${esc(mcpJson)}</pre></div>
+        <p class="u-small u-muted">接著可以請 Agent：「讀取 Caloud 最近一次驗證的問題並修正，push 後等待重新驗證」。</p>`;
+      dr.footer.innerHTML = `<span class="l-spacer"></span><button class="c-btn c-btn--primary" data-close>我已複製，完成</button>`;
+    } catch (err) { input.setAttribute("aria-invalid", "true"); showMsg($("#pk-err", dr.el), err); }
   });
 }
 

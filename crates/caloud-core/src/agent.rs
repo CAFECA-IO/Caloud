@@ -275,6 +275,9 @@ pub struct Issue {
     pub file: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub line: Option<u32>,
+    /// 問題所在行前後的程式碼（附行號、秘密已遮蔽，ADR 0028）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snippet: Option<String>,
 }
 
 /// 在 gVisor 測試沙箱中執行的指令（ADR 0020）

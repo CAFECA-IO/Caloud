@@ -43,6 +43,49 @@ struct Report<'a> {
     bad: bool,
     /// 有 Blocker／High 的階段
     bad_stages: std::collections::HashSet<String>,
+    /// 這次的 checkout：問題附上程式碼片段（ADR 0028）
+    repo: Option<std::path::PathBuf>,
+}
+
+/// 片段前後行數與上限
+const SNIPPET_CONTEXT: u32 = 5;
+const SNIPPET_MAX: usize = 2048;
+
+/// 問題所在行前後的程式碼（附行號、遮蔽秘密）；路徑超出儲存庫、符號連結或超過 1 MB 時為 None
+pub(crate) fn snippet(repo: &Path, file: &str, line: u32, secrets: &[String]) -> Option<String> {
+    let rel = Path::new(file);
+    if file.is_empty() || line == 0 || rel.is_absolute() || rel.components().any(|c| !matches!(c, std::path::Component::Normal(_))) {
+        return None;
+    }
+    let path = repo.join(rel);
+    let meta = std::fs::symlink_metadata(&path).ok()?;
+    if !meta.is_file() || meta.len() > 1024 * 1024 {
+        return None;
+    }
+    let root = std::fs::canonicalize(repo).ok()?;
+    if !std::fs::canonicalize(&path).ok()?.starts_with(&root) {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&std::fs::read(&path).ok()?).into_owned();
+    let from = line.saturating_sub(SNIPPET_CONTEXT).max(1);
+    let mut out = String::new();
+    for (i, l) in text.lines().enumerate() {
+        let n = i as u32 + 1;
+        if n < from {
+            continue;
+        }
+        if n > line + SNIPPET_CONTEXT {
+            break;
+        }
+        let l: String = l.chars().take(200).collect();
+        let l = mask(&crate::secrets::mask_line(&l), secrets);
+        let row = format!("{}{n:>5} | {l}\n", if n == line { ">" } else { " " });
+        if out.len() + row.len() > SNIPPET_MAX {
+            break;
+        }
+        out.push_str(&row);
+    }
+    (!out.is_empty()).then_some(out)
 }
 
 impl Report<'_> {
@@ -59,6 +102,11 @@ impl Report<'_> {
             self.bad = true;
             self.bad_stages.insert(i.stage.clone());
         }
+        // 秘密外洩的問題不附片段（ADR 0028）
+        i.snippet = match (&self.repo, &i.file, i.line) {
+            (Some(repo), Some(f), Some(l)) if !i.rule.starts_with("secret/") => snippet(repo, f, l, &self.secrets),
+            _ => None,
+        };
         i.title = mask(&i.title, &self.secrets).chars().take(200).collect();
         i.detail = mask(&i.detail, &self.secrets).chars().take(1000).collect();
         let _ = self.tx.send(AgentMsg::VerifyIssue {
@@ -81,6 +129,7 @@ impl Report<'_> {
             detail: detail.into(),
             file: None,
             line: None,
+            snippet: None,
         });
     }
 }
@@ -138,6 +187,7 @@ pub fn parse_osv(json: &str) -> Vec<Issue> {
                     ),
                     file: (!file.is_empty()).then_some(file.clone()),
                     line: None,
+                    snippet: None,
                 });
             }
         }
@@ -182,6 +232,7 @@ pub fn scan_logs(text: &str) -> Vec<Issue> {
             detail: msg.chars().take(300).collect(),
             file: None,
             line: None,
+            snippet: None,
         });
         if out.len() >= MAX_LOG_ISSUES {
             break;
@@ -246,6 +297,7 @@ impl EnvRunner {
             secrets: spec.env.vars.iter().map(|v| v.value.clone()).collect(),
             bad: false,
             bad_stages: Default::default(),
+            repo: None,
         };
         let result = tokio::select! {
             r = self.pipeline(spec, &mut rep) => Some(r),
@@ -336,6 +388,9 @@ impl EnvRunner {
             r
         };
         let have_src = tokio::fs::try_exists(&repo).await.unwrap_or(false);
+        if have_src {
+            rep.repo = Some(repo.clone());
+        }
         let compose = match built {
             Ok((compose, services)) => {
                 rep.stage("build", "passed");
@@ -699,6 +754,39 @@ mod tests {
     use caloud_core::agent::{EnvSource, EnvSpec, EnvValue};
 
     const OSV_JSON: &str = r#"{"results":[{"source":{"path":"/src/package-lock.json","type":"lockfile"},"packages":[{"package":{"name":"lodash","version":"4.17.20","ecosystem":"npm"},"vulnerabilities":[{"id":"GHSA-35jh-r3h4-6jhm","summary":"Command Injection in lodash"}],"groups":[{"ids":["GHSA-35jh-r3h4-6jhm"],"aliases":["CVE-2021-23337"],"max_severity":"7.2"}]},{"package":{"name":"x","version":"1"},"vulnerabilities":[],"groups":[{"ids":["GHSA-crit"],"aliases":[],"max_severity":"9.8"},{"ids":["GHSA-low"],"aliases":[],"max_severity":""}]}]}]}"#;
+
+    // ADR 0028：片段範圍、行號標記、長行截斷、遮蔽、路徑跳脫與符號連結
+    #[test]
+    fn snippet_extracts_context_safely() {
+        let dir = std::env::temp_dir().join(format!("caloud-snip-{}", std::process::id()));
+        let repo = dir.join("repo");
+        std::fs::create_dir_all(repo.join("src")).unwrap();
+        let body: String = (1..=20)
+            .map(|n| match n {
+                10 => format!("let token = \"s3cr3t-value\"; {}\n", "x".repeat(300)),
+                _ => format!("line {n}\n"),
+            })
+            .collect();
+        std::fs::write(repo.join("src/a.rs"), &body).unwrap();
+        std::fs::write(dir.join("outside.txt"), "nope\n").unwrap();
+        let s = snippet(&repo, "src/a.rs", 10, &["s3cr3t-value".into()]).unwrap();
+        let rows: Vec<&str> = s.lines().collect();
+        assert_eq!(rows.len(), 11, "{s}");
+        assert!(rows[0].starts_with("     5 | line 5") && rows[5].starts_with(">   10 | "), "{s}");
+        assert!(!s.contains("s3cr3t-value") && rows[5].chars().count() < 230, "{s}");
+        let s = snippet(&repo, "src/a.rs", 2, &[]).unwrap();
+        assert!(s.starts_with("     1 | line 1") && s.lines().count() == 7, "{s}");
+        assert!(snippet(&repo, "../outside.txt", 1, &[]).is_none());
+        assert!(snippet(&repo, "/etc/passwd", 1, &[]).is_none());
+        assert!(snippet(&repo, "src/a.rs", 0, &[]).is_none());
+        assert!(snippet(&repo, "missing.rs", 1, &[]).is_none());
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(dir.join("outside.txt"), repo.join("link.txt")).unwrap();
+            assert!(snippet(&repo, "link.txt", 1, &[]).is_none());
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn parses_osv_and_logs() {

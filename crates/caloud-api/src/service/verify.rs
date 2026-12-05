@@ -89,6 +89,8 @@ pub struct IssueRow {
     pub detail: String,
     pub file: Option<String>,
     pub line: Option<i64>,
+    /// ADR 0028
+    pub snippet: Option<String>,
 }
 
 fn finished(status: &str) -> bool {
@@ -120,7 +122,7 @@ pub fn verdict(counts: &Value) -> &'static str {
     }
 }
 
-async fn get(s: &AppState, id: &str) -> ApiResult<Verification> {
+pub(crate) async fn get(s: &AppState, id: &str) -> ApiResult<Verification> {
     sqlx::query_as("SELECT * FROM verifications WHERE id = ?")
         .bind(id)
         .fetch_optional(&s.db)
@@ -328,6 +330,7 @@ pub(crate) async fn start(
                 detail: "最新解析的 compose 與確認版本不同；這次驗證使用確認時的 commit。".into(),
                 file: None,
                 line: None,
+                snippet: None,
             },
         )
         .await?;
@@ -410,7 +413,7 @@ async fn insert_issue(tx: &mut sqlx::SqliteConnection, run: &str, i: &Issue) -> 
         "low"
     };
     sqlx::query(
-        "INSERT OR IGNORE INTO verification_issues (verification, fingerprint, severity, stage, rule, title, detail, file, line) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        "INSERT OR IGNORE INTO verification_issues (verification, fingerprint, severity, stage, rule, title, detail, file, line, snippet) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     )
     .bind(run)
     .bind(fingerprint(i))
@@ -421,6 +424,13 @@ async fn insert_issue(tx: &mut sqlx::SqliteConnection, run: &str, i: &Issue) -> 
     .bind(i.detail.chars().take(1000).collect::<String>())
     .bind(i.file.as_ref().map(|f| f.chars().take(300).collect::<String>()))
     .bind(i.line.map(i64::from))
+    // 秘密外洩的問題不保存片段（ADR 0028）
+    .bind(
+        i.snippet
+            .as_ref()
+            .filter(|_| !i.rule.starts_with("secret/"))
+            .map(|x| x.chars().take(2048).collect::<String>()),
+    )
     .execute(&mut *tx)
     .await?;
     Ok(())
@@ -648,7 +658,7 @@ pub(crate) async fn summary(s: &AppState, p: &Project) -> ApiResult<Value> {
 
 async fn issues(s: &AppState, id: &str) -> ApiResult<Vec<IssueRow>> {
     Ok(sqlx::query_as(
-        "SELECT fingerprint, severity, stage, rule, title, detail, file, line FROM verification_issues WHERE verification = ? \
+        "SELECT fingerprint, severity, stage, rule, title, detail, file, line, snippet FROM verification_issues WHERE verification = ? \
          ORDER BY CASE severity WHEN 'blocker' THEN 0 WHEN 'high' THEN 1 WHEN 'medium' THEN 2 ELSE 3 END, id",
     )
     .bind(id)
@@ -673,6 +683,13 @@ async fn previous(s: &AppState, v: &Verification) -> ApiResult<Option<String>> {
 /// `GET /api/verifications/{id}`
 pub async fn detail(s: &AppState, me: &CurrentUser, id: &str) -> ApiResult<Value> {
     let v = owned_run(s, me, id).await?;
+    detail_of(s, v).await
+}
+
+/// 一次驗證的詳細資料（呼叫端已確認權限；ADR 0028 的 MCP 工具共用）
+pub(crate) async fn detail_of(s: &AppState, v: Verification) -> ApiResult<Value> {
+    let id = v.id.clone();
+    let id = id.as_str();
     let cur = issues(s, id).await?;
     let prev = previous(s, &v).await?;
     let before: Vec<IssueRow> = match &prev {
@@ -735,7 +752,13 @@ pub async fn cancel(s: &AppState, me: &CurrentUser, id: &str) -> ApiResult<()> {
 
 /// Markdown 報告（FR-RPT-03）
 pub async fn report_md(s: &AppState, me: &CurrentUser, id: &str) -> ApiResult<String> {
-    let d = detail(s, me, id).await?;
+    let v = owned_run(s, me, id).await?;
+    report_md_of(s, v).await
+}
+
+/// Markdown 報告（呼叫端已確認權限）
+pub(crate) async fn report_md_of(s: &AppState, v: Verification) -> ApiResult<String> {
+    let d = detail_of(s, v).await?;
     let v = &d["verification"];
     let name: String = sqlx::query_scalar("SELECT name FROM projects WHERE id = ?")
         .bind(v["project"].as_str().unwrap_or_default())
@@ -877,6 +900,7 @@ mod tests {
             detail: "x".into(),
             file: file.map(str::to_string),
             line: Some(3),
+            snippet: None,
         };
         assert_eq!(
             fingerprint(&i("`web-1` 重啟了 2 次", None)),

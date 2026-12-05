@@ -124,6 +124,18 @@ pub fn redact(s: &str) -> String {
     )
 }
 
+/// 把一行中命中秘密規則的片段換成遮蔽後的值（ADR 0028：問題的程式碼片段）
+pub fn mask_line(line: &str) -> String {
+    if line.contains("PRIVATE KEY-----") {
+        return "[私鑰已遮蔽]".into();
+    }
+    let mut out = line.to_string();
+    for (_, hit) in scan_line(line) {
+        out = out.replace(&hit, &redact(&hit));
+    }
+    out
+}
+
 /// 一行中命中的 (規則, 片段)
 fn scan_line(line: &str) -> Vec<(&'static Rule, String)> {
     let mut out = Vec::new();
@@ -203,6 +215,7 @@ pub fn scan(repo: &Path) -> Vec<Issue> {
                         detail: format!("`{}`；請撤銷並改用秘密變數。", redact(&hit)),
                         file: Some(rel.clone()),
                         line: Some(i as u32 + 1),
+                        snippet: None,
                     });
                 }
             }

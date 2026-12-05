@@ -241,3 +241,28 @@ pub async fn set_vars(
 ) -> ApiResult<Json<crate::service::vars::VarList>> {
     Ok(Json(crate::service::vars::update(&s, &me, &id, b).await?))
 }
+
+/// ADR 0028：專案唯讀金鑰
+pub async fn keys(
+    State(s): State<AppState>,
+    me: CurrentUser,
+    Path(id): Path<String>,
+) -> ApiResult<Json<Vec<crate::service::keys::ProjectKey>>> {
+    Ok(Json(crate::service::keys::list(&s, &me, &id).await?))
+}
+
+/// ADR 0028：建立金鑰（只在此時回傳）
+pub async fn create_key(
+    State(s): State<AppState>,
+    me: CurrentUser,
+    Path(id): Path<String>,
+    Json(b): Json<crate::service::keys::KeyInput>,
+) -> ApiResult<(StatusCode, Json<Value>)> {
+    Ok((StatusCode::CREATED, Json(crate::service::keys::create(&s, &me, &id, b).await?)))
+}
+
+/// ADR 0028：撤銷金鑰
+pub async fn revoke_key(State(s): State<AppState>, me: CurrentUser, Path((id, kid)): Path<(String, String)>) -> ApiResult<StatusCode> {
+    crate::service::keys::revoke(&s, &me, &id, &kid).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
