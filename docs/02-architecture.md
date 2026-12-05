@@ -165,6 +165,7 @@ MCP 用戶端 ──POST /mcp (Bearer cld_…)──► mcp.rs ──► service
 | `users` | `account`（小寫 0x 地址） | 角色、代稱、登入時間 | FR-AUTH-03/04、FR-USER-* |
 | `sessions` | `token_hash` | session token 雜湊、到期時間 | FR-AUTH-05/06 |
 | `login_nonces` | `nonce` | 一次性登入 nonce | FR-AUTH-02 |
+| `login_relays` | `id`、`nonce`、`secret_hash`、`link`、`response`、`expires_at` | 跨裝置 QR 登入：綁定發起的瀏覽器，暫存錢包回傳的結果（10 分鐘，ADR 0030） | FR-AUTH-09 |
 | `apps` | `id`（UUID） | compose 原文、狀態、最後錯誤；來源（上傳／Git：網址、ref、目錄、檔名）、環境變數、指定 service、特權 | FR-APP-* |
 | `domains` | `hostname` | 驗證 token、是否已驗證、綁定的 app/service/port、轉發目標主機、TLS 模式（一般／直通）與直通 port、TLS 狀態 | FR-DOM-* |
 | `audit_log` | 自增 `id` | 操作者、動作、對象、細節、時間 | FR-AUD-01 |

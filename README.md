@@ -49,6 +49,7 @@
 | Runner 節點 | 一次性權杖加入、自我檢查（隔離、防火牆、GPU）、依容量調度、排空 | ✅ |
 | CAFECA 登入 | Passkey 簽署，後端以公開 RPC 驗證；不需 API key、不需向 CAFECA 註冊 | ✅ |
 | 第一位登入者即 Super Admin | 部署後第一個登入的人自動取得最高權限；之後的人預設「待核准」 | ✅ |
+| 切換帳號與 QR 登入 | 側欄「切換帳號」；用手機上的其他 CAFECA 身分掃 QR code 登入這台電腦 | ✅ |
 | 上傳 compose 即時啟動（App） | 安全檢查 → 加入隔離網路 → `docker compose up`，狀態即時更新 | ✅ |
 | 網域托管與轉發 | DNS TXT 驗證擁有權後，把網域轉發到 App 的 service:port，不需重啟 | ✅ |
 | 管理介面 | 總覽、Apps、網域、使用者、API 權杖；淺色／深色 | ✅ |

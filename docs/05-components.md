@@ -16,6 +16,7 @@
 | `web/ds/theme.css` | 語意 Token（[04 §2.2–2.3](04-design-language.md#22-語意-token色彩)） |
 | `web/ds/components.css` | 本節所有元件 |
 | `web/ds/ui.js` | 共用函式與圖示（§A.4、§A.5） |
+| `web/ds/qrcode.js` | 第三方 QR 產生器 qrcode-generator 1.4.4（MIT，保留授權標頭）；只在登入頁使用（ADR 0030） |
 | `web/index.html` | 管理介面：只組合元件，不另寫樣式 |
 | `web/styleguide.html` | 元件總覽與風格比較（§A.6） |
 
@@ -76,7 +77,8 @@
 | Drawer | `c-drawer`、`c-drawer__header`、`c-drawer__heading`、`c-drawer__title`、`c-drawer__body`、`c-drawer__footer` | 右側面板，檢視／編輯單一資源 | FR-UI-10 |
 | ConfirmDialog | `c-dialog`、`c-dialog--wide`、`c-dialog__body`、`c-dialog__title`、`c-dialog__actions` | 破壞性操作確認；`--wide`（640px）放差異等較寬內容 | FR-UI-03 |
 | Toast | `c-toast-region`、`c-toast`、`c-toast--success`、`c-toast--danger` | 操作結果短暫回饋 | FR-UI-05 |
-| Login | `c-login`、`c-login__panel`、`c-login__mark`、`c-login__title`、`c-login__desc` | 登入與等待核准畫面；`__mark` 為品牌標誌圖（04 §4.1） | FR-AUTH-01、FR-USER-04 |
+| Login | `c-login`、`c-login__panel`、`c-login__mark`、`c-login__title`、`c-login__desc`、`c-login__alt` | 登入與等待核准畫面；`__mark` 為品牌標誌圖（04 §4.1）；`__alt` 為次要登入方式與切換帳號說明 | FR-AUTH-01、FR-USER-04、FR-AUTH-09 |
+| QRCode | `c-qr` | 跨裝置登入的 QR code（SVG，白底留白） | FR-AUTH-09 |
 | Layout | `l-stack`、`l-row`、`l-grid`、`l-spacer` | 垂直堆疊／水平排列／自動欄格／撐開空間 | — |
 | Utilities | `u-muted`、`u-small`、`u-mono`、`u-nowrap`、`u-truncate`、`u-hidden`、`u-sr-only` | 次要色／小字／等寬／不換行／截斷／隱藏／僅報讀器 | — |
 | States | `is-active`、`is-current`、`is-done`、`is-failed`、`is-clickable`、`is-loading` | 由 JS 切換 | — |

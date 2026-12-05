@@ -40,6 +40,7 @@ Caloud 是自架的容器托管平台。管理者以 CAFECA 身分登入 Web 介
 | FR-AUTH-06 | 使用者可登出，該 session 立即失效 | P0 | M1 |
 | FR-AUTH-07 | 使用者同意提供代稱時，由錢包 API 查詢確認後顯示；不可信任回應中自稱的代稱 | P1 | M1 |
 | FR-AUTH-08 | 可用 `CALOUD_BOOTSTRAP_ACCOUNT` 預先指定 Super Admin 帳戶，設定後 FR-AUTH-03 不生效 | P1 | M3 |
+| FR-AUTH-09 | 使用者可切換登入帳號：側欄「切換帳號」登出後說明如何換成其他 CAFECA 身分；登入頁提供「用其他裝置登入」，以 QR code 用另一台裝置上的 CAFECA 身分登入（跨裝置，relay 綁定發起的瀏覽器、10 分鐘、一次性；[ADR 0030](adr/0030-switch-account-qr-login.md)） | P1 | M7 |
 
 **驗收條件（FR-AUTH-03）**
 

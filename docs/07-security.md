@@ -184,6 +184,7 @@ PR 驗證（[ADR 0021](adr/0021-checks-quota-release.md)）的程式碼可能來
 | --- | --- |
 | session token | 256 bit，`new_token()` 產生；DB 存 keccak256 雜湊 |
 | 專案唯讀金鑰 | `cld_ro_` ＋ 256 bit，`new_token()` 產生；DB 只存 keccak256 雜湊與前 12 字元；只在建立時回傳一次；只能經 MCP 讀取所屬專案的驗證結果，不能寫入或部署；有效期 1–365 天、可撤銷（ADR 0028） |
+| 跨裝置 QR 登入 | relay id 22 字元亂數；以 HttpOnly、SameSite=Strict 的 `caloud_relay` cookie（DB 只存雜湊）綁定發起的瀏覽器，只有它能輪詢取得 session；10 分鐘、nonce 一次性；回傳在輪詢時才驗簽；他人提供的 QR 由錢包顯示網域並警告，登入頁也提示只掃自己剛打開的 QR（ADR 0030） |
 | API 權杖 | `cld_` ＋ 256 bit，`new_token()` 產生；DB 存 keccak256 雜湊與前 8 字元（供辨識）；只在建立時回傳一次 |
 | nonce | 128 bit，`new_nonce()` 產生 |
 | Runner 加入權杖 | `caloud_join_` ＋ 256 bit；一次性、最長 1 小時；DB 只存 keccak256 雜湊 |

@@ -94,6 +94,11 @@
 | POST | `/api/auth/nonce` | 公開 | FR-AUTH-02 |
 | POST | `/api/auth/login` | 公開 | FR-AUTH-01～05 |
 | POST | `/api/auth/logout` | 公開 | FR-AUTH-06 |
+| POST | `/api/auth/relay` | 公開 | FR-AUTH-09 |
+| PUT | `/api/auth/relay/{id}/link` | 發起的瀏覽器 | FR-AUTH-09 |
+| GET | `/api/auth/relay/{id}/go` | 公開 | FR-AUTH-09 |
+| POST | `/api/auth/relay/callback` | 公開（錢包） | FR-AUTH-09 |
+| POST | `/api/auth/relay/{id}/poll` | 發起的瀏覽器 | FR-AUTH-09 |
 | GET | `/api/me` | 登入 | — |
 
 **GET /api/auth/config** → `200 { "wallet": "https://cafeca.io", "domain": "<PUBLIC_ORIGIN>", "first_user": false }`；`first_user`：系統還沒有任何使用者（下一位登入者成為 Super Admin，ADR 0024）。
@@ -106,6 +111,13 @@
 - 錯誤：`400`（nonce 無效／過期、網域不符、chainId 不符、過期、簽章無效、使用者拒絕）；`403`（帳戶停用）
 
 **POST /api/auth/logout** → `200`，清除 cookie 並刪除 session
+
+**跨裝置 QR 登入**（FR-AUTH-09，[ADR 0030](adr/0030-switch-account-qr-login.md)）：relay 有效 10 分鐘，以 cookie `caloud_relay`（HttpOnly、SameSite=Strict、Path=/api/auth/relay）綁定發起的瀏覽器。
+- **POST /api/auth/relay** → `200 { "id", "nonce", "response_uri": "<PUBLIC_ORIGIN>/api/auth/relay/callback", "short_url": "<PUBLIC_ORIGIN>/api/auth/relay/{id}/go", "expires_at" }`，並設定 cookie。
+- **PUT /api/auth/relay/{id}/link** `{ "link" }` → `204`；`link` 必須是錢包網域的 `/dl/auth?…`（`400`）；沒有 cookie 或不符 `403`；不存在或過期 `404`。
+- **GET /api/auth/relay/{id}/go** → `302` 到錢包連結；不存在、過期或尚未設定連結回 `404` 說明頁。
+- **POST /api/auth/relay/callback**（錢包以 `text/plain` 送出）：本文為 `signIn()` 回傳的物件（含 `state` = relay id），上限 16 KB → 一律 `204`；只存入未過期、尚未收到結果的 relay。Origin 可為錢包網域。
+- **POST /api/auth/relay/{id}/poll** → `200 { "status": "waiting" }`；收到結果後依 `/api/auth/login` 驗證，成功 `200 { "status": "done", "user": User }` 並設定 session cookie；錢包拒絕或驗證失敗 `400`；沒有 cookie 或不符 `403`；不存在或過期 `404`。
 
 **GET /api/me** → `200 User`；未登入 `401`
 
@@ -517,7 +529,7 @@
 - **POST /api/github/webhook**：`X-Hub-Signature-256` 錯誤或缺少回 `401`；本體超過 5 MB 回 `413`；同一 `X-GitHub-Delivery` 重送回 `200` 但不重複處理。push、create（branch）、pull_request（opened／synchronize／reopened）使相符專案重新解析；installation deleted 刪除安裝、suspend／unsuspend 更新狀態。
 - **POST /api/projects** 另可帶 `{ "installation_id", "repo_full_name" }` 以安裝匯入私有儲存庫（取代 `repo_url`；必須是這個安裝的成員，且儲存庫在自己可匯入的清單中，否則 `409` 並說明，ADR 0027）。Project 回應增加 `installation_id`、`repo_full_name`。
 
-**對外防護（M2-07）**：`/api/**` 寫入請求的 `Origin` 不等於 public origin 時回 `403`；超過速率限制回 `429`（附 `Retry-After`）：`/api/auth/nonce`、`/api/auth/login` 每 IP 每分鐘 20 次、webhook 300 次、其他寫入 120 次。
+**對外防護（M2-07）**：`/api/**` 寫入請求的 `Origin` 不等於 public origin 時回 `403`（webhook 例外；`/api/auth/relay/callback` 另接受錢包網域）；超過速率限制回 `429`（附 `Retry-After`）：`/api/auth/nonce`、`/api/auth/login`、`/api/auth/relay`、`/api/auth/relay/callback` 每 IP 每分鐘 20 次、webhook 300 次、其他寫入 120 次。
 
 ## 4. 非 API 路徑
 
@@ -528,7 +540,7 @@
 | `POST /mcp` | MCP 端點（§5） |
 | `GET /agent/v1/connect` | Runner agent 的 WebSocket 連線（§6，[ADR 0011](adr/0011-runner-websocket.md)） |
 | `GET /agent/v1/tunnel` | Runner 通道：Edge 經此轉發到節點上的環境（§6.1） |
-| `GET /assets/{*path}` | Design System 靜態檔，只提供 `caloud-api::assets::FILES` 白名單：`ds/tokens.css`、`ds/components.css`、`ds/theme.css`、`ds/ui.js`、`ds/logo.svg`（品牌標誌，04 §4.1）；其餘回 404 |
+| `GET /assets/{*path}` | Design System 靜態檔，只提供 `caloud-api::assets::FILES` 白名單：`ds/tokens.css`、`ds/components.css`、`ds/theme.css`、`ds/ui.js`、`ds/qrcode.js`（QR 登入，ADR 0030）、`ds/logo.svg`（品牌標誌，04 §4.1）；其餘回 404 |
 | 代理 `:80` `/.well-known/acme-challenge/{token}` | ACME HTTP-01 回應（M2） |
 | 代理 `:80` 其他路徑 | 依 Host 轉發至容器（FR-DOM-04、FR-DOM-07）；路由帶節點時經該節點通道（FR-OPS-09）；WebSocket／Upgrade 雙向轉接（FR-DOM-06） |
 | 代理 `:443` | 依 TLS SNI：直通網域轉發整條 TCP 連線到 `tls_port`（FR-DOM-09）；有 Edge 憑證的網域終結 TLS 後依 Host 轉發（ADR 0016）；`CALOUD_PUBLIC_ORIGIN` 的 host 轉到管理介面本身（ADR 0017）；其他關閉 |
