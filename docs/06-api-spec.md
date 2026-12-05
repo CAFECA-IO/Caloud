@@ -338,6 +338,8 @@
 | PUT | `/api/projects/{id}/limits` | admin+ | FR-ENV-16 |
 | POST | `/api/projects/{id}/pause` | 擁有者 | FR-ENV-17 |
 | POST | `/api/projects/{id}/resume` | 擁有者 | FR-ENV-17 |
+| POST | `/api/projects/{id}/staging` | 擁有者 | FR-ENV-02 |
+| DELETE | `/api/projects/{id}/staging` | 擁有者 | FR-ENV-02 |
 | GET | `/api/projects/{id}/keys` | 擁有者 | FR-MCP-13 |
 | POST | `/api/projects/{id}/keys` | 擁有者 | FR-MCP-13 |
 | DELETE | `/api/projects/{id}/keys/{kid}` | 擁有者 | FR-MCP-13 |
@@ -421,6 +423,27 @@
 
 **部署指定版本**（FR-ENV-15，ADR 0024）：`POST /api/projects/{id}/deploy` 帶 `{ "commit": "<40 碼 sha>" }`。這個 commit 有非 PR 的通過驗證時，以那次驗證的設定部署；否則若曾成功部署，以那次部署的設定部署（回到這個版本）；都沒有回 `409`。不再經過部署關卡；不可與 `force` 併用（`400`）。回滾不還原 volume 資料與秘密變數。
 
+**Staging**（FR-ENV-02，[ADR 0032](adr/0032-staging.md)）
+
+- **POST /api/projects/{id}/staging** `{ "commit": "40 碼 sha", "force"?: false }` → `202 Staging`。
+  - 第一次部署時建立 staging 環境（12 字元子網域）。
+  - commit 須曾通過驗證或曾成功上線 production（`409`），使用當時的設定；`force`（admin+）略過驗證、使用目前確認的設定。
+  - 一律先停後啟；部署進行中、節點離線回 `409`。
+  - 稽核 `project_staging_deploy`。
+- **DELETE /api/projects/{id}/staging** → `204`：刪除 staging 環境與資料；沒有 staging 回 `404`。稽核 `project_staging_delete`。
+- `GET /api/projects/{id}` 的 `staging`（未建立為 null）：
+
+```json
+{ "subdomain": "k2m9xq7a4tz1", "hostname": "k2m9xq7a4tz1.caloud.tw", "url": "https://k2m9xq7a4tz1.caloud.tw",
+  "status": "running", "stage": "done", "in_progress": false, "error": null,
+  "commit": "98b705d…", "running_commit": "98b705d…", "deployed_at": 0, "last_request_at": 0,
+  "logs": [ { "stage": "build", "line": "…", "at": 0 } ] }
+```
+
+  `status`：`deploying`、`running`、`failed`、`sleeping`（閒置休眠，下一個請求喚醒）、`waking`。
+- 休眠中的網址：Edge 通知控制面喚醒，最多等 25 秒；仍未醒時回 `503`，附 `Retry-After: 5` 與自動重新整理的說明頁。
+- 環境變數 `env=staging`：沒有覆寫的變數沿用 production（項目帶 `"inherited": true`）；`PUT` 帶 `"env": "staging"` 設定覆寫值，`unset` 移除覆寫後恢復沿用。
+
 **驗證**（FR-CI-01～05、FR-RPT-01～04，[ADR 0020](adr/0020-verification.md)）
 
 **POST /api/projects/{id}/verify** `{ "keep_on_failure"?: false }` → `202 Verification`。專案須已確認（`409`）；同分支進行中的執行會被取消；沒有具備建置環境的節點回 `409`。
@@ -443,7 +466,7 @@
 
 **GET /api/projects/{id}/verifications** → `200 [Verification]`（新到舊，最多 50 筆）。
 
-**GET /api/projects/{id}/deployments** → `200 [{ "id", "env", "commit", "trigger", "status", "stage", "error", "created_by", "created_at", "finished_at", "rollback", "strategy", "strategy_reason" }]`（新到舊，最多 20 筆，ADR 0023）；`strategy`：`blue_green` 或 `recreate`，`strategy_reason` 為改用先停後啟的原因（ADR 0031）；`rollback`：可「回到這個版本」（成功、有記錄設定、不是目前執行中的版本，ADR 0024）。`trigger`：`manual`、`forced`、`push`；`status`：`in_progress`、`success`、`failure`；失敗時 `stage` 為失敗的階段。
+**GET /api/projects/{id}/deployments** → `200 [{ "id", "env", "commit", "trigger", "status", "stage", "error", "created_by", "created_at", "finished_at", "rollback", "strategy", "strategy_reason", "kind" }]`（新到舊，最多 20 筆，ADR 0023）；`strategy`：`blue_green` 或 `recreate`，`strategy_reason` 為改用先停後啟的原因（ADR 0031）；`kind`：`production` 或 `staging`（ADR 0032）；`rollback`：可「回到這個版本」（成功、有記錄設定、不是目前執行中的版本，ADR 0024）。`trigger`：`manual`、`forced`、`push`；`status`：`in_progress`、`success`、`failure`；失敗時 `stage` 為失敗的階段。
 
 **GET /api/verifications/{id}** → `200 { "verification": Verification, "issues": [Issue], "fixed": [Issue], "previous": "uuid" | null, "logs": [ { "stage", "line", "at" } ] }`；`Issue`：
 
@@ -599,12 +622,13 @@
 | `delete_domain` | `hostname`、`confirm: true` | `{ deleted: hostname }` | D | `DELETE /api/domains/{hostname}` | 擁有者 |
 | `list_users` | — | `{ users: [User] }` | R | `GET /api/users` | admin+ |
 | `set_user_role` | `account`、`role` | User | I | `PUT /api/users/{account}` | admin+ |
+| `deploy_staging` | `project_id`、`commit`（40 碼） | `Staging` | — | `POST /api/projects/{id}/staging` | 擁有者（只有個人權杖；只能部署通過驗證的版本，ADR 0032） |
 
 **專案驗證工具**（FR-MCP-13，ADR 0028）：全部唯讀（R）。以使用者權杖呼叫時必須帶 `project_id`（專案擁有者或 admin+）；以專案唯讀金鑰呼叫時不接受 `project_id`，固定為金鑰所屬專案。
 
 | 工具 | 參數 | 回傳 | 標記 | 對應 REST | 權限 |
 | --- | --- | --- | --- | --- | --- |
-| `get_project_status` | `project_id`¹ | `{ project, branch, running_commit, deployed_at, branch_commit, latest_verification, verify_plan }` | R | `GET /api/projects/{id}` | 擁有者／金鑰 |
+| `get_project_status` | `project_id`¹ | `{ project, branch, running_commit, deployed_at, branch_commit, latest_verification, verify_plan, staging }`（`staging`：`{ url, status, commit }` 或 null） | R | `GET /api/projects/{id}` | 擁有者／金鑰 |
 | `list_verifications` | `project_id`¹、`commit?`（前綴）、`branch?`、`limit?`（預設 10，上限 50） | `{ verifications: [Verification] }` | R | `GET /api/projects/{id}/verifications` | 擁有者／金鑰 |
 | `get_verification` | `project_id`¹、`verification_id?`、`commit?`（都沒有時為最新一次） | `{ verification, failed_stages, stage_times, compare: { new, existing, fixed } }` | R | `GET /api/verifications/{id}` | 擁有者／金鑰 |
 | `get_issues` | `project_id`¹、`verification_id`、`min_severity?`、`stage?`、`change?`（`new`／`existing`） | `{ issues: [Issue＋snippet＋hint], fixed: [Issue] }` | R | `GET /api/verifications/{id}` | 擁有者／金鑰 |

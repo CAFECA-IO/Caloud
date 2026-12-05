@@ -198,7 +198,7 @@ Caloud 是給維運者用的工具。設計目標是**專業、清楚、好上�
 由 `UI.statusPill(kind, value)` 產生，不可手寫；其他分類標籤用 `UI.tag(icon, tone, label)`。標籤只顯示圖示（[ADR 0029](adr/0029-project-overview-toolbar.md) §5），下表文字為 `aria-label` 與滑過時的 Tooltip。圖示依色調：success → `check`、danger → `x`、warning → `alert`、accent（脈動）→ `loader`（旋轉）、accent → `info`、neutral → `circle`。以下例外：
 
 - 等待類（verify queued、domain false、tls pending、role pending）→ `clock`；
-- 暫停類（deploy paused、route idle、node draining）→ `pause`；app stopped → `stop`；
+- 暫停類（deploy paused、route idle、node draining）→ `pause`；deploy sleeping → `moon`；app stopped → `stop`；
 - role super_admin／admin → `shield`、member → `user`；tls issued → `shield`、passthrough → `link`；
 - severity low → `info`。
 
@@ -211,7 +211,7 @@ Caloud 是給維運者用的工具。設計目標是**專業、清楚、好上�
 | `role` | super_admin → Super Admin · admin → Admin（accent）· member → Member · pending → 待核准（warning）· disabled → 已停用（danger） |
 | `project` | analyzing → 解析中（warning，脈動）· needs_review → 待確認（warning）· confirmed → 已確認（success）· error → 失敗（danger） |
 | `confidence` | high → 高（success）· medium → 中（warning）· low → 低（danger） |
-| `deploy` | none → 尚未部署（neutral）· deploying → 部署中（accent，脈動）· running → 運作中（success）· failed → 失敗（danger）· paused → 已暫停（warning）· resuming → 恢復中（accent，脈動） |
+| `deploy` | none → 尚未部署（neutral）· deploying → 部署中（accent，脈動）· running → 運作中（success）· failed → 失敗（danger）· paused → 已暫停（warning）· resuming → 恢復中（accent，脈動）· sleeping → 休眠中（neutral，staging 閒置，ADR 0032）· waking → 喚醒中（accent，脈動） |
 | `verify` | queued → 排隊中（neutral）· running → 驗證中（accent，脈動）· passed → 通過（success）· failed → 未通過（danger）· canceled → 已取消（neutral）· error → 錯誤（danger） |
 | `severity` | blocker → Blocker（danger）· high → High（danger）· medium → Medium（warning）· low → Low（neutral） |
 | `node` | active → 運作中（success）· draining → 排空中（warning）· offline → 離線（danger） |

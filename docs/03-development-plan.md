@@ -130,7 +130,7 @@
 | # | 工作項目 | 需求 | 狀態 |
 | --- | --- | --- | --- |
 | M7-01 | 發布、production 藍綠切換、回滾、發布關卡（藍綠：[ADR 0031](adr/0031-blue-green.md)；回滾與關卡已於 M7-20、M6 完成） | FR-ENV-01、FR-ENV-03、FR-ENV-04、FR-ENV-10 | ✅ |
-| M7-02 | Staging 隨選部署、休眠與喚醒 | FR-ENV-02 | ⬜ |
+| M7-02 | Staging 隨選部署、休眠與喚醒、變數沿用 production、MCP `deploy_staging`（[ADR 0032](adr/0032-staging.md)） | FR-ENV-02 | ✅ |
 | M7-03 | 秘密變數（加密、依環境、遮蔽）；專案頁依「環境變數」表填值，部署時注入（[ADR 0019](adr/0019-project-vars.md)）。提前於 M7 其他項目 | FR-ENV-05、FR-APP-11 | ✅ |
 | M7-04 | 自訂網域：驗證、憑證、直通、每日重驗、萬用字元網域 | FR-DOM-08、FR-DOM-11～13 | ⬜ |
 | M7-05 | 用戶自有設備：加入、執行位置、通道 | FR-DEV-01～03 | ⬜ |
