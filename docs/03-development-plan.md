@@ -161,6 +161,8 @@
 | M7-30 | MCP 顯示名稱「Caloud MCP」與 Caloud 標誌（serverInfo.title、icons、favicon） | FR-MCP-01 | ✅ |
 | M7-31 | App 收斂為系統服務：App 與網域只給 Admin 以上、側欄「系統管理」群組與「系統服務」、Admin 區域淡紫底樣式、MCP 工具依角色列出、既有 Member App 唯讀（[ADR 0033](adr/0033-system-services.md) §1～4） | FR-APP-01、FR-DOM-01、FR-DOM-03、FR-MCP-04、FR-UI-16 | ✅ |
 | M7-32 | 評估非特權 App 搬成專案（第一個：`caloud-tw-site`）；排在 M7-04 自訂網域之後（ADR 0033 §5） | FR-DOM-11 | ⬜ |
+| M7-33 | caloud.tw 送審 Public Suffix List：`_psl.caloud.tw` TXT、publicsuffix/list PR、記錄瀏覽器生效時間（[ADR 0034](adr/0034-console-domain.md)） | FR-OPS-03 | ⬜ |
+| M7-34 | Session 與 QR 登入 cookie 加 `__Host-` 前綴（HTTPS 時）、登出清除舊名稱（ADR 0034） | FR-AUTH-05 | ⬜ |
 
 ### M8 訂閱與上線
 
@@ -204,6 +206,6 @@
 | 公開 RPC 不穩定 | 中 | `CALOUD_CAFECA_RPC` 可指定自架節點 | M1 |
 | ACME 速率限制 | 中 | 開發用 staging；網域須先驗證才申請；平臺子網域只用一張 wildcard 憑證 | M2／M4 |
 | 執行任意用戶程式碼 | 高 | 控制面與 Runner 分機、gVisor、環境網路隔離（FR-OPS-11） | M4 |
-| caloud.tw 未進 Public Suffix List 前用戶可互設 cookie | 中 | 及早送審；主控台在 cafeca.io 不受影響 | M4 |
+| caloud.tw 未進 Public Suffix List 前用戶可互設 cookie（2026-12-06 確認尚未送審） | 中 | M7-33 送審；主控台維持在 cafeca.io，不受影響（ADR 0034） | M7 |
 | 遷移後資料不一致或遺失 | 高 | 寫入凍結後最後同步；逐表雜湊與檔案清單比對全數通過才可切換；舊站保留 7 天可回退（FR-MIG-06～09） | M7 |
 | 遷移過程傳輸個資 | 高 | 只連出的 agent、TLS 傳輸、平臺端加密保存、完成後依保留期刪除快照 | M7 |
