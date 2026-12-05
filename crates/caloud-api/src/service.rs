@@ -18,6 +18,7 @@ pub mod environments;
 pub mod keys;
 pub mod limits;
 pub mod projects;
+pub mod strategy;
 pub mod vars;
 pub mod verify;
 pub mod volume;

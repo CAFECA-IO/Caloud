@@ -888,6 +888,8 @@ mod tests {
                     value: "FATAL boom".into(),
                     user: true,
                 }],
+                strategy: String::new(),
+                public_port: 0,
             },
             public_port: 80,
             test: Some(VerifyCmd {

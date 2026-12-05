@@ -374,6 +374,8 @@ pub(crate) async fn start(
                     platform_vars: deploy::platform_vars(&t.commit, &branch, "verify"),
                     vars,
                     limits: t.limits.clone(),
+                    strategy: String::new(),
+                    public_port: 0,
                 },
                 public_port: t.public_port as u16,
                 test: t.verify.test.as_ref().map(cmd),

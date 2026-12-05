@@ -3,7 +3,7 @@
 //! 每個環境的檔案在 `<state>/envs/<id>/`：`compose.yml`、`caloud.override.yml`、`resolv.conf`；
 //! 以 `docker compose -p caloud-env-<id>` 執行，容器跑在 gVisor 與環境自己的網段。
 use crate::build::{self, Log, BUILD_TIMEOUT};
-use caloud_core::agent::{valid_env_id, AgentMsg, EnvService, EnvSource, EnvSpec, EnvValue};
+use caloud_core::agent::{valid_env_id, AgentMsg, EnvService, EnvSource, EnvSpec, EnvValue, STRATEGY_BLUE_GREEN};
 use caloud_orchestrator::sandbox::{self, EnvNet, Limits};
 use caloud_orchestrator::{validate_with, Policy};
 use std::collections::HashMap;
@@ -18,6 +18,8 @@ use tokio::sync::mpsc::UnboundedSender;
 const RELEASE_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 /// 一次部署的逾時
 const DEPLOY_TIMEOUT: Duration = Duration::from_secs(600);
+/// 藍綠：新 slot 的對外服務最多等多久接受連線（ADR 0031）
+const SWITCH_PROBE: Duration = Duration::from_secs(300);
 /// 預設外部 DNS（ADR 0015）
 pub const DEFAULT_DNS: [&str; 2] = ["1.1.1.1", "8.8.8.8"];
 
@@ -32,7 +34,7 @@ pub struct EnvRunner {
     pub buildkit_image: String,
     /// 漏洞掃描映像（ADR 0020）
     pub osv_image: String,
-    /// 測試用：覆寫煙霧測試的目標（`host:port`）
+    /// 測試用：覆寫煙霧測試與藍綠探測的目標（`host:port`）
     pub smoke_target: Option<String>,
     locks: Arc<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>>,
     /// 進行中的驗證：ID → 取消訊號
@@ -41,6 +43,10 @@ pub struct EnvRunner {
     usage: Arc<Mutex<HashMap<String, u64>>>,
     /// 建置工作目錄（原始碼、匯出的映像、建置快取）；None 時建置目錄在狀態目錄、快取用 Docker volume（ADR 0018 補充）
     pub work_dir: Option<PathBuf>,
+    /// 藍綠：切換路由後移除舊 slot 前的寬限（ADR 0031）
+    pub switch_grace: Duration,
+    /// 藍綠：新 slot 最多等多久接受連線
+    pub switch_probe: Duration,
 }
 
 impl Default for EnvRunner {
@@ -136,6 +142,8 @@ impl EnvRunner {
             runs: Default::default(),
             usage: Default::default(),
             work_dir: None,
+            switch_grace: Duration::from_secs(20),
+            switch_probe: SWITCH_PROBE,
         }
     }
 
@@ -324,6 +332,39 @@ impl EnvRunner {
         self.compose_files(env_id, false, args, timeout, vars).await
     }
 
+    /// slot B 的檔案（ADR 0031）
+    fn files_b(&self, env_id: &str) -> (String, String) {
+        let dir = self.dir.join(env_id);
+        (
+            dir.join("compose.b.yml").display().to_string(),
+            dir.join("caloud.override.b.yml").display().to_string(),
+        )
+    }
+
+    /// 目前執行中的 slot（ADR 0031）：`b` 或 `a`（沒有記錄）
+    fn slot_b_active(&self, env_id: &str) -> bool {
+        std::fs::read_to_string(self.dir.join(env_id).join("slot")).is_ok_and(|s| s.trim() == "b")
+    }
+
+    fn set_slot(&self, env_id: &str, b: bool) {
+        let _ = std::fs::write(self.dir.join(env_id).join("slot"), if b { "b\n" } else { "a\n" });
+    }
+
+    /// `docker compose -p <專案>-b … <args>`（slot B，ADR 0031）
+    async fn compose_b(&self, env_id: &str, args: &[&str], timeout: Duration, vars: &[EnvValue]) -> anyhow::Result<String> {
+        let dir = self.dir.join(env_id).display().to_string();
+        let project = sandbox::project_b(env_id);
+        let (c, o) = self.files_b(env_id);
+        let mut full = vec!["compose", "-p", &project, "--project-directory", &dir, "-f", &c, "-f", &o];
+        full.extend_from_slice(args);
+        self.docker_env(&full, timeout, vars).await
+    }
+
+    /// slot B 的檔案存在時（曾經切到 B）
+    fn has_slot_b(&self, env_id: &str) -> bool {
+        std::path::Path::new(&self.files_b(env_id).0).exists()
+    }
+
     /// `next`：使用 `compose.next.yml`／`caloud.override.next.yml`（發布前任務，ADR 0021）
     fn files(&self, env_id: &str, next: bool) -> (String, String) {
         let dir = self.dir.join(env_id);
@@ -403,6 +444,7 @@ impl EnvRunner {
         };
         // ADR 0019：用戶變數只注入從儲存庫建置的服務；ADR 0023：平臺變數也一樣
         let names = inject_names(env);
+        let built_names = built.clone();
         let inject: Vec<(String, Vec<String>)> = built.into_iter().map(|s| (s, names.clone())).collect();
         // ADR 0021：發布前任務以新設定執行，成功才切換；失敗時舊版繼續執行
         if env.source.is_some() && !env.release.is_empty() {
@@ -426,7 +468,16 @@ impl EnvRunner {
             stage("start");
         }
         self.send_usage(tx, "deploy", &env.id, &env.id);
-        match self.try_deploy(env, &compose, &inject).await {
+        // ADR 0031：藍綠只在已有執行中的環境、且有建置的服務時
+        let blue_green =
+            env.strategy == STRATEGY_BLUE_GREEN && !built_names.is_empty() && self.dir.join(&env.id).join("compose.yml").exists();
+        let res = if blue_green {
+            let mut log = Log::new(tx, &env.id, "start").masking(&secrets);
+            self.blue_green(env, &compose, &inject, &built_names, &mut log).await
+        } else {
+            self.try_deploy(env, &compose, &inject).await
+        };
+        match res {
             Ok(services) => {
                 if env.source.is_some() {
                     self.prune_images(&env.id).await;
@@ -631,18 +682,131 @@ impl EnvRunner {
         inject: &[(String, Vec<String>)],
     ) -> anyhow::Result<Vec<EnvService>> {
         let mut services = self.prepare(env, compose_yaml, inject, false).await?;
+        // ADR 0031：先停後啟一律回到 slot A
+        if self.has_slot_b(&env.id) {
+            let _ = self.compose_b(&env.id, &["down", "--remove-orphans"], DEPLOY_TIMEOUT, &[]).await;
+            self.set_slot(&env.id, false);
+        }
         self.compose_env(&env.id, &["up", "-d", "--wait", "--remove-orphans"], DEPLOY_TIMEOUT, &proc_env(env))
             .await?;
-        // ADR 0023：容器實際的映像
+        self.fill_images(&env.id, &mut services).await;
+        Ok(services)
+    }
+
+    /// ADR 0023：容器實際的映像；slot B 的服務以 B 專案為準（ADR 0031）
+    async fn fill_images(&self, env_id: &str, services: &mut [EnvService]) {
+        let mut images = HashMap::new();
         if let Ok(out) = self
-            .compose(&env.id, &["ps", "-a", "--format", "json"], Duration::from_secs(30))
+            .compose(env_id, &["ps", "-a", "--format", "json"], Duration::from_secs(30))
             .await
         {
-            let images = container_images(&out);
-            for s in &mut services {
-                s.image = images.get(&s.name).cloned();
+            images.extend(container_images(&out));
+        }
+        if self.slot_b_active(env_id) {
+            if let Ok(out) = self
+                .compose_b(env_id, &["ps", "-a", "--format", "json"], Duration::from_secs(30), &[])
+                .await
+            {
+                images.extend(container_images(&out));
             }
         }
+        for s in services {
+            s.image = images.get(&s.name).cloned();
+        }
+    }
+
+    /// 藍綠（ADR 0031）：建置的服務在另一個 slot 啟動、探測成功後回報（控制面隨即切換路由），
+    /// 寬限後移除舊 slot。失敗時移除新 slot，舊版不受影響
+    async fn blue_green(
+        &self,
+        env: &EnvSpec,
+        compose_yaml: &str,
+        inject: &[(String, Vec<String>)],
+        built: &[String],
+        log: &mut Log<'_>,
+    ) -> anyhow::Result<Vec<EnvService>> {
+        let to_b = !self.slot_b_active(&env.id);
+        log.line(&format!(
+            "▶ 藍綠：在 slot {} 啟動 {}",
+            if to_b { "B" } else { "A" },
+            built.join("、")
+        ));
+        let vars = proc_env(env);
+        let (main_c, main_o) = self.files(&env.id, false);
+        let backup = (tokio::fs::read(&main_c).await.ok(), tokio::fs::read(&main_o).await.ok());
+        let started = async {
+            let services = if to_b {
+                let s = self.prepare_slot(env, compose_yaml, inject, Some(built)).await?;
+                self.compose_b(&env.id, &["up", "-d", "--wait", "--remove-orphans"], DEPLOY_TIMEOUT, &vars)
+                    .await?;
+                s
+            } else {
+                let s = self.prepare(env, compose_yaml, inject, false).await?;
+                let mut args = vec!["up", "-d", "--wait", "--no-deps"];
+                args.extend(built.iter().map(String::as_str));
+                self.compose_env(&env.id, &args, DEPLOY_TIMEOUT, &vars).await?;
+                s
+            };
+            if env.public_port > 0 && built.contains(&env.public_service) {
+                let ip = services
+                    .iter()
+                    .find(|s| s.name == env.public_service)
+                    .map(|s| s.ip.clone())
+                    .unwrap_or_default();
+                log.line(&format!("等待 {} 在 {ip}:{} 接受連線", env.public_service, env.public_port));
+                match &self.smoke_target {
+                    // 測試用：探測替代的位址
+                    Some(addr) => {
+                        let (h, p) = addr.rsplit_once(':').unwrap_or((addr, "80"));
+                        probe_tcp(h, p.parse().unwrap_or(80), self.switch_probe).await?
+                    }
+                    None => probe_tcp(&ip, env.public_port, self.switch_probe).await?,
+                }
+            }
+            anyhow::Ok(services)
+        }
+        .await;
+        let mut services = match started {
+            Ok(s) => s,
+            Err(e) => {
+                log.line("✗ 新版沒有啟動，移除新 slot；舊版繼續執行");
+                if to_b {
+                    let _ = self.compose_b(&env.id, &["down", "--remove-orphans"], DEPLOY_TIMEOUT, &[]).await;
+                } else {
+                    let mut args = vec!["rm", "-sf"];
+                    args.extend(built.iter().map(String::as_str));
+                    let _ = self.compose(&env.id, &args, DEPLOY_TIMEOUT).await;
+                    if let (Some(c), Some(o)) = backup {
+                        let _ = tokio::fs::write(&main_c, c).await;
+                        let _ = tokio::fs::write(&main_o, o).await;
+                    }
+                }
+                return Err(e);
+            }
+        };
+        self.set_slot(&env.id, to_b);
+        log.line(&format!("✓ 新版已就緒，切換路由；{} 秒後移除舊 slot", self.switch_grace.as_secs()));
+        self.fill_images(&env.id, &mut services).await;
+        // 回報後（路由切換）再移除舊 slot；排在這次部署的鎖之後，下一個操作之前
+        let runner = self.clone();
+        let id = env.id.clone();
+        let old: Vec<String> = built.to_vec();
+        let lock = self.lock(&env.id);
+        tokio::spawn(async move {
+            tokio::time::sleep(runner.switch_grace).await;
+            let _guard = lock.lock().await;
+            // 期間又部署過（slot 已改變）就不動
+            if runner.slot_b_active(&id) != to_b {
+                return;
+            }
+            if to_b {
+                let mut args = vec!["rm", "-sf"];
+                args.extend(old.iter().map(String::as_str));
+                let _ = runner.compose(&id, &args, DEPLOY_TIMEOUT).await;
+            } else {
+                let _ = runner.compose_b(&id, &["down", "--remove-orphans"], DEPLOY_TIMEOUT, &[]).await;
+            }
+        });
         Ok(services)
     }
 
@@ -695,6 +859,28 @@ impl EnvRunner {
         inject: &[(String, Vec<String>)],
         next: bool,
     ) -> anyhow::Result<Vec<EnvService>> {
+        self.prepare_files(env, compose_yaml, inject, next, None).await
+    }
+
+    /// slot B（ADR 0031）：寫入 `compose.b.yml`、`caloud.override.b.yml`
+    async fn prepare_slot(
+        &self,
+        env: &EnvSpec,
+        compose_yaml: &str,
+        inject: &[(String, Vec<String>)],
+        slot_b: Option<&[String]>,
+    ) -> anyhow::Result<Vec<EnvService>> {
+        self.prepare_files(env, compose_yaml, inject, false, slot_b).await
+    }
+
+    async fn prepare_files(
+        &self,
+        env: &EnvSpec,
+        compose_yaml: &str,
+        inject: &[(String, Vec<String>)],
+        next: bool,
+        slot_b: Option<&[String]>,
+    ) -> anyhow::Result<Vec<EnvService>> {
         // 控制面已檢查過；agent 再以同一份平臺政策檢查一次（docs/07）
         let compose = validate_with(compose_yaml, Policy::platform(0)).map_err(|e| anyhow::anyhow!("{e}"))?;
         if !compose.services.contains(&env.public_service) {
@@ -717,14 +903,21 @@ impl EnvRunner {
             })
             .collect();
         let overlay =
-            sandbox::env_override_limits(&env.id, &compose, &net, Limits::default(), &per, inject).map_err(|e| anyhow::anyhow!(e))?;
+            sandbox::env_override_slot(&env.id, &compose, &net, Limits::default(), &per, inject, slot_b).map_err(|e| anyhow::anyhow!(e))?;
         let dir = self.dir.join(&env.id);
         tokio::fs::create_dir_all(&dir).await?;
-        let (c, o) = self.files(&env.id, next);
-        tokio::fs::write(&c, compose_yaml).await?;
+        let (c, o) = match slot_b {
+            Some(_) => self.files_b(&env.id),
+            None => self.files(&env.id, next),
+        };
+        let base = match slot_b {
+            Some(b) => sandbox::slot_b_compose(&env.id, &compose, b).map_err(|e| anyhow::anyhow!(e))?,
+            None => compose_yaml.to_string(),
+        };
+        tokio::fs::write(&c, base).await?;
         tokio::fs::write(&o, overlay).await?;
         tokio::fs::write(dir.join("resolv.conf"), sandbox::resolv_conf(&self.dns)).await?;
-        Ok(sandbox::service_ips(&compose, &net)
+        Ok(sandbox::slot_ips(&compose, &net, slot_b)
             .into_iter()
             .map(|(name, ip)| EnvService {
                 name,
@@ -758,7 +951,13 @@ impl EnvRunner {
         {
             return failed_at(env_id, Some(stage), "節點上找不到這個環境。".into());
         }
-        match self.compose(env_id, &[if stop { "stop" } else { "start" }], DEPLOY_TIMEOUT).await {
+        let verb = if stop { "stop" } else { "start" };
+        let mut res = self.compose(env_id, &[verb], DEPLOY_TIMEOUT).await;
+        // ADR 0031：slot B 的建置服務也一起停止、啟動
+        if res.is_ok() && self.slot_b_active(env_id) {
+            res = self.compose_b(env_id, &[verb], DEPLOY_TIMEOUT, &[]).await;
+        }
+        match res {
             Ok(_) => status(env_id, if stop { "paused" } else { "resumed" }, None, vec![]),
             Err(e) => failed_at(env_id, Some(stage), short(&e.to_string())),
         }
@@ -771,6 +970,10 @@ impl EnvRunner {
         let lock = self.lock(env_id);
         let _guard = lock.lock().await;
         let dir = self.dir.join(env_id);
+        // ADR 0031：slot B 先移除（volume 屬於主專案，主專案 down -v 時刪除）
+        if self.has_slot_b(env_id) {
+            let _ = self.compose_b(env_id, &["down", "--remove-orphans"], DEPLOY_TIMEOUT, &[]).await;
+        }
         let res = if tokio::fs::try_exists(dir.join("compose.yml")).await.unwrap_or(false) {
             self.compose(env_id, &["down", "-v", "--remove-orphans"], DEPLOY_TIMEOUT).await
         } else {
@@ -799,6 +1002,20 @@ impl EnvRunner {
             }
             Err(e) => status(env_id, "failed", Some(short(&e.to_string())), vec![]),
         }
+    }
+}
+
+/// 藍綠：等新 slot 的服務接受 TCP 連線（ADR 0031）
+async fn probe_tcp(ip: &str, port: u16, within: Duration) -> anyhow::Result<()> {
+    let deadline = tokio::time::Instant::now() + within;
+    loop {
+        if let Ok(Ok(_)) = tokio::time::timeout(Duration::from_secs(3), tokio::net::TcpStream::connect((ip, port))).await {
+            return Ok(());
+        }
+        if tokio::time::Instant::now() >= deadline {
+            anyhow::bail!("新版的 {ip}:{port} 在 {} 秒內沒有接受連線", within.as_secs());
+        }
+        tokio::time::sleep(Duration::from_secs(2)).await;
     }
 }
 
@@ -910,6 +1127,8 @@ mod tests {
             platform_vars: vec![],
             limits: vec![],
             vars: vec![],
+            strategy: String::new(),
+            public_port: 0,
         };
         let ok = "services:\n  web:\n    image: nginx:1.27\n  db:\n    image: postgres:16\n";
         match r.deploy(&spec(ok, 3)).await {
@@ -1042,6 +1261,8 @@ mod tests {
                 compose_dir: String::new(),
                 auth_header: Some("AUTHORIZATION: basic c2VjcmV0".into()),
             }),
+            strategy: String::new(),
+            public_port: 0,
         };
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         let res = r.deploy_with(&spec, Some(&tx)).await;
@@ -1102,6 +1323,60 @@ mod tests {
         assert!(!glog.lines().any(|l| l.split(" [auth=").next().unwrap().contains("c2VjcmV0")));
         assert!(!base.join("state/builds/k2m9xq7a").exists(), "原始碼建置後清除");
         assert!(!format!("{:?}", spec.source).contains("c2VjcmV0"));
+
+        // ADR 0031：藍綠——第二次部署在 slot B 啟動、回報 B 的 IP、寬限後移除 slot A 的建置服務
+        r.switch_grace = Duration::ZERO;
+        spec.strategy = STRATEGY_BLUE_GREEN.into();
+        let _ = std::fs::write(base.join("docker.log"), "");
+        let ip_of = |m: &AgentMsg| match m {
+            AgentMsg::EnvStatus { status, services, .. } => {
+                assert_eq!(status, "running", "{m:?}");
+                services.iter().find(|s| s.name == "web").unwrap().ip.clone()
+            }
+            m => panic!("{m:?}"),
+        };
+        assert_eq!(ip_of(&r.deploy_with(&spec, None).await), "10.240.5.132");
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let log = std::fs::read_to_string(base.join("docker.log")).unwrap();
+        let up_b = log.find("-p caloud-env-k2m9xq7a-b").expect("slot B up");
+        assert!(
+            log[up_b..].lines().next().unwrap().contains("up -d --wait --remove-orphans"),
+            "{log}"
+        );
+        let rm_a = log.find("rm -sf web").expect("移除 slot A 的 web");
+        assert!(rm_a > up_b, "{log}");
+        assert!(!log.contains(" down"), "db 不受影響：{log}");
+        assert_eq!(std::fs::read_to_string(base.join("state/envs/k2m9xq7a/slot")).unwrap().trim(), "b");
+        let b: serde_yaml::Value =
+            serde_yaml::from_str(&std::fs::read_to_string(base.join("state/envs/k2m9xq7a/compose.b.yml")).unwrap()).unwrap();
+        assert!(b["services"].get("db").is_none() && b["services"].get("web").is_some());
+        // 再一次：回到 slot A，只 up 建置的服務，之後 slot B down
+        let _ = std::fs::write(base.join("docker.log"), "");
+        assert_eq!(ip_of(&r.deploy_with(&spec, None).await), "10.240.5.10");
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let log = std::fs::read_to_string(base.join("docker.log")).unwrap();
+        assert!(log.contains("up -d --wait --no-deps web"), "{log}");
+        assert!(
+            log.contains("-p caloud-env-k2m9xq7a-b") && log.contains("caloud.override.b.yml down --remove-orphans"),
+            "{log}"
+        );
+        assert_eq!(std::fs::read_to_string(base.join("state/envs/k2m9xq7a/slot")).unwrap().trim(), "a");
+        // 新版沒有接受連線：移除新 slot，slot 不變，回報 start 失敗
+        r.switch_probe = Duration::from_millis(200);
+        spec.public_port = 1;
+        let _ = std::fs::write(base.join("docker.log"), "");
+        match r.deploy_with(&spec, None).await {
+            AgentMsg::EnvStatus { status, stage, error, .. } => {
+                assert_eq!((status.as_str(), stage.as_deref()), ("failed", Some("start")));
+                assert!(error.unwrap().contains("沒有接受連線"));
+            }
+            m => panic!("{m:?}"),
+        }
+        let log = std::fs::read_to_string(base.join("docker.log")).unwrap();
+        assert!(log.contains("caloud.override.b.yml down --remove-orphans"), "{log}");
+        assert_eq!(std::fs::read_to_string(base.join("state/envs/k2m9xq7a/slot")).unwrap().trim(), "a");
+        spec.public_port = 0;
+        spec.strategy = String::new();
 
         // 建置失敗：回報失敗階段與最後幾行 log，不動到 compose
         spec.compose = "services:\n  web:\n    build: {context: ./app, args: {X: fail-me}}\n".into();
@@ -1176,6 +1451,8 @@ mod tests {
                 value: "secret-value".into(),
                 user: true,
             }],
+            strategy: String::new(),
+            public_port: 0,
         };
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         let res = r.deploy_with(&spec, Some(&tx)).await;

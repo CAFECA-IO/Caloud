@@ -5,7 +5,7 @@
 use super::admin::{get_node, new_env_id};
 use crate::error::{ApiError, ApiResult};
 use crate::{AppState, CurrentUser};
-use caloud_core::agent::{EnvService, EnvSpec, ServerMsg, STAGES};
+use caloud_core::agent::{EnvService, EnvSpec, ServerMsg, STAGES, STRATEGY_BLUE_GREEN};
 use caloud_core::db::audit;
 use caloud_core::now;
 use caloud_core::placement::{choose_node, Candidate, NodeStatus, Resources, Target};
@@ -254,6 +254,8 @@ pub async fn create(s: &AppState, me: &CurrentUser, input: EnvInput) -> ApiResul
                 vars: vec![],
                 platform_vars: vec![],
                 limits: vec![],
+                strategy: String::new(),
+                public_port: 0,
             }),
         },
     );
@@ -395,18 +397,21 @@ async fn report_deploy(
 ) -> ApiResult<()> {
     match status {
         "destroyed" => remove(s, env).await?,
-        // ADR 0018：階段變更；進入 start 時舊版停止，路由暫時移除
+        // ADR 0018：階段變更；先停後啟進入 start 時舊版停止，路由暫時移除；
+        // 藍綠（ADR 0031）時舊版持續服務，維持 running
         "deploying" => {
             let Some(stage) = stage.filter(|x| STAGES.contains(&x.as_str())) else {
                 return Ok(());
             };
+            let blue_green = deploy_strategy(s, env_id).await? == STRATEGY_BLUE_GREEN;
             sqlx::query(
-                "UPDATE environments SET stage = ?1, status = CASE WHEN ?1 = 'start' THEN 'deploying' ELSE status END, updated_at = ?2 \
+                "UPDATE environments SET stage = ?1, status = CASE WHEN ?1 = 'start' AND NOT ?4 THEN 'deploying' ELSE status END, updated_at = ?2 \
                  WHERE subdomain = ?3 AND status IN ('deploying', 'running') AND error IS NULL",
             )
             .bind(&stage)
             .bind(t)
             .bind(env_id)
+            .bind(blue_green)
             .execute(&s.db)
             .await?;
             if stage != "start" {
@@ -416,13 +421,14 @@ async fn report_deploy(
         "running" => {
             let ip = services.iter().find(|x| x.name == env.public_service).map(|x| x.ip.clone());
             let svc = serde_json::to_string(&services).unwrap_or_else(|_| "[]".into());
-            // 專案的環境先做健康檢查，通過後才 running（ADR 0018）
+            // 專案的環境先做健康檢查，通過後才 running（ADR 0018）；藍綠時路由隨即切到新 slot（ADR 0031）
             let checked = env.project.is_some();
+            let blue_green = checked && env.status == "running" && deploy_strategy(s, env_id).await? == STRATEGY_BLUE_GREEN;
             let n = sqlx::query(
                 "UPDATE environments SET status = ?, stage = CASE WHEN project IS NULL THEN stage ELSE 'health' END, error = NULL, \
-                 public_ip = ?, services = ?, updated_at = ? WHERE subdomain = ? AND status = 'deploying'",
+                 public_ip = ?, services = ?, updated_at = ? WHERE subdomain = ? AND (status = 'deploying' OR (status = 'running' AND stage = 'start'))",
             )
-            .bind(if checked { "deploying" } else { "running" })
+            .bind(if checked && !blue_green { "deploying" } else { "running" })
             .bind(&ip)
             .bind(svc)
             .bind(t)
@@ -438,8 +444,8 @@ async fn report_deploy(
         }
         _ => {
             let err: String = error.unwrap_or_else(|| "部署失敗".into()).chars().take(2000).collect();
-            // 取得原始碼或建置失敗時，舊版仍在執行（ADR 0018）
-            let keep = env.status == "running" && matches!(stage.as_deref(), Some("fetch" | "build" | "release"));
+            // 取得原始碼、建置、發布前任務失敗時，舊版仍在執行（ADR 0018）；藍綠的 start 失敗也是（ADR 0031）
+            let keep = env.status == "running" && matches!(stage.as_deref(), Some("fetch" | "build" | "release" | "start"));
             sqlx::query("UPDATE environments SET status = ?, stage = COALESCE(?, stage), error = ?, updated_at = ? WHERE subdomain = ?")
                 .bind(if keep { "running" } else { "failed" })
                 .bind(&stage)
@@ -455,6 +461,18 @@ async fn report_deploy(
         }
     }
     Ok(())
+}
+
+/// 環境進行中部署的策略（ADR 0031）；沒有紀錄時為空字串
+async fn deploy_strategy(s: &AppState, env_id: &str) -> ApiResult<String> {
+    Ok(sqlx::query_scalar::<_, Option<String>>(
+        "SELECT strategy FROM deployments WHERE env = ? AND status = 'in_progress' ORDER BY created_at DESC, rowid DESC LIMIT 1",
+    )
+    .bind(env_id)
+    .fetch_optional(&s.db)
+    .await?
+    .flatten()
+    .unwrap_or_default())
 }
 
 /// 部署 log（ADR 0018 §3）：只接受該節點上的環境；每個環境保留最近 2000 行

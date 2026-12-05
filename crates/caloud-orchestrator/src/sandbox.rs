@@ -67,7 +67,9 @@ pub const MAX_ALLOC_INDEX: u16 = 4093;
 /// 環境內服務的固定 IP 從 `.10` 起
 const FIRST_HOST: u8 = 10;
 /// 環境內最多服務數（.10–.253）
-pub const MAX_SERVICES: usize = 244;
+pub const MAX_SERVICES: usize = 122;
+/// 藍綠的 slot B（ADR 0031）：IP 從 `FIRST_HOST + MAX_SERVICES` 起
+const SLOT_B_OFFSET: u8 = MAX_SERVICES as u8;
 /// override 中環境網路的鍵
 const NET_KEY: &str = "caloud_env";
 
@@ -107,6 +109,14 @@ impl EnvNet {
         (n < MAX_SERVICES).then(|| {
             let (b, c) = self.octets();
             Ipv4Addr::new(10, b, c, FIRST_HOST + n as u8)
+        })
+    }
+
+    /// 藍綠 slot B 中第 n 個服務的固定 IP（ADR 0031）
+    pub fn service_ip_b(&self, n: usize) -> Option<Ipv4Addr> {
+        (n < MAX_SERVICES).then(|| {
+            let (b, c) = self.octets();
+            Ipv4Addr::new(10, b, c, FIRST_HOST + SLOT_B_OFFSET + n as u8)
         })
     }
 }
@@ -265,11 +275,38 @@ pub fn env_override_limits(
     per_service: &[(String, Limits)],
     inject: &[(String, Vec<String>)],
 ) -> Result<String, String> {
+    env_override_slot(env_id, compose, net, limits, per_service, inject, None)
+}
+
+/// 藍綠（ADR 0031）：服務名稱與 IP；`slot_b` 為建置的服務時，它們改用 slot B 的 IP
+pub fn slot_ips(compose: &ValidatedCompose, net: &EnvNet, slot_b: Option<&[String]>) -> Vec<(String, Ipv4Addr)> {
+    compose
+        .services
+        .iter()
+        .enumerate()
+        .filter_map(|(i, s)| {
+            let b = slot_b.is_some_and(|built| built.contains(s));
+            if b { net.service_ip_b(i) } else { net.service_ip(i) }.map(|ip| (s.clone(), ip))
+        })
+        .collect()
+}
+
+/// 同 [`env_override_limits`]。`slot_b` 有值時產生 slot B 的 override（ADR 0031）：只含這些建置的服務、
+/// 使用 slot B 的 IP、接上主專案已建立的環境網路（external）
+pub fn env_override_slot(
+    env_id: &str,
+    compose: &ValidatedCompose,
+    net: &EnvNet,
+    limits: Limits,
+    per_service: &[(String, Limits)],
+    inject: &[(String, Vec<String>)],
+    slot_b: Option<&[String]>,
+) -> Result<String, String> {
     check_image_only(compose)?;
-    let ips = service_ips(compose, net);
+    let ips = slot_ips(compose, net, slot_b);
     let hosts: Vec<Value> = ips.iter().map(|(n, ip)| Value::String(format!("{n}:{ip}"))).collect();
     let mut services = Mapping::new();
-    for (name, ip) in &ips {
+    for (name, ip) in ips.iter().filter(|(n, _)| slot_b.is_none_or(|b| b.contains(n))) {
         let orig = compose.doc["services"][name.as_str()].as_mapping().cloned().unwrap_or_default();
         let mut svc = Mapping::new();
         let limits = per_service.iter().find(|(s, _)| s == name).map(|(_, l)| *l).unwrap_or(limits);
@@ -306,6 +343,9 @@ pub fn env_override_limits(
         }
         let mut labels = Mapping::new();
         labels.insert("io.caloud.env".into(), env_id.into());
+        if slot_b.is_some() {
+            labels.insert("io.caloud.slot".into(), "b".into());
+        }
         svc.insert("labels".into(), Value::Mapping(labels));
         if let Some((_, names)) = inject.iter().find(|(s, _)| s == name).filter(|(_, n)| !n.is_empty()) {
             svc.insert(
@@ -324,14 +364,69 @@ pub fn env_override_limits(
     ipam.insert("config".into(), Value::Sequence(vec![Value::Mapping(ipam_cfg)]));
     let mut env_net = Mapping::new();
     env_net.insert("name".into(), project(env_id).into());
-    env_net.insert("driver".into(), "bridge".into());
-    env_net.insert("driver_opts".into(), Value::Mapping(opts));
-    env_net.insert("ipam".into(), Value::Mapping(ipam));
+    if slot_b.is_some() {
+        env_net.insert("external".into(), true.into());
+    } else {
+        env_net.insert("driver".into(), "bridge".into());
+        env_net.insert("driver_opts".into(), Value::Mapping(opts));
+        env_net.insert("ipam".into(), Value::Mapping(ipam));
+    }
     let mut networks = Mapping::new();
     networks.insert(NET_KEY.into(), Value::Mapping(env_net));
     let mut root = Mapping::new();
     root.insert("services".into(), Value::Mapping(services));
     root.insert("networks".into(), Value::Mapping(networks));
+    serde_yaml::to_string(&Value::Mapping(root)).map_err(|e| e.to_string())
+}
+
+/// slot B 的 compose 專案名稱（ADR 0031）
+pub fn project_b(env_id: &str) -> String {
+    format!("{}-b", project(env_id))
+}
+
+/// slot B 的基礎 compose（ADR 0031）：只留建置的服務；`depends_on`、`links` 只保留同為建置的服務；
+/// 具名 volume 指向主專案的 volume（external），兩個 slot 共用資料；不帶頂層 networks
+pub fn slot_b_compose(env_id: &str, compose: &ValidatedCompose, built: &[String]) -> Result<String, String> {
+    let mut root = Mapping::new();
+    let mut services = Mapping::new();
+    for name in compose.services.iter().filter(|s| built.contains(s)) {
+        let mut svc = compose.doc["services"][name.as_str()].as_mapping().cloned().unwrap_or_default();
+        match svc.get_mut("depends_on") {
+            Some(Value::Sequence(list)) => list.retain(|v| v.as_str().is_some_and(|d| built.iter().any(|b| b == d))),
+            Some(Value::Mapping(m)) => m.retain(|k, _| k.as_str().is_some_and(|d| built.iter().any(|b| b == d))),
+            _ => {}
+        }
+        if let Some(Value::Sequence(list)) = svc.get_mut("links") {
+            list.retain(|v| {
+                v.as_str()
+                    .map(|l| l.split(':').next().unwrap_or(l))
+                    .is_some_and(|d| built.iter().any(|b| b == d))
+            });
+        }
+        services.insert(name.as_str().into(), Value::Mapping(svc));
+    }
+    root.insert("services".into(), Value::Mapping(services));
+    if let Some(vols) = compose.doc.get("volumes").and_then(Value::as_mapping) {
+        let mut out = Mapping::new();
+        for (k, v) in vols {
+            let Some(key) = k.as_str() else { continue };
+            let name = v
+                .get("name")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+                .unwrap_or_else(|| format!("{}_{key}", project(env_id)));
+            let mut ext = Mapping::new();
+            ext.insert("external".into(), true.into());
+            ext.insert("name".into(), name.into());
+            out.insert(key.into(), Value::Mapping(ext));
+        }
+        root.insert("volumes".into(), Value::Mapping(out));
+    }
+    for key in ["configs", "secrets"] {
+        if let Some(v) = compose.doc.get(key) {
+            root.insert(key.into(), v.clone());
+        }
+    }
     serde_yaml::to_string(&Value::Mapping(root)).map_err(|e| e.to_string())
 }
 
@@ -361,13 +456,53 @@ mod tests {
         let last = EnvNet::new(MAX_INDEX).unwrap();
         assert_eq!(last.subnet(), "10.255.255.0/24");
         assert!(last.bridge().len() <= 15);
-        assert_eq!(last.service_ip(MAX_SERVICES - 1), Some(Ipv4Addr::new(10, 255, 255, 253)));
+        assert_eq!(last.service_ip(MAX_SERVICES - 1), Some(Ipv4Addr::new(10, 255, 255, 131)));
         assert_eq!(last.service_ip(MAX_SERVICES), None);
+        assert_eq!(last.service_ip_b(0), Some(Ipv4Addr::new(10, 255, 255, 132)));
+        assert_eq!(last.service_ip_b(MAX_SERVICES - 1), Some(Ipv4Addr::new(10, 255, 255, 253)));
         assert!(EnvNet::new(MAX_INDEX + 1).is_none());
         assert!(PROBE_INDEXES.iter().all(|i| *i > MAX_ALLOC_INDEX));
     }
 
     // FR-OPS-11、ADR 0015：gVisor、只接環境網路、固定 IP、名稱解析
+    // ADR 0031：slot B 只含建置的服務、用 slot B 的 IP、接主專案的網路與 volume
+    #[test]
+    fn slot_b_compose_and_override() {
+        let y = "services:\n  db:\n    image: postgres:16\n    volumes: [pg:/var/lib/postgresql/data]\n  web:\n    image: caloud-env/k2m9xq7a/web:1\n    depends_on: [db, worker]\n    volumes: [objects:/data]\n  worker:\n    image: caloud-env/k2m9xq7a/worker:1\n    depends_on:\n      db: {condition: service_healthy}\nvolumes:\n  pg: {}\n  objects: {name: shared-objects}\n";
+        let c = validate_with(y, Policy::platform(0)).unwrap();
+        let built = vec!["web".to_string(), "worker".to_string()];
+        let base: Value = serde_yaml::from_str(&slot_b_compose("k2m9xq7a", &c, &built).unwrap()).unwrap();
+        assert!(base["services"].get("db").is_none());
+        assert_eq!(
+            base["services"]["web"]["depends_on"],
+            serde_yaml::from_str::<Value>("[worker]").unwrap()
+        );
+        assert!(base["services"]["worker"]["depends_on"].as_mapping().unwrap().is_empty());
+        assert_eq!(base["volumes"]["pg"]["name"], "caloud-env-k2m9xq7a_pg");
+        assert_eq!(base["volumes"]["objects"]["name"], "shared-objects");
+        assert_eq!(base["volumes"]["objects"]["external"], true);
+        let net = EnvNet::new(3).unwrap();
+        let o: Value =
+            serde_yaml::from_str(&env_override_slot("k2m9xq7a", &c, &net, Limits::default(), &[], &[], Some(&built)).unwrap()).unwrap();
+        assert!(o["services"].get("db").is_none());
+        assert_eq!(o["services"]["web"]["networks"]["caloud_env"]["ipv4_address"], "10.240.3.133");
+        assert_eq!(o["networks"]["caloud_env"]["external"], true);
+        assert_eq!(o["networks"]["caloud_env"]["name"], "caloud-env-k2m9xq7a");
+        let hosts: Vec<&str> = o["services"]["web"]["extra_hosts"]
+            .as_sequence()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap())
+            .collect();
+        assert_eq!(hosts, ["db:10.240.3.10", "web:10.240.3.133", "worker:10.240.3.134"]);
+        assert_eq!(o["services"]["web"]["labels"]["io.caloud.slot"], "b");
+        assert_eq!(project_b("k2m9xq7a"), "caloud-env-k2m9xq7a-b");
+        // slot A：與原本相同
+        let a: Value = serde_yaml::from_str(&env_override_limits("k2m9xq7a", &c, &net, Limits::default(), &[], &[]).unwrap()).unwrap();
+        assert_eq!(a["services"]["web"]["networks"]["caloud_env"]["ipv4_address"], "10.240.3.11");
+        assert!(a["networks"]["caloud_env"].get("external").is_none());
+    }
+
     #[test]
     fn override_isolates_environment() {
         let y = "services:\n  web:\n    image: nginx:1.27\n    networks: [front]\n  db:\n    image: postgres:16\n    restart: always\nnetworks:\n  front: {}\n";

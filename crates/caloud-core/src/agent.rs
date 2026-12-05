@@ -85,7 +85,21 @@ pub struct EnvSpec {
     /// 各服務的資源上限（ADR 0025）；沒有列出的服務用預設 1 GB、1 核
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub limits: Vec<ServiceLimit>,
+    /// 部署策略（ADR 0031）：`blue_green` 或 `recreate`；空字串（舊版控制面）＝先停後啟
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub strategy: String,
+    /// 對外服務的 port：藍綠時探測新 slot（ADR 0031）；0＝不探測
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub public_port: u16,
 }
+
+fn is_zero(n: &u16) -> bool {
+    *n == 0
+}
+
+/// 部署策略（ADR 0031）
+pub const STRATEGY_BLUE_GREEN: &str = "blue_green";
+pub const STRATEGY_RECREATE: &str = "recreate";
 
 /// 服務的資源上限（ADR 0025）
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

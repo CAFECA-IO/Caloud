@@ -969,7 +969,10 @@ function drawFlow(id, run) {
     });
     const logs = (d.logs || []).map((l) => `[${l.stage}] ${l.line}`);
     const title = d.error ? (d.running_commit && d.status === "running" ? `部署 <span class="u-mono">${esc(short(d.target_commit))}</span> 失敗，仍在執行 <span class="u-mono">${esc(short(d.running_commit))}</span>` : `部署 <span class="u-mono">${esc(short(d.target_commit))}</span> 失敗`) : `正在部署 <span class="u-mono">${esc(short(d.target_commit))}</span>`;
-    out.push(card(title, `<ol class="c-flow" aria-label="部署階段">${steps.join("")}</ol>
+    // ADR 0031：這次部署的策略
+    const dep = pj.deps.find((x) => x.status === "in_progress" && sameCommit(x.commit, d.target_commit));
+    const how = dep?.strategy === "blue_green" ? "藍綠：舊版持續服務，新版就緒後切換" : dep?.strategy === "recreate" ? `先停後啟${dep.strategy_reason ? `：${dep.strategy_reason}` : ""}` : "";
+    out.push(card(title, `${how && !d.error ? `<p class="u-small u-muted">${esc(how)}</p>` : ""}<ol class="c-flow" aria-label="部署階段">${steps.join("")}</ol>
       ${d.error ? `<p class="c-msg c-msg--danger" role="alert">${esc(d.error)}</p>` : ""}
       ${logs.length ? `<details ${d.error ? "open" : ""}><summary class="u-small">部署 log（最近 ${logs.length} 行）</summary><pre class="c-log" aria-label="部署 log" id="pj-log">${esc(logs.join("\n"))}</pre></details>` : ""}`,
       d.error ? `<span class="l-spacer"></span><button class="c-btn c-btn--sm c-btn--primary" id="pj-retry">${icon("refresh")}<span>重新部署</span></button>` : ""));
@@ -1119,6 +1122,14 @@ function drawSettings(id, box) {
         <div class="l-row"><span class="c-field__error" id="pl-err" role="alert"></span><span class="l-spacer"></span><span class="u-small u-muted">只有 Admin 能調整；留空恢復預設。</span><button class="c-btn" id="pl-save" disabled>儲存資源上限</button></div>` : ""}`));
   }
 
+  // ADR 0031：部署策略
+  const strat = pj.data.deployment?.strategy;
+  const auto = (p.deploy_strategy || "auto") === "auto";
+  out.push(card("部署策略", `<p class="u-small u-muted">藍綠：新版在另一組容器啟動、確認能連線後才切換網址，部署期間網站不中斷。資料庫等非建置的服務不重啟。</p>
+    <label class="c-check"><input type="radio" name="ps-strategy" value="auto" ${auto ? "checked" : ""}><span>自動（預設藍綠；必要時改先停後啟）</span></label>
+    <label class="c-check"><input type="radio" name="ps-strategy" value="recreate" ${auto ? "" : "checked"}><span>一律先停後啟（部署時網站會中斷到新版啟動）</span></label>
+    ${strat ? `<p class="u-small">下次部署：<strong>${strat.mode === "blue_green" ? "藍綠" : "先停後啟"}</strong>${strat.reasons.length ? `。原因：${strat.reasons.map(fmtMsg).join("；")}` : ""}</p>` : ""}`));
+
   // 專案設定
   out.push(card("專案設定", `<div class="l-grid">
       <label class="c-field"><span class="c-field__label">分支／標籤</span><input class="c-input u-mono" id="ps-ref" value="${esc(p.git_ref || "")}" placeholder="預設分支（${esc(p.branch || "—")}）"></label>
@@ -1209,6 +1220,10 @@ function drawSettings(id, box) {
     try { await busy(e.currentTarget, api(`/api/projects/${encodeURIComponent(id)}`, { method: "PATCH", body: { git_ref: $("#ps-ref").value.trim(), root: $("#ps-root").value.trim() } })); toast("已儲存"); renderProject(id); }
     catch (err) { showMsg($("#ps-err"), err); }
   });
+  $$("[name='ps-strategy']").forEach((r) => r.addEventListener("change", async (e) => {
+    try { await api(`/api/projects/${encodeURIComponent(id)}`, { method: "PATCH", body: { deploy_strategy: e.currentTarget.value } }); toast("已更新部署策略"); renderProject(id); }
+    catch (err) { toast(err.message, "danger"); renderProject(id); }
+  }));
   $("#ps-header").addEventListener("change", async (e) => {
     const el = e.currentTarget;
     try { await api(`/api/projects/${encodeURIComponent(id)}`, { method: "PATCH", body: { commit_header: el.checked } }); toast(el.checked ? "已開啟版本標頭" : "已關閉版本標頭"); pj.data.project.commit_header = el.checked; }
@@ -1314,7 +1329,7 @@ function drawHistoryTab(id, box) {
     const r = x.runs[0], dp = x.deps[0];
     const isLive = sameCommit(x.commit, live);
     const verify = r ? `${statusPill("verify", r.status)}<div class="c-table__secondary">${esc(triggerLabel(r))} · ${relTime(r.created_at)} · <a href="#projects/${esc(id)}/verifications/${esc(r.id)}">報告</a></div>${r.status !== "queued" && r.status !== "running" ? `<div class="c-table__secondary u-nowrap">${countBadges(r.counts)}</div>` : ""}${x.runs.length > 1 ? `<div class="c-table__secondary">另有 ${x.runs.length - 1} 次：${x.runs.slice(1, 4).map((o) => `<a href="#projects/${esc(id)}/verifications/${esc(o.id)}">${esc(STATUS_TEXT[o.status] || o.status)}</a>`).join("、")}</div>` : ""}` : '<span class="u-muted">—</span>';
-    const deploy = dp ? `${depBadge(dp)}${isLive && dp.status === "success" ? ` ${tag("globe", "success", "線上")}` : ""}<div class="c-table__secondary">${esc(DEPLOY_TRIGGER[dp.trigger] || dp.trigger)} · ${relTime(dp.created_at)}</div>${dp.error ? `<div class="c-table__secondary u-truncate" title="${esc(dp.error)}">${esc(dp.error)}</div>` : ""}`
+    const deploy = dp ? `${depBadge(dp)}${isLive && dp.status === "success" ? ` ${tag("globe", "success", "線上")}` : ""}<div class="c-table__secondary">${esc(DEPLOY_TRIGGER[dp.trigger] || dp.trigger)} · ${relTime(dp.created_at)}${dp.strategy ? ` · <span tabindex="0" data-tip="${esc(dp.strategy === "blue_green" ? "藍綠：新版就緒後才切換，沒有停機" : `先停後啟：${dp.strategy_reason || ""}`)}">${dp.strategy === "blue_green" ? "藍綠" : "先停後啟"}</span>` : ""}</div>${dp.error ? `<div class="c-table__secondary u-truncate" title="${esc(dp.error)}">${esc(dp.error)}</div>` : ""}`
       : x.pr ? '<span class="u-muted u-small">PR 不部署</span>'
       : r?.status === "passed" ? `${tag("alert", "warning", "未部署")}${r.deploy_note ? `<div class="c-table__secondary">${esc(r.deploy_note)}</div>` : ""}`
       : r && ["queued", "running"].includes(r.status) && r.deploy_after ? tag("clock", "", "通過後自動部署") : '<span class="u-muted">—</span>';

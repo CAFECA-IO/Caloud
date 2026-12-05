@@ -473,7 +473,10 @@ pub(crate) async fn start_target(s: &AppState, p: &Project, t: Target, trigger: 
     let vars = super::vars::for_deploy(s, &p.id, "production", &t.compose).await?;
     let need = t.need;
     let ts = now();
-    let env = match production(s, &p.id).await? {
+    let existing = production(s, &p.id).await?;
+    // ADR 0031：藍綠或先停後啟
+    let strat = super::strategy::decide(s, p, existing.as_ref(), &t).await?;
+    let env = match existing {
         Some(e) => {
             if paused(&e) {
                 return Err(conflict(PAUSED));
@@ -549,7 +552,8 @@ pub(crate) async fn start_target(s: &AppState, p: &Project, t: Target, trigger: 
     .await?;
     let dep_id = uuid::Uuid::new_v4().to_string();
     sqlx::query(
-        "INSERT INTO deployments (id, project, env, commit_sha, trigger, status, created_by, created_at, analysis) VALUES (?, ?, ?, ?, ?, 'in_progress', ?, ?, ?)",
+        "INSERT INTO deployments (id, project, env, commit_sha, trigger, status, created_by, created_at, analysis, strategy, strategy_reason) \
+         VALUES (?, ?, ?, ?, ?, 'in_progress', ?, ?, ?, ?, ?)",
     )
     .bind(&dep_id)
     .bind(&p.id)
@@ -559,6 +563,8 @@ pub(crate) async fn start_target(s: &AppState, p: &Project, t: Target, trigger: 
     .bind(by)
     .bind(ts)
     .bind(&t.analysis)
+    .bind(strat.mode)
+    .bind(strat.reason_text())
     .execute(&s.db)
     .await?;
     let env_url = format!("https://{}", env.hostname);
@@ -605,6 +611,8 @@ pub(crate) async fn start_target(s: &AppState, p: &Project, t: Target, trigger: 
                 vars,
                 platform_vars,
                 limits: t.limits.clone(),
+                strategy: strat.mode.to_string(),
+                public_port: u16::try_from(t.public_port).unwrap_or(0),
             }),
         },
     );
@@ -681,9 +689,9 @@ pub(crate) async fn deployment(s: &AppState, p: &Project) -> ApiResult<Option<Va
         .await?;
     let vars_pending = env_rev.unwrap_or(0) != super::vars::rev(s, &p.id).await?;
     let missing_vars = super::vars::missing(s, &p.id, "production").await?;
-    let pending = match target(s, p).await {
-        Ok(t) => t.pending_changes,
-        Err(_) => false,
+    let (pending, strategy) = match target(s, p).await {
+        Ok(t) => (t.pending_changes, super::strategy::decide(s, p, Some(&e), &t).await.ok()),
+        Err(_) => (false, None),
     };
     // ADR 0023：實際映像、分支最新 commit 與它的驗證狀態
     let services: Vec<Value> = e
@@ -722,6 +730,7 @@ pub(crate) async fn deployment(s: &AppState, p: &Project) -> ApiResult<Option<Va
         "pending_changes": pending,
         "vars_pending": vars_pending,
         "missing_vars": missing_vars,
+        "strategy": strategy,
         "logs": logs.into_iter().map(|(stage, line, at)| json!({ "stage": stage, "line": line, "at": at })).collect::<Vec<_>>(),
     })))
 }
@@ -742,6 +751,9 @@ pub struct DeploymentRecord {
     pub finished_at: Option<i64>,
     /// 可「回到這個版本」（ADR 0024）
     pub rollback: bool,
+    /// 藍綠或先停後啟，與改用先停後啟的原因（ADR 0031）
+    pub strategy: Option<String>,
+    pub strategy_reason: Option<String>,
 }
 
 /// `GET /api/projects/{id}/deployments`：最近 20 筆
@@ -751,7 +763,8 @@ pub async fn history(s: &AppState, me: &CurrentUser, id: &str) -> ApiResult<Vec<
     Ok(sqlx::query_as(
         "SELECT d.id, d.env, d.commit_sha, d.trigger, d.status, d.stage, d.error, d.created_by, d.created_at, d.finished_at, \
          (d.status = 'success' AND d.commit_sha != COALESCE(?, '') AND (d.analysis IS NOT NULL OR EXISTS ( \
-            SELECT 1 FROM verifications v WHERE v.project = d.project AND v.commit_sha = d.commit_sha AND v.status = 'passed' AND v.trigger != 'pr'))) AS rollback \
+            SELECT 1 FROM verifications v WHERE v.project = d.project AND v.commit_sha = d.commit_sha AND v.status = 'passed' AND v.trigger != 'pr'))) AS rollback, \
+         d.strategy, d.strategy_reason \
          FROM deployments d WHERE d.project = ? ORDER BY d.created_at DESC, d.rowid DESC LIMIT 20",
     )
     .bind(running)
@@ -809,7 +822,7 @@ pub(crate) fn spawn_health(s: AppState, env: Environment, target: String) {
             // ADR 0023：執行中的版本只在這裡更新
             sqlx::query(
                 "UPDATE environments SET status = 'running', stage = 'done', running_commit = commit_sha, deployed_at = ?1, updated_at = ?1 \
-                 WHERE subdomain = ?2 AND stage = 'health' AND status = 'deploying'",
+                 WHERE subdomain = ?2 AND stage = 'health' AND status IN ('deploying', 'running')",
             )
             .bind(now())
             .bind(&env.subdomain)
@@ -822,7 +835,7 @@ pub(crate) fn spawn_health(s: AppState, env: Environment, target: String) {
             );
             log(msg.clone()).await;
             sqlx::query(
-                "UPDATE environments SET status = 'failed', error = ?, updated_at = ? WHERE subdomain = ? AND stage = 'health' AND status = 'deploying'",
+                "UPDATE environments SET status = 'failed', error = ?, updated_at = ? WHERE subdomain = ? AND stage = 'health' AND status IN ('deploying', 'running')",
             )
             .bind(&msg)
             .bind(now())

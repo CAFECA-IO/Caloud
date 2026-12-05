@@ -2696,14 +2696,56 @@ async fn project_deploys_to_production_through_runner() {
     );
     assert!(env.routes.lookup_route(&format!("{sub}.caloud.tw")).is_some());
     std::fs::remove_file(env.dir.join("docker.fail")).unwrap();
+    let (_, before) = env.call("GET", &format!("/api/projects/{id}"), &member, None).await;
+    assert_eq!(before["deployment"]["strategy"]["mode"], "blue_green", "{}", before["deployment"]);
     deploy().await;
     wait_deploy(&env, &member, &id, |d| d["stage"] == "done").await;
+    // ADR 0031：藍綠——路由切到 slot B；第一次部署為先停後啟
+    let up = env.routes.lookup_route(&format!("{sub}.caloud.tw")).expect("route");
+    assert_eq!(up.target, "http://10.240.0.132:4000");
+    let (_, hist) = env.call("GET", &format!("/api/projects/{id}/deployments"), &member, None).await;
+    let h = hist.as_array().unwrap();
+    assert_eq!(
+        (h[0]["strategy"].as_str(), h[0]["status"].as_str()),
+        (Some("blue_green"), Some("success")),
+        "{hist}"
+    );
+    let first = h.last().unwrap();
+    assert_eq!(
+        (first["strategy"].as_str(), first["strategy_reason"].as_str()),
+        (Some("recreate"), Some("第一次部署"))
+    );
+    // 設定為一律先停後啟：回到 slot A
+    let (st, _) = env
+        .call(
+            "PATCH",
+            &format!("/api/projects/{id}"),
+            &member,
+            Some(json!({ "deploy_strategy": "recreate" })),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK);
+    let (st, _) = env
+        .call(
+            "PATCH",
+            &format!("/api/projects/{id}"),
+            &member,
+            Some(json!({ "deploy_strategy": "nope" })),
+        )
+        .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    deploy().await;
+    wait_deploy(&env, &member, &id, |d| d["stage"] == "done" && d["strategy"]["mode"] == "recreate").await;
+    let up = env.routes.lookup_route(&format!("{sub}.caloud.tw")).expect("route");
+    assert_eq!(up.target, "http://10.240.0.10:4000");
+    let (_, hist) = env.call("GET", &format!("/api/projects/{id}/deployments"), &member, None).await;
+    assert_eq!(hist[0]["strategy_reason"], "專案設定為一律先停後啟");
 
     let actions: Vec<String> = sqlx::query_scalar("SELECT action FROM audit_log WHERE action = 'project_deploy'")
         .fetch_all(&env.db)
         .await
         .unwrap();
-    assert_eq!(actions.len(), 3);
+    assert_eq!(actions.len(), 4);
 
     // 刪除專案：環境一併清除
     let (st, _) = env.call("DELETE", &format!("/api/projects/{id}"), &member, None).await;
@@ -2849,10 +2891,15 @@ async fn project_vars_are_encrypted_and_injected() {
     let sub = d["subdomain"].as_str().unwrap().to_string();
     assert_eq!(d["vars_pending"], false);
     assert_eq!(d["missing_vars"], json!(["NEXT_PUBLIC_API_URL"]));
+    // ADR 0031：第二次起以藍綠在 `<專案>-b` 啟動
     let upenv = |log: &str, project: &str| -> Vec<String> {
         log.lines()
-            .filter(|l| l.starts_with(&format!("UPENV P=caloud-env-{project} ")))
-            .map(|l| l.replacen(&format!("P=caloud-env-{project} "), "", 1))
+            .filter_map(|l| {
+                [format!("UPENV P=caloud-env-{project} "), format!("UPENV P=caloud-env-{project}-b ")]
+                    .iter()
+                    .find(|p| l.starts_with(p.as_str()))
+                    .map(|p| format!("UPENV {}", &l[p.len()..]))
+            })
             .collect()
     };
     let first = upenv(&env.docker_log(), &sub);
