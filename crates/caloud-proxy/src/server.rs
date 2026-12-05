@@ -104,6 +104,14 @@ async fn handle(mut req: Request<Incoming>, peer: SocketAddr, https: bool, p: Pr
                 _ => return Ok(waking_page()),
             }
         }
+        // 容器啟動後 App 可能還沒開始監聽：等到連得上
+        let target = host_port(&up.target);
+        while p.tunnels.dial(up.node.as_deref(), &target).await.is_err() {
+            if tokio::time::Instant::now() >= deadline {
+                return Ok(waking_page());
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        }
     }
     // ADR 0026：專案暫停中
     if up.paused {
