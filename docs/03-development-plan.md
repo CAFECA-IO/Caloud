@@ -159,6 +159,8 @@
 | M7-28 | 建置快取上限（每個環境 10 GB）、建置前磁碟檢查（15 GB）、agent 啟動時清除中斷的驗證與孤兒快取、建置工作目錄（`--work-dir`，cafeca-dev-004 用 /workspace/caloud）（ADR 0018 補充） | FR-CI-06、FR-OPS-04 | ✅ |
 | M7-29 | 標籤一律為圖示、滑過顯示文字（浮動 Tooltip）；開啟網站使用地球圖示（ADR 0029 §5） | FR-UI-04、FR-UI-15 | ✅ |
 | M7-30 | MCP 顯示名稱「Caloud MCP」與 Caloud 標誌（serverInfo.title、icons、favicon） | FR-MCP-01 | ✅ |
+| M7-31 | App 收斂為系統服務：App 與網域只給 Admin 以上、側欄「系統管理」群組與「系統服務」、MCP 工具依角色列出、既有 Member App 唯讀（[ADR 0033](adr/0033-system-services.md) §1～4） | FR-APP-01、FR-DOM-01、FR-DOM-03、FR-MCP-04 | ⬜ |
+| M7-32 | 評估非特權 App 搬成專案（第一個：`caloud-tw-site`）；排在 M7-04 自訂網域之後（ADR 0033 §5） | FR-DOM-11 | ⬜ |
 
 ### M8 訂閱與上線
 
