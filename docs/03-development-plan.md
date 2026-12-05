@@ -155,6 +155,7 @@
 | M7-24 | AI Agent 讀取驗證結果：專案唯讀金鑰、MCP 驗證工具、問題的程式碼片段（[ADR 0028](adr/0028-agent-read-keys.md)） | FR-MCP-13 | ✅ |
 | M7-25 | 專案概況改版：頁首圖示工具列、高風險操作確認、版本卡片合併、需要處理收合、最近版本以 commit 合併、輪詢時重畫頁首（[ADR 0029](adr/0029-project-overview-toolbar.md)） | FR-UI-15 | ✅ |
 | M7-26 | 切換登入帳號與跨裝置 QR 登入（[ADR 0030](adr/0030-switch-account-qr-login.md)） | FR-AUTH-09 | ✅ |
+| M7-27 | 設定分頁儲存動作分範圍（底部操作列、按鈕寫明範圍、沒有修改時停用）；驅動更新後自動重新產生 GPU CDI 規格與自我檢查提示（ADR 0029 §4、ADR 0022） | FR-UI-15、FR-ENV-13 | ✅ |
 
 ### M8 訂閱與上線
 

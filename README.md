@@ -495,6 +495,7 @@ services:
   4. 以 reload 生效，不重啟既有容器。
 - **前提**：驅動版本必須在 `runsc nvproxy list-supported-drivers` 中，否則略過 GPU 設定。
 - **更新驅動後**：重新執行 `runner-setup.sh install`，並重啟 `caloud-agent`。在這之前，GPU 自我檢查不會通過，平臺也不會排入 GPU 環境。
+- **更新驅動後**：`sudo /usr/local/lib/caloud/runner-setup.sh gpu-refresh` 重新產生 CDI 規格（開機與重新啟動 caloud-agent 時也會自動執行）。
 - **查看狀態**：`sudo scripts/runner-setup.sh status` 列出 GPU、nvproxy 支援、nvidia-ctk 與 CDI 規格；`caloud-agent --self-check` 會輸出 `gpu_ready` 與原因。
 
 ## 設定
