@@ -16,15 +16,30 @@ use serde_json::{json, Map, Value};
 /// 支援的協定版本，第一個為最新
 pub const PROTOCOL_VERSIONS: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26"];
 
-const INSTRUCTIONS: &str = "Caloud 是自架容器托管平台：上傳 docker compose 檔建立 App 並立即部署，再把網域轉發到 App 的 service:port。\n\
+const INSTRUCTIONS: &str = "這是 Caloud MCP。Caloud 是自架容器托管平台：上傳 docker compose 檔建立 App 並立即部署，再把網域轉發到 App 的 service:port。\n\
 常見流程：\n\
 1. 部署：create_app（compose 不可使用 ports、privileged、主機路徑掛載、build）→ list_apps／get_app 查看狀態（deploying → running／failed）→ get_app_logs 排查。\n\
 2. 網域：create_domain → 請使用者依回傳的 dns_records 設定 DNS → verify_domain → bind_domain 指定 app_id、service、port。\n\
 刪除類工具需要 confirm: true，執行前請先向使用者確認。\n\
 專案驗證工具（get_project_status 等）需帶 project_id，用法見下方唯讀金鑰的流程。";
 
+/// `initialize` 的 serverInfo：顯示名稱「Caloud MCP」與 Caloud 標誌
+fn server_info(origin: &str) -> Value {
+    let origin = origin.trim_end_matches('/');
+    json!({
+        "name": "caloud",
+        "title": "Caloud MCP",
+        "version": format!("{}+{}", caloud_core::build::VERSION, caloud_core::build::COMMIT),
+        "websiteUrl": origin,
+        "icons": [
+            { "src": format!("{origin}/assets/ds/logo.svg"), "mimeType": "image/svg+xml", "sizes": ["any"] },
+            { "src": format!("{origin}/assets/ds/logo-512.png"), "mimeType": "image/png", "sizes": ["512x512"] },
+        ],
+    })
+}
+
 /// 以專案唯讀金鑰連線時的說明（FR-MCP-13，ADR 0028）
-const AGENT_INSTRUCTIONS: &str = "這個連線只能讀取一個 Caloud 專案的驗證結果；Caloud 不會修改程式碼、不會部署，也無法由這裡觸發任何動作。\n\
+const AGENT_INSTRUCTIONS: &str = "Caloud MCP（專案唯讀金鑰）：這個連線只能讀取一個 Caloud 專案的驗證結果；Caloud 不會修改程式碼、不會部署，也無法由這裡觸發任何動作。\n\
 建議流程：\n\
 1. get_project_status：看線上版本、分支最新 commit 與它的驗證摘要、驗證計畫（測試與 lint 指令）。\n\
 2. get_verification → get_issues：每個問題有位置、前後程式碼片段（snippet）與修正方向（hint）；需要時用 get_logs 看該階段輸出，get_report 取完整報告。\n\
@@ -135,7 +150,7 @@ async fn dispatch(s: &AppState, me: &Caller, method: &str, params: &Value) -> Re
             Ok(json!({
                 "protocolVersion": version,
                 "capabilities": { "tools": { "listChanged": false } },
-                "serverInfo": { "name": "caloud", "title": "Caloud", "version": format!("{}+{}", caloud_core::build::VERSION, caloud_core::build::COMMIT) },
+                "serverInfo": server_info(&s.cfg.public_origin),
                 "instructions": match me { Caller::User(_) => INSTRUCTIONS, Caller::Project(_) => AGENT_INSTRUCTIONS },
             }))
         }

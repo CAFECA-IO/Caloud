@@ -7,27 +7,38 @@ use caloud_core::build;
 use std::sync::LazyLock;
 
 /// 允許提供的檔案清單；新增檔案需同步更新 docs/06-api-spec.md §4
-const FILES: &[(&str, &str, &str)] = &[
+const FILES: &[(&str, &str, &[u8])] = &[
     (
         "ds/tokens.css",
         "text/css; charset=utf-8",
-        include_str!("../../../web/ds/tokens.css"),
+        include_bytes!("../../../web/ds/tokens.css"),
     ),
     (
         "ds/components.css",
         "text/css; charset=utf-8",
-        include_str!("../../../web/ds/components.css"),
+        include_bytes!("../../../web/ds/components.css"),
     ),
-    ("ds/theme.css", "text/css; charset=utf-8", include_str!("../../../web/ds/theme.css")),
-    ("ds/ui.js", "text/javascript; charset=utf-8", include_str!("../../../web/ds/ui.js")),
+    (
+        "ds/theme.css",
+        "text/css; charset=utf-8",
+        include_bytes!("../../../web/ds/theme.css"),
+    ),
+    (
+        "ds/ui.js",
+        "text/javascript; charset=utf-8",
+        include_bytes!("../../../web/ds/ui.js"),
+    ),
     // ADR 0030：跨裝置 QR 登入（qrcode-generator 1.4.4，MIT）
     (
         "ds/qrcode.js",
         "text/javascript; charset=utf-8",
-        include_str!("../../../web/ds/qrcode.js"),
+        include_bytes!("../../../web/ds/qrcode.js"),
     ),
     // 品牌標誌（docs/04 §4.1）
-    ("ds/logo.svg", "image/svg+xml", include_str!("../../../web/ds/logo.svg")),
+    ("ds/logo.svg", "image/svg+xml", include_bytes!("../../../web/ds/logo.svg")),
+    // MCP 用戶端與瀏覽器分頁的標誌（由 logo.svg 產生）
+    ("ds/logo-512.png", "image/png", include_bytes!("../../../web/ds/logo-512.png")),
+    ("ds/favicon.ico", "image/x-icon", include_bytes!("../../../web/ds/favicon.ico")),
 ];
 
 /// ADR 0023：網址帶目前的 `v=<commit>` 時長期快取；其他（含 `dev`）每次重新確認
@@ -79,6 +90,19 @@ pub async fn version() -> Json<serde_json::Value> {
 /// 元件總覽頁（Design System 參考，FR-UI-12）
 pub async fn styleguide() -> Html<&'static str> {
     Html(include_str!("../../../web/styleguide.html"))
+}
+
+/// `GET /favicon.ico`：網域圖示（瀏覽器、MCP 用戶端）
+pub async fn favicon() -> Response {
+    let body: &'static [u8] = include_bytes!("../../../web/ds/favicon.ico");
+    (
+        [
+            (header::CONTENT_TYPE, "image/x-icon"),
+            (header::CACHE_CONTROL, "public, max-age=86400"),
+        ],
+        body,
+    )
+        .into_response()
 }
 
 #[cfg(test)]

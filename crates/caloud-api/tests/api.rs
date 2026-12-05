@@ -1155,6 +1155,18 @@ async fn mcp_transport_auth_and_protocol() {
         .await;
     assert_eq!(init["result"]["protocolVersion"], "2025-06-18");
     assert_eq!(init["result"]["serverInfo"]["name"], "caloud");
+    assert_eq!(init["result"]["serverInfo"]["title"], "Caloud MCP");
+    let icons = init["result"]["serverInfo"]["icons"].as_array().unwrap();
+    assert!(icons
+        .iter()
+        .any(|i| i["src"].as_str().unwrap().ends_with("/assets/ds/logo-512.png") && i["mimeType"] == "image/png"));
+    let fav = env.http.get(env.url("/favicon.ico")).send().await.unwrap();
+    assert_eq!(
+        (fav.status(), fav.headers()["content-type"].to_str().unwrap().to_string()),
+        (StatusCode::OK, "image/x-icon".to_string())
+    );
+    let png = env.http.get(env.url("/assets/ds/logo-512.png")).send().await.unwrap();
+    assert_eq!(png.headers()["content-type"], "image/png");
     assert!(init["result"]["capabilities"]["tools"].is_object());
     let init = env.rpc(&token, "initialize", json!({ "protocolVersion": "1999-01-01" })).await;
     assert_eq!(init["result"]["protocolVersion"], caloud_api::MCP_PROTOCOL_VERSIONS[0]);
