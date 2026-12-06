@@ -165,6 +165,7 @@
 | M7-34 | Session 與 QR 登入 cookie 加 `__Host-` 前綴（HTTPS 時）、登出清除舊名稱（ADR 0034） | FR-AUTH-05 | ⬜ |
 | M7-35 | 環境變數判斷修正：跨行方法鏈、Rust 明確必填才必填、包裝函式與 clap、Dockerfile `ENV` 提供（`source: image`）、只掃描建置的 Rust crate（ADR 0024 補充） | FR-AN-12 | ✅ |
 | M7-36 | CAFECA RPC 錯誤處理：檢查 HTTP 狀態、明確的 503 訊息、`CALOUD_CAFECA_RPC_FALLBACKS` 備用端點（2026-12-06 cafeca.io/api/rpc 回 500 導致無法登入） | FR-AUTH-01 | ✅ |
+| M7-37 | gVisor 升級為 release-20261130.0（nvproxy 支援驅動 620.70.06），Runner cafeca-dev-003 加入、cafeca-dev-004 重灌後重新設定（ADR 0022 補充） | FR-ENV-13 | ✅ |
 
 ### M8 訂閱與上線
 
