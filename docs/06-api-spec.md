@@ -289,7 +289,7 @@
 
 **POST /api/admin/nodes/{id}/drain** → `200 Node`（`draining`，不再接新工作，FR-OPS-06）；**/activate** → `200 Node`（`active`，節點須在線，離線回 `409`）。
 
-**DELETE /api/admin/nodes/{id}** → `204`；只有 `draining` 或 `offline` 的節點可移除，否則 `409`。移除後該節點權杖失效。
+**DELETE /api/admin/nodes/{id}** → `204`；只有 `draining` 或 `offline` 的節點可移除，否則 `409`；節點上還有環境時也回 `409`（「節點上還有 N 個環境，請先重新部署到其他節點」，ADR 0035）。移除後該節點權杖失效。
 
 - `specs.isolation`：agent 自我檢查通過（FR-OPS-12，[ADR 0015](adr/0015-runner-sandbox.md)）；`specs.self_check` 為未通過的原因（通過時為 null）。平臺環境只調度到 `isolation: true` 的平臺節點。`specs.buildkit`：建置網路 `caloud-build` 與 BuildKit 映像就緒（ADR 0018），從原始碼部署只調度到這類節點。`specs.gpus`、`specs.gpu_driver`：偵測到的 NVIDIA GPU；`specs.gpu_ready`：GPU 自我檢查通過（驅動在 gVisor 支援清單、`runsc-gpu` 已註冊、探測容器看得到 GPU），`specs.gpu_check` 為未通過的原因；宣告 GPU 的環境只調度到 `gpu_ready: true` 的節點（FR-ENV-13，[ADR 0022](adr/0022-gpu.md)）。沒有舊欄位的 agent 視為沒有 GPU。
 
@@ -393,7 +393,7 @@
 - `public_service`：必須是 compose 中的服務。
 - 解析中或沒有解析結果回 `409`。
 
-**POST /api/projects/{id}/deploy** → `202 Deployment`（FR-ENV-12，ADR 0018）：專案必須已確認（否則 `409`）；第一次部署時配置 production 環境（8 字元子網域，之後固定）；部署中再呼叫回 `409`；沒有可用節點回 `409`。`GET /api/projects/{id}` 另回 `deployment`（未部署為 null）：
+**POST /api/projects/{id}/deploy** → `202 Deployment`（FR-ENV-12，ADR 0018）：專案必須已確認（否則 `409`）；第一次部署時配置 production 環境（8 字元子網域，之後固定）；部署中再呼叫回 `409`；沒有可用節點回 `409`。環境所在的節點已離線（`offline`）或已移除時，改在其他可用節點重建，子網域不變，volume 資料不搬移（ADR 0035，staging 同理）；節點仍為 active 但暫時斷線時回 `409`。`GET /api/projects/{id}` 另回 `deployment`（未部署為 null）：
 
 ```json
 { "subdomain": "q7v2m4kx", "hostname": "q7v2m4kx.caloud.tw", "url": "https://q7v2m4kx.caloud.tw",
