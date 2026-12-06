@@ -2795,7 +2795,7 @@ async fn project_deploys_to_production_through_runner() {
     let docker_log = env.docker_log();
     assert!(
         docker_log.contains(&format!(
-            "run --rm --name caloud-build-{sub}-web --runtime runsc --network caloud-build"
+            "run --rm --name caloud-build-{sub}-web --runtime runsc --security-opt seccomp=unconfined --network caloud-build"
         )),
         "{docker_log}"
     );

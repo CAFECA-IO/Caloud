@@ -1288,7 +1288,9 @@ mod tests {
         assert!(compose.contains("image: caloud-env/k2m9xq7a/web:98b705d01234") && !compose.contains("build"));
         let log = std::fs::read_to_string(base.join("docker.log")).unwrap();
         assert!(
-            log.contains("run --rm --name caloud-build-k2m9xq7a-web --runtime runsc --network caloud-build"),
+            log.contains(
+                "run --rm --name caloud-build-k2m9xq7a-web --runtime runsc --security-opt seccomp=unconfined --network caloud-build"
+            ),
             "{log}"
         );
         assert!(log.contains("load -i"));

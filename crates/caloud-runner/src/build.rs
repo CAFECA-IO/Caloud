@@ -45,6 +45,9 @@ pub fn prune_command(cache: &str, image: &str, keep_mb: u64) -> Vec<String> {
         "--rm",
         "--runtime",
         "runsc",
+        // ADR 0018 補充：Docker 29.10 的預設 seccomp 不允許 rootlesskit 建立 user namespace；隔離邊界是 gVisor
+        "--security-opt",
+        "seccomp=unconfined",
         "--network",
         "none",
         "--label",
@@ -413,6 +416,8 @@ pub fn build_command(
         &container_name(env_id, &job.service),
         "--runtime",
         "runsc",
+        "--security-opt",
+        "seccomp=unconfined",
         "--network",
         BUILD_NETWORK,
         "--cpus",
@@ -526,7 +531,7 @@ mod tests {
         )
         .join(" ");
         for want in [
-            "--runtime runsc --network caloud-build --cpus 4 --memory 8192m",
+            "--runtime runsc --security-opt seccomp=unconfined --network caloud-build --cpus 4 --memory 8192m",
             "-v /r:/etc/resolv.conf:ro",
             ":/ctx:ro",
             "caloud-bkcache-k2m9xq7a:/home/user/.local/share/buildkit",
@@ -539,7 +544,7 @@ mod tests {
 
         let prune = prune_command(&cache_volume("k2m9xq7a"), BUILDKIT_IMAGE, CACHE_KEEP_MB).join(" ");
         assert!(
-            prune.contains("--runtime runsc --network none")
+            prune.contains("--runtime runsc --security-opt seccomp=unconfined --network none")
                 && prune.contains("caloud-bkcache-k2m9xq7a:/home/user/.local/share/buildkit")
                 && prune.ends_with("prune --keep-storage 10240"),
             "{prune}"
