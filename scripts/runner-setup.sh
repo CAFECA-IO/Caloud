@@ -17,8 +17,8 @@
 #   /etc/systemd/system/caloud-agent.service、/etc/caloud/agent.env、/var/lib/caloud-agent/
 set -euo pipefail
 
-GVISOR_VERSION="20261116.0"
-GVISOR_SHA256="495796a56d811a43ea218bd0af3d89ea471df1cbd684edcb21c4a00356caeb1e"
+GVISOR_VERSION="20261130.0"
+GVISOR_SHA256="538b496cb9e9d993a3d0a5c76055d8838494ecba0aa6e6dbeab3e6833f683f1c"
 GVISOR_URL="https://storage.googleapis.com/gvisor/releases/pool/${GVISOR_VERSION}/binary-amd64/runsc.deb"
 PREFIX=/usr/local/lib/caloud
 RUNSC="$PREFIX/gvisor/runsc"
