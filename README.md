@@ -509,6 +509,7 @@ services:
 | `HTTPS_LISTEN` | `0.0.0.0:443` | 反向代理 HTTPS（SNI 直通或終結 TLS） |
 | `CAFECA_WALLET` | `https://cafeca.io` | CAFECA 錢包網址（讀取 `/.well-known/cafeca-configuration`） |
 | `CAFECA_RPC` | — | 覆寫 RPC，建議使用自架或付費節點 |
+| `CAFECA_RPC_FALLBACKS` | — | 備用 RPC 端點，以逗號分隔；主要的 RPC 回 HTTP 錯誤、逾時或回應無法解析時依序改用 |
 | `DATA_DIR` | `./data`（容器內 `/data`） | SQLite、compose 檔、憑證 |
 | `EDGE_NETWORK` | `caloud-edge` | 被代理容器加入的 docker 網路 |
 | `DEFAULT_ROLE` | `pending` | 第一位以外的新使用者角色（`pending` 或 `member`） |

@@ -108,7 +108,7 @@
 **POST /api/auth/login**
 - 請求：CAFECA 錢包 `signIn()` 回傳的物件，原封不動
 - 回應：`200 User`，並 `Set-Cookie: caloud_session=…; HttpOnly; SameSite=Strict; Path=/; Max-Age=604800[; Secure]`
-- 錯誤：`400`（nonce 無效／過期、網域不符、chainId 不符、過期、簽章無效、使用者拒絕）；`403`（帳戶停用）
+- 錯誤：`400`（nonce 無效／過期、網域不符、chainId 不符、過期、簽章無效、使用者拒絕）；`403`（帳戶停用）；`503`（CAFECA 設定或鏈 RPC 都無法使用：HTTP 錯誤、逾時、回應不是 JSON 或節點錯誤，訊息「CAFECA 驗證服務暫時無法使用（<原因>），請稍後再試。」；簽章 revert 仍為 `400` 簽章無效）
 
 **POST /api/auth/logout** → `200`，清除 cookie 並刪除 session
 

@@ -164,6 +164,7 @@
 | M7-33 | caloud.tw 送審 Public Suffix List：`_psl.caloud.tw` TXT、publicsuffix/list PR、記錄瀏覽器生效時間（[ADR 0034](adr/0034-console-domain.md)） | FR-OPS-03 | ⬜ |
 | M7-34 | Session 與 QR 登入 cookie 加 `__Host-` 前綴（HTTPS 時）、登出清除舊名稱（ADR 0034） | FR-AUTH-05 | ⬜ |
 | M7-35 | 環境變數判斷修正：跨行方法鏈、Rust 明確必填才必填、包裝函式與 clap、Dockerfile `ENV` 提供（`source: image`）、只掃描建置的 Rust crate（ADR 0024 補充） | FR-AN-12 | ✅ |
+| M7-36 | CAFECA RPC 錯誤處理：檢查 HTTP 狀態、明確的 503 訊息、`CALOUD_CAFECA_RPC_FALLBACKS` 備用端點（2026-12-06 cafeca.io/api/rpc 回 500 導致無法登入） | FR-AUTH-01 | ✅ |
 
 ### M8 訂閱與上線
 
@@ -204,7 +205,7 @@
 | 部署後被他人搶先登入成為 super admin | 高 | 部署後立即登入；M3 提供 `CALOUD_BOOTSTRAP_ACCOUNT` | M3 |
 | docker.sock 等同 root | 高 | compose 政策、rootless Docker 建議、僅核准受信任 member | M1／持續 |
 | CAFECA 簽章格式改變（ERC-7739） | 中 | 一律經 `isValidSignature` 驗證，不自行解析簽章 | M1 |
-| 公開 RPC 不穩定 | 中 | `CALOUD_CAFECA_RPC` 可指定自架節點 | M1 |
+| 公開 RPC 不穩定（2026-12-06 曾回 500） | 中 | `CALOUD_CAFECA_RPC` 可指定自架節點；`CALOUD_CAFECA_RPC_FALLBACKS` 備用端點（M7-36） | M1 |
 | ACME 速率限制 | 中 | 開發用 staging；網域須先驗證才申請；平臺子網域只用一張 wildcard 憑證 | M2／M4 |
 | 執行任意用戶程式碼 | 高 | 控制面與 Runner 分機、gVisor、環境網路隔離（FR-OPS-11） | M4 |
 | caloud.tw 未進 Public Suffix List 前用戶可互設 cookie（2026-12-06 確認尚未送審） | 中 | M7-33 送審；主控台維持在 cafeca.io，不受影響（ADR 0034） | M7 |

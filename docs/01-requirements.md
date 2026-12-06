@@ -32,7 +32,7 @@ Caloud 是自架的容器托管平台。管理者以 CAFECA 身分登入 Web 介
 
 | 編號 | 需求 | 優先 | 里程碑 |
 | --- | --- | --- | --- |
-| FR-AUTH-01 | 使用者可在登入頁以「Sign in with CAFECA」（popup 模式）登入；後端依 CAFECA 規格驗證：網域、nonce、chainId、有效期，EIP-712 `SignIn` 雜湊，經公開 RPC 呼叫 `isValidSignature` 須回傳 `0x1626ba7e` | P0 | M1 |
+| FR-AUTH-01 | 使用者可在登入頁以「Sign in with CAFECA」（popup 模式）登入；後端依 CAFECA 規格驗證：網域、nonce、chainId、有效期，EIP-712 `SignIn` 雜湊，經公開 RPC 呼叫 `isValidSignature` 須回傳 `0x1626ba7e`；RPC 依序嘗試錢包公布的（或 `CALOUD_CAFECA_RPC` 指定的）端點與 `CALOUD_CAFECA_RPC_FALLBACKS`，都無法使用時回 `503`「CAFECA 驗證服務暫時無法使用」 | P0 | M1 |
 | FR-AUTH-02 | 登入 nonce 由後端產生（≥128 bit），有效 5 分鐘，**只能使用一次**，不論驗證成功與否皆作廢 | P0 | M1 |
 | FR-AUTH-03 | 系統中**沒有任何使用者時**，第一位成功登入者自動成為 Super Admin；並發登入時保證只有一人取得 | P0 | M1 |
 | FR-AUTH-04 | 第一位以外的新使用者以設定值 `CALOUD_DEFAULT_ROLE` 為角色（預設 `pending`） | P0 | M1 |
