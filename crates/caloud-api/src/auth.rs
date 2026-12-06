@@ -66,7 +66,11 @@ async fn complete_login(s: &AppState, jar: CookieJar, res: &SignInResponse, via:
         .verifier
         .verify(res, &s.cfg.public_origin, &nonce, now() as u64)
         .await
-        .map_err(|e| ApiError::BadRequest(e.to_string()))?;
+        .map_err(|e| match e {
+            // M7-36：CAFECA 服務無法使用時回 503
+            caloud_auth::AuthError::Unavailable(_) => ApiError::Unavailable(e.to_string()),
+            e => ApiError::BadRequest(e.to_string()),
+        })?;
 
     // FR-AUTH-03／04：第一位登入者為 super_admin，其餘為預設角色
     let default_role = Role::parse(&s.cfg.default_role).unwrap_or(Role::Pending);

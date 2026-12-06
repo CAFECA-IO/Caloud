@@ -48,8 +48,29 @@ pub enum AuthError {
     BadSignature,
     #[error("格式錯誤：{0}")]
     Malformed(String),
-    #[error("RPC 錯誤：{0}")]
-    Rpc(String),
+    /// CAFECA 設定或鏈 RPC 都無法使用（FR-AUTH-01、M7-36）
+    #[error("CAFECA 驗證服務暫時無法使用（{0}），請稍後再試。")]
+    Unavailable(String),
+}
+
+/// 錯誤訊息只取第一行、最多 120 字
+fn short_err(e: &str) -> String {
+    e.lines().next().unwrap_or_default().chars().take(120).collect()
+}
+
+/// JSON-RPC 回應：有 `result` 依 ERC-1271 判斷；revert 為無效簽章；其他錯誤表示節點無法使用
+fn rpc_verdict(v: &serde_json::Value) -> Result<bool, String> {
+    if let Some(out) = v.get("result").and_then(|r| r.as_str()) {
+        let out = hex::decode(out.trim_start_matches("0x")).unwrap_or_default();
+        return Ok(out.len() >= 4 && out[..4] == ERC1271_MAGIC);
+    }
+    let err = &v["error"];
+    let msg = err["message"].as_str().unwrap_or_default();
+    // 帳戶尚未部署或簽章格式錯：eth_call revert（code 3 或訊息含 revert）
+    if err["code"] == 3 || msg.to_ascii_lowercase().contains("revert") {
+        return Ok(false);
+    }
+    Err(format!("RPC 錯誤：{}", short_err(if msg.is_empty() { "沒有 result" } else { msg })))
 }
 
 /// `<wallet>/.well-known/cafeca-configuration`
@@ -109,6 +130,8 @@ pub struct VerifiedSignIn {
 pub struct CafecaVerifier {
     wallet: String,
     rpc_override: Option<String>,
+    /// 主要 RPC 無法使用時依序嘗試（`CALOUD_CAFECA_RPC_FALLBACKS`）
+    rpc_fallbacks: Vec<String>,
     http: reqwest::Client,
     config: OnceCell<CafecaConfiguration>,
 }
@@ -118,12 +141,19 @@ impl CafecaVerifier {
         Self {
             wallet: wallet.into().trim_end_matches('/').to_string(),
             rpc_override,
+            rpc_fallbacks: vec![],
             http: reqwest::Client::builder()
                 .timeout(std::time::Duration::from_secs(10))
                 .build()
                 .expect("http client"),
             config: OnceCell::new(),
         }
+    }
+
+    /// 備用 RPC 端點（M7-36）
+    pub fn with_fallbacks(mut self, urls: Vec<String>) -> Self {
+        self.rpc_fallbacks = urls;
+        self
     }
 
     pub fn wallet(&self) -> &str {
@@ -151,7 +181,10 @@ impl CafecaVerifier {
         let account = res.account.ok_or_else(|| AuthError::Malformed("account".into()))?;
         let msg = res.message.as_ref().ok_or_else(|| AuthError::Malformed("message".into()))?;
         let sig = res.signature.clone().ok_or_else(|| AuthError::Malformed("signature".into()))?;
-        let cfg = self.config().await.map_err(|e| AuthError::Rpc(e.to_string()))?;
+        let cfg = self
+            .config()
+            .await
+            .map_err(|e| AuthError::Unavailable(format!("讀取錢包設定失敗：{}", short_err(&e.to_string()))))?;
 
         if msg.domain != domain {
             return Err(AuthError::DomainMismatch);
@@ -167,9 +200,25 @@ impl CafecaVerifier {
         }
 
         let hash = signin_hash(msg, cfg.chain.id, account);
-        let rpc = self.rpc_override.as_deref().unwrap_or(&cfg.chain.rpc);
-        if !self.is_valid_signature(rpc, account, hash, sig).await? {
-            return Err(AuthError::BadSignature);
+        let primary = self.rpc_override.as_deref().unwrap_or(&cfg.chain.rpc);
+        let mut last = String::new();
+        let mut valid = None;
+        for rpc in std::iter::once(primary).chain(self.rpc_fallbacks.iter().map(String::as_str)) {
+            match self.is_valid_signature(rpc, account, hash, sig.clone()).await {
+                Ok(v) => {
+                    valid = Some(v);
+                    break;
+                }
+                Err(e) => {
+                    tracing::warn!(%rpc, error = %e, "CAFECA RPC unavailable");
+                    last = e;
+                }
+            }
+        }
+        match valid {
+            Some(true) => {}
+            Some(false) => return Err(AuthError::BadSignature),
+            None => return Err(AuthError::Unavailable(last)),
         }
 
         let handle = if msg.claims.split(',').any(|c| c == "handle") {
@@ -183,28 +232,33 @@ impl CafecaVerifier {
         })
     }
 
-    async fn is_valid_signature(&self, rpc: &str, account: Address, hash: FixedBytes<32>, sig: Bytes) -> Result<bool, AuthError> {
+    /// `Ok(true/false)`：節點回答了（revert 視為無效簽章）；`Err`：這個節點無法使用（HTTP 錯誤、逾時、回應不是 JSON、節點錯誤）
+    async fn is_valid_signature(&self, rpc: &str, account: Address, hash: FixedBytes<32>, sig: Bytes) -> Result<bool, String> {
         let data = isValidSignatureCall { hash, signature: sig }.abi_encode();
         let body = serde_json::json!({
             "jsonrpc": "2.0", "id": 1, "method": "eth_call",
             "params": [{ "to": account, "data": format!("0x{}", hex::encode(data)) }, "latest"],
         });
-        let v: serde_json::Value = self
+        let res = self
             .http
             .post(rpc)
+            .timeout(std::time::Duration::from_secs(5))
             .json(&body)
             .send()
             .await
-            .map_err(|e| AuthError::Rpc(e.to_string()))?
-            .json()
-            .await
-            .map_err(|e| AuthError::Rpc(e.to_string()))?;
-        // revert（例如帳戶尚未部署或簽章格式錯）視為無效簽章
-        let Some(out) = v.get("result").and_then(|r| r.as_str()) else {
-            return Ok(false);
-        };
-        let out = hex::decode(out.trim_start_matches("0x")).unwrap_or_default();
-        Ok(out.len() >= 4 && out[..4] == ERC1271_MAGIC)
+            .map_err(|e| {
+                if e.is_timeout() {
+                    "RPC 逾時".to_string()
+                } else {
+                    "無法連線到 RPC".to_string()
+                }
+            })?;
+        let status = res.status();
+        if !status.is_success() {
+            return Err(format!("RPC 回應 HTTP {}", status.as_u16()));
+        }
+        let v: serde_json::Value = res.json().await.map_err(|_| "RPC 回應不是 JSON".to_string())?;
+        rpc_verdict(&v)
     }
 
     async fn lookup_handle(&self, account: Address) -> Option<String> {

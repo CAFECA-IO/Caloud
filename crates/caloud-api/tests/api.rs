@@ -72,6 +72,12 @@ async fn spawn_mock() -> (String, MockState) {
                 Json(json!({ "jsonrpc": "2.0", "id": req["id"], "result": result }))
             }),
         )
+        // M7-36：故障的 RPC（HTTP 500、空內容）與節點錯誤
+        .route("/rpc-500", post(|| async { axum::http::StatusCode::INTERNAL_SERVER_ERROR }))
+        .route(
+            "/rpc-err",
+            post(|| async { Json(json!({ "jsonrpc": "2.0", "id": 1, "error": { "code": -32603, "message": "internal error" } })) }),
+        )
         .route(
             "/api/profile",
             get(|Query(q): Query<HashMap<String, String>>| async move {
@@ -343,6 +349,7 @@ impl Env {
             https_listen: "0.0.0.0:443".into(),
             cafeca_wallet: mock_base.clone(),
             cafeca_rpc: None,
+            cafeca_rpc_fallbacks: vec![],
             data_dir: dir.join("data"),
             // Pebble 測試（acme_issues_certificates_with_pebble）時才設定
             acme_email: std::env::var("PEBBLE_DIRECTORY").ok().map(|_| "ops@caloud.test".into()),
@@ -5361,4 +5368,44 @@ async fn version_header_and_console_caching() {
     let r = env.http.get(env.url(&format!("/assets/ds/ui.js{v}"))).send().await.unwrap();
     assert_eq!(r.headers()["cache-control"], "no-cache");
     assert!(r.headers().contains_key("x-caloud-build"));
+}
+
+// M7-36（FR-AUTH-01）：RPC 回 HTTP 500 或節點錯誤時改用備用 RPC；都無法使用回明確的訊息
+#[tokio::test]
+async fn cafeca_rpc_falls_back_and_reports_outage() {
+    let env = Env::new().await;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let wallet = env.state.cfg.cafeca_wallet.clone();
+    let res = |nonce: &str| -> caloud_auth::SignInResponse { serde_json::from_value(env.sign_with(acct(0xe1), nonce, |_, _| {})).unwrap() };
+    // 只有故障的 RPC：明確的訊息
+    for broken in ["rpc-500", "rpc-err"] {
+        let v = CafecaVerifier::new(wallet.clone(), Some(format!("{wallet}/{broken}")));
+        let e = v.verify(&res("n1"), &env.origin, "n1", now).await.unwrap_err();
+        let msg = e.to_string();
+        assert!(matches!(e, caloud_auth::AuthError::Unavailable(_)), "{msg}");
+        assert!(msg.contains("CAFECA 驗證服務暫時無法使用"), "{msg}");
+        assert!(!msg.contains("decoding"), "{msg}");
+    }
+    let v = CafecaVerifier::new(wallet.clone(), Some(format!("{wallet}/rpc-500")));
+    assert!(v
+        .verify(&res("n1"), &env.origin, "n1", now)
+        .await
+        .unwrap_err()
+        .to_string()
+        .contains("HTTP 500"));
+    // 備用 RPC 正常：登入成功
+    let v = CafecaVerifier::new(wallet.clone(), Some(format!("{wallet}/rpc-500")))
+        .with_fallbacks(vec![format!("{wallet}/rpc-err"), format!("{wallet}/rpc")]);
+    let ok = v.verify(&res("n2"), &env.origin, "n2", now).await.unwrap();
+    assert_eq!(ok.account, format!("{:#x}", acct(0xe1)));
+    // 簽章錯誤仍是「簽章無效」，不會改用備用 RPC 重試成功
+    let mut bad: caloud_auth::SignInResponse = res("n3");
+    bad.signature = Some(Bytes::from(vec![1u8; 32]));
+    assert!(matches!(
+        v.verify(&bad, &env.origin, "n3", now).await,
+        Err(caloud_auth::AuthError::BadSignature)
+    ));
 }

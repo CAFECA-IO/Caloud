@@ -52,7 +52,9 @@ async fn main() -> anyhow::Result<()> {
         tracing::warn!("CALOUD_MASTER_KEY is not set; secrets (Cloudflare tokens) cannot be stored");
     }
     let state = AppState {
-        verifier: Arc::new(CafecaVerifier::new(cfg.cafeca_wallet.clone(), cfg.cafeca_rpc.clone())),
+        verifier: Arc::new(
+            CafecaVerifier::new(cfg.cafeca_wallet.clone(), cfg.cafeca_rpc.clone()).with_fallbacks(cfg.cafeca_rpc_fallbacks.clone()),
+        ),
         runner,
         routes: routes.clone(),
         db,

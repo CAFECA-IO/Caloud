@@ -16,6 +16,8 @@ pub struct Config {
     pub cafeca_wallet: String,
     /// 覆寫 RPC（建議自架節點）
     pub cafeca_rpc: Option<String>,
+    /// 備用 RPC（`CALOUD_CAFECA_RPC_FALLBACKS`，逗號分隔，M7-36）
+    pub cafeca_rpc_fallbacks: Vec<String>,
     /// 資料目錄：SQLite、compose 檔、憑證
     pub data_dir: PathBuf,
     /// ACME 聯絡信箱
@@ -78,6 +80,9 @@ impl Config {
             https_listen: get("HTTPS_LISTEN", "0.0.0.0:443"),
             cafeca_wallet: get("CAFECA_WALLET", "https://cafeca.io"),
             cafeca_rpc: opt("CAFECA_RPC"),
+            cafeca_rpc_fallbacks: opt("CAFECA_RPC_FALLBACKS")
+                .map(|v| v.split(',').map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect())
+                .unwrap_or_default(),
             data_dir: get("DATA_DIR", "./data").into(),
             acme_email: opt("ACME_EMAIL"),
             acme_staging: get("ACME_STAGING", "false") == "true",
