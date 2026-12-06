@@ -915,7 +915,7 @@ pub(crate) fn spawn_health(s: AppState, env: Environment, target: String) {
             log("健康檢查通過，網址已開放".into()).await;
             // ADR 0023：執行中的版本只在這裡更新
             sqlx::query(
-                "UPDATE environments SET status = 'running', stage = 'done', running_commit = commit_sha, deployed_at = ?1, updated_at = ?1 \
+                "UPDATE environments SET status = 'running', stage = 'done', running_commit = commit_sha, deployed_at = ?1, updated_at = ?1, last_request_at = ?1 \
                  WHERE subdomain = ?2 AND stage = 'health' AND status IN ('deploying', 'running')",
             )
             .bind(now())

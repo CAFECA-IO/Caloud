@@ -4140,6 +4140,11 @@ async fn staging_deploys_sleeps_and_wakes() {
     assert_eq!(item(&l, "SESSION_SECRET")["inherited"], false, "{l}");
     let (_, l) = env.call("GET", &vars, &member, None).await;
     assert_eq!(item(&l, "SESSION_SECRET")["hint"], "…ue-1", "production 不變");
+    // 上次請求很久以前：重新部署後要重設，不會立刻休眠
+    sqlx::query("UPDATE environments SET last_request_at = 1 WHERE kind = 'staging'")
+        .execute(&env.db)
+        .await
+        .unwrap();
     env.call("POST", &staging, &member, Some(json!({ "commit": commit }))).await;
     tokio::time::sleep(Duration::from_millis(50)).await;
     wait_staging("running").await;
