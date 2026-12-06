@@ -163,8 +163,10 @@ gpu_setup() {
     echo "▸ GPU：安裝 nvidia-container-toolkit（NVIDIA 官方 apt 套件庫，以其簽章金鑰驗證）"
     command -v apt-get >/dev/null || { echo "只支援以 apt 安裝 nvidia-container-toolkit。" >&2; exit 1; }
     curl -fsSL https://nvidia.github.io/libnvidia-container/gpgkey | gpg --dearmor --yes -o "$NV_KEYRING"
+    chmod 644 "$NV_KEYRING"   # apt 以 _apt 讀取，不受呼叫端 umask 影響
     curl -fsSL https://nvidia.github.io/libnvidia-container/stable/deb/nvidia-container-toolkit.list \
       | sed "s#deb https://#deb [signed-by=$NV_KEYRING] https://#g" > "$NV_LIST"
+    chmod 644 "$NV_LIST"
     apt-get update -q -o Dir::Etc::sourcelist="$NV_LIST" -o Dir::Etc::sourceparts=- -o APT::Get::List-Cleanup=0 >/dev/null
     DEBIAN_FRONTEND=noninteractive apt-get install -y -q nvidia-container-toolkit >/dev/null
   fi

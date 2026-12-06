@@ -5409,3 +5409,123 @@ async fn cafeca_rpc_falls_back_and_reports_outage() {
         Err(caloud_auth::AuthError::BadSignature)
     ));
 }
+
+// ADR 0035（FR-OPS-07）：原節點離線時，部署改在其他節點重建，子網域不變；節點上還有環境時不能移除
+#[tokio::test]
+async fn offline_node_envs_are_rebuilt_elsewhere() {
+    use caloud_runner::client::{run_once, Options};
+    use caloud_runner::envs::EnvRunner;
+    use caloud_runner::selfcheck::SelfCheck;
+    let env = Env::new().await;
+    let (admin, member) = admin_and_member(&env).await;
+    env.call(
+        "POST",
+        "/api/admin/domain-pools",
+        &admin,
+        Some(json!({ "root": "caloud.tw", "purposes": ["production", "staging", "verify"] })),
+    )
+    .await;
+    set_repo(
+        &env,
+        &[(
+            "package.json",
+            "{\n  \"scripts\": { \"build\": \"next build\", \"start\": \"next start\" },\n  \"dependencies\": { \"next\": \"15\" }\n}\n",
+        )],
+    );
+    let (_, p) = env
+        .call(
+            "POST",
+            "/api/projects",
+            &member,
+            Some(json!({ "repo_url": "https://github.com/CAFECA-IO/SwarmStorage" })),
+        )
+        .await;
+    let id = p["id"].as_str().unwrap().to_string();
+    wait_project(&env, &member, &id).await;
+    env.call(
+        "PUT",
+        &format!("/api/projects/{id}/analysis"),
+        &member,
+        Some(json!({ "public_service": "web" })),
+    )
+    .await;
+    let smoke = smoke_server().await;
+    let start = |name: &'static str| {
+        let env = &env;
+        let admin = admin.clone();
+        let smoke = smoke.clone();
+        async move {
+            let (_, jt) = env.call("POST", "/api/admin/nodes/join-tokens", &admin, Some(json!({}))).await;
+            let mut runner = EnvRunner::new(
+                env.dir.join("fake-docker.sh").display().to_string(),
+                env.dir.join(name),
+                vec!["1.1.1.1".into()],
+            );
+            runner.git_bin = env.dir.join("fake-git.sh").display().to_string();
+            runner.smoke_target = Some(smoke);
+            let opts = Options {
+                server: env.base.clone(),
+                join_token: Some(jt["token"].as_str().unwrap().to_string()),
+                name: name.into(),
+                state_dir: env.dir.join(name),
+                envs: runner,
+                check: SelfCheck {
+                    gvisor: true,
+                    isolation: true,
+                    buildkit: true,
+                    reason: None,
+                    ..Default::default()
+                },
+            };
+            let agent = tokio::spawn(async move { run_once(&opts).await });
+            let node = wait_node(env, &admin, name, "active").await;
+            (agent, node["id"].as_str().unwrap().to_string())
+        }
+    };
+    let (agent_a, node_a) = start("runner-a").await;
+    let deploy = format!("/api/projects/{id}/deploy");
+    env.call("POST", &deploy, &admin, Some(json!({ "force": true }))).await;
+    let d = wait_deploy(&env, &member, &id, |d| d["status"] == "running" && d["stage"] == "done").await;
+    let sub = d["subdomain"].as_str().unwrap().to_string();
+    assert_eq!(d["node"], node_a.as_str());
+
+    // 節點 A 斷線但仍為 active：不重建
+    agent_a.abort();
+    let (_agent_b, node_b) = start("runner-b").await;
+    for _ in 0..200 {
+        if env.call("POST", &deploy, &admin, Some(json!({ "force": true }))).await.0 == StatusCode::CONFLICT {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    let (st, e) = env.call("POST", &deploy, &admin, Some(json!({ "force": true }))).await;
+    assert_eq!(st, StatusCode::CONFLICT, "{e}");
+    assert!(e["error"].as_str().unwrap().contains("離線"), "{e}");
+
+    // 節點 A 標為離線：移除被擋下，部署改在 B 重建
+    sqlx::query("UPDATE nodes SET status = 'offline' WHERE id = ?")
+        .bind(&node_a)
+        .execute(&env.db)
+        .await
+        .unwrap();
+    let (st, e) = env.call("DELETE", &format!("/api/admin/nodes/{node_a}"), &admin, None).await;
+    assert_eq!(st, StatusCode::CONFLICT, "{e}");
+    assert!(e["error"].as_str().unwrap().contains("還有 1 個環境"), "{e}");
+    let (st, d) = env.call("POST", &deploy, &admin, Some(json!({ "force": true }))).await;
+    assert_eq!(st, StatusCode::ACCEPTED, "{d}");
+    let d = wait_deploy(&env, &member, &id, |d| {
+        d["status"] == "running" && d["stage"] == "done" && d["node"] == node_b.as_str()
+    })
+    .await;
+    assert_eq!(d["subdomain"], sub.as_str(), "子網域不變");
+    let (_, v) = env.call("GET", &format!("/api/projects/{id}"), &member, None).await;
+    let logs = v["deployment"]["logs"].to_string();
+    assert!(logs.contains("原節點離線") && logs.contains("runner-b"), "{logs}");
+    let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM audit_log WHERE action = 'env_relocate'")
+        .fetch_one(&env.db)
+        .await
+        .unwrap();
+    assert_eq!(n, 1);
+    let (st, _) = env.call("DELETE", &format!("/api/admin/nodes/{node_a}"), &admin, None).await;
+    assert_eq!(st, StatusCode::NO_CONTENT);
+}

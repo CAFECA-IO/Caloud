@@ -596,6 +596,14 @@ pub async fn delete_node(s: &AppState, me: &CurrentUser, id: &str) -> ApiResult<
     if node.status == NodeStatus::Active.as_str() {
         return Err(ApiError::Conflict("請先排空節點，等工作搬移完成後再移除。".into()));
     }
+    // ADR 0035：環境參照節點；先重新部署到其他節點
+    let envs: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM environments WHERE node = ?")
+        .bind(&node.id)
+        .fetch_one(&s.db)
+        .await?;
+    if envs > 0 {
+        return Err(ApiError::Conflict(format!("節點上還有 {envs} 個環境，請先重新部署到其他節點。")));
+    }
     sqlx::query("DELETE FROM nodes WHERE id = ?").bind(&node.id).execute(&s.db).await?;
     s.agents.disconnect(&node.id);
     s.tunnels.remove(&node.id, None);

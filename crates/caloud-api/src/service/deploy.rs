@@ -492,7 +492,22 @@ pub(crate) async fn start_target_kind(
     let vars = super::vars::for_deploy(s, &p.id, kind.as_str(), &t.compose).await?;
     let need = t.need;
     let ts = now();
-    let existing = env_of(s, &p.id, kind).await?;
+    let mut existing = env_of(s, &p.id, kind).await?;
+    let mut moved: Option<String> = None;
+    // ADR 0035：原節點已離線或移除時，改在其他節點重建（子網域不變）
+    if let Some(e) = &existing {
+        if !s.agents.is_connected(&e.node) && !in_progress(e) && e.status != "destroying" {
+            let st: Option<String> = sqlx::query_scalar("SELECT status FROM nodes WHERE id = ?")
+                .bind(&e.node)
+                .fetch_optional(&s.db)
+                .await?;
+            if st.as_deref().is_none_or(|x| x == "offline") {
+                let (env, line) = relocate(s, e, t.need, t.gpu, by).await?;
+                existing = Some(env);
+                moved = Some(line);
+            }
+        }
+    }
     // ADR 0031：藍綠或先停後啟；staging 一律先停後啟（ADR 0032）
     let strat = if staging {
         super::strategy::Strategy {
@@ -568,6 +583,15 @@ pub(crate) async fn start_target_kind(
         .bind(&env.subdomain)
         .execute(&s.db)
         .await?;
+    // ADR 0035：重建說明寫在這次部署 log 的開頭
+    if let Some(line) = moved {
+        sqlx::query("INSERT INTO deploy_logs (env, stage, line, at) VALUES (?, 'fetch', ?, ?)")
+            .bind(&env.subdomain)
+            .bind(line)
+            .bind(ts)
+            .execute(&s.db)
+            .await?;
+    }
 
     // ADR 0023：部署紀錄；先前未結束的（agent 中斷等）標為失敗
     sqlx::query(
@@ -646,6 +670,45 @@ pub(crate) async fn start_target_kind(
         },
     );
     envs::get(s, &env.subdomain).await
+}
+
+/// ADR 0035：把離線節點上的環境改排到其他節點；子網域不變，volume 資料不搬移
+async fn relocate(
+    s: &AppState,
+    e: &Environment,
+    need: caloud_core::placement::Resources,
+    gpu: bool,
+    by: Option<&str>,
+) -> ApiResult<(Environment, String)> {
+    let (node, index) = envs::place(s, need, None, true, gpu).await?;
+    let name: String = sqlx::query_scalar("SELECT name FROM nodes WHERE id = ?")
+        .bind(&node)
+        .fetch_one(&s.db)
+        .await?;
+    let ts = now();
+    sqlx::query(
+        "UPDATE environments SET node = ?, subnet_index = ?, status = 'deploying', stage = NULL, error = NULL, public_ip = NULL, \
+         services = '[]', running_commit = NULL, updated_at = ? WHERE subdomain = ?",
+    )
+    .bind(&node)
+    .bind(index)
+    .bind(ts)
+    .bind(&e.subdomain)
+    .execute(&s.db)
+    .await?;
+    envs::refresh_assigned(s, &e.node).await?;
+    envs::reload_routes(s).await;
+    let line = format!("原節點離線，已改在 {name} 重建；volume 資料不會搬移");
+    tracing::warn!(env = %e.subdomain, from = %e.node, to = %node, "environment relocated");
+    audit(
+        &s.db,
+        by,
+        "env_relocate",
+        e.project.as_deref(),
+        Some(&format!("{} {} → {name}", e.hostname, e.node)),
+    )
+    .await;
+    Ok((envs::get(s, &e.subdomain).await?, line))
 }
 
 /// 部署結束（ADR 0023）：更新部署紀錄並回寫 GitHub Deployments。
