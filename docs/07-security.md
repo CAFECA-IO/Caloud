@@ -172,7 +172,7 @@
 | `deploy.resources.reservations.devices`（GPU） | 禁止 | 只允許 `capabilities: [gpu]`（`driver` 只能是 `nvidia`）；改以 CDI 裝置 `caloud.dev/gpu=all` 掛入，以 `runsc-gpu` 執行（ADR 0022） | 禁止 |
 | 資源上限 | 1g、512 pids | 每個服務預設 1 GB、1 核、512 pids；compose 的 `mem_limit`／`cpus`（或 `deploy.resources.limits`）在 Admin 設定的專案合計上限內採用，override 寫入並移除原本的 `deploy.resources.limits`（ADR 0025）；建置資源另計（FR-CI-06） | 不設 |
 
-建置在 Runner 上以 rootless BuildKit 執行，不使用主機 Docker 的建置；建置可連外網但封鎖雲端 metadata 與平臺內網。實作（[ADR 0018](adr/0018-minimal-deploy.md)）：每次建置一個 gVisor（runsc）臨時容器（`buildctl-daemonless.sh`），接在介面名稱 `cldbuild` 的網路上而受 ADR 0015 防火牆規則管控；限 4 CPU、8 GB、4096 pids；快取只在同一環境的 volume 內共用。
+建置在 Runner 上以 rootless BuildKit 執行，不使用主機 Docker 的建置；建置可連外網但封鎖雲端 metadata 與平臺內網。實作（[ADR 0018](adr/0018-minimal-deploy.md)）：每次建置一個 gVisor（runsc）臨時容器（`buildctl-daemonless.sh`），以 `seccomp=unconfined` 讓 rootless BuildKit 能在沙箱內建立 user namespace（隔離邊界仍是 gVisor，執行期環境維持預設 seccomp，ADR 0018 補充），接在介面名稱 `cldbuild` 的網路上而受 ADR 0015 防火牆規則管控；限 4 CPU、8 GB、4096 pids；快取只在同一環境的 volume 內共用。
 
 PR 驗證（[ADR 0021](adr/0021-checks-quota-release.md)）的程式碼可能來自 fork，不注入任何秘密變數。GitHub App 只要求必要的權限：Contents（read）、Metadata（read）、Checks（write）、Pull requests（write）、Deployments（write，[ADR 0023](adr/0023-versions.md)）。
 

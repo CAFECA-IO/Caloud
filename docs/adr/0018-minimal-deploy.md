@@ -86,6 +86,10 @@ docs/07 §3.6 已規定：建置以 rootless BuildKit 執行，不使用主機 D
   - 安裝時以 `runner-setup.sh install --work-dir <目錄>` 設定。
 - **清除中斷的驗證**：驗證開始時在建置目錄放標記，結束時移除。agent 啟動時，有標記的驗證環境一律銷毀，因為控制面已把中斷的驗證記為錯誤，不會繼續。沒有環境目錄、也沒有建置目錄的 `caloud-bkcache-*` volume 與 `caloud-env/<環境>/*` 映像，一併移除。
 
+**補充（2026-12-06，Docker 29.10）**：兩台 Runner 重灌為 Ubuntu 26.04 與 Docker 29.10 後，建置容器中的 rootlesskit 建立 user namespace 失敗（`fork/exec /proc/self/exe: operation not permitted`），所有建置都失敗。原因是 Docker 預設的 seccomp 設定檔不允許 `CLONE_NEWUSER`，而且 runsc 會在沙箱內套用這份設定檔；加上 `apparmor=unconfined` 無效。
+
+因此建置與整理快取的臨時容器改加 `--security-opt seccomp=unconfined`。隔離邊界仍是 gVisor：容器內的系統呼叫由 gVisor 的 Sentry 處理，Sentry 本身受 runsc 對主機的 seccomp 限制，並不會因此直接開放主機的系統呼叫。執行期的環境容器維持預設的 seccomp。
+
 ## 考慮過的方案
 
 | 方案 | 優點 | 缺點 |

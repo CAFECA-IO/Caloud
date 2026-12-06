@@ -167,6 +167,7 @@
 | M7-36 | CAFECA RPC 錯誤處理：檢查 HTTP 狀態、明確的 503 訊息、`CALOUD_CAFECA_RPC_FALLBACKS` 備用端點（2026-12-06 cafeca.io/api/rpc 回 500 導致無法登入） | FR-AUTH-01 | ✅ |
 | M7-37 | gVisor 升級為 release-20261130.0（nvproxy 支援驅動 620.70.06），Runner cafeca-dev-003 加入、cafeca-dev-004 重灌後重新設定（ADR 0022 補充） | FR-ENV-13 | ✅ |
 | M7-38 | 部署時把離線節點上的環境改在其他節點重建（子網域不變、volume 不搬移）、節點還有環境時不能移除（[ADR 0035](adr/0035-relocate-offline-envs.md)） | FR-OPS-06、FR-OPS-07 | ✅ |
+| M7-39 | 建置容器加 `seccomp=unconfined`，修正 Docker 29.10 下 rootless BuildKit 無法建立 user namespace（ADR 0018 補充） | FR-ENV-12 | ✅ |
 
 ### M8 訂閱與上線
 
