@@ -294,3 +294,4 @@
 | `ApiError`、`ApiResult<T>` | `caloud-api::error` | 錯誤型別與 HTTP 對應 | handler 一律回傳 `ApiResult`；訊息依 [04 §5.5](04-design-language.md#55-錯誤訊息) |
 | `CurrentUser` | `caloud-api::auth` | 取得登入者與來源（`via`） | 需要登入的 handler 以參數取得；`require_deploy()`／`require_admin()`／`can_manage(owner)` 做權限檢查；稽核使用 `audit_detail()` 附上來源 |
 | `spawn_deploy(state, app, compose)` | `caloud-api::apps` | 背景部署並更新狀態與路由 | 觸發部署的唯一方式 |
+| `service::fail_interrupted_deploys(db)` | `caloud-api::service` | 把留在 `deploying` 的 App 改為 `failed`（FR-APP-09） | 只在啟動時、載入路由之前呼叫一次；執行中呼叫會誤判進行中的部署 |

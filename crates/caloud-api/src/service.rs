@@ -457,6 +457,21 @@ async fn set_status(s: &AppState, id: &str, status: &str, err: Option<&str>) -> 
     Ok(())
 }
 
+/// 部署中 Caloud 重新啟動時寫入 `last_error` 的訊息（FR-APP-09）
+pub const DEPLOY_INTERRUPTED: &str = "部署因 Caloud 重新啟動而中斷，請重新部署。";
+
+/// FR-APP-09：部署是背景任務，Caloud 重新啟動後不會繼續，也沒有人寫回結果；
+/// 把留在 `deploying` 的 App 改為 `failed`，回傳筆數。
+/// 只能在啟動時、開始接受請求之前呼叫：執行中呼叫會把進行中的部署也判為失敗。
+pub async fn fail_interrupted_deploys(db: &caloud_core::db::Db) -> Result<u64, sqlx::Error> {
+    let done = sqlx::query("UPDATE apps SET status = 'failed', last_error = ?, updated_at = ? WHERE status = 'deploying'")
+        .bind(DEPLOY_INTERRUPTED)
+        .bind(now())
+        .execute(db)
+        .await?;
+    Ok(done.rows_affected())
+}
+
 /// FR-APP-03、FR-DOM-04：背景部署 deploying → running / failed，完成後即時更新路由表
 /// Git 來源未傳入 `compose` 時，先重新取得並檢查（FR-APP-13）
 /// TODO(M2-05, FR-APP-08)：每 App 部署互斥鎖

@@ -19,6 +19,12 @@ async fn main() -> anyhow::Result<()> {
     tracing::info!(origin = %cfg.public_origin, wallet = %cfg.cafeca_wallet, "starting caloud");
 
     let db = caloud_core::db::connect(&cfg.data_dir).await?;
+    // FR-APP-09：上次執行時還沒完成的部署已隨程序結束；在載入路由與接受請求之前修正狀態
+    match caloud_api::service::fail_interrupted_deploys(&db).await {
+        Ok(0) => {}
+        Ok(n) => tracing::warn!(apps = n, "deployments interrupted by restart marked as failed"),
+        Err(e) => tracing::error!(error = %e, "could not mark interrupted deployments as failed"),
+    }
     let runner = ComposeRunner::new(
         cfg.data_dir.join("apps"),
         cfg.edge_network.clone(),

@@ -912,6 +912,49 @@ async fn failed_deploy_records_error() {
     assert!(app["last_error"].as_str().unwrap().contains("image pull failed"), "{app}");
 }
 
+// FR-APP-09：部署中 Caloud 重新啟動，啟動時把留在 deploying 的 App 改為 failed；其他狀態不變
+#[tokio::test]
+async fn interrupted_deploy_is_failed_on_startup() {
+    let env = Env::new().await;
+    let (admin, _) = env.login(acct(0xa1)).await;
+    let mut ids = vec![];
+    for name in ["stuck", "fine"] {
+        let (_, app) = env
+            .call(
+                "POST",
+                "/api/apps",
+                &admin,
+                Some(json!({ "name": name, "compose_yaml": "services: {web: {image: nginx:alpine}}" })),
+            )
+            .await;
+        let id = app["id"].as_str().unwrap().to_string();
+        env.wait_app_status(&admin, &id, "running").await;
+        ids.push(id);
+    }
+    // 沒有中斷的部署時不改任何資料
+    assert_eq!(caloud_api::service::fail_interrupted_deploys(&env.db).await.unwrap(), 0);
+
+    // 模擬部署到一半程序結束：狀態停在 deploying，沒有背景任務會寫回結果
+    sqlx::query("UPDATE apps SET status = 'deploying', last_error = NULL, updated_at = 1 WHERE id = ?")
+        .bind(&ids[0])
+        .execute(&env.db)
+        .await
+        .unwrap();
+    assert_eq!(caloud_api::service::fail_interrupted_deploys(&env.db).await.unwrap(), 1);
+
+    let stuck = env.wait_app_status(&admin, &ids[0], "failed").await;
+    assert_eq!(stuck["last_error"], caloud_api::service::DEPLOY_INTERRUPTED, "{stuck}");
+    assert!(stuck["updated_at"].as_i64().unwrap() > 1, "{stuck}");
+    let fine = env.wait_app_status(&admin, &ids[1], "running").await;
+    assert!(fine["last_error"].is_null(), "{fine}");
+
+    // 可再部署（02 狀態機：failed → deploy）
+    let (st, _) = env.call("POST", &format!("/api/apps/{}/deploy", ids[0]), &admin, None).await;
+    assert!(st.is_success(), "{st}");
+    let again = env.wait_app_status(&admin, &ids[0], "running").await;
+    assert!(again["last_error"].is_null(), "{again}");
+}
+
 // NFR-SEC-02：member 不能操作他人的 App
 #[tokio::test]
 async fn member_cannot_touch_others_apps() {

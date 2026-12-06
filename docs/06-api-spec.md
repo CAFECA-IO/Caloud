@@ -57,7 +57,7 @@
   "compose_file": "docker-compose.yml", "services": ["caddy", "livekit"], "privileged": true, "env_keys": ["LIVEKIT_DOMAIN", "TURN_DOMAIN"] }
 ```
 
-`status`：`stopped` | `deploying` | `running` | `failed`。`source`：`compose`（上傳）| `git`（FR-APP-13）。`services` 為 null 時啟動全部（FR-APP-15）。`env_keys` 只列變數名稱，**不回傳值**（FR-APP-14）。`compose_yaml` 不在列表回應中出現，只在單筆查詢回傳；Git 來源 App 為最近一次取得的內容。
+`status`：`stopped` | `deploying` | `running` | `failed`。`failed` 時 `last_error` 是錯誤訊息；部署中 Caloud 重新啟動時為「部署因 Caloud 重新啟動而中斷，請重新部署。」（FR-APP-09）。`source`：`compose`（上傳）| `git`（FR-APP-13）。`services` 為 null 時啟動全部（FR-APP-15）。`env_keys` 只列變數名稱，**不回傳值**（FR-APP-14）。`compose_yaml` 不在列表回應中出現，只在單筆查詢回傳；Git 來源 App 為最近一次取得的內容。
 
 ### Domain
 

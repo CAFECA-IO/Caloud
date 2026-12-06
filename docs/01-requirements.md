@@ -69,7 +69,7 @@ Caloud 是自架的容器托管平台。管理者以 CAFECA 身分登入 Web 介
 | FR-APP-06 | 可檢視每個容器的狀態與健康度，以及最近 N 行 log（預設 200，上限 5000） | P0 | M1 |
 | FR-APP-07 | 每個 App 為獨立 compose project，彼此網路隔離；容器不對主機開 port，只經由 Edge 網路被代理 | P0 | M1 |
 | FR-APP-08 | 同一 App 同時只能有一個部署作業，後到的請求排隊或回 409 | P0 | M2 |
-| FR-APP-09 | Caloud 啟動時與 Docker 實際狀態對帳，修正 App 狀態與路由 | P1 | M2 |
+| FR-APP-09 | Caloud 啟動時與 Docker 實際狀態對帳，修正 App 狀態與路由；部署在 Caloud 的背景任務執行、重新啟動後不會繼續，啟動時仍為 `deploying` 的 App 一律改為 `failed` 並保存錯誤訊息「部署因 Caloud 重新啟動而中斷，請重新部署。」 | P1 | M2 |
 | FR-APP-10 | log 即時串流（SSE） | P1 | M3 |
 | FR-APP-11 | App 環境變數與 secrets 管理，加密儲存 | P1 | M3 |
 | FR-APP-12 | 每位使用者的 App 數量與資源配額 | P2 | M3 |
