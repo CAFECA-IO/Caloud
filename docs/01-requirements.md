@@ -68,7 +68,7 @@ Caloud 是自架的容器托管平台。管理者以 CAFECA 身分登入 Web 介
 | FR-APP-05 | 可停止、刪除 App（擁有者或 Admin），重新部署限 Admin 以上；刪除預設保留資料 volume，需明確選擇才一併刪除 | P0 | M1 |
 | FR-APP-06 | 可檢視每個容器的狀態與健康度，以及最近 N 行 log（預設 200，上限 5000） | P0 | M1 |
 | FR-APP-07 | 每個 App 為獨立 compose project，彼此網路隔離；容器不對主機開 port，只經由 Edge 網路被代理 | P0 | M1 |
-| FR-APP-08 | 同一 App 同時只能有一個部署作業，後到的請求排隊或回 409 | P0 | M2 |
+| FR-APP-08 | 同一 App 同時只能有一個部署作業：部署中再部署或更新設定回 409；停止或刪除會先中止執行中的部署（[ADR 0036](adr/0036-deploy-lifecycle.md)） | P0 | M2 |
 | FR-APP-09 | Caloud 啟動時與 Docker 實際狀態對帳，修正 App 狀態與路由；部署在 Caloud 的背景任務執行、重新啟動後不會繼續，啟動時仍為 `deploying` 的 App 一律改為 `failed` 並保存錯誤訊息「部署因 Caloud 重新啟動而中斷，請重新部署。」 | P1 | M2 |
 | FR-APP-10 | log 即時串流（SSE） | P1 | M3 |
 | FR-APP-11 | App 環境變數與 secrets 管理，加密儲存 | P1 | M3 |
@@ -77,6 +77,7 @@ Caloud 是自架的容器托管平台。管理者以 CAFECA 身分登入 Web 介
 | FR-APP-14 | App 可設定環境變數（`.env` 內容），部署時寫入專案目錄供 compose 變數替換與 `env_file` 使用；API 回應不回傳內容，只回傳變數名稱 | P0 | M2 |
 | FR-APP-15 | App 可指定只啟動 compose 中的部分 service；未指定時啟動全部 | P0 | M2 |
 | FR-APP-16 | Admin 以上可把 App 設為**特權 App**，套用[特權政策](07-security.md#35-特權-app-政策)：允許 `build`、`network_mode: host`、發布主機連接埠（含 UDP）、`env_file`、`tmpfs`；Caloud 保留的主機連接埠（80、443、`CALOUD_API_LISTEN` 的埠）會自動從 `ports` 移除並改由網域轉發 | P0 | M2 |
+| FR-APP-17 | 部署（拉取映像、建置、啟動與等待）有總時限（`CALOUD_APP_DEPLOY_TIMEOUT_SECS`，預設 30 分鐘），逾時中止並改為 `failed`；每次部署的輸出保存下來，可從介面、API 與 MCP 檢視，失敗訊息只保留輸出的最後 20 行（[ADR 0036](adr/0036-deploy-lifecycle.md)） | P0 | M7 |
 
 ### 2.4 網域 DOM
 

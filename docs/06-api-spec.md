@@ -178,13 +178,13 @@
 
 **GET /api/apps/{id}** → `200 { "app": App, "compose_yaml": "…", "services": ["web","db"], "containers": [ContainerStatus] }`
 
-**PUT /api/apps/{id}** 欄位同 POST，省略的欄位維持原值（`env` 省略表示不變）；Git 來源 App 會重新取得指定 ref → `200 App`
+**PUT /api/apps/{id}** 欄位同 POST，省略的欄位維持原值（`env` 省略表示不變）；Git 來源 App 會重新取得指定 ref → `200 App`；App 部署中回 `409`「App 正在部署，請等目前的部署完成，或先停止 App。」（FR-APP-08，[ADR 0036](adr/0036-deploy-lifecycle.md)）
 
-**DELETE /api/apps/{id}?purge_volumes=false** → `204`
+**DELETE /api/apps/{id}?purge_volumes=false** → `204`；部署中時先中止部署（FR-APP-08）
 
-**POST /api/apps/{id}/deploy** → `202`；**POST /api/apps/{id}/stop** → `204`
+**POST /api/apps/{id}/deploy** → `202`；部署中回 `409`（FR-APP-08）。整個部署超過 `CALOUD_APP_DEPLOY_TIMEOUT_SECS`（預設 1800 秒）時中止並改為 `failed`（FR-APP-17）。**POST /api/apps/{id}/stop** → `204`；部署中時先中止部署
 
-**GET /api/apps/{id}/logs?service=web&tail=200** → `200 text/plain`；`tail` 上限 5000
+**GET /api/apps/{id}/logs?service=web&tail=200** → `200 text/plain`；`tail` 上限 5000。`source=deploy` 時回傳最近一次部署的輸出（`docker compose pull`／`up` 的 stdout 與 stderr，FR-APP-17），忽略 `service`；預設 `source=containers`
 
 ### 3.5 API 權杖
 
@@ -614,7 +614,7 @@
 | `deploy_app` | `app_id` | `{ app_id, status: "deploying" }` | I | `POST /api/apps/{id}/deploy` | admin+ |
 | `stop_app` | `app_id` | `{ app_id, status: "stopped" }` | I | `POST /api/apps/{id}/stop` | admin+ |
 | `delete_app` | `app_id`、`confirm: true`、`purge_volumes?` | `{ deleted: app_id }` | D | `DELETE /api/apps/{id}` | admin+ |
-| `get_app_logs` | `app_id`、`service?`、`tail?`（預設 200，上限 5000） | `{ logs }` | R | `GET /api/apps/{id}/logs` | admin+ |
+| `get_app_logs` | `app_id`、`service?`、`tail?`（預設 200，上限 5000）、`source?`（`containers`｜`deploy`，預設 `containers`） | `{ logs }` | R | `GET /api/apps/{id}/logs` | admin+ |
 | `list_domains` | — | `{ domains: [Domain] }` | R | `GET /api/domains` | admin+ |
 | `create_domain` | `hostname` | Domain ＋ `dns_records`（需設定的 A 與 TXT） | — | `POST /api/domains` | admin+ |
 | `verify_domain` | `hostname` | Domain | I | `POST /api/domains/{hostname}/verify` | admin+ |

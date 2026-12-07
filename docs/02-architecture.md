@@ -133,6 +133,9 @@ MCP 用戶端 ──POST /mcp (Bearer cld_…)──► mcp.rs ──► service
 ```
 
 - **部署只存在於執行中的程序**：`spawn_deploy` 是背景任務，`docker compose` 是它的子程序，Caloud 重新啟動（例如更新 Caloud 本體）時兩者一起結束、沒有人寫回結果。因此啟動時、載入路由之前，`service::fail_interrupted_deploys` 把留在 `deploying` 的 App 改為 `failed`，`last_error` 為「部署因 Caloud 重新啟動而中斷，請重新部署。」（FR-APP-09）。
+- **部署互斥與中止**（[ADR 0036](adr/0036-deploy-lifecycle.md)）：開始部署時以條件更新取得部署權（已在 `deploying` 回 409，FR-APP-08）；執行中的部署任務登錄在控制面，停止或刪除 App 時先中止任務，`docker compose` 子程序以 `kill_on_drop` 一起結束。
+- **部署總時限與輸出**（FR-APP-17）：整個部署（pull、建置、up、等待）超過 `CALOUD_APP_DEPLOY_TIMEOUT_SECS` 中止並改為 `failed`；`pull`／`up` 的 stdout 與 stderr 寫入 `data/apps/<id>/deploy.log`（每次部署覆寫），`last_error` 只取最後 20 行。
+- **專案環境在控制面重新啟動後接續**（ADR 0036）：agent 的回報通道跨重新連線保留，斷線期間的部署結果在重新連線後送出；控制面啟動時對 stage 為 `health` 的環境重新開始健康檢查。
 - **一個 App = 一個 compose project**，名稱 `caloud-<uuid 前 12 碼>`，彼此網路隔離（各自 default network）。
 - **override** 對每個 service：
   - 加入 `caloud-edge` 網路，alias 為 `caloud-<id12>-<service>` → 代理以 `http://<alias>:<port>` 連線，**不需對主機開 port**
@@ -220,7 +223,7 @@ nodes 1 ──< environments（node, subnet_index 唯一）
                                     └──失敗──► failed ──┘ (可再 deploy)
 ```
 
-`deploying` 期間 Caloud 重新啟動視為失敗：啟動時改為 `failed`（FR-APP-09）。
+`deploying` 期間 Caloud 重新啟動視為失敗：啟動時改為 `failed`（FR-APP-09）；超過部署總時限也改為 `failed`（FR-APP-17）；`deploying` 時再部署或更新回 409，停止會中止部署（FR-APP-08）。
 
 ### 狀態機：Domain
 

@@ -57,7 +57,7 @@
 | M2-02 | instant-acme 申請／續簽、HTTP-01、`:80` 轉 HTTPS | FR-DOM-05 | → M4-08 |
 | M2-03 | 管理介面改經 `:443` 的 `PUBLIC_ORIGIN` 提供（[ADR 0017](adr/0017-github-app-public-console.md)） | FR-DOM-05、NFR-SEC-01 | ✅ |
 | M2-04 | WebSocket／Upgrade 轉發 | FR-DOM-06 | → M4-07 |
-| M2-05 | 每 App 部署互斥鎖 | FR-APP-08 | ⬜ |
+| M2-05 | 每 App 部署互斥鎖（由 M7-42 完成） | FR-APP-08 | ✅ |
 | M2-06 | 啟動對帳與定期對帳（中斷的部署改為 `failed` 已由 M7-41 完成；剩下與 Docker 實際狀態比對、定期執行） | FR-APP-09 | ⬜ |
 | M2-07 | 寫入 API 檢查 `Origin` header、速率限制、安全標頭 | NFR-SEC-01 | ✅ |
 | M2-08 | 代理效能基準測試 | NFR-PERF-01 | ⬜ |
@@ -170,6 +170,7 @@
 | M7-39 | 建置容器加 `seccomp=unconfined`，修正 Docker 29.10 下 rootless BuildKit 無法建立 user namespace（ADR 0018 補充） | FR-ENV-12 | ✅ |
 | M7-40 | staging 部署完成時重設最後一次請求的時間，修正重新部署後立刻休眠（ADR 0032 補充） | FR-ENV-02 | ✅ |
 | M7-41 | 啟動時把留在 `deploying` 的 App 改為 `failed` 並寫入「部署因 Caloud 重新啟動而中斷」（2026-12-07 boltchain-mainnet 建置中更新 Caloud 本體，狀態停在部署中超過一小時） | FR-APP-09 | ✅ |
+| M7-42 | 系統服務部署互斥（409）、停止與刪除中止部署、部署總時限與部署輸出（`source=deploy`）；agent 回報跨重新連線保留、控制面啟動時接續健康檢查（[ADR 0036](adr/0036-deploy-lifecycle.md)，2026-12-07 boltchain-mainnet 兩個建置同時執行、卡住超過 20 分鐘） | FR-APP-05、FR-APP-08、FR-APP-17、FR-ENV-12 | ✅ |
 
 ### M8 訂閱與上線
 

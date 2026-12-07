@@ -522,6 +522,7 @@ services:
 | `DOH_URL` | `https://cloudflare-dns.com/dns-query` | 網域 TXT 驗證使用的 DNS-over-HTTPS 端點（JSON API） |
 | `GIT_BIN` | `git` | git CLI 路徑（Git 來源 App、專案匯入） |
 | `DEPLOY_HEALTH_SECS` | `60` | 專案部署健康檢查的等待秒數 |
+| `APP_DEPLOY_TIMEOUT_SECS` | `1800` | 系統服務（App）部署的總時限，包含拉取映像與建置（ADR 0036） |
 | `RUST_LOG` | `info,caloud=debug` | log 層級 |
 
 ## 疑難排解
