@@ -885,6 +885,36 @@ pub async fn probe(tunnels: &caloud_proxy::TunnelRegistry, node: Option<&str>, t
         .unwrap_or(false)
 }
 
+/// 控制面重新啟動後等 agent 重新連線的上限（ADR 0036）；之後照常開始健康檢查
+const RESUME_WAIT_SECS: u64 = 180;
+
+/// ADR 0036：健康檢查由控制面的背景任務執行，重新啟動後沒有人接手。
+/// 啟動時對停在 `health` 的環境重新開始健康檢查（等待時間重新計算），回傳筆數。
+pub async fn resume_health_checks(s: &AppState) -> ApiResult<usize> {
+    let rows: Vec<(String, String)> = sqlx::query_as(
+        "SELECT subdomain, public_ip FROM environments WHERE project IS NOT NULL AND stage = 'health' AND error IS NULL \
+         AND status IN ('deploying', 'running') AND public_ip IS NOT NULL",
+    )
+    .fetch_all(&s.db)
+    .await?;
+    for (sub, ip) in &rows {
+        let env = envs::get(s, sub).await?;
+        let s = s.clone();
+        let target = format!("{ip}:{}", env.public_port);
+        tokio::spawn(async move {
+            // agent 的通道要等它重新連線（退避最多 60 秒）；不檢查健康時不用等
+            let wait = if s.cfg.deploy_health_secs == 0 { 0 } else { RESUME_WAIT_SECS };
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(wait);
+            while !s.agents.is_connected(&env.node) && tokio::time::Instant::now() < deadline {
+                tokio::time::sleep(Duration::from_secs(2)).await;
+            }
+            let _ = envs::add_log(&s, None, &env.subdomain, "health", "Caloud 重新啟動，重新開始健康檢查").await;
+            spawn_health(s, env, target);
+        });
+    }
+    Ok(rows.len())
+}
+
 /// 健康檢查（ADR 0018 §1.5）：通過後 running 並開放路由，逾時則 failed
 pub(crate) fn spawn_health(s: AppState, env: Environment, target: String) {
     tokio::spawn(async move {

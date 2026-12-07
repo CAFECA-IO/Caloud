@@ -137,17 +137,55 @@ impl ComposeRunner {
         tokio::fs::write(dir.join("caloud.override.yml"), self.override_yaml(app_id, &spec)?).await?;
 
         let services: Vec<&str> = spec.services.unwrap_or_default().iter().map(String::as_str).collect();
+        let log = self.deploy_log_path(app_id);
         let mut pull = vec!["pull", "--quiet", "--ignore-buildable"];
         pull.extend(&services);
         // 拉取失敗留給 up 回報
-        let _ = self.compose(app_id, spec.git, &pull).await;
+        let _ = self.compose_logged(app_id, spec.git, &pull, &log).await;
         let mut up = vec!["up", "-d", "--remove-orphans", "--wait", "--wait-timeout", "300"];
         if spec.git.is_some() {
             up.push("--build");
         }
         up.extend(&services);
-        self.compose(app_id, spec.git, &up).await?;
+        self.compose_logged(app_id, spec.git, &up, &log).await?;
         Ok(project)
+    }
+
+    /// 部署輸出檔（FR-APP-17、ADR 0036）：每次部署覆寫
+    fn deploy_log_path(&self, app_id: &str) -> PathBuf {
+        self.app_dir(app_id).join(DEPLOY_LOG)
+    }
+
+    /// 開始一次部署：清空部署輸出並寫入第一行
+    pub async fn begin_deploy_log(&self, app_id: &str, line: &str) -> anyhow::Result<()> {
+        tokio::fs::create_dir_all(self.app_dir(app_id)).await?;
+        tokio::fs::write(self.deploy_log_path(app_id), format!("{line}\n")).await?;
+        Ok(())
+    }
+
+    /// 在部署輸出最後加一行（部署結果）；App 目錄不存在（已刪除）時略過
+    pub async fn append_deploy_log(&self, app_id: &str, line: &str) -> anyhow::Result<()> {
+        use tokio::io::AsyncWriteExt;
+        let dir = self.app_dir(app_id);
+        if !tokio::fs::try_exists(&dir).await.unwrap_or(false) {
+            return Ok(());
+        }
+        let mut f = tokio::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(self.deploy_log_path(app_id))
+            .await?;
+        f.write_all(format!("{line}\n").as_bytes()).await?;
+        Ok(())
+    }
+
+    /// 最近一次部署輸出的最後 `tail` 行；從未部署時為空字串
+    pub async fn deploy_log(&self, app_id: &str, tail: u32) -> anyhow::Result<String> {
+        match tokio::fs::read(self.deploy_log_path(app_id)).await {
+            Ok(b) => Ok(tail_lines(&String::from_utf8_lossy(&b), tail as usize, usize::MAX)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+            Err(e) => Err(e.into()),
+        }
     }
 
     pub async fn stop(&self, app_id: &str, git: Option<&GitSource>) -> anyhow::Result<()> {
@@ -257,6 +295,35 @@ impl ComposeRunner {
 
     /// 有 compose 檔時帶入檔案；沒有時（從未部署或已刪除）只以專案名稱操作既有容器
     async fn compose(&self, app_id: &str, git: Option<&GitSource>, args: &[&str]) -> anyhow::Result<String> {
+        run(&mut self.compose_cmd(app_id, git, args).await).await
+    }
+
+    /// 同 `compose`，但 stdout 與 stderr 附加到部署輸出 `log`；失敗時錯誤訊息為輸出的最後幾行（ADR 0036）
+    async fn compose_logged(&self, app_id: &str, git: Option<&GitSource>, args: &[&str], log: &Path) -> anyhow::Result<()> {
+        let mut cmd = self.compose_cmd(app_id, git, args).await;
+        let out = std::fs::OpenOptions::new().create(true).append(true).open(log)?;
+        // 部署任務被中止或逾時（future 被丟棄）時一併結束 docker compose
+        let status = cmd
+            .stdin(Stdio::null())
+            .stdout(out.try_clone()?)
+            .stderr(out)
+            .kill_on_drop(true)
+            .status()
+            .await?;
+        if !status.success() {
+            let text = tokio::fs::read(log).await.unwrap_or_default();
+            let tail = tail_lines(&String::from_utf8_lossy(&text), ERROR_LINES, ERROR_CHARS);
+            let msg = if tail.trim().is_empty() {
+                format!("docker compose 失敗（{status}）")
+            } else {
+                tail
+            };
+            return Err(ComposeFailed(msg).into());
+        }
+        Ok(())
+    }
+
+    async fn compose_cmd(&self, app_id: &str, git: Option<&GitSource>, args: &[&str]) -> Command {
         let dir = self.app_dir(app_id);
         let project = caloud_core::project_name(app_id);
         let compose_path = self.compose_path(app_id, git);
@@ -274,8 +341,29 @@ impl ComposeRunner {
         if tokio::fs::try_exists(&dir).await.unwrap_or(false) {
             cmd.current_dir(&dir);
         }
-        run(&mut cmd).await
+        cmd
     }
+}
+
+/// `docker compose` 部署失敗，訊息為部署輸出的最後幾行（已寫在部署輸出中，FR-APP-17）
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+pub struct ComposeFailed(pub String);
+
+const DEPLOY_LOG: &str = "deploy.log";
+/// 部署失敗時錯誤訊息保留的輸出行數與字數（FR-APP-17）
+const ERROR_LINES: usize = 20;
+const ERROR_CHARS: usize = 2000;
+
+/// 最後 `lines` 行，總長超過 `max_chars` 時從前面截掉
+fn tail_lines(text: &str, lines: usize, max_chars: usize) -> String {
+    let all: Vec<&str> = text.trim_end().lines().collect();
+    let out = all[all.len().saturating_sub(lines)..].join("\n");
+    let n = out.chars().count();
+    if n <= max_chars {
+        return out;
+    }
+    out.chars().skip(n - max_chars).collect()
 }
 
 /// ports 項目的主機埠；無法判斷（只有容器埠、變數、範圍）時回傳 None
@@ -301,7 +389,7 @@ fn host_port(p: &Value) -> Option<u16> {
 }
 
 async fn run(cmd: &mut Command) -> anyhow::Result<String> {
-    let out = cmd.stdin(Stdio::null()).output().await?;
+    let out = cmd.stdin(Stdio::null()).kill_on_drop(true).output().await?;
     if !out.status.success() {
         anyhow::bail!("{}", String::from_utf8_lossy(&out.stderr).trim());
     }
@@ -315,6 +403,17 @@ mod tests {
 
     fn runner() -> ComposeRunner {
         ComposeRunner::new("/tmp".into(), "edge".into(), "docker".into(), "git".into())
+    }
+
+    // FR-APP-17：錯誤訊息只取部署輸出的最後幾行
+    #[test]
+    fn tail_lines_keeps_last_lines_and_chars() {
+        let text = (1..=30).map(|i| format!("line {i}")).collect::<Vec<_>>().join("\n") + "\n";
+        let t = tail_lines(&text, 20, usize::MAX);
+        assert!(t.starts_with("line 11\n") && t.ends_with("line 30"), "{t}");
+        assert_eq!(tail_lines(&text, 20, 7), "line 30");
+        assert_eq!(tail_lines("", 20, 100), "");
+        assert_eq!(tail_lines("一二三四", 5, 2), "三四");
     }
 
     // FR-APP-16：特權 App 移除保留連接埠、保留 restart、host 網路不加入 edge、不設資源上限

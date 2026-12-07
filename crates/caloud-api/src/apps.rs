@@ -56,8 +56,10 @@ pub async fn remove(
 pub struct LogsQuery {
     service: Option<String>,
     tail: Option<u32>,
+    /// `containers`（預設）或 `deploy`（FR-APP-17）
+    source: Option<String>,
 }
 
 pub async fn logs(State(s): State<AppState>, me: CurrentUser, Path(id): Path<String>, Query(q): Query<LogsQuery>) -> ApiResult<String> {
-    service::app_logs(&s, &me, &id, q.service.as_deref(), q.tail).await
+    service::app_logs(&s, &me, &id, q.service.as_deref(), q.tail, q.source.as_deref()).await
 }

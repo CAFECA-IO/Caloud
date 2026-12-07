@@ -72,7 +72,14 @@ async fn main() -> anyhow::Result<()> {
         master_key,
         github: Default::default(),
         limiter: Default::default(),
+        app_deploys: Default::default(),
     };
+    // ADR 0036：重新啟動前停在健康檢查的專案環境
+    match caloud_api::service::deploy::resume_health_checks(&state).await {
+        Ok(0) => {}
+        Ok(n) => tracing::info!(count = n, "resumed health checks"),
+        Err(e) => tracing::warn!(error = %e, "resume health checks failed"),
+    }
     caloud_api::spawn_offline_sweeper(state.clone());
     caloud_api::certs::spawn(state.clone());
     caloud_api::service::verify::spawn_sweeper(state.clone());

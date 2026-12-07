@@ -50,6 +50,8 @@ pub struct AppState {
     pub github: Arc<github::Runtime>,
     /// 速率限制（M2-07）
     pub limiter: Arc<guard::Limiter>,
+    /// 執行中的系統服務部署任務，停止、刪除時中止（ADR 0036）
+    pub app_deploys: service::AppDeploys,
 }
 
 pub fn router(state: AppState) -> Router {

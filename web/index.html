@@ -481,12 +481,20 @@ async function openApp(id) {
         catch (err) { showMsg($("#ad-err", dr.el), err); }
       });
     } else {
+      // FR-APP-17：容器 log／部署輸出；部署中或失敗時預設看部署輸出
+      let source = ["deploying", "failed"].includes(detail.app.status) ? "deploy" : "containers";
       const load = async () => {
         const out = $("#ad-log", dr.el); out.textContent = "載入中…";
-        out.textContent = (await api(`/api/apps/${id}/logs?tail=500`).catch((e) => e.message)) || "（沒有 log）";
+        out.textContent = (await api(`/api/apps/${id}/logs?tail=500&source=${source}`).catch((e) => e.message)) || (source === "deploy" ? "（還沒有部署輸出）" : "（沒有 log）");
         out.scrollTop = out.scrollHeight;
       };
-      panel.innerHTML = `<div class="l-row"><span class="c-label">最近 500 行</span><span class="l-spacer"></span><button class="c-btn c-btn--sm" id="ad-reload">${icon("refresh")}<span>重新整理</span></button></div><pre class="c-log" id="ad-log"></pre>`;
+      panel.innerHTML = `<div class="l-row"><div class="c-segmented" role="group" aria-label="log 來源" id="ad-source">${[["containers", "容器 log"], ["deploy", "部署輸出"]].map(([v, l]) => `<button class="c-segmented__item ${source === v ? "is-active" : ""}" data-v="${v}" aria-pressed="${source === v}">${l}</button>`).join("")}</div><span class="c-label">最近 500 行</span><span class="l-spacer"></span><button class="c-btn c-btn--sm" id="ad-reload">${icon("refresh")}<span>重新整理</span></button></div><pre class="c-log" id="ad-log"></pre>`;
+      $("#ad-source", dr.el).addEventListener("click", (e) => {
+        const b = e.target.closest("[data-v]"); if (!b) return;
+        source = b.dataset.v;
+        $$("#ad-source .c-segmented__item", dr.el).forEach((x) => { x.classList.toggle("is-active", x === b); x.setAttribute("aria-pressed", x === b); });
+        load();
+      });
       $("#ad-reload", dr.el).addEventListener("click", load);
       load();
     }

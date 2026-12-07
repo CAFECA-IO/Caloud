@@ -7,8 +7,11 @@ use crate::{AppState, CurrentUser};
 use caloud_core::db::audit;
 use caloud_core::model::{App, Domain, Role, User};
 use caloud_core::now;
-use caloud_orchestrator::{DeploySpec, GitSource, Policy, ValidatedCompose};
+use caloud_orchestrator::{ComposeFailed, DeploySpec, GitSource, Policy, ValidatedCompose};
 use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 pub mod admin;
 pub mod agent;
@@ -305,6 +308,7 @@ pub async fn create_app(s: &AppState, me: &CurrentUser, input: AppInput) -> ApiR
     )
     .await;
     if input.deploy {
+        claim_deploy(s, &app.id).await?;
         spawn_deploy(s.clone(), app.clone(), Some(compose));
     }
     Ok(app)
@@ -314,6 +318,10 @@ pub async fn create_app(s: &AppState, me: &CurrentUser, input: AppInput) -> ApiR
 pub async fn update_app(s: &AppState, me: &CurrentUser, id: &str, input: AppInput) -> ApiResult<App> {
     require_system(me)?;
     let old = owned_app(s, me, id).await?;
+    // FR-APP-08：部署中不能改設定（Git 來源會在建置中被重新取得）
+    if old.status == "deploying" {
+        return Err(ApiError::Conflict(APP_DEPLOYING.into()));
+    }
     let privileged = input.privileged.unwrap_or(old.privileged);
     if old.source == "git" || privileged || old.privileged {
         me.require_admin()?;
@@ -392,6 +400,7 @@ pub async fn update_app(s: &AppState, me: &CurrentUser, id: &str, input: AppInpu
     )
     .await;
     if input.deploy {
+        claim_deploy(s, id).await?;
         spawn_deploy(s.clone(), app.clone(), Some(compose));
     }
     Ok(app)
@@ -405,6 +414,7 @@ pub async fn deploy_app(s: &AppState, me: &CurrentUser, id: &str) -> ApiResult<(
         Some(_) => None,
         None => Some(validate_compose(&app.compose_yaml, app.privileged, None)?),
     };
+    claim_deploy(s, id).await?;
     audit(&s.db, Some(&me.0.account), "app_deploy", Some(id), me.audit_detail(None).as_deref()).await;
     spawn_deploy(s.clone(), app, compose);
     Ok(())
@@ -413,6 +423,8 @@ pub async fn deploy_app(s: &AppState, me: &CurrentUser, id: &str) -> ApiResult<(
 /// FR-APP-05
 pub async fn stop_app(s: &AppState, me: &CurrentUser, id: &str) -> ApiResult<()> {
     let app = owned_app(s, me, id).await?;
+    // FR-APP-08：先中止執行中的部署，避免停止後又被部署任務啟動
+    s.app_deploys.cancel(id);
     s.runner.stop(id, git_source(&app).as_ref()).await?;
     set_status(s, id, "stopped", None).await?;
     s.routes.reload(&s.db).await?;
@@ -423,6 +435,7 @@ pub async fn stop_app(s: &AppState, me: &CurrentUser, id: &str) -> ApiResult<()>
 /// FR-APP-05：預設保留 volume
 pub async fn delete_app(s: &AppState, me: &CurrentUser, id: &str, purge_volumes: bool) -> ApiResult<()> {
     let app = owned_app(s, me, id).await?;
+    s.app_deploys.cancel(id);
     s.runner.remove(id, git_source(&app).as_ref(), purge_volumes).await?;
     sqlx::query("DELETE FROM apps WHERE id = ?").bind(id).execute(&s.db).await?;
     s.routes.reload(&s.db).await?;
@@ -438,12 +451,22 @@ pub async fn delete_app(s: &AppState, me: &CurrentUser, id: &str, purge_volumes:
     Ok(())
 }
 
-/// FR-APP-06：tail 預設 200、上限 5000
-pub async fn app_logs(s: &AppState, me: &CurrentUser, id: &str, service: Option<&str>, tail: Option<u32>) -> ApiResult<String> {
+/// FR-APP-06：tail 預設 200、上限 5000；FR-APP-17：`source` 為 `deploy` 時回傳最近一次部署的輸出
+pub async fn app_logs(
+    s: &AppState,
+    me: &CurrentUser,
+    id: &str,
+    service: Option<&str>,
+    tail: Option<u32>,
+    source: Option<&str>,
+) -> ApiResult<String> {
     let app = owned_app(s, me, id).await?;
-    Ok(s.runner
-        .logs(id, git_source(&app).as_ref(), service, tail.unwrap_or(200).min(5000))
-        .await?)
+    let tail = tail.unwrap_or(200).clamp(1, 5000);
+    match source.unwrap_or("containers") {
+        "containers" => Ok(s.runner.logs(id, git_source(&app).as_ref(), service, tail).await?),
+        "deploy" => Ok(s.runner.deploy_log(id, tail).await?),
+        _ => Err(ApiError::BadRequest("source 只能是 containers 或 deploy。".into())),
+    }
 }
 
 async fn set_status(s: &AppState, id: &str, status: &str, err: Option<&str>) -> Result<(), sqlx::Error> {
@@ -472,17 +495,70 @@ pub async fn fail_interrupted_deploys(db: &caloud_core::db::Db) -> Result<u64, s
     Ok(done.rows_affected())
 }
 
-/// FR-APP-03、FR-DOM-04：背景部署 deploying → running / failed，完成後即時更新路由表
-/// Git 來源未傳入 `compose` 時，先重新取得並檢查（FR-APP-13）
-/// TODO(M2-05, FR-APP-08)：每 App 部署互斥鎖
-fn spawn_deploy(s: AppState, app: App, compose: Option<ValidatedCompose>) {
-    tokio::spawn(async move {
-        // 狀態寫入失敗只影響顯示，部署本身仍繼續；錯誤寫入 log
-        if let Err(e) = set_status(&s, &app.id, "deploying", None).await {
-            tracing::error!(error = %e, "set status failed");
+/// 部署中再部署或更新設定時的訊息（FR-APP-08）
+pub const APP_DEPLOYING: &str = "App 正在部署，請等目前的部署完成，或先停止 App。";
+
+/// FR-APP-08：取得部署權。以條件更新把狀態改為 `deploying`，已在部署中回 409。
+/// 重新啟動時由 `fail_interrupted_deploys` 釋放（FR-APP-09）。
+async fn claim_deploy(s: &AppState, id: &str) -> ApiResult<()> {
+    let n = sqlx::query("UPDATE apps SET status = 'deploying', last_error = NULL, updated_at = ? WHERE id = ? AND status != 'deploying'")
+        .bind(now())
+        .bind(id)
+        .execute(&s.db)
+        .await?
+        .rows_affected();
+    if n == 0 {
+        return Err(ApiError::Conflict(APP_DEPLOYING.into()));
+    }
+    Ok(())
+}
+
+/// 執行中的系統服務部署任務（ADR 0036）：停止、刪除 App 時中止，`docker compose` 隨之結束
+#[derive(Clone, Default)]
+pub struct AppDeploys(Arc<Mutex<HashMap<String, tokio::task::AbortHandle>>>);
+
+impl AppDeploys {
+    fn map(&self) -> std::sync::MutexGuard<'_, HashMap<String, tokio::task::AbortHandle>> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// 中止 App 執行中的部署；沒有時回傳 false
+    pub fn cancel(&self, app_id: &str) -> bool {
+        match self.map().remove(app_id) {
+            Some(h) => {
+                h.abort();
+                true
+            }
+            None => false,
         }
+    }
+
+    /// 部署任務結束時移除自己（同一個 App 已換成新的任務時不動）
+    fn done(&self, app_id: &str, task: tokio::task::Id) {
+        let mut map = self.map();
+        if map.get(app_id).map(|h| h.id()) == Some(task) {
+            map.remove(app_id);
+        }
+    }
+}
+
+/// FR-APP-03、FR-DOM-04：背景部署 deploying → running / failed，完成後即時更新路由表。
+/// 呼叫前須先以 `claim_deploy` 取得部署權（FR-APP-08）。
+/// Git 來源未傳入 `compose` 時，先重新取得並檢查（FR-APP-13）。
+/// 整個部署超過 `app_deploy_timeout_secs` 時中止（FR-APP-17）。
+fn spawn_deploy(s: AppState, app: App, compose: Option<ValidatedCompose>) {
+    let deploys = s.app_deploys.clone();
+    // 先鎖住再啟動任務，確保任務結束時一定看得到自己的登錄
+    let mut map = deploys.map();
+    let id = app.id.clone();
+    let tasks = deploys.clone();
+    let handle = tokio::spawn(async move {
+        if let Err(e) = s.runner.begin_deploy_log(&app.id, "▶ 開始部署").await {
+            tracing::warn!(app = %app.id, error = %e, "deploy log failed");
+        }
+        let limit = Duration::from_secs(s.cfg.app_deploy_timeout_secs);
         let git = git_source(&app);
-        let result = async {
+        let job = async {
             let compose = match (compose, &git) {
                 (Some(c), _) => c,
                 (None, Some(g)) => {
@@ -511,25 +587,42 @@ fn spawn_deploy(s: AppState, app: App, compose: Option<ValidatedCompose>) {
                 reserved_ports: &reserved,
             };
             s.runner.deploy(&app.id, spec).await
-        }
-        .await;
-        let (status, err) = match &result {
+        };
+        let result = match tokio::time::timeout(limit, job).await {
+            Ok(r) => r,
+            Err(_) => Err(anyhow::anyhow!("部署超過 {} 分鐘沒有完成，已中止。", limit.as_secs().div_ceil(60))),
+        };
+        let (status, err, line) = match &result {
             Ok(project) => {
                 tracing::info!(app = %app.id, %project, "deployed");
-                ("running", None)
+                ("running", None, "▶ 部署完成".to_string())
             }
             Err(e) => {
                 tracing::warn!(app = %app.id, error = %e, "deploy failed");
-                ("failed", Some(e.to_string()))
+                // docker compose 的輸出已在部署輸出中，不重複寫入
+                let line = match e.downcast_ref::<ComposeFailed>() {
+                    Some(_) => "▶ 部署失敗".to_string(),
+                    None => format!("▶ 部署失敗：{e}"),
+                };
+                ("failed", Some(e.to_string()), line)
             }
         };
+        let _ = s.runner.append_deploy_log(&app.id, &line).await;
+        // 狀態寫入失敗只影響顯示；錯誤寫入 log
         if let Err(e) = set_status(&s, &app.id, status, err.as_deref()).await {
             tracing::error!(error = %e, "set status failed");
         }
         if let Err(e) = s.routes.reload(&s.db).await {
             tracing::error!(error = %e, "route reload failed");
         }
+        if let Some(task) = tokio::task::try_id() {
+            tasks.done(&app.id, task);
+        }
     });
+    if let Some(old) = map.insert(id, handle.abort_handle()) {
+        // 正常情況下不會發生（claim_deploy 已互斥）；保險起見中止舊任務
+        old.abort();
+    }
 }
 
 // ───────────────────────── 網域 ─────────────────────────

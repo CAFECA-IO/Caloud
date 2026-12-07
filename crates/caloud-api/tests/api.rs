@@ -304,10 +304,11 @@ impl Env {
             format!(
                 "#!/bin/sh\necho \"$*\" >> '{log}'\nif [ -f '{fail}' ]; then echo 'image pull failed: not found' >&2; exit 1; fi\n\
                  case \"$*\" in *' run --rm -T '*) echo \"RUNENV S=${{SESSION_SECRET:-}}\" >> '{log}'; [ -f '{rfail}' ] && {{ echo 'migration failed' >&2; exit 1; }};; *' ps '*) echo '{{\"Service\":\"web\",\"Name\":\"caloud-x-web-1\",\"Image\":\"caloud-env/x/web:98b705d01234\",\"State\":\"running\",\"Health\":\"\"}}';; \
-                 *' logs '*) echo 'web-1 | ready';; *caloud-test-*) [ -f '{slow}' ] && sleep 5;; *' up '*) echo \"UPENV P=$3 S=${{SESSION_SECRET:-}} D=${{CALOUD_DB_PASSWORD:-}}\" >> '{log}'; echo \"PLATFORM C=${{CALOUD_COMMIT:-}} E=${{CALOUD_ENV:-}}\" >> '{log}';; esac\nexit 0\n",
+                 *' logs '*) echo 'web-1 | ready';; *caloud-test-*) [ -f '{slow}' ] && sleep 5;; *' up '*) [ -f '{hang}' ] && sleep 30; echo \"UPENV P=$3 S=${{SESSION_SECRET:-}} D=${{CALOUD_DB_PASSWORD:-}}\" >> '{log}'; echo \"PLATFORM C=${{CALOUD_COMMIT:-}} E=${{CALOUD_ENV:-}}\" >> '{log}';; esac\nexit 0\n",
                 log = dir.join("docker.log").display(),
                 fail = dir.join("docker.fail").display(),
                 slow = dir.join("docker.slow").display(),
+                hang = dir.join("docker.hang").display(),
                 rfail = dir.join("release.fail").display()
             ),
         )
@@ -366,6 +367,7 @@ impl Env {
             github_web: format!("{mock_base}/ghweb"),
             // 測試的服務 IP 不存在；健康檢查另以單元測試驗證
             deploy_health_secs: 0,
+            app_deploy_timeout_secs: 1800,
             staging_idle_secs: 7200,
         };
         let db = caloud_core::db::connect(&cfg.data_dir).await.unwrap();
@@ -389,6 +391,7 @@ impl Env {
             master_key: master_key.then(|| Arc::new(caloud_core::secret::MasterKey::from_bytes(&[9u8; 32]).unwrap())),
             github: Default::default(),
             limiter: Default::default(),
+            app_deploys: Default::default(),
         };
         let app = caloud_api::router(state.clone());
         tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
@@ -953,6 +956,148 @@ async fn interrupted_deploy_is_failed_on_startup() {
     assert!(st.is_success(), "{st}");
     let again = env.wait_app_status(&admin, &ids[0], "running").await;
     assert!(again["last_error"].is_null(), "{again}");
+}
+
+// FR-APP-08（ADR 0036）：部署中再部署或更新回 409；停止會中止部署，之後不會被部署任務改回 running
+#[tokio::test]
+async fn app_deploy_is_exclusive_and_stop_cancels() {
+    let env = Env::new().await;
+    let (admin, _) = env.login(acct(0xa1)).await;
+    std::fs::write(env.dir.join("docker.hang"), "").unwrap();
+    let (st, app) = env
+        .call(
+            "POST",
+            "/api/apps",
+            &admin,
+            Some(json!({ "name": "slow", "compose_yaml": "services: {web: {image: nginx:alpine}}" })),
+        )
+        .await;
+    assert_eq!(st, StatusCode::CREATED, "{app}");
+    let id = app["id"].as_str().unwrap().to_string();
+    env.wait_app_status(&admin, &id, "deploying").await;
+
+    let (st, e) = env.call("POST", &format!("/api/apps/{id}/deploy"), &admin, None).await;
+    assert_eq!(st, StatusCode::CONFLICT, "{e}");
+    assert!(e["error"].as_str().unwrap().contains("正在部署"), "{e}");
+    let (st, _) = env
+        .call("PUT", &format!("/api/apps/{id}"), &admin, Some(json!({ "name": "renamed" })))
+        .await;
+    assert_eq!(st, StatusCode::CONFLICT);
+
+    // 停止：中止部署任務並停止容器
+    let (st, _) = env.call("POST", &format!("/api/apps/{id}/stop"), &admin, None).await;
+    assert_eq!(st, StatusCode::NO_CONTENT);
+    std::fs::remove_file(env.dir.join("docker.hang")).unwrap();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    let stopped = env.wait_app_status(&admin, &id, "stopped").await;
+    assert_eq!(stopped["name"], "slow", "{stopped}");
+    assert!(!env.state.app_deploys.cancel(&id), "部署任務應已移除");
+
+    // 停止後可以再部署
+    let (st, _) = env.call("POST", &format!("/api/apps/{id}/deploy"), &admin, None).await;
+    assert_eq!(st, StatusCode::ACCEPTED);
+    env.wait_app_status(&admin, &id, "running").await;
+}
+
+// FR-APP-17（ADR 0036）：部署輸出可以讀取；失敗訊息只取輸出最後幾行
+#[tokio::test]
+async fn app_deploy_output_is_kept() {
+    let env = Env::new().await;
+    let (admin, _) = env.login(acct(0xa1)).await;
+    std::fs::write(env.dir.join("docker.fail"), "").unwrap();
+    let (_, app) = env
+        .call(
+            "POST",
+            "/api/apps",
+            &admin,
+            Some(json!({ "compose_yaml": "services: {web: {image: nope}}" })),
+        )
+        .await;
+    let id = app["id"].as_str().unwrap().to_string();
+    let failed = env.wait_app_status(&admin, &id, "failed").await;
+    assert!(failed["last_error"].as_str().unwrap().contains("image pull failed"), "{failed}");
+
+    let (st, out) = env.call("GET", &format!("/api/apps/{id}/logs?source=deploy"), &admin, None).await;
+    assert_eq!(st, StatusCode::OK);
+    let out = out.as_str().unwrap().to_string();
+    assert!(out.starts_with("▶ 開始部署\n"), "{out}");
+    assert!(out.contains("image pull failed"), "{out}");
+    assert!(out.trim_end().ends_with("▶ 部署失敗"), "{out}");
+    let (st, _) = env.call("GET", &format!("/api/apps/{id}/logs?source=nope"), &admin, None).await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+
+    // 重新部署會覆寫部署輸出
+    std::fs::remove_file(env.dir.join("docker.fail")).unwrap();
+    let (st, _) = env.call("POST", &format!("/api/apps/{id}/deploy"), &admin, None).await;
+    assert_eq!(st, StatusCode::ACCEPTED);
+    env.wait_app_status(&admin, &id, "running").await;
+    let (_, out) = env
+        .call("GET", &format!("/api/apps/{id}/logs?source=deploy&tail=1"), &admin, None)
+        .await;
+    assert_eq!(out.as_str().unwrap().trim(), "▶ 部署完成");
+    let (_, out) = env.call("GET", &format!("/api/apps/{id}/logs?source=deploy"), &admin, None).await;
+    assert!(!out.as_str().unwrap().contains("image pull failed"), "{out}");
+}
+
+// ADR 0036：控制面重新啟動後，停在健康檢查的專案環境重新開始檢查
+#[tokio::test]
+async fn health_checks_resume_on_startup() {
+    let env = Env::new().await;
+    env.login(acct(0xa1)).await;
+    let account = format!("{:#x}", acct(0xa1));
+    sqlx::query(
+        "INSERT INTO nodes (id, name, specs, alloc_cpu, alloc_mem, token_hash, last_seen, created_at) VALUES ('n-resume', 'n', '{}', 1000, 1000, 'h-resume', 0, 0)",
+    )
+    .execute(&env.db)
+    .await
+    .unwrap();
+    for (sub, stage, status, ip) in [
+        ("resumeok", "health", "deploying", Some("10.240.9.10")),
+        ("resumebg", "health", "running", Some("10.240.9.11")),
+        ("resumenoip", "health", "deploying", None),
+        ("resumebuild", "build", "deploying", Some("10.240.9.12")),
+    ] {
+        sqlx::query("INSERT INTO projects (id, owner, name, repo_url, status, created_at, updated_at) VALUES (?, ?, 'x', 'https://x/y', 'ready', 0, 0)")
+            .bind(format!("p-{sub}"))
+            .bind(&account)
+            .execute(&env.db)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO environments (subdomain, hostname, kind, node, subnet_index, compose, public_service, public_port, public_ip, cpu_millis, memory_bytes, \
+             status, created_by, created_at, updated_at, project, commit_sha, stage) \
+             VALUES (?, ?, 'production', 'n-resume', (SELECT COUNT(*) FROM environments), '{}', 'web', 80, ?, 100, 100, ?, ?, 0, 0, ?, 'abc', ?)",
+        )
+        .bind(sub)
+        .bind(format!("{sub}.caloud.tw"))
+        .bind(ip)
+        .bind(status)
+        .bind(&account)
+        .bind(format!("p-{sub}"))
+        .bind(stage)
+        .execute(&env.db)
+        .await
+        .unwrap();
+    }
+    assert_eq!(caloud_api::service::deploy::resume_health_checks(&env.state).await.unwrap(), 2);
+
+    // 測試的健康檢查等待為 0：直接通過
+    let mut rows: Vec<(String, String, String)> = vec![];
+    for _ in 0..50 {
+        rows = sqlx::query_as("SELECT subdomain, status, stage FROM environments ORDER BY subdomain")
+            .fetch_all(&env.db)
+            .await
+            .unwrap();
+        if rows.iter().filter(|r| r.2 == "done").count() == 2 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let get = |s: &str| rows.iter().find(|r| r.0 == s).map(|r| (r.1.as_str(), r.2.as_str())).unwrap();
+    assert_eq!(get("resumeok"), ("running", "done"), "{rows:?}");
+    assert_eq!(get("resumebg"), ("running", "done"), "{rows:?}");
+    assert_eq!(get("resumenoip"), ("deploying", "health"), "{rows:?}");
+    assert_eq!(get("resumebuild"), ("deploying", "build"), "{rows:?}");
 }
 
 // NFR-SEC-02：member 不能操作他人的 App

@@ -28,7 +28,7 @@ const MEMBER_INSTRUCTIONS: &str =
 /// Admin 以上的個人權杖：系統服務（App）、網域與專案
 const INSTRUCTIONS: &str = "這是 Caloud MCP。Caloud 是自架容器托管平台：上傳 docker compose 檔建立 App 並立即部署，再把網域轉發到 App 的 service:port。\n\
 常見流程：\n\
-1. 部署：create_app（compose 不可使用 ports、privileged、主機路徑掛載、build）→ list_apps／get_app 查看狀態（deploying → running／failed）→ get_app_logs 排查。\n\
+1. 部署：create_app（compose 不可使用 ports、privileged、主機路徑掛載、build）→ list_apps／get_app 查看狀態（deploying → running／failed）→ get_app_logs 排查（部署失敗或卡住時帶 source: \"deploy\" 看部署輸出）；部署中的 App 不能再部署或更新，先 stop_app 會中止部署。\n\
 2. 網域：create_domain → 請使用者依回傳的 dns_records 設定 DNS → verify_domain → bind_domain 指定 app_id、service、port。\n\
 刪除類工具需要 confirm: true，執行前請先向使用者確認。\n\
 專案驗證工具（get_project_status 等）需帶 project_id，用法見下方唯讀金鑰的流程。";
@@ -395,11 +395,12 @@ fn tools() -> Vec<Tool> {
         tool(
             "get_app_logs",
             "App log",
-            "取得 App 容器最近的 log（含時間戳）。",
+            "取得 App 容器最近的 log（含時間戳）；source 為 deploy 時改為最近一次部署的輸出（拉取映像、建置、啟動），部署失敗或卡住時用來排查。",
             json!({
                 "app_id": app_id,
-                "service": { "type": "string", "description": "只看此 service；省略時為全部" },
+                "service": { "type": "string", "description": "只看此 service；省略時為全部（source 為 deploy 時忽略）" },
                 "tail": { "type": "integer", "minimum": 1, "maximum": 5000, "description": "行數，預設 200，上限 5000" },
+                "source": { "type": "string", "enum": ["containers", "deploy"], "description": "containers（預設）為容器 log；deploy 為最近一次部署的輸出" },
             }),
             &["app_id"],
             R,
@@ -757,9 +758,11 @@ async fn call(s: &AppState, me: &CurrentUser, name: &str, a: Args<'_>) -> CallRe
         }
         "get_app_logs" => {
             let tail = a.opt_u64("tail", 5000)?.map(|n| n as u32);
-            biz(service::app_logs(s, me, a.str("app_id")?, a.opt_str("service")?, tail)
-                .await
-                .map(|logs| json!({ "logs": logs })))
+            biz(
+                service::app_logs(s, me, a.str("app_id")?, a.opt_str("service")?, tail, a.opt_str("source")?)
+                    .await
+                    .map(|logs| json!({ "logs": logs })),
+            )
         }
         "deploy_staging" => {
             let input = service::staging::StagingInput {

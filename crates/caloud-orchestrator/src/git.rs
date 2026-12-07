@@ -45,7 +45,8 @@ fn git(git_bin: &str, dir: &Path, args: &[&str]) -> Command {
 }
 
 async fn run(mut cmd: Command) -> anyhow::Result<String> {
-    let out = cmd.output().await?;
+    // 逾時或部署被中止時一併結束 git（ADR 0036）
+    let out = cmd.kill_on_drop(true).output().await?;
     if !out.status.success() {
         anyhow::bail!("{}", String::from_utf8_lossy(&out.stderr).trim());
     }

@@ -48,8 +48,40 @@ pub enum Outcome {
     Rejected(String),
 }
 
-/// 連線並維持到中斷為止
+/// 回報控制面的訊息（部署階段與結果、log、驗證）。跨重新連線保留（ADR 0036）：
+/// 斷線期間的回報暫存在通道裡，重新連線並註冊後依序送出。
+pub struct Reports {
+    tx: tokio::sync::mpsc::UnboundedSender<AgentMsg>,
+    rx: tokio::sync::mpsc::UnboundedReceiver<AgentMsg>,
+    /// 上次連線送出失敗的那一則，下次連線先送
+    pending: Option<AgentMsg>,
+}
+
+impl Default for Reports {
+    fn default() -> Self {
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        Self { tx, rx, pending: None }
+    }
+}
+
+impl Reports {
+    /// 尚未送出的回報數（測試用）
+    pub fn queued(&self) -> usize {
+        self.rx.len() + usize::from(self.pending.is_some())
+    }
+
+    pub fn sender(&self) -> tokio::sync::mpsc::UnboundedSender<AgentMsg> {
+        self.tx.clone()
+    }
+}
+
+/// 連線並維持到中斷為止（每次使用新的回報通道；常駐執行請用 `run`）
 pub async fn run_once(opts: &Options) -> anyhow::Result<Outcome> {
+    run_session(opts, &mut Reports::default()).await
+}
+
+/// 連線並維持到中斷為止；`reports` 在多次連線間共用
+pub async fn run_session(opts: &Options, reports: &mut Reports) -> anyhow::Result<Outcome> {
     let saved = state::load(&opts.state_dir)?.filter(|s| s.server == opts.server);
     let (join_token, node_token) = match &saved {
         Some(s) => (None, Some(s.node_token.clone())),
@@ -119,8 +151,15 @@ pub async fn run_once(opts: &Options) -> anyhow::Result<Outcome> {
     let server = opts.server.clone();
     let mut tunnel = AbortOnDrop(tokio::spawn(async move { crate::tunnel::run(&server, &node_token).await }));
 
-    // 環境部署的結果經這個通道送回控制面
-    let (results_tx, mut results) = tokio::sync::mpsc::unbounded_channel::<AgentMsg>();
+    // 環境部署的結果經這個通道送回控制面；先補送上次連線沒送出的回報
+    let results_tx = reports.tx.clone();
+    let (results, pending) = (&mut reports.rx, &mut reports.pending);
+    if let Some(msg) = pending.take() {
+        if ws.send(Message::Text(serde_json::to_string(&msg)?.into())).await.is_err() {
+            *pending = Some(msg);
+            return Ok(Outcome::Disconnected { registered: true });
+        }
+    }
 
     let mut usage = Usage::new();
     let mut tick = tokio::time::interval(Duration::from_secs(heartbeat_secs));
@@ -183,6 +222,7 @@ pub async fn run_once(opts: &Options) -> anyhow::Result<Outcome> {
             },
             Some(msg) = results.recv() => {
                 if ws.send(Message::Text(serde_json::to_string(&msg)?.into())).await.is_err() {
+                    *pending = Some(msg);
                     break;
                 }
             }
@@ -215,8 +255,9 @@ pub fn backoff(attempt: u32) -> Duration {
 /// 持續連線；權杖被拒時回傳錯誤（不無限重試）
 pub async fn run(opts: Options) -> anyhow::Result<()> {
     let mut attempt = 0u32;
+    let mut reports = Reports::default();
     loop {
-        match run_once(&opts).await {
+        match run_session(&opts, &mut reports).await {
             Ok(Outcome::Rejected(msg)) => anyhow::bail!("控制面拒絕連線：{msg}"),
             Ok(Outcome::Disconnected { registered }) => {
                 if registered {
@@ -234,6 +275,23 @@ pub async fn run(opts: Options) -> anyhow::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // ADR 0036：回報通道在連線之間保留，斷線期間送出的回報留在佇列中
+    #[test]
+    fn reports_survive_between_sessions() {
+        let r = Reports::default();
+        let tx = r.sender();
+        assert_eq!(r.queued(), 0);
+        tx.send(AgentMsg::EnvLog {
+            env_id: "abcdef".into(),
+            stage: "build".into(),
+            line: "x".into(),
+        })
+        .unwrap();
+        drop(tx);
+        // 任務持有的 sender 結束後，佇列內容仍在
+        assert_eq!(r.queued(), 1);
+    }
 
     // FR-OPS-04
     #[test]
