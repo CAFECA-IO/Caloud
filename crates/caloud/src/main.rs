@@ -15,6 +15,11 @@ async fn main() -> anyhow::Result<()> {
         .with_env_filter(tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info,caloud=debug".into()))
         .init();
 
+    // ADR 0040：`caloud relay` 只做轉接，不需要資料庫與其他設定
+    if std::env::args().nth(1).as_deref() == Some("relay") {
+        return relay().await;
+    }
+
     let cfg = Arc::new(Config::from_env()?);
     tracing::info!(origin = %cfg.public_origin, wallet = %cfg.cafeca_wallet, "starting caloud");
 
@@ -94,12 +99,46 @@ async fn main() -> anyhow::Result<()> {
         api,
         caloud_api::router(state).into_make_service_with_connect_info::<std::net::SocketAddr>(),
     );
+    // ADR 0040：轉接容器連進來的內部 port（連線以 PROXY protocol 開頭）
+    let trusted = caloud_proxy::relay::trusted_sources();
+    if let Some(addr) = &cfg.relay_http_addr {
+        let l = tokio::net::TcpListener::bind(addr).await?;
+        let (r, t, c, tr) = (routes.clone(), tunnels.clone(), certs.clone(), trusted.clone());
+        tokio::spawn(async move {
+            if let Err(e) = caloud_proxy::serve_relay_http_listener(l, r, t, c, tr).await {
+                tracing::error!(error = %e, "relay http listener stopped");
+            }
+        });
+    }
+    if let Some(addr) = &cfg.relay_tls_addr {
+        let l = tokio::net::TcpListener::bind(addr).await?;
+        let (r, t, c, tr) = (routes.clone(), tunnels.clone(), certs.clone(), trusted.clone());
+        tokio::spawn(async move {
+            if let Err(e) = caloud_proxy::serve_tls_relay_listener(l, r, t, c, tr).await {
+                tracing::error!(error = %e, "relay tls listener stopped");
+            }
+        });
+    }
     let proxy = caloud_proxy::serve_http(cfg.http_listen.parse()?, routes.clone(), tunnels.clone(), certs.clone());
     let tls = caloud_proxy::serve_tls(cfg.https_listen.parse()?, routes, tunnels, certs);
 
     tokio::select! {
         r = async { api.await } => r?,
         r = proxy => r?,
+        r = tls => r?,
+        _ = tokio::signal::ctrl_c() => tracing::info!("shutting down"),
+    }
+    Ok(())
+}
+
+/// 轉接模式（ADR 0040）：以 host 網路監聽主機的所有位址，加上 PROXY protocol 標頭後轉給本體
+async fn relay() -> anyhow::Result<()> {
+    let cfg = caloud_core::config::RelayConfig::from_env();
+    tracing::info!(http = %cfg.listen_http, tls = %cfg.listen_tls, "starting caloud relay");
+    let http = caloud_proxy::serve_relay(cfg.listen_http.parse()?, cfg.http_target.parse()?);
+    let tls = caloud_proxy::serve_relay(cfg.listen_tls.parse()?, cfg.tls_target.parse()?);
+    tokio::select! {
+        r = http => r?,
         r = tls => r?,
         _ = tokio::signal::ctrl_c() => tracing::info!("shutting down"),
     }

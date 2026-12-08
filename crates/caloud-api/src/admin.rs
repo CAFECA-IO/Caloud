@@ -190,3 +190,47 @@ pub async fn delete_orphan(State(s): State<AppState>, me: CurrentUser, Path((id,
     crate::service::failover::delete_orphan(&s, &me, &id, &env).await?;
     Ok(StatusCode::NO_CONTENT)
 }
+
+// ───────────────────────── 固定 IP 池（ADR 0037、ADR 0040） ─────────────────────────
+
+use crate::service::ips::{self, AssignInput, IpAddress, IpInput};
+
+pub async fn list_ips(State(s): State<AppState>, me: CurrentUser) -> ApiResult<Json<Vec<IpAddress>>> {
+    Ok(Json(ips::list(&s, &me).await?))
+}
+
+pub async fn create_ip(State(s): State<AppState>, me: CurrentUser, Json(b): Json<IpInput>) -> ApiResult<(StatusCode, Json<IpAddress>)> {
+    Ok((StatusCode::CREATED, Json(ips::create(&s, &me, b).await?)))
+}
+
+pub async fn update_ip(
+    State(s): State<AppState>,
+    me: CurrentUser,
+    Path(address): Path<String>,
+    Json(b): Json<IpInput>,
+) -> ApiResult<Json<IpAddress>> {
+    Ok(Json(ips::update(&s, &me, &address, b).await?))
+}
+
+pub async fn delete_ip(State(s): State<AppState>, me: CurrentUser, Path(address): Path<String>) -> ApiResult<StatusCode> {
+    ips::delete(&s, &me, &address).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// body 為 `{ kind, target }`，或 `null` 收回
+pub async fn assign_ip(
+    State(s): State<AppState>,
+    me: CurrentUser,
+    Path(address): Path<String>,
+    Json(b): Json<Option<AssignInput>>,
+) -> ApiResult<Json<IpAddress>> {
+    Ok(Json(ips::assign(&s, &me, &address, b).await?))
+}
+
+pub async fn release_ip(State(s): State<AppState>, me: CurrentUser, Path(address): Path<String>) -> ApiResult<Json<IpAddress>> {
+    Ok(Json(ips::assign(&s, &me, &address, None).await?))
+}
+
+pub async fn check_ip(State(s): State<AppState>, me: CurrentUser, Path(address): Path<String>) -> ApiResult<Json<IpAddress>> {
+    Ok(Json(ips::check(&s, &me, &address).await?))
+}

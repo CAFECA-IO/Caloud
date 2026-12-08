@@ -198,6 +198,43 @@ async fn load_env_routes(db: &Db) -> anyhow::Result<Vec<Route>> {
         .collect())
 }
 
+/// FR-OPS-18：每個專屬 IP 只服務哪些主機名稱（ADR 0037）。
+///
+/// 分配對象為系統服務 → 綁到該 App 的已驗證網域；環境 → 平臺子網域與指到它的用戶主機名稱；單一網域 → 該主機名稱。
+/// 還沒分配的專屬 IP 回傳空清單（不服務任何網域）。
+pub async fn load_ip_rules(db: &Db) -> anyhow::Result<Vec<(String, Vec<String>)>> {
+    let ips: Vec<(String, Option<String>, Option<String>)> = sqlx::query_as(
+        "SELECT i.address, a.target_kind, a.target FROM ip_addresses i LEFT JOIN ip_assignments a ON a.address = i.address \
+         WHERE i.usage = 'dedicated' AND i.location = 'edge'",
+    )
+    .fetch_all(db)
+    .await?;
+    let mut out = Vec::with_capacity(ips.len());
+    for (address, kind, target) in ips {
+        let hosts: Vec<String> = match (kind.as_deref(), target) {
+            (Some("app"), Some(t)) => {
+                sqlx::query_scalar("SELECT hostname FROM domains WHERE scope = 'system' AND app_id = ? AND verified = 1")
+                    .bind(t)
+                    .fetch_all(db)
+                    .await?
+            }
+            (Some("environment"), Some(t)) => {
+                sqlx::query_scalar(
+                    "SELECT hostname FROM environments WHERE subdomain = ?1 \
+                     UNION SELECT hostname FROM domains WHERE scope = 'user' AND env_subdomain = ?1",
+                )
+                .bind(t)
+                .fetch_all(db)
+                .await?
+            }
+            (Some("domain"), Some(t)) => vec![t],
+            _ => Vec::new(),
+        };
+        out.push((address, hosts));
+    }
+    Ok(out)
+}
+
 /// FR-AUD-01
 pub async fn audit(db: &Db, account: Option<&str>, action: &str, target: Option<&str>, detail: Option<&str>) {
     let r = sqlx::query("INSERT INTO audit_log (account, action, target, detail, at) VALUES (?, ?, ?, ?, ?)")

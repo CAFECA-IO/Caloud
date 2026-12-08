@@ -61,6 +61,7 @@ const UI = (() => {
     verify: { queued: ["排隊中", ""], running: ["驗證中", "accent", true], passed: ["通過", "success"], failed: ["未通過", "danger"], canceled: ["已取消", ""], error: ["錯誤", "danger"] },
     severity: { blocker: ["Blocker", "danger"], high: ["High", "danger"], medium: ["Medium", "warning"], low: ["Low", ""] },
     node: { active: ["運作中", "success"], draining: ["排空中", "warning"], offline: ["離線", "danger"] },
+    ip: { pending: ["尚未檢查", "warning"], ready: ["可用", "success"], unreachable: ["連不到", "danger"] },
   };
   // 狀態圖示的例外（ADR 0029 §5）；其餘依色調
   const STATUS_ICON = {
@@ -75,6 +76,7 @@ const UI = (() => {
     verify: { queued: "clock" },
     severity: { low: "info" },
     node: { draining: "pause" },
+    ip: { pending: "clock" },
   };
   const TONE_ICON = { success: "check", danger: "x", warning: "alert", accent: "info", "": "circle" };
 
@@ -84,7 +86,7 @@ const UI = (() => {
     return `<span class="${cls}" role="img" tabindex="0" aria-label="${esc(label)}" data-tip="${esc(label)}">${icon(iconName)}</span>`;
   }
 
-  /** 產生 Badge（StatusPill）HTML；kind 為 app／domain／route／hosted／host／tls／role／project／confidence／deploy／node／verify／severity */
+  /** 產生 Badge（StatusPill）HTML；kind 為 app／domain／route／hosted／host／tls／role／project／confidence／deploy／node／ip／verify／severity */
   function statusPill(kind, value) {
     const [label, tone = "", pulse] = STATUS[kind][String(value)] || [String(value), ""];
     const name = STATUS_ICON[kind]?.[String(value)] || (pulse ? "loader" : TONE_ICON[tone] || "circle");

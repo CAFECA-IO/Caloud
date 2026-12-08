@@ -1,0 +1,368 @@
+//! 固定 IP 池與分配（FR-OPS-16、FR-OPS-17，[ADR 0037](../../../../docs/adr/0037-ip-pool.md)、
+//! [ADR 0040](../../../../docs/adr/0040-edge-ip-relay.md)）。
+//!
+//! IP 是後台資源：共用 IP 給所有網域使用；專屬 IP 分配給一個系統服務、一個專案的 production 環境或一個網域，
+//! Edge 在專屬 IP 上只服務分配對象的網域（`db::load_ip_rules`）。
+use crate::error::{ApiError, ApiResult};
+use crate::{AppState, CurrentUser};
+use caloud_core::db::audit;
+use caloud_core::now;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::net::IpAddr;
+use std::time::Duration;
+
+fn bad(msg: impl Into<String>) -> ApiError {
+    ApiError::BadRequest(msg.into())
+}
+
+fn conflict(msg: impl Into<String>) -> ApiError {
+    ApiError::Conflict(msg.into())
+}
+
+#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
+pub struct IpAddress {
+    pub address: String,
+    pub location: String,
+    pub bind_address: Option<String>,
+    /// `shared`（共用）或 `dedicated`（專屬）
+    pub usage: String,
+    /// `pending`（尚未檢查）｜`ready`｜`unreachable`
+    pub status: String,
+    pub note: String,
+    pub checked_at: Option<i64>,
+    pub created_at: i64,
+    // 分配（LEFT JOIN）
+    pub target_kind: Option<String>,
+    pub target: Option<String>,
+    pub assigned_at: Option<i64>,
+    /// 分配對象的顯示名稱；對象已不存在時為 None
+    pub target_label: Option<String>,
+}
+
+const SELECT: &str = "SELECT i.address, i.location, i.bind_address, i.usage, i.status, i.note, i.checked_at, i.created_at, \
+     a.target_kind, a.target, a.assigned_at, \
+     CASE a.target_kind \
+       WHEN 'app' THEN (SELECT name FROM apps WHERE id = a.target) \
+       WHEN 'environment' THEN (SELECT COALESCE(p.name || '（' || e.hostname || '）', e.hostname) FROM environments e LEFT JOIN projects p ON p.id = e.project WHERE e.subdomain = a.target) \
+       WHEN 'domain' THEN (SELECT hostname FROM domains WHERE hostname = a.target) \
+     END AS target_label \
+     FROM ip_addresses i LEFT JOIN ip_assignments a ON a.address = i.address";
+
+#[derive(Debug, Default, Deserialize)]
+pub struct IpInput {
+    pub address: Option<String>,
+    pub usage: Option<String>,
+    pub note: Option<String>,
+    pub bind_address: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct AssignInput {
+    /// `app`｜`environment`｜`domain`
+    pub kind: String,
+    /// App ID、環境子網域 ID 或主機名稱
+    pub target: String,
+}
+
+/// 正規化位址文字（`::ffff:1.2.3.4` 還原為 IPv4）；拒絕不能對外使用的位址
+fn parse_address(raw: &str) -> ApiResult<IpAddr> {
+    let ip: IpAddr = raw
+        .trim()
+        .parse()
+        .map_err(|_| bad("IP 位址格式錯誤，請輸入 IPv4 或 IPv6 位址，例如 203.0.113.10。"))?;
+    let ip = ip.to_canonical();
+    if ip.is_unspecified() || ip.is_loopback() || ip.is_multicast() {
+        return Err(bad("這個位址不能作為對外的固定 IP。"));
+    }
+    Ok(ip)
+}
+
+fn check_usage(u: &str) -> ApiResult<&str> {
+    matches!(u, "shared" | "dedicated")
+        .then_some(u)
+        .ok_or_else(|| bad("usage 需為 shared（共用）或 dedicated（專屬）。"))
+}
+
+fn check_note(n: &str) -> ApiResult<String> {
+    let n = n.trim();
+    (n.chars().count() <= 200)
+        .then(|| n.to_string())
+        .ok_or_else(|| bad("備註最多 200 字。"))
+}
+
+async fn get(s: &AppState, address: &str) -> ApiResult<IpAddress> {
+    sqlx::query_as(&format!("{SELECT} WHERE i.address = ?"))
+        .bind(address)
+        .fetch_optional(&s.db)
+        .await?
+        .ok_or(ApiError::NotFound)
+}
+
+fn key(address: &str) -> String {
+    address
+        .trim()
+        .parse::<IpAddr>()
+        .map(|ip| ip.to_canonical().to_string())
+        .unwrap_or_else(|_| address.trim().to_string())
+}
+
+/// `GET /api/admin/ips`
+pub async fn list(s: &AppState, me: &CurrentUser) -> ApiResult<Vec<IpAddress>> {
+    me.require_admin()?;
+    Ok(sqlx::query_as(&format!("{SELECT} ORDER BY i.usage DESC, i.created_at, i.address"))
+        .fetch_all(&s.db)
+        .await?)
+}
+
+/// `POST /api/admin/ips`（FR-OPS-16）
+pub async fn create(s: &AppState, me: &CurrentUser, input: IpInput) -> ApiResult<IpAddress> {
+    me.require_admin()?;
+    let ip = parse_address(input.address.as_deref().unwrap_or_default())?;
+    let usage = check_usage(input.usage.as_deref().unwrap_or("shared"))?.to_string();
+    let note = check_note(input.note.as_deref().unwrap_or_default())?;
+    let bind = match input.bind_address.as_deref().map(str::trim).filter(|x| !x.is_empty()) {
+        Some(b) => Some(parse_address(b)?.to_string()),
+        None => None,
+    };
+    let address = ip.to_string();
+    sqlx::query("INSERT INTO ip_addresses (address, bind_address, usage, note, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?)")
+        .bind(&address)
+        .bind(&bind)
+        .bind(&usage)
+        .bind(&note)
+        .bind(&me.0.account)
+        .bind(now())
+        .execute(&s.db)
+        .await
+        .map_err(|_| conflict("這個 IP 已經登記過了。"))?;
+    s.routes.reload(&s.db).await?;
+    audit(
+        &s.db,
+        Some(&me.0.account),
+        "ip_create",
+        Some(&address),
+        me.audit_detail(Some(&usage)).as_deref(),
+    )
+    .await;
+    get(s, &address).await
+}
+
+/// `PUT /api/admin/ips/{address}`：改用途或備註
+pub async fn update(s: &AppState, me: &CurrentUser, address: &str, input: IpInput) -> ApiResult<IpAddress> {
+    me.require_admin()?;
+    let cur = get(s, &key(address)).await?;
+    let usage = match input.usage.as_deref() {
+        Some(u) => check_usage(u)?.to_string(),
+        None => cur.usage.clone(),
+    };
+    let note = match input.note.as_deref() {
+        Some(n) => check_note(n)?,
+        None => cur.note.clone(),
+    };
+    if usage != cur.usage {
+        if usage == "shared" && cur.target.is_some() {
+            return Err(conflict("這個 IP 已分配給特定對象，請先收回再改為共用。"));
+        }
+        if usage == "dedicated" {
+            ensure_shared_remains(s, &cur.address).await?;
+        }
+    }
+    sqlx::query("UPDATE ip_addresses SET usage = ?, note = ? WHERE address = ?")
+        .bind(&usage)
+        .bind(&note)
+        .bind(&cur.address)
+        .execute(&s.db)
+        .await?;
+    s.routes.reload(&s.db).await?;
+    audit(
+        &s.db,
+        Some(&me.0.account),
+        "ip_update",
+        Some(&cur.address),
+        me.audit_detail(Some(&usage)).as_deref(),
+    )
+    .await;
+    get(s, &cur.address).await
+}
+
+/// FR-OPS-16：至少保留一個共用 IP（`except` 是即將移除或改為專屬的那一個）
+async fn ensure_shared_remains(s: &AppState, except: &str) -> ApiResult<()> {
+    let (shared, others): (i64, i64) = sqlx::query_as(
+        "SELECT (SELECT COUNT(*) FROM ip_addresses WHERE usage = 'shared' AND address != ?1), (SELECT COUNT(*) FROM ip_addresses WHERE address != ?1)",
+    )
+    .bind(except)
+    .fetch_one(&s.db)
+    .await?;
+    if shared == 0 && others > 0 {
+        return Err(conflict("至少要保留一個共用 IP，沒有專屬 IP 的網域才有位址可以指向。"));
+    }
+    Ok(())
+}
+
+/// `DELETE /api/admin/ips/{address}`
+pub async fn delete(s: &AppState, me: &CurrentUser, address: &str) -> ApiResult<()> {
+    me.require_admin()?;
+    let cur = get(s, &key(address)).await?;
+    if cur.target.is_some() {
+        return Err(conflict("這個 IP 還分配給其他對象，請先收回。"));
+    }
+    if cur.usage == "shared" {
+        ensure_shared_remains(s, &cur.address).await?;
+    }
+    sqlx::query("DELETE FROM ip_addresses WHERE address = ?")
+        .bind(&cur.address)
+        .execute(&s.db)
+        .await?;
+    s.routes.reload(&s.db).await?;
+    audit(
+        &s.db,
+        Some(&me.0.account),
+        "ip_delete",
+        Some(&cur.address),
+        me.audit_detail(None).as_deref(),
+    )
+    .await;
+    Ok(())
+}
+
+/// `PUT /api/admin/ips/{address}/assignment`（FR-OPS-17）：`None` 為收回
+pub async fn assign(s: &AppState, me: &CurrentUser, address: &str, input: Option<AssignInput>) -> ApiResult<IpAddress> {
+    me.require_admin()?;
+    let cur = get(s, &key(address)).await?;
+    let Some(a) = input else {
+        sqlx::query("DELETE FROM ip_assignments WHERE address = ?")
+            .bind(&cur.address)
+            .execute(&s.db)
+            .await?;
+        s.routes.reload(&s.db).await?;
+        audit(
+            &s.db,
+            Some(&me.0.account),
+            "ip_release",
+            Some(&cur.address),
+            me.audit_detail(cur.target.as_deref()).as_deref(),
+        )
+        .await;
+        return get(s, &cur.address).await;
+    };
+    if cur.usage != "dedicated" {
+        return Err(bad("只有專屬 IP 可以分配；共用 IP 給所有網域使用。"));
+    }
+    let target = a.target.trim().to_ascii_lowercase();
+    let exists: i64 = match a.kind.as_str() {
+        "app" => sqlx::query_scalar("SELECT COUNT(*) FROM apps WHERE id = ?"),
+        // 只有專案或維運者開出的 production 環境
+        "environment" => sqlx::query_scalar("SELECT COUNT(*) FROM environments WHERE subdomain = ? AND kind = 'production'"),
+        "domain" => sqlx::query_scalar("SELECT COUNT(*) FROM domains WHERE hostname = ?"),
+        _ => return Err(bad("kind 需為 app、environment 或 domain。")),
+    }
+    .bind(&target)
+    .fetch_one(&s.db)
+    .await?;
+    if exists == 0 {
+        return Err(bad(match a.kind.as_str() {
+            "app" => "找不到這個系統服務。",
+            "environment" => "找不到這個 production 環境。",
+            _ => "找不到這個網域，請先在平臺上新增。",
+        }));
+    }
+    sqlx::query(
+        "INSERT INTO ip_assignments (address, target_kind, target, assigned_by, assigned_at) VALUES (?, ?, ?, ?, ?) \
+         ON CONFLICT(address) DO UPDATE SET target_kind = excluded.target_kind, target = excluded.target, \
+         assigned_by = excluded.assigned_by, assigned_at = excluded.assigned_at",
+    )
+    .bind(&cur.address)
+    .bind(&a.kind)
+    .bind(&target)
+    .bind(&me.0.account)
+    .bind(now())
+    .execute(&s.db)
+    .await?;
+    s.routes.reload(&s.db).await?;
+    let detail = format!("{}:{target}", a.kind);
+    audit(
+        &s.db,
+        Some(&me.0.account),
+        "ip_assign",
+        Some(&cur.address),
+        me.audit_detail(Some(&detail)).as_deref(),
+    )
+    .await;
+    get(s, &cur.address).await
+}
+
+/// `POST /api/admin/ips/{address}/check`：從平臺連到這個 IP 的 80 port，確認連線經轉接容器送達並帶著正確的目的位址
+pub async fn check(s: &AppState, me: &CurrentUser, address: &str) -> ApiResult<IpAddress> {
+    me.require_admin()?;
+    let cur = get(s, &key(address)).await?;
+    let host = match cur.address.parse::<IpAddr>() {
+        Ok(IpAddr::V6(v6)) => format!("[{v6}]"),
+        _ => cur.address.clone(),
+    };
+    let url = format!("http://{host}{}", caloud_proxy::server::IP_CHECK_PATH);
+    let seen = match s.http.get(&url).timeout(Duration::from_secs(5)).send().await {
+        Ok(r) if r.status().is_success() => r.text().await.unwrap_or_default(),
+        _ => String::new(),
+    };
+    let ok = seen
+        .trim()
+        .parse::<IpAddr>()
+        .is_ok_and(|ip| ip.to_canonical().to_string() == cur.address);
+    sqlx::query("UPDATE ip_addresses SET status = ?, checked_at = ? WHERE address = ?")
+        .bind(if ok { "ready" } else { "unreachable" })
+        .bind(now())
+        .bind(&cur.address)
+        .execute(&s.db)
+        .await?;
+    get(s, &cur.address).await
+}
+
+/// 某個環境可以讓網域指向的位址：有專屬 IP 用專屬的，否則用共用 IP；IP 池是空的時回傳空清單
+pub async fn addresses_for_env(s: &AppState, env_subdomain: &str) -> ApiResult<Vec<String>> {
+    let dedicated: Vec<String> = sqlx::query_scalar(
+        "SELECT i.address FROM ip_addresses i JOIN ip_assignments a ON a.address = i.address \
+         WHERE i.location = 'edge' AND a.target_kind = 'environment' AND a.target = ? ORDER BY i.address",
+    )
+    .bind(env_subdomain)
+    .fetch_all(&s.db)
+    .await?;
+    if !dedicated.is_empty() {
+        return Ok(dedicated);
+    }
+    Ok(
+        sqlx::query_scalar("SELECT address FROM ip_addresses WHERE location = 'edge' AND usage = 'shared' ORDER BY address")
+            .fetch_all(&s.db)
+            .await?,
+    )
+}
+
+/// 專案看得到自己 production 環境的專屬 IP（FR-OPS-17）
+pub async fn of_project(s: &AppState, project: &str) -> ApiResult<Value> {
+    let rows: Vec<String> = sqlx::query_scalar(
+        "SELECT i.address FROM ip_addresses i JOIN ip_assignments a ON a.address = i.address \
+         JOIN environments e ON e.subdomain = a.target AND a.target_kind = 'environment' \
+         WHERE e.project = ? AND e.kind = 'production' ORDER BY i.address",
+    )
+    .bind(project)
+    .fetch_all(&s.db)
+    .await?;
+    Ok(json!(rows))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // FR-OPS-16：位址正規化，拒絕不能對外使用的位址
+    #[test]
+    fn addresses_are_normalized() {
+        assert_eq!(parse_address(" 203.0.113.10 ").unwrap().to_string(), "203.0.113.10");
+        assert_eq!(parse_address("::ffff:203.0.113.10").unwrap().to_string(), "203.0.113.10");
+        assert_eq!(parse_address("2001:DB8::1").unwrap().to_string(), "2001:db8::1");
+        for bad in ["", "203.0.113", "example.com", "0.0.0.0", "127.0.0.1", "::1", "224.0.0.1"] {
+            assert!(parse_address(bad).is_err(), "{bad}");
+        }
+        assert_eq!(key("::ffff:203.0.113.10"), "203.0.113.10");
+    }
+}

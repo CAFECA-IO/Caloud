@@ -13,7 +13,13 @@ services:
       - "80:80"
       - "443:443"                # SNI 直通（ADR 0009）或 Caloud 終結 TLS（ADR 0016）
       - "127.0.0.1:8080:8080"   # 管理介面（SSH 通道備用）；對外經 :443 以 CALOUD_PUBLIC_ORIGIN 的網域提供
+      # 轉接容器連進來的內部 port（ADR 0040）：只對本機發布，連線以 PROXY protocol 開頭
+      - "127.0.0.1:8081:8081"
+      - "127.0.0.1:8444:8444"
     env_file: .env
+    environment:
+      CALOUD_RELAY_HTTP_ADDR: 0.0.0.0:8081
+      CALOUD_RELAY_TLS_ADDR: 0.0.0.0:8444
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
       - caloud-data:/data
@@ -22,6 +28,26 @@ services:
       - "host.docker.internal:host-gateway"
     networks:
       - edge
+
+  # 轉接容器（ADR 0040）：以 host 網路接主機所有 IP 的連線，把「訪客連到哪個 IP」帶給本體，固定 IP 池才分得出專屬 IP。
+  # 啟用：docker compose -f deploy/docker-compose.yml --profile relay up -d relay
+  # 第一階段（預設）：監聽 :8880／:8843，與本體直接發布的 :80／:443 並存，用來驗證：
+  #   curl -H 'Host: <任一已綁定網域>' http://<主機 IP>:8880/.well-known/caloud-ip   → 應回主機 IP
+  # 第二階段：移除上方本體的 "80:80"、"443:443"，並在 .env 設定
+  #   CALOUD_RELAY_LISTEN_HTTP=0.0.0.0:80、CALOUD_RELAY_LISTEN_TLS=0.0.0.0:443
+  # 再 `--profile relay up -d`；切換時 :80／:443 會中斷數秒。
+  relay:
+    image: caloud:latest
+    command: ["relay"]
+    profiles: ["relay"]
+    network_mode: host
+    restart: unless-stopped
+    environment:
+      CALOUD_RELAY_LISTEN_HTTP: ${CALOUD_RELAY_LISTEN_HTTP:-0.0.0.0:8880}
+      CALOUD_RELAY_LISTEN_TLS: ${CALOUD_RELAY_LISTEN_TLS:-0.0.0.0:8843}
+      CALOUD_RELAY_HTTP_TARGET: 127.0.0.1:8081
+      CALOUD_RELAY_TLS_TARGET: 127.0.0.1:8444
+      RUST_LOG: info
 
 volumes:
   caloud-data:

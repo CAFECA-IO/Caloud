@@ -248,6 +248,8 @@ pub async fn get(s: &AppState, me: &CurrentUser, id: &str) -> ApiResult<Value> {
         "verification": verification,
         "build_usage": build_usage,
         "failover": failover,
+        // FR-OPS-17：這個專案 production 環境的專屬 IP
+        "ips": super::ips::of_project(s, id).await?,
         // FR-DOM-15：指向這個專案的用戶主機名稱
         "hosts": super::user_domains::hosts_of_project(s, id).await?,
     }))

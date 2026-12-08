@@ -12,6 +12,9 @@ pub struct Config {
     pub http_listen: String,
     /// 反向代理 HTTPS 監聽位址
     pub https_listen: String,
+    /// 轉接容器連進來的內部 HTTP／TLS 監聽位址（連線以 PROXY protocol 開頭，ADR 0040）；未設定時不開啟
+    pub relay_http_addr: Option<String>,
+    pub relay_tls_addr: Option<String>,
     /// CAFECA 錢包網址，用來讀取 /.well-known/cafeca-configuration
     pub cafeca_wallet: String,
     /// 覆寫 RPC（建議自架節點）
@@ -66,10 +69,17 @@ impl Config {
 
     /// Caloud 自己佔用的主機連接埠（HTTP、HTTPS、API），特權 App 的 `ports` 會移除這些（FR-APP-16）
     pub fn reserved_ports(&self) -> Vec<u16> {
-        [&self.http_listen, &self.https_listen, &self.api_listen]
-            .iter()
-            .filter_map(|a| a.rsplit(':').next().and_then(|p| p.parse().ok()))
-            .collect()
+        [
+            Some(&self.http_listen),
+            Some(&self.https_listen),
+            Some(&self.api_listen),
+            self.relay_http_addr.as_ref(),
+            self.relay_tls_addr.as_ref(),
+        ]
+        .iter()
+        .flatten()
+        .filter_map(|a| a.rsplit(':').next().and_then(|p| p.parse().ok()))
+        .collect()
     }
 
     pub fn from_env() -> anyhow::Result<Self> {
@@ -80,6 +90,8 @@ impl Config {
             api_listen: get("API_LISTEN", "0.0.0.0:8080"),
             http_listen: get("HTTP_LISTEN", "0.0.0.0:80"),
             https_listen: get("HTTPS_LISTEN", "0.0.0.0:443"),
+            relay_http_addr: opt("RELAY_HTTP_ADDR"),
+            relay_tls_addr: opt("RELAY_TLS_ADDR"),
             cafeca_wallet: get("CAFECA_WALLET", "https://cafeca.io"),
             cafeca_rpc: opt("CAFECA_RPC"),
             cafeca_rpc_fallbacks: opt("CAFECA_RPC_FALLBACKS")
@@ -102,6 +114,32 @@ impl Config {
             app_deploy_timeout_secs: get("APP_DEPLOY_TIMEOUT_SECS", "1800").parse().unwrap_or(1800).max(60),
             staging_idle_secs: get("STAGING_IDLE_SECS", "7200").parse().unwrap_or(7200),
         })
+    }
+}
+
+/// `caloud relay` 的設定（ADR 0040）：監聽主機的位址，轉給本體的內部 port
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RelayConfig {
+    pub listen_http: String,
+    pub listen_tls: String,
+    pub http_target: String,
+    pub tls_target: String,
+}
+
+impl RelayConfig {
+    pub fn from_env() -> Self {
+        let get = |k: &str, d: &str| {
+            std::env::var(format!("CALOUD_{k}"))
+                .ok()
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| d.to_string())
+        };
+        Self {
+            listen_http: get("RELAY_LISTEN_HTTP", "0.0.0.0:80"),
+            listen_tls: get("RELAY_LISTEN_TLS", "0.0.0.0:443"),
+            http_target: get("RELAY_HTTP_TARGET", "127.0.0.1:8081"),
+            tls_target: get("RELAY_TLS_TARGET", "127.0.0.1:8444"),
+        }
     }
 }
 

@@ -377,6 +377,8 @@ impl Env {
             default_role: "pending".into(),
             docker_bin: docker.display().to_string(),
             doh_url: format!("{mock_base}/dns-query"),
+            relay_http_addr: None,
+            relay_tls_addr: None,
             git_bin: git.display().to_string(),
             cloudflare_api: format!("{mock_base}/cf"),
             github_api: format!("{mock_base}/gh"),
@@ -2192,6 +2194,13 @@ async fn silent_node_goes_offline_and_returns_on_reconnect() {
     // 中斷 agent，並把最後心跳時間往前推
     agent.abort();
     let _ = agent.await;
+    // 等控制面處理完這條連線上還在路上的心跳並察覺斷線，之後 last_seen 才不會再被更新
+    for _ in 0..200 {
+        if !env.state.agents.is_connected(&id) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
     sqlx::query("UPDATE nodes SET last_seen = last_seen - 120 WHERE id = ?")
         .bind(&id)
         .execute(&env.db)
@@ -6074,6 +6083,273 @@ async fn moving_route_and_volume_projects_stay_put() {
         .unwrap();
     env.routes.reload(&env.db).await.unwrap();
     assert!(env.routes.lookup_route("mo7ing3k.caloud.tw").is_none());
+}
+
+// ───────────────────────── 固定 IP 池（ADR 0037、ADR 0040） ─────────────────────────
+
+// FR-OPS-18、ADR 0040：轉接容器把訪客連到的 IP 帶給 Edge；專屬 IP 只服務分配對象的網域
+#[tokio::test]
+async fn relay_carries_destination_ip_and_dedicated_ip_filters_hosts() {
+    use caloud_core::model::Route;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let app = spawn_echo_app().await;
+    let routes = RouteTable::default();
+    let route = |host: &str| Route {
+        hostname: host.into(),
+        upstream: format!("http://{app}"),
+        passthrough: None,
+        node: None,
+        commit: None,
+        paused: false,
+        sleeping: false,
+        moving: false,
+    };
+    routes.replace(vec![route("mine.test"), route("other.test")]);
+    // 本體的內部 port：只信任 127.0.0.1 送來的 PROXY 標頭
+    let inner = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let inner_addr = inner.local_addr().unwrap();
+    tokio::spawn(caloud_proxy::serve_relay_http_listener(
+        inner,
+        routes.clone(),
+        Default::default(),
+        Default::default(),
+        vec!["127.0.0.1".parse().unwrap()],
+    ));
+    // 轉接容器：監聽所有位址，轉給本體
+    let relay = tokio::net::TcpListener::bind("0.0.0.0:0").await.unwrap();
+    let port = relay.local_addr().unwrap().port();
+    tokio::spawn(caloud_proxy::serve_relay_listener(relay, inner_addr));
+
+    let http = reqwest::Client::new();
+    let get = |ip: &'static str, host: &'static str, path: &'static str| {
+        let http = http.clone();
+        async move {
+            let r = http
+                .get(format!("http://{ip}:{port}{path}"))
+                .header("host", host)
+                .send()
+                .await
+                .unwrap();
+            (r.status(), r.text().await.unwrap())
+        }
+    };
+    // 訪客連到哪個 IP，Edge 就看到哪個 IP
+    assert_eq!(get("127.0.0.1", "mine.test", "/.well-known/caloud-ip").await.1, "127.0.0.1");
+    assert_eq!(get("127.0.0.2", "mine.test", "/.well-known/caloud-ip").await.1, "127.0.0.2");
+    // 沒有規則時都是共用 IP
+    assert_eq!(get("127.0.0.2", "other.test", "/hello").await.0, StatusCode::OK);
+
+    // 127.0.0.2 設為 mine.test 的專屬 IP、127.0.0.3 是還沒分配的專屬 IP
+    routes.set_ip_rules(vec![("127.0.0.2".into(), vec!["mine.test".into()]), ("127.0.0.3".into(), vec![])]);
+    let (st, body) = get("127.0.0.2", "mine.test", "/hello").await;
+    assert_eq!(st, StatusCode::OK);
+    assert!(body.starts_with("hi "), "{body}");
+    let (st, body) = get("127.0.0.2", "other.test", "/hello").await;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+    assert!(body.contains("這個 IP 不提供此網域"), "{body}");
+    assert_eq!(get("127.0.0.3", "mine.test", "/hello").await.0, StatusCode::NOT_FOUND);
+    // 共用 IP 不受影響，分配對象在共用 IP 上也照常服務
+    assert_eq!(get("127.0.0.1", "other.test", "/hello").await.0, StatusCode::OK);
+    assert_eq!(get("127.0.0.1", "mine.test", "/hello").await.0, StatusCode::OK);
+
+    // 直接連內部 port、沒有 PROXY 標頭：關閉連線，不當成 HTTP 處理
+    let mut raw = tokio::net::TcpStream::connect(inner_addr).await.unwrap();
+    raw.write_all(b"GET /hello HTTP/1.1\r\nHost: other.test\r\n\r\n").await.unwrap();
+    let mut buf = Vec::new();
+    let n = tokio::time::timeout(Duration::from_secs(8), raw.read_to_end(&mut buf))
+        .await
+        .unwrap()
+        .unwrap_or(0);
+    assert_eq!(n, 0, "{}", String::from_utf8_lossy(&buf));
+
+    // 來源不在信任清單：即使標頭合法也拒絕
+    let strict = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let strict_addr = strict.local_addr().unwrap();
+    tokio::spawn(caloud_proxy::serve_relay_http_listener(
+        strict,
+        routes.clone(),
+        Default::default(),
+        Default::default(),
+        vec![],
+    ));
+    let mut raw = tokio::net::TcpStream::connect(strict_addr).await.unwrap();
+    let mut bytes = caloud_proxy::relay::encode("198.51.100.7:1234".parse().unwrap(), "127.0.0.1:80".parse().unwrap());
+    bytes.extend_from_slice(b"GET /hello HTTP/1.1\r\nHost: other.test\r\n\r\n");
+    raw.write_all(&bytes).await.unwrap();
+    let mut buf = Vec::new();
+    let n = tokio::time::timeout(Duration::from_secs(8), raw.read_to_end(&mut buf))
+        .await
+        .unwrap()
+        .unwrap_or(0);
+    assert_eq!(n, 0);
+}
+
+// FR-OPS-16、FR-OPS-17：登記、用途、分配與收回；專屬 IP 的規則即時生效；用戶網域改指專屬 IP
+#[tokio::test]
+async fn admin_manages_ip_pool_and_assignments() {
+    let env = Env::new().await;
+    let (admin, member) = admin_and_member(&env).await;
+    let owner = format!("{:#x}", acct(0xb2));
+    let ips = "/api/admin/ips";
+    assert_eq!(env.call("GET", ips, &member, None).await.0, StatusCode::FORBIDDEN);
+    for bad in [
+        json!({ "address": "nope" }),
+        json!({ "address": "127.0.0.1" }),
+        json!({ "address": "203.0.113.1", "usage": "x" }),
+    ] {
+        assert_eq!(
+            env.call("POST", ips, &admin, Some(bad.clone())).await.0,
+            StatusCode::BAD_REQUEST,
+            "{bad}"
+        );
+    }
+    // 登記：位址正規化；重複登記 409
+    let (st, ip) = env
+        .call(
+            "POST",
+            ips,
+            &admin,
+            Some(json!({ "address": " ::ffff:203.0.113.1 ", "note": "Edge 主要位址" })),
+        )
+        .await;
+    assert_eq!(st, StatusCode::CREATED, "{ip}");
+    assert_eq!(ip["address"], "203.0.113.1");
+    assert_eq!(ip["usage"], "shared");
+    assert_eq!(ip["status"], "pending");
+    assert_eq!(
+        env.call("POST", ips, &admin, Some(json!({ "address": "203.0.113.1" }))).await.0,
+        StatusCode::CONFLICT
+    );
+    let (st, _) = env
+        .call("POST", ips, &admin, Some(json!({ "address": "203.0.113.9", "usage": "dedicated" })))
+        .await;
+    assert_eq!(st, StatusCode::CREATED);
+    // 至少保留一個共用 IP
+    assert_eq!(
+        env.call("DELETE", "/api/admin/ips/203.0.113.1", &admin, None).await.0,
+        StatusCode::CONFLICT
+    );
+    let (st, _) = env
+        .call("PUT", "/api/admin/ips/203.0.113.1", &admin, Some(json!({ "usage": "dedicated" })))
+        .await;
+    assert_eq!(st, StatusCode::CONFLICT);
+
+    // 還沒分配的專屬 IP 不服務任何網域；共用 IP 不限制
+    let ip9 = Some("203.0.113.9".parse().unwrap());
+    let ip1 = Some("203.0.113.1".parse().unwrap());
+    assert!(!env.routes.ip_allows(ip9, "ip4envx9.caloud.tw"));
+    assert!(env.routes.ip_allows(ip1, "ip4envx9.caloud.tw"));
+
+    // 分配給專案的 production 環境：平臺子網域與指到它的用戶主機名稱都能用
+    seed_project_env(&env, &owner, "p-ip", "ip4envx9", "n-ip", 8).await;
+    env.call("POST", "/api/my/domains", &member, Some(json!({ "hostname": "fixed.dev" })))
+        .await;
+    sqlx::query("UPDATE domains SET verified = 1 WHERE hostname = 'fixed.dev'")
+        .execute(&env.db)
+        .await
+        .unwrap();
+    env.call("PUT", "/api/my/hosts/fixed.dev", &member, Some(json!({ "project_id": "p-ip" })))
+        .await;
+    let assign = "/api/admin/ips/203.0.113.9/assignment";
+    for (body, why) in [
+        (json!({ "kind": "environment", "target": "nope1234" }), "環境不存在"),
+        (json!({ "kind": "app", "target": "nope" }), "系統服務不存在"),
+        (json!({ "kind": "x", "target": "ip4envx9" }), "kind 不對"),
+    ] {
+        assert_eq!(
+            env.call("PUT", assign, &admin, Some(body)).await.0,
+            StatusCode::BAD_REQUEST,
+            "{why}"
+        );
+    }
+    let (st, _) = env
+        .call(
+            "PUT",
+            "/api/admin/ips/203.0.113.1/assignment",
+            &admin,
+            Some(json!({ "kind": "environment", "target": "ip4envx9" })),
+        )
+        .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "共用 IP 不能分配");
+    let (st, ip) = env
+        .call("PUT", assign, &admin, Some(json!({ "kind": "environment", "target": "ip4envx9" })))
+        .await;
+    assert_eq!(st, StatusCode::OK, "{ip}");
+    assert_eq!(ip["target_kind"], "environment");
+    assert!(ip["target_label"].as_str().unwrap().contains("ip4envx9.caloud.tw"), "{ip}");
+    assert!(env.routes.ip_allows(ip9, "ip4envx9.caloud.tw") && env.routes.ip_allows(ip9, "fixed.dev"));
+    assert!(!env.routes.ip_allows(ip9, "elsewhere.dev"));
+    // 分配中的 IP 不能移除、不能改為共用
+    assert_eq!(
+        env.call("DELETE", "/api/admin/ips/203.0.113.9", &admin, None).await.0,
+        StatusCode::CONFLICT
+    );
+    let (st, _) = env
+        .call("PUT", "/api/admin/ips/203.0.113.9", &admin, Some(json!({ "usage": "shared" })))
+        .await;
+    assert_eq!(st, StatusCode::CONFLICT);
+    // 專案看得到自己的專屬 IP；根網域的 A 記錄改指專屬 IP
+    let (_, pj) = env.call("GET", "/api/projects/p-ip", &member, None).await;
+    assert_eq!(pj["ips"], json!(["203.0.113.9"]));
+    let (_, l) = env.call("GET", "/api/my/domains", &member, None).await;
+    assert_eq!(
+        l["domains"][0]["hosts"][0]["dns_records"],
+        json!([{ "type": "A", "name": "fixed.dev", "value": "203.0.113.9" }])
+    );
+    // 「已指向」以 IP 池為準：指到專屬 IP 才算
+    env.mock.a.lock().unwrap().insert("fixed.dev".into(), "203.0.113.1".into());
+    sqlx::query("UPDATE domains SET dns_checked_at = 0").execute(&env.db).await.unwrap();
+    let (_, h) = env.call("POST", "/api/my/hosts/fixed.dev/check", &member, None).await;
+    assert_eq!(h["dns_ok"], false, "指到共用 IP，但這個環境有專屬 IP");
+    env.mock.a.lock().unwrap().insert("fixed.dev".into(), "203.0.113.9".into());
+    sqlx::query("UPDATE domains SET dns_checked_at = 0").execute(&env.db).await.unwrap();
+    let (_, h) = env.call("POST", "/api/my/hosts/fixed.dev/check", &member, None).await;
+    assert_eq!(h["dns_ok"], true);
+
+    // 改派給單一網域：只剩那個主機名稱
+    let (st, ip) = env
+        .call("PUT", assign, &admin, Some(json!({ "kind": "domain", "target": "Fixed.dev" })))
+        .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(ip["target"], "fixed.dev");
+    assert!(env.routes.ip_allows(ip9, "fixed.dev") && !env.routes.ip_allows(ip9, "ip4envx9.caloud.tw"));
+    // 收回後可以改用途、移除
+    let (st, ip) = env.call("DELETE", assign, &admin, None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(ip["target"], Value::Null);
+    // PUT null 同樣是收回
+    env.call("PUT", assign, &admin, Some(json!({ "kind": "domain", "target": "fixed.dev" })))
+        .await;
+    let (st, ip) = env.call("PUT", assign, &admin, Some(Value::Null)).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(ip["target"], Value::Null);
+    assert!(!env.routes.ip_allows(ip9, "fixed.dev"));
+    let (st, ip) = env
+        .call(
+            "PUT",
+            "/api/admin/ips/203.0.113.9",
+            &admin,
+            Some(json!({ "usage": "shared", "note": "備用" })),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(ip["note"], "備用");
+    assert!(env.routes.ip_allows(ip9, "elsewhere.dev"), "改為共用後不限制");
+    assert_eq!(
+        env.call("DELETE", "/api/admin/ips/203.0.113.9", &admin, None).await.0,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        env.call("DELETE", "/api/admin/ips/203.0.113.1", &admin, None).await.0,
+        StatusCode::NO_CONTENT
+    );
+    let (_, list) = env.call("GET", ips, &admin, None).await;
+    assert_eq!(list, json!([]));
+    let actions: Vec<String> = sqlx::query_scalar("SELECT DISTINCT action FROM audit_log WHERE action LIKE 'ip_%' ORDER BY action")
+        .fetch_all(&env.db)
+        .await
+        .unwrap();
+    assert_eq!(actions, ["ip_assign", "ip_create", "ip_delete", "ip_release", "ip_update"]);
 }
 
 // ───────────────────────── 用戶托管網域（ADR 0038） ─────────────────────────

@@ -314,6 +314,13 @@
 | PUT | `/api/admin/failover` | admin+ | FR-OPS-20 |
 | PUT | `/api/admin/nodes/{id}/failover` | admin+ | FR-OPS-20 |
 | DELETE | `/api/admin/nodes/{id}/orphans/{env}` | admin+ | FR-OPS-21 |
+| GET | `/api/admin/ips` | admin+ | FR-OPS-16 |
+| POST | `/api/admin/ips` | admin+ | FR-OPS-16 |
+| PUT | `/api/admin/ips/{address}` | admin+ | FR-OPS-16 |
+| DELETE | `/api/admin/ips/{address}` | admin+ | FR-OPS-16 |
+| PUT | `/api/admin/ips/{address}/assignment` | admin+ | FR-OPS-17 |
+| DELETE | `/api/admin/ips/{address}/assignment` | admin+ | FR-OPS-17（收回） |
+| POST | `/api/admin/ips/{address}/check` | admin+ | FR-OPS-16 |
 | GET | `/api/admin/environments` | admin+ | FR-OPS-13 |
 | POST | `/api/admin/environments` | admin+ | FR-OPS-13 |
 | DELETE | `/api/admin/environments/{subdomain}` | admin+ | FR-OPS-13 |
@@ -392,6 +399,33 @@
 **DELETE /api/admin/nodes/{id}/orphans/{env}** → `204`；要求 agent 立即刪除這個殘留環境與其 volume（節點需在線，否則 `409`）。
 
 稽核動作：`failover_settings`、`env_failover`（已搬移）、`env_failover_skip`（依專案設定不搬移）、`env_failover_wait`（搬移失敗，例如容量不足，稍後重試）、`failover_pause`、`failover_resume`、`node_orphan_delete`。
+
+**固定 IP 池**（FR-OPS-16、FR-OPS-17，[ADR 0037](adr/0037-ip-pool.md)、[ADR 0040](adr/0040-edge-ip-relay.md)）
+
+**IpAddress**
+
+```json
+{ "address": "203.0.113.9", "location": "edge", "bind_address": null, "usage": "dedicated", "status": "ready", "note": "", "checked_at": 0, "created_at": 0,
+  "target_kind": "environment", "target": "jhp72w0x", "target_label": "Unimatrix（jhp72w0x.caloud.tw）", "assigned_at": 0 }
+```
+
+- `usage`：`shared`（共用，給所有網域）｜`dedicated`（專屬，分配給一個對象）。`status`：`pending`（尚未檢查）｜`ready`｜`unreachable`。
+- `target_kind`：`app`（系統服務，`target` 為 App ID）｜`environment`（production 環境，`target` 為子網域 ID）｜`domain`（單一主機名稱）。未分配時三個 `target*` 欄位為 null；對象已不存在時 `target_label` 為 null，這個 IP 不服務任何網域。
+
+**POST /api/admin/ips** `{ "address": "203.0.113.9", "usage": "shared" | "dedicated", "note"?, "bind_address"? }` → `201 IpAddress`；位址會正規化；`400` 格式錯誤或不能對外使用的位址；`409` 已登記。
+
+**PUT /api/admin/ips/{address}** `{ "usage"?, "note"? }` → `200 IpAddress`；分配中的 IP 不能改為共用、最後一個共用 IP 不能改為專屬（`409`）。
+
+**DELETE /api/admin/ips/{address}** → `204`；分配中或最後一個共用 IP（還有其他 IP 時）回 `409`。
+
+**PUT /api/admin/ips/{address}/assignment** `{ "kind": "app" | "environment" | "domain", "target": "…" }` → `200 IpAddress`；**DELETE** 同一路徑為收回（`200 IpAddress`；PUT 傳 `null` 也可以）；只有專屬 IP 可以分配；已分配時直接改派。變更後路由規則立即重新載入。
+
+**POST /api/admin/ips/{address}/check** → `200 IpAddress`：平臺連到該位址的 `:80` 讀取 `/.well-known/caloud-ip`，回應等於登記的位址才是 `ready`，否則 `unreachable`。
+
+`GET /api/projects/{id}` 另回 `ips`：這個專案 production 環境的專屬 IP（字串陣列，FR-OPS-17）。用戶主機名稱的 `dns_records`（根網域的 A／AAAA）與「已指向」判斷：IP 池有登記時，以環境的專屬 IP（沒有則共用 IP）為準；IP 池是空的時維持以環境平臺子網域解析到的位址為準。
+
+稽核動作：`ip_create`、`ip_update`、`ip_delete`、`ip_assign`、`ip_release`。
+
 
 
 - `specs.isolation`：agent 自我檢查通過（FR-OPS-12，[ADR 0015](adr/0015-runner-sandbox.md)）；`specs.self_check` 為未通過的原因（通過時為 null）。平臺環境只調度到 `isolation: true` 的平臺節點。`specs.buildkit`：建置網路 `caloud-build` 與 BuildKit 映像就緒（ADR 0018），從原始碼部署只調度到這類節點。`specs.gpus`、`specs.gpu_driver`：偵測到的 NVIDIA GPU；`specs.gpu_ready`：GPU 自我檢查通過（驅動在 gVisor 支援清單、`runsc-gpu` 已註冊、探測容器看得到 GPU），`specs.gpu_check` 為未通過的原因；宣告 GPU 的環境只調度到 `gpu_ready: true` 的節點（FR-ENV-13，[ADR 0022](adr/0022-gpu.md)）。沒有舊欄位的 agent 視為沒有 GPU。
@@ -673,6 +707,8 @@
 | `GET /assets/{*path}` | Design System 靜態檔，只提供 `caloud-api::assets::FILES` 白名單：`ds/tokens.css`、`ds/components.css`、`ds/theme.css`、`ds/ui.js`、`ds/qrcode.js`（QR 登入，ADR 0030）、`ds/logo.svg`（品牌標誌，04 §4.1）、`ds/logo-512.png`（PNG 標誌，給 MCP 用戶端）、`ds/favicon.ico`；其餘回 404 |
 | `GET /favicon.ico` | 同 `ds/favicon.ico`（瀏覽器與 MCP 用戶端以網域圖示顯示 Caloud 標誌） |
 | 代理 `:80` `/.well-known/acme-challenge/{token}` | ACME HTTP-01 回應（M2） |
+| 代理 `:80` `/.well-known/caloud-ip` | 回應訪客連到的 IP（經轉接容器進來時；否則 `unknown`），供後台檢查固定 IP（FR-OPS-16，ADR 0040） |
+| 內部 port（`CALOUD_RELAY_HTTP_ADDR`、`CALOUD_RELAY_TLS_ADDR`） | 轉接容器連進來的 HTTP／TLS：每條連線以 PROXY protocol v2 標頭開頭，只接受本機與容器預設閘道的來源；之後的處理同 `:80`／`:443`，另依專屬 IP 篩選網域（FR-OPS-18） |
 | 代理 `:80` 其他路徑 | 依 Host 轉發至容器（FR-DOM-04、FR-DOM-07）；路由帶節點時經該節點通道（FR-OPS-09）；WebSocket／Upgrade 雙向轉接（FR-DOM-06） |
 | 代理 `:443` | 依 TLS SNI：直通網域轉發整條 TCP 連線到 `tls_port`（FR-DOM-09）；有 Edge 憑證的網域終結 TLS 後依 Host 轉發（ADR 0016）；`CALOUD_PUBLIC_ORIGIN` 的 host 轉到管理介面本身（ADR 0017）；其他關閉 |
 

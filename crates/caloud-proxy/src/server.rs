@@ -6,7 +6,7 @@ use hyper::{Request, Response, StatusCode, Uri, Version};
 use hyper_util::client::legacy::{connect::HttpConnector, Client};
 use hyper_util::rt::{TokioExecutor, TokioIo};
 use hyper_util::server::conn::auto;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use tokio::net::TcpListener;
 
 type Body = BoxBody<Bytes, hyper::Error>;
@@ -30,12 +30,13 @@ impl Proxy {
         }
     }
 
-    /// 以 HTTP/1 或 h2 服務一條連線；`https` 為 Edge 終結 TLS 後的連線
-    pub(crate) async fn serve_conn<I>(self, io: I, peer: SocketAddr, https: bool)
+    /// 以 HTTP/1 或 h2 服務一條連線；`https` 為 Edge 終結 TLS 後的連線；
+    /// `dst` 為訪客連到的 IP（經轉接容器進來時才有，ADR 0040）
+    pub(crate) async fn serve_conn<I>(self, io: I, peer: SocketAddr, https: bool, dst: Option<IpAddr>)
     where
         I: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
     {
-        let svc = hyper::service::service_fn(move |req| handle(req, peer, https, self.clone()));
+        let svc = hyper::service::service_fn(move |req| handle(req, peer, https, dst, self.clone()));
         if let Err(e) = auto::Builder::new(TokioExecutor::new())
             .serve_connection_with_upgrades(TokioIo::new(io), svc)
             .await
@@ -59,11 +60,45 @@ pub async fn serve_listener(listener: TcpListener, routes: RouteTable, tunnels: 
     tracing::info!(addr = %listener.local_addr()?, "proxy listening");
     loop {
         let (stream, peer) = listener.accept().await?;
-        tokio::spawn(proxy.clone().serve_conn(stream, peer, false));
+        tokio::spawn(proxy.clone().serve_conn(stream, peer, false, None));
     }
 }
 
-async fn handle(mut req: Request<Incoming>, peer: SocketAddr, https: bool, p: Proxy) -> Result<Response<Body>, hyper::Error> {
+/// 轉接容器連進來的內部 HTTP port（ADR 0040）：每條連線以 PROXY protocol v2 標頭開頭，來源必須在 `trusted` 內
+pub async fn serve_relay_http_listener(
+    listener: TcpListener,
+    routes: RouteTable,
+    tunnels: TunnelRegistry,
+    certs: CertStore,
+    trusted: Vec<IpAddr>,
+) -> anyhow::Result<()> {
+    let proxy = Proxy::new(routes, tunnels, certs);
+    tracing::info!(addr = %listener.local_addr()?, "proxy listening for relay");
+    loop {
+        let (mut stream, peer) = listener.accept().await?;
+        let (proxy, trusted) = (proxy.clone(), trusted.clone());
+        tokio::spawn(async move {
+            match crate::relay::accept(&mut stream, peer, &trusted).await {
+                Ok(p) => proxy.serve_conn(stream, p.source, false, Some(p.destination.ip())).await,
+                Err(e) => tracing::warn!(%peer, error = %e, "relay connection rejected"),
+            }
+        });
+    }
+}
+
+/// 回應訪客連到的 IP，供後台檢查固定 IP 是否經轉接容器送達（FR-OPS-16）
+pub const IP_CHECK_PATH: &str = "/.well-known/caloud-ip";
+
+async fn handle(
+    mut req: Request<Incoming>,
+    peer: SocketAddr,
+    https: bool,
+    dst: Option<IpAddr>,
+    p: Proxy,
+) -> Result<Response<Body>, hyper::Error> {
+    if req.uri().path() == IP_CHECK_PATH {
+        return Ok(text(StatusCode::OK, dst.map_or_else(|| "unknown".to_string(), |ip| ip.to_string())));
+    }
     // ACME HTTP-01：Caloud 自己的 token 優先；不認得的 token 依 Host 轉給 App（App 自行申請憑證，ADR 0009）
     if let Some(token) = req.uri().path().strip_prefix("/.well-known/acme-challenge/") {
         if let Some(k) = p.routes.acme_challenge(token) {
@@ -79,6 +114,10 @@ async fn handle(mut req: Request<Incoming>, peer: SocketAddr, https: bool, p: Pr
         .unwrap_or_default()
         .to_string();
 
+    // FR-OPS-18：專屬 IP 只服務分配對象的網域
+    if !p.routes.ip_allows(dst, &host) {
+        return Ok(text(StatusCode::NOT_FOUND, format!("這個 IP 不提供此網域：{host}")));
+    }
     // FR-DOM-05：有 Edge 憑證的網域一律走 HTTPS
     if !https && p.certs.has_cert(&host) {
         return Ok(redirect_https(&host, &req));

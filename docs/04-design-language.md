@@ -217,7 +217,7 @@ Member 看不到任何 Admin 區域。Admin 區域內的卡片、表格維持一
 
 由 `UI.statusPill(kind, value)` 產生，不可手寫；其他分類標籤用 `UI.tag(icon, tone, label)`。標籤只顯示圖示（[ADR 0029](adr/0029-project-overview-toolbar.md) §5），下表文字為 `aria-label` 與滑過時的 Tooltip。圖示依色調：success → `check`、danger → `x`、warning → `alert`、accent（脈動）→ `loader`（旋轉）、accent → `info`、neutral → `circle`。以下例外：
 
-- 等待類（verify queued、domain false、tls pending、role pending、hosted pending、host unverified／waiting_dns）→ `clock`；
+- 等待類（verify queued、domain false、tls pending、role pending、hosted pending、host unverified／waiting_dns、ip pending）→ `clock`；
 - 暫停類（deploy paused、route idle、host idle、node draining）→ `pause`；deploy sleeping → `moon`；app stopped → `stop`；
 - role super_admin／admin → `shield`、member → `user`；tls issued → `shield`、passthrough → `link`；
 - severity low → `info`。
@@ -237,6 +237,7 @@ Member 看不到任何 Admin 區域。Admin 區域內的卡片、表格維持一
 | `verify` | queued → 排隊中（neutral）· running → 驗證中（accent，脈動）· passed → 通過（success）· failed → 未通過（danger）· canceled → 已取消（neutral）· error → 錯誤（danger） |
 | `severity` | blocker → Blocker（danger）· high → High（danger）· medium → Medium（warning）· low → Low（neutral） |
 | `node` | active → 運作中（success）· draining → 排空中（warning）· offline → 離線（danger） |
+| `ip` | 固定 IP（ADR 0037）：pending → 尚未檢查（warning）· ready → 可用（success）· unreachable → 連不到（danger） |
 
 ### 6.4 按鈕文字
 

@@ -19,6 +19,7 @@ pub mod build;
 pub mod deploy;
 pub mod environments;
 pub mod failover;
+pub mod ips;
 pub mod keys;
 pub mod limits;
 pub mod projects;

@@ -1,6 +1,7 @@
 use arc_swap::ArcSwap;
 use caloud_core::model::Route;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::net::IpAddr;
 use std::sync::Arc;
 
 /// 轉發目標
@@ -32,6 +33,8 @@ pub struct RouteTable {
     /// ACME HTTP-01：token → key authorization
     acme: Arc<ArcSwap<HashMap<String, String>>>,
     changed: Arc<tokio::sync::Notify>,
+    /// 專屬 IP → 只服務這些主機名稱（ADR 0037）；不在表中的 IP 視為共用
+    ip_rules: Arc<ArcSwap<HashMap<IpAddr, HashSet<String>>>>,
     /// 系統路由（例：管理介面網域，ADR 0017）：每次 `replace` 都一併載入
     fixed: Arc<ArcSwap<Vec<Route>>>,
     /// 每個主機名稱最近一次請求（Unix 秒，ADR 0032）
@@ -110,7 +113,31 @@ impl RouteTable {
     /// 從資料庫重新載入（網域、App 狀態變動後呼叫）
     pub async fn reload(&self, db: &caloud_core::db::Db) -> anyhow::Result<()> {
         self.replace(caloud_core::db::load_routes(db).await?);
+        self.set_ip_rules(caloud_core::db::load_ip_rules(db).await?);
         Ok(())
+    }
+
+    /// 設定專屬 IP 的規則：`(位址, 允許的主機名稱)`；格式不對的位址略過
+    pub fn set_ip_rules(&self, rules: Vec<(String, Vec<String>)>) {
+        let map: HashMap<IpAddr, HashSet<String>> = rules
+            .into_iter()
+            .filter_map(|(ip, hosts)| {
+                Some((
+                    ip.parse::<IpAddr>().ok()?.to_canonical(),
+                    hosts.iter().map(|h| normalize(h)).collect(),
+                ))
+            })
+            .collect();
+        self.ip_rules.store(Arc::new(map));
+    }
+
+    /// FR-OPS-18：訪客連到的 IP 是專屬 IP 時，只服務分配對象的主機名稱。
+    /// `dst` 為 None（不是經轉接容器進來）或不是專屬 IP 時不限制
+    pub fn ip_allows(&self, dst: Option<IpAddr>, host: &str) -> bool {
+        match dst.and_then(|ip| self.ip_rules.load().get(&ip.to_canonical()).cloned()) {
+            Some(hosts) => hosts.contains(&normalize(host)),
+            None => true,
+        }
     }
 
     pub fn acme_challenge(&self, token: &str) -> Option<String> {
@@ -228,5 +255,26 @@ mod tests {
             moving: false,
         }]);
         assert!(t.lookup("caloud.cafeca.io").is_some() && t.lookup("a.example.com").is_some());
+    }
+
+    // FR-OPS-18：專屬 IP 只服務分配對象；共用 IP 與未經轉接的連線不限制
+    #[test]
+    fn dedicated_ip_serves_only_its_hosts() {
+        let t = RouteTable::default();
+        t.set_ip_rules(vec![
+            ("203.0.113.9".into(), vec!["App.Example.com".into()]),
+            ("203.0.113.10".into(), vec![]),
+            ("not-an-ip".into(), vec!["x".into()]),
+        ]);
+        let ip = |s: &str| Some(s.parse::<IpAddr>().unwrap());
+        assert!(t.ip_allows(ip("203.0.113.9"), "app.example.com:443"));
+        assert!(!t.ip_allows(ip("203.0.113.9"), "other.example.com"));
+        assert!(
+            !t.ip_allows(ip("203.0.113.10"), "app.example.com"),
+            "還沒分配的專屬 IP 不服務任何網域"
+        );
+        assert!(t.ip_allows(ip("198.51.100.1"), "other.example.com"), "共用 IP");
+        assert!(t.ip_allows(None, "other.example.com"));
+        assert!(t.ip_allows(ip("::ffff:203.0.113.9"), "app.example.com"));
     }
 }

@@ -7,7 +7,7 @@
 use crate::server::Proxy;
 use crate::{CertStore, RouteTable, TunnelRegistry};
 use std::io;
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::pin::Pin;
 use std::task::{Context, Poll};
 use std::time::Duration;
@@ -37,14 +37,40 @@ pub async fn serve_tls_listener(
         let proxy = proxy.clone();
         let acceptor = acceptor.clone();
         tokio::spawn(async move {
-            if let Err(e) = handle(stream, peer, proxy, acceptor).await {
+            if let Err(e) = handle(stream, peer, proxy, acceptor, None).await {
                 tracing::debug!(%peer, error = %e, "tls connection closed");
             }
         });
     }
 }
 
-async fn handle(mut client: TcpStream, peer: SocketAddr, proxy: Proxy, acceptor: TlsAcceptor) -> anyhow::Result<()> {
+/// 轉接容器連進來的內部 TLS port（ADR 0040）：每條連線以 PROXY protocol v2 標頭開頭，來源必須在 `trusted` 內
+pub async fn serve_tls_relay_listener(
+    listener: TcpListener,
+    routes: RouteTable,
+    tunnels: TunnelRegistry,
+    certs: CertStore,
+    trusted: Vec<IpAddr>,
+) -> anyhow::Result<()> {
+    tracing::info!(addr = %listener.local_addr()?, "tls listening for relay");
+    let acceptor = TlsAcceptor::from(crate::tls::server_config(certs.clone()));
+    let proxy = Proxy::new(routes, tunnels, certs);
+    loop {
+        let (mut stream, peer) = listener.accept().await?;
+        let (proxy, acceptor, trusted) = (proxy.clone(), acceptor.clone(), trusted.clone());
+        tokio::spawn(async move {
+            let p = match crate::relay::accept(&mut stream, peer, &trusted).await {
+                Ok(p) => p,
+                Err(e) => return tracing::warn!(%peer, error = %e, "relay connection rejected"),
+            };
+            if let Err(e) = handle(stream, p.source, proxy, acceptor, Some(p.destination.ip())).await {
+                tracing::debug!(peer = %p.source, error = %e, "tls connection closed");
+            }
+        });
+    }
+}
+
+async fn handle(mut client: TcpStream, peer: SocketAddr, proxy: Proxy, acceptor: TlsAcceptor, dst: Option<IpAddr>) -> anyhow::Result<()> {
     let mut buf = Vec::with_capacity(2048);
     let sni = tokio::time::timeout(Duration::from_secs(10), async {
         loop {
@@ -64,6 +90,10 @@ async fn handle(mut client: TcpStream, peer: SocketAddr, proxy: Proxy, acceptor:
     })
     .await??;
     let Some(sni) = sni else { anyhow::bail!("no SNI") };
+    // FR-OPS-18：專屬 IP 只服務分配對象的網域
+    if !proxy.routes.ip_allows(dst, &sni) {
+        anyhow::bail!("{sni} is not served on this address");
+    }
     if let Some(up) = proxy.routes.lookup_passthrough_route(&sni) {
         // FR-OPS-09：環境在 Runner 節點上時經通道
         let mut upstream = proxy.tunnels.dial(up.node.as_deref(), &up.target).await?;
@@ -84,7 +114,7 @@ async fn handle(mut client: TcpStream, peer: SocketAddr, proxy: Proxy, acceptor:
         }),
     )
     .await??;
-    proxy.serve_conn(tls, peer, true).await;
+    proxy.serve_conn(tls, peer, true, dst).await;
     Ok(())
 }
 

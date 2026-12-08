@@ -50,7 +50,7 @@
 const { $, $$, esc, api, relTime, statusPill, tag, showMsg, toast, confirmDialog, drawer, busy, copyField, empty, skeletonRows, icon } = UI;
 
 // ─────────────── 狀態 ───────────────
-const state = { me: null, apps: [], domains: [], users: [], my: { domains: [], limits: null }, cafeca: null, appFilter: "all", appQuery: "", domainQuery: "" };
+const state = { me: null, apps: [], domains: [], users: [], ips: [], my: { domains: [], limits: null }, cafeca: null, appFilter: "all", appQuery: "", domainQuery: "" };
 const isAdmin = () => ["super_admin", "admin"].includes(state.me?.role);
 const appName = (id) => state.apps.find((a) => a.id === id)?.name ?? "（已刪除）";
 /** 帳戶的顯示名稱：代稱或縮短的地址 */
@@ -183,6 +183,7 @@ const PAGES = [
   { id: "users", label: "使用者", icon: "users", render: renderUsers, admin: true },
   { id: "nodes", label: "Runner 節點", icon: "cpu", render: renderNodes, admin: true },
   { id: "tls", label: "HTTPS 憑證", icon: "shield", render: renderTls, admin: true },
+  { id: "ips", label: "固定 IP", icon: "link", render: renderIps, admin: true },
   { id: "github", label: "GitHub App", icon: "key", render: renderGithubApp, admin: true },
 ];
 /** Member 擁有既有 App／網域時，可看到「舊版」頁面（ADR 0033 §1） */
@@ -958,6 +959,7 @@ function drawOverview(id, box) {
   const kv = [
     ["網址", d?.url ? `<a class="u-mono" href="${esc(d.url)}" target="_blank" rel="noopener">${esc(d.hostname)}</a>${s.paused ? ' <span class="u-small u-muted">（暫停中，回 503）</span>' : ""}` : '<span class="u-muted">部署後產生</span>'],
     ["資源", `${esc(res)}${gpu ? ` ${tag("cpu", "accent", "使用 GPU")}` : ""}`],
+    ...((pj.data.ips || []).length ? [["專屬 IP", pj.data.ips.map((x) => `<span class="u-mono">${esc(x)}</span>`).join("、")]] : []),
     // FR-DOM-15：指向這個專案的主機名稱
     ["自訂網域", `${(pj.data.hosts || []).map((x) => `<span class="l-row"><span class="u-mono">${esc(x.hostname)}</span><span class="u-small u-muted">${esc(x.env || "")}</span>${statusPill("host", x.state)}</span>`).join("")}<a href="#mydomains">${(pj.data.hosts || []).length ? "管理" : "指到我的網域"}</a>`],
     ["紀錄", [liveRun ? `<a href="#projects/${esc(id)}/verifications/${esc(liveRun.id)}">驗證報告</a>` : "", `<a href="#projects/${esc(id)}/history">全部紀錄</a>`].filter(Boolean).join(" · ")],
@@ -1874,6 +1876,112 @@ async function openHost(d, hostname) {
     });
   };
   draw();
+}
+
+// ─────────────── 固定 IP FR-OPS-16、FR-OPS-17（ADR 0037、ADR 0040） ───────────────
+const IP_KIND = { app: "系統服務", environment: "專案環境", domain: "單一網域" };
+async function renderIps() {
+  $("#page").innerHTML = pageHeader("固定 IP", "登記主機上的固定 IP。共用 IP 給所有網域使用；專屬 IP 分配給一個系統服務、一個專案的 production 環境或一個網域，在該 IP 上只服務分配對象。",
+    `<button class="c-btn c-btn--primary" id="ip-new">${icon("plus")}<span>登記 IP</span></button>`) +
+    `<section class="c-card"><div class="c-card__body c-card__body--flush"><div class="c-table-wrap"><table class="c-table">
+      <thead><tr><th>位址</th><th>用途</th><th>狀態</th><th>分配給</th><th><span class="u-sr-only">操作</span></th></tr></thead><tbody id="ips">${skeletonRows(5)}</tbody></table></div></div></section>
+    <p class="c-msg c-msg--danger" id="ips-msg" role="alert"></p>
+    <p class="u-small u-muted">「檢查」會從平臺連到該 IP 的 80 port，確認連線經轉接容器送達。轉接容器還沒接手 80／443 之前，檢查結果會是「連不到」。</p>`;
+  $("#ip-new").addEventListener("click", () => openIp());
+  await drawIps();
+}
+async function drawIps() {
+  const tbody = $("#ips"); if (!tbody) return;
+  let list;
+  try { list = await api("/api/admin/ips"); showMsg($("#ips-msg"), null); } catch (err) { return showMsg($("#ips-msg"), err); }
+  state.ips = list;
+  tbody.innerHTML = list.map((i) => {
+    const target = i.usage === "shared" ? '<span class="u-muted">所有網域</span>'
+      : !i.target ? '<span class="u-muted">尚未分配（不服務任何網域）</span>'
+      : `${esc(i.target_label || "對象已不存在")}<div class="c-table__secondary">${esc(IP_KIND[i.target_kind] || i.target_kind)}</div>`;
+    return `<tr data-ip="${esc(i.address)}"><td><div class="c-table__primary u-mono">${esc(i.address)}</div>${i.note ? `<div class="c-table__secondary">${esc(i.note)}</div>` : ""}</td>
+      <td>${i.usage === "shared" ? "共用" : "專屬"}</td><td>${statusPill("ip", i.status)}</td><td>${target}</td>
+      <td><div class="c-table__actions"><button class="c-btn c-btn--sm" data-ip-act="check">${icon("refresh")}<span>檢查</span></button>
+        ${i.usage === "dedicated" ? `<button class="c-btn c-btn--sm" data-ip-act="assign">${icon("link")}<span>${i.target ? "改派" : "分配"}</span></button>` : ""}
+        ${i.target ? `<button class="c-btn c-btn--sm" data-ip-act="release">收回</button>` : ""}
+        <button class="c-btn c-btn--sm" data-ip-act="edit">編輯</button>
+        <button class="c-btn c-btn--ghost c-btn--icon c-btn--sm" data-ip-act="delete" aria-label="移除 ${esc(i.address)}" title="移除">${icon("trash")}</button></div></td></tr>`;
+  }).join("") || `<tr><td colspan="5">${empty({ iconName: "link", title: "還沒有登記固定 IP", body: "先登記主機目前對外的 IP 作為共用 IP，之後再加上專屬 IP。" })}</td></tr>`;
+}
+document.addEventListener("click", async (e) => {
+  const btn = e.target.closest("[data-ip-act]"); if (!btn) return;
+  const address = btn.closest("tr").dataset.ip, ip = state.ips.find((x) => x.address === address), base = `/api/admin/ips/${encodeURIComponent(address)}`;
+  const act = btn.dataset.ipAct;
+  try {
+    if (act === "check") { const r = await busy(btn, api(`${base}/check`, { method: "POST" })); toast(r.status === "ready" ? `${address} 可用` : `${address} 連不到，或連線沒有經過轉接容器`, r.status === "ready" ? "success" : "danger"); }
+    else if (act === "assign") return openIpAssign(ip);
+    else if (act === "edit") return openIp(ip);
+    else if (act === "release") {
+      if (!(await confirmDialog({ title: `收回 ${address}？`, body: `${ip.target_label || "原本的對象"} 在這個 IP 上會立即停止服務。指向這個 IP 的 DNS 紀錄要另外修改。`, confirmText: "收回" }))) return;
+      await api(`${base}/assignment`, { method: "DELETE" }); toast(`已收回 ${address}`);
+    } else if (act === "delete") {
+      if (!(await confirmDialog({ title: `移除 ${address}？`, body: "只是從 IP 池移除紀錄，不會改變主機網卡上的設定。", confirmText: "移除" }))) return;
+      await api(base, { method: "DELETE" }); toast(`已移除 ${address}`);
+    }
+  } catch (err) { toast(err.message, "danger"); }
+  drawIps();
+});
+/** 登記或編輯固定 IP */
+function openIp(ip) {
+  const dr = drawer({ title: ip ? ip.address : "登記固定 IP", subtitle: "IP 要先掛在主機網卡上；這裡只是讓 Caloud 知道它的用途。", onClose: () => currentPage() === "ips" && drawIps() });
+  const usage = ip?.usage || "shared";
+  dr.body.innerHTML = `<div class="l-stack">
+    ${ip ? "" : `<label class="c-field"><span class="c-field__label">IP 位址</span><input class="c-input u-mono" id="ip-addr" placeholder="203.0.113.10" autocomplete="off" spellcheck="false"></label>`}
+    <div class="c-field"><span class="c-field__label">用途</span>
+      <label class="c-check"><input type="radio" name="ip-usage" value="shared" ${usage === "shared" ? "checked" : ""}><span>共用：沒有專屬 IP 的網域都指到這裡</span></label>
+      <label class="c-check"><input type="radio" name="ip-usage" value="dedicated" ${usage === "dedicated" ? "checked" : ""}><span>專屬：分配給一個對象，只服務它的網域</span></label></div>
+    <label class="c-field"><span class="c-field__label">備註</span><input class="c-input" id="ip-note" maxlength="200" value="${esc(ip?.note || "")}"></label>
+    <span class="c-field__error" id="ip-err" role="alert"></span>
+    <div><button class="c-btn c-btn--primary" id="ip-save">${icon("check")}<span>${ip ? "儲存" : "登記"}</span></button></div></div>`;
+  $("#ip-addr", dr.el)?.focus();
+  $("#ip-save", dr.el).addEventListener("click", async (e) => {
+    showMsg($("#ip-err", dr.el), null);
+    const body = { usage: $("[name='ip-usage']:checked", dr.el).value, note: $("#ip-note", dr.el).value };
+    try {
+      if (ip) await busy(e.currentTarget, api(`/api/admin/ips/${encodeURIComponent(ip.address)}`, { method: "PUT", body }));
+      else await busy(e.currentTarget, api("/api/admin/ips", { method: "POST", body: { address: $("#ip-addr", dr.el).value, ...body } }));
+      toast(ip ? "已儲存" : "已登記"); dr.close();
+    } catch (err) { showMsg($("#ip-err", dr.el), err); }
+  });
+}
+/** 分配或改派專屬 IP（FR-OPS-17） */
+async function openIpAssign(ip) {
+  const dr = drawer({ title: `分配 ${ip.address}`, subtitle: "這個 IP 的 80／443 只會服務分配對象的網域，其他網域回 404。", onClose: () => currentPage() === "ips" && drawIps() });
+  dr.body.innerHTML = `<p class="u-muted">載入中…</p>`;
+  let opts;
+  try {
+    const [apps, envs, sys, mine] = await Promise.all([api("/api/apps"), api("/api/admin/environments"), api("/api/domains"), api("/api/my/domains?all=true")]);
+    opts = {
+      app: apps.map((a) => [a.id, a.name]),
+      environment: envs.filter((x) => x.kind === "production").map((x) => [x.subdomain, x.hostname]),
+      domain: [...sys.map((d) => d.hostname), ...mine.domains.flatMap((d) => d.hosts.map((h) => h.hostname))].sort().map((h) => [h, h]),
+    };
+  } catch (err) { dr.body.innerHTML = `<p class="c-msg c-msg--danger" role="alert">${esc(err.message)}</p>`; return; }
+  const kind0 = ip.target_kind || "environment";
+  dr.body.innerHTML = `<div class="l-stack">
+    <label class="c-field"><span class="c-field__label">對象種類</span><select class="c-select" id="ia-kind">${Object.entries(IP_KIND).map(([k, v]) => `<option value="${k}" ${k === kind0 ? "selected" : ""}>${v}</option>`).join("")}</select></label>
+    <label class="c-field"><span class="c-field__label">對象</span><select class="c-select" id="ia-target"></select><span class="c-field__hint" id="ia-hint"></span></label>
+    <span class="c-field__error" id="ia-err" role="alert"></span>
+    <div><button class="c-btn c-btn--primary" id="ia-save">${icon("link")}<span>${ip.target ? "改派" : "分配"}</span></button></div></div>`;
+  const kind = $("#ia-kind", dr.el), target = $("#ia-target", dr.el);
+  const HINT = { app: "綁到這個系統服務的已驗證網域。", environment: "這個環境的平臺子網域，以及指到它的用戶主機名稱。", domain: "只有這一個主機名稱。" };
+  const fill = () => {
+    target.innerHTML = opts[kind.value].map(([v, label]) => `<option value="${esc(v)}" ${v === ip.target ? "selected" : ""}>${esc(label)}</option>`).join("");
+    $("#ia-save", dr.el).disabled = !opts[kind.value].length;
+    $("#ia-hint", dr.el).textContent = opts[kind.value].length ? `在這個 IP 上服務：${HINT[kind.value]}` : "沒有可以選的對象。";
+  };
+  kind.addEventListener("change", fill);
+  fill();
+  $("#ia-save", dr.el).addEventListener("click", async (e) => {
+    showMsg($("#ia-err", dr.el), null);
+    try { await busy(e.currentTarget, api(`/api/admin/ips/${encodeURIComponent(ip.address)}/assignment`, { method: "PUT", body: { kind: kind.value, target: target.value } })); toast(`${ip.address} 已分配`); dr.close(); }
+    catch (err) { showMsg($("#ia-err", dr.el), err); }
+  });
 }
 
 // ─────────────── 使用者 FR-USER-01～02 ───────────────

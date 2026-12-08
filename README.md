@@ -507,6 +507,9 @@ services:
 | `API_LISTEN` | `0.0.0.0:8080` | 管理介面、REST API、MCP |
 | `HTTP_LISTEN` | `0.0.0.0:80` | 反向代理 HTTP |
 | `HTTPS_LISTEN` | `0.0.0.0:443` | 反向代理 HTTPS（SNI 直通或終結 TLS） |
+| `RELAY_HTTP_ADDR` / `RELAY_TLS_ADDR` | — | 轉接容器連進來的內部 HTTP／TLS 監聽位址（連線以 PROXY protocol 開頭，ADR 0040）；`deploy/docker-compose.yml` 已設為 `:8081`／`:8444`，未設定時不開啟 |
+| `RELAY_LISTEN_HTTP` / `RELAY_LISTEN_TLS` | `0.0.0.0:80` / `0.0.0.0:443` | 只用於 `caloud relay`：轉接容器對外監聽的位址（compose 預設改為 `:8880`／`:8843` 供驗證） |
+| `RELAY_HTTP_TARGET` / `RELAY_TLS_TARGET` | `127.0.0.1:8081` / `127.0.0.1:8444` | 只用於 `caloud relay`：本體的內部 port |
 | `CAFECA_WALLET` | `https://cafeca.io` | CAFECA 錢包網址（讀取 `/.well-known/cafeca-configuration`） |
 | `CAFECA_RPC` | — | 覆寫 RPC，建議使用自架或付費節點 |
 | `CAFECA_RPC_FALLBACKS` | — | 備用 RPC 端點，以逗號分隔；主要的 RPC 回 HTTP 錯誤、逾時或回應無法解析時依序改用 |

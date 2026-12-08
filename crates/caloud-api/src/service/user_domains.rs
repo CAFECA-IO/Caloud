@@ -213,19 +213,28 @@ async fn addresses(s: &AppState, hostname: &str) -> anyhow::Result<BTreeSet<Stri
     Ok(out)
 }
 
-/// FR-DOM-12：主機名稱的位址全部落在環境平臺子網域的位址之內才算已指向
-async fn points_to(s: &AppState, hostname: &str, env_hostname: &str) -> bool {
-    let (Ok(mine), Ok(edge)) = (addresses(s, hostname).await, addresses(s, env_hostname).await) else {
+/// 這個環境的網域應該指到的位址：IP 池有登記時用環境的專屬 IP 或共用 IP（ADR 0037），
+/// 還沒登記任何 IP 時退回環境平臺子網域目前解析到的位址
+async fn edge_addresses(s: &AppState, env_subdomain: &str, env_hostname: &str) -> BTreeSet<String> {
+    match super::ips::addresses_for_env(s, env_subdomain).await {
+        Ok(list) if !list.is_empty() => list.into_iter().collect(),
+        _ => addresses(s, env_hostname).await.unwrap_or_default(),
+    }
+}
+
+/// FR-DOM-12：主機名稱的位址全部落在環境應指向的位址之內才算已指向
+async fn points_to(s: &AppState, hostname: &str, env_subdomain: &str, env_hostname: &str) -> bool {
+    let Ok(mine) = addresses(s, hostname).await else {
         return false;
     };
-    !mine.is_empty() && mine.is_subset(&edge)
+    !mine.is_empty() && mine.is_subset(&edge_addresses(s, env_subdomain, env_hostname).await)
 }
 
 /// 重新檢查一個主機名稱的 DNS 並寫回；回傳是否已指向
 async fn refresh_dns(s: &AppState, r: &Row) -> ApiResult<bool> {
-    let ok = match r.env_hostname.as_deref() {
-        Some(env_host) => points_to(s, &r.hostname, env_host).await,
-        None => false,
+    let ok = match (r.env_subdomain.as_deref(), r.env_hostname.as_deref()) {
+        (Some(sub), Some(env_host)) => points_to(s, &r.hostname, sub, env_host).await,
+        _ => false,
     };
     sqlx::query("UPDATE domains SET dns_ok = ?, dns_checked_at = ? WHERE hostname = ?")
         .bind(ok)
@@ -283,7 +292,8 @@ async fn host_view(s: &AppState, r: &Row, root: &Row, edge: &mut HashMap<String,
     if let Some(env_host) = r.env_hostname.as_deref() {
         if apex {
             if !edge.contains_key(env_host) {
-                let ips = addresses(s, env_host).await.map(|a| a.into_iter().collect()).unwrap_or_default();
+                let sub = r.env_subdomain.as_deref().unwrap_or_default();
+                let ips = edge_addresses(s, sub, env_host).await.into_iter().collect();
                 edge.insert(env_host.to_string(), ips);
             }
             for ip in edge.get(env_host).into_iter().flatten() {

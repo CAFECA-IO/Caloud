@@ -151,6 +151,14 @@ pub fn router(state: AppState) -> Router {
         .route("/api/admin/nodes/join-tokens", post(admin::join_token))
         .route("/api/admin/nodes/{id}", delete(admin::delete_node))
         .route("/api/admin/nodes/{id}/drain", post(admin::drain_node))
+        // 固定 IP 池（ADR 0037、ADR 0040）
+        .route("/api/admin/ips", get(admin::list_ips).post(admin::create_ip))
+        .route("/api/admin/ips/{address}", put(admin::update_ip).delete(admin::delete_ip))
+        .route(
+            "/api/admin/ips/{address}/assignment",
+            put(admin::assign_ip).delete(admin::release_ip),
+        )
+        .route("/api/admin/ips/{address}/check", post(admin::check_ip))
         // 自動搬移（ADR 0039）
         .route("/api/admin/failover", get(admin::failover).put(admin::set_failover))
         .route("/api/admin/nodes/{id}/failover", put(admin::set_node_failover))
