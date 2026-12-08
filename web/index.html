@@ -2029,9 +2029,8 @@ async function drawFailoverSettings(data) {
     <div class="l-grid"><label class="c-field"><span class="c-field__label">搬移門檻（分鐘）</span><input class="c-input u-mono" id="fo-min" type="number" min="1" max="60" value="${esc(f.threshold_minutes)}"><span class="c-field__hint">節點沒有心跳 60 秒標為離線，再持續這麼久才搬移。</span></label></div>
     <span class="c-field__error" id="fo-err" role="alert"></span>
     <div><button class="c-btn c-btn--primary" id="fo-save">${icon("check")}<span>儲存</span></button></div>
-    <div class="c-table-wrap"><table class="c-table"><thead><tr><th>平臺節點</th><th>狀態</th><th>離線時自動搬移</th></tr></thead><tbody>${f.nodes.map((n) => `<tr>
-      <td class="c-table__primary">${esc(n.name)}</td><td>${statusPill("node", n.status)}${n.offline_secs ? ` <span class="u-small u-muted">已離線 ${mins(n.offline_secs)}</span>` : ""}</td>
-      <td><div class="l-row">${UI.switchHtml({ id: `fo-node-${n.id}`, label: n.failover ? "開啟" : "關閉", hint: n.failover ? "" : "例如預定維護", checked: n.failover })}</div></td></tr>`).join("") || `<tr><td colspan="3" class="u-small u-muted">還沒有平臺節點</td></tr>`}</tbody></table></div>
+    <p class="u-small u-muted">各節點離線時是否自動搬移。預定維護前可以先關閉該節點。</p>
+    ${f.nodes.map((n) => UI.switchHtml({ id: `fo-node-${n.id}`, label: n.name, hint: n.status === "offline" ? `已離線 ${mins(n.offline_secs)}` : n.status === "draining" ? "排空中" : "運作中", checked: n.failover })).join("") || '<p class="u-small u-muted">還沒有平臺節點。</p>'}
     ${f.orphans.length ? `<p class="u-small u-muted">殘留環境：節點重新連線時，已搬到其他節點（或已不存在）的環境會被停止。資料保留 7 天後自動清除。</p>
     <div class="c-table-wrap"><table class="c-table"><thead><tr><th>環境</th><th>節點</th><th>停止時間</th><th><span class="u-sr-only">操作</span></th></tr></thead><tbody>${f.orphans.map((o) => `<tr>
       <td class="c-table__primary u-mono">${esc(o.env)}</td><td>${esc(o.node_name)}</td><td>${relTime(o.stopped_at)}</td>
