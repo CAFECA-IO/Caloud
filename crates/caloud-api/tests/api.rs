@@ -42,6 +42,10 @@ struct MockState {
     txt: Arc<Mutex<HashMap<String, String>>>,
     /// DoH 的 A 紀錄：主機名稱 → 位址（每行一個）
     a: Arc<Mutex<HashMap<String, String>>>,
+    /// 替身 Cloudflare 的 A／AAAA 記錄：(類型, 名稱, 內容)
+    records: Arc<Mutex<Vec<(String, String, String)>>>,
+    /// 替身 Cloudflare 刪除記錄時回報失敗
+    cf_delete_fails: Arc<Mutex<bool>>,
     /// 替身 GitHub 收到的 Checks 與留言呼叫：(方法, 路徑, 內容)
     gh: Arc<Mutex<Vec<(String, String, Value)>>>,
     /// 替身 GitHub 收到的 Deployments 呼叫（ADR 0023）：(路徑, 內容)
@@ -227,6 +231,12 @@ async fn spawn_mock() -> (String, MockState) {
             post(|State(s): State<MockState>, Json(b): Json<Value>| async move {
                 let name = b["name"].as_str().unwrap_or_default().to_string();
                 let value = b["content"].as_str().unwrap_or_default().to_string();
+                let kind = b["type"].as_str().unwrap_or_default().to_string();
+                if kind != "TXT" {
+                    assert_eq!(b["proxied"], false, "專屬 IP 的記錄不經代理");
+                    s.records.lock().unwrap().push((kind, name.clone(), value.clone()));
+                    return Json(json!({ "success": true, "result": { "id": format!("{name}|{value}") } }));
+                }
                 let mut txt = s.txt.lock().unwrap();
                 let e = txt.entry(name.clone()).or_default();
                 if !e.is_empty() {
@@ -234,6 +244,18 @@ async fn spawn_mock() -> (String, MockState) {
                 }
                 e.push_str(&value);
                 Json(json!({ "success": true, "result": { "id": format!("{name}|{value}") } }))
+            })
+            .get(|State(s): State<MockState>, Query(q): Query<HashMap<String, String>>| async move {
+                let want = |k: &str| q.get(k).cloned().unwrap_or_default();
+                let result: Vec<Value> = s
+                    .records
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .filter(|(t, n, c)| *t == want("type") && *n == want("name") && *c == want("content"))
+                    .map(|(_, n, c)| json!({ "id": format!("{n}|{c}") }))
+                    .collect();
+                Json(json!({ "success": true, "errors": [], "result": result }))
             }),
         )
         .route(
@@ -241,6 +263,10 @@ async fn spawn_mock() -> (String, MockState) {
             axum::routing::delete(
                 |State(s): State<MockState>, axum::extract::Path((_, id)): axum::extract::Path<(String, String)>| async move {
                     let (name, value) = id.split_once('|').unwrap_or_default();
+                    if *s.cf_delete_fails.lock().unwrap() {
+                        return Json(json!({ "success": false, "errors": [{ "code": 7003, "message": "Could not route" }] }));
+                    }
+                    s.records.lock().unwrap().retain(|(_, n, c)| !(n == name && c == value));
                     let mut txt = s.txt.lock().unwrap();
                     if let Some(e) = txt.get_mut(name) {
                         *e = e.lines().filter(|l| *l != value).collect::<Vec<_>>().join("\n");
@@ -6366,6 +6392,139 @@ async fn admin_manages_ip_pool_and_assignments() {
         .await
         .unwrap();
     assert_eq!(actions, ["ip_assign", "ip_create", "ip_delete", "ip_release", "ip_update"]);
+}
+
+// FR-OPS-17（ADR 0037 §5）：取得專屬 IP 的平臺子網域自動建立 Cloudflare A 記錄，IP 檢查通過才建立；
+// 收回時先刪除記錄，刪不掉就不收回
+#[tokio::test]
+async fn dedicated_ip_manages_cloudflare_records() {
+    let env = Env::new().await;
+    let (admin, _member) = admin_and_member(&env).await;
+    let owner = format!("{:#x}", acct(0xb2));
+    let (st, v) = env
+        .call(
+            "POST",
+            "/api/admin/domain-pools",
+            &admin,
+            Some(json!({ "root": "caloud.tw", "purposes": ["production"], "cloudflare_zone": "caloud.tw", "cloudflare_token": "cf-good" })),
+        )
+        .await;
+    assert_eq!(st, StatusCode::CREATED, "{v}");
+    seed_project_env(&env, &owner, "p-dns", "dnsenv01", "n-dns", 9).await;
+    seed_project_env(&env, &owner, "p-dns2", "dnsenv02", "n-dns", 10).await;
+    for body in [
+        json!({ "address": "203.0.113.1" }),
+        json!({ "address": "203.0.113.9", "usage": "dedicated" }),
+    ] {
+        assert_eq!(env.call("POST", "/api/admin/ips", &admin, Some(body)).await.0, StatusCode::CREATED);
+    }
+    let assign = "/api/admin/ips/203.0.113.9/assignment";
+    let records = || env.mock.records.lock().unwrap().clone();
+    let to = |sub: &str| Some(json!({ "kind": "environment", "target": sub }));
+
+    // IP 還沒檢查通過：不建立記錄，等待檢查
+    let (st, ip) = env.call("PUT", assign, &admin, to("dnsenv01")).await;
+    assert_eq!((st, &ip["dns_status"]), (StatusCode::OK, &json!("pending")), "{ip}");
+    assert!(records().is_empty());
+    // 檢查通過後建立 A 記錄（覆蓋 wildcard）；重複同步不會多建
+    sqlx::query("UPDATE ip_addresses SET status = 'ready'")
+        .execute(&env.db)
+        .await
+        .unwrap();
+    for _ in 0..2 {
+        let (st, ip) = env.call("PUT", assign, &admin, to("dnsenv01")).await;
+        assert_eq!((st, &ip["dns_status"]), (StatusCode::OK, &json!("ok")), "{ip}");
+    }
+    assert_eq!(
+        records(),
+        [("A".to_string(), "dnsenv01.caloud.tw".to_string(), "203.0.113.9".to_string())]
+    );
+    // 刪除失敗：不收回、不改派，分配維持原狀
+    *env.mock.cf_delete_fails.lock().unwrap() = true;
+    for (method, body) in [("DELETE", None), ("PUT", to("dnsenv02"))] {
+        let (st, e) = env.call(method, assign, &admin, body).await;
+        assert_eq!(st, StatusCode::SERVICE_UNAVAILABLE, "{e}");
+        let msg = e["error"].as_str().unwrap();
+        assert!(msg.contains("dnsenv01.caloud.tw") && msg.contains("分配沒有變更"), "{msg}");
+        assert!(!msg.contains("cf-good"), "{msg}");
+    }
+    let (_, list) = env.call("GET", "/api/admin/ips", &admin, None).await;
+    let ip = list.as_array().unwrap().iter().find(|i| i["address"] == "203.0.113.9").unwrap();
+    assert_eq!((&ip["target"], &ip["dns_status"]), (&json!("dnsenv01"), &json!("ok")));
+    // 改派：先刪舊記錄再建新記錄
+    *env.mock.cf_delete_fails.lock().unwrap() = false;
+    let (st, ip) = env.call("PUT", assign, &admin, to("dnsenv02")).await;
+    assert_eq!((st, &ip["dns_status"]), (StatusCode::OK, &json!("ok")), "{ip}");
+    assert_eq!(
+        records(),
+        [("A".to_string(), "dnsenv02.caloud.tw".to_string(), "203.0.113.9".to_string())]
+    );
+    // 記錄已被手動刪除：收回照樣成功
+    env.mock.records.lock().unwrap().clear();
+    *env.mock.cf_delete_fails.lock().unwrap() = true;
+    let (st, ip) = env.call("DELETE", assign, &admin, None).await;
+    assert_eq!(
+        (st, &ip["target"], &ip["dns_status"]),
+        (StatusCode::OK, &Value::Null, &Value::Null),
+        "{ip}"
+    );
+    let actions: Vec<String> = sqlx::query_scalar("SELECT action FROM audit_log WHERE action LIKE 'ip_dns_%' ORDER BY id")
+        .fetch_all(&env.db)
+        .await
+        .unwrap();
+    assert_eq!(actions, ["ip_dns_create", "ip_dns_delete", "ip_dns_create"]);
+}
+
+// FR-OPS-17（ADR 0037 §5）：系統服務的主機 port 在下一次部署時改綁到專屬 IP；還沒部署前標示尚未生效
+#[tokio::test]
+async fn system_service_binds_ports_to_dedicated_ip_on_next_deploy() {
+    let env = Env::new().await;
+    let (admin, _member) = admin_and_member(&env).await;
+    let compose =
+        "services:\n  relay:\n    image: x\n    ports: ['443:443', '7842:7842/udp']\n  lk:\n    image: y\n    network_mode: host\n";
+    let (st, app) = env
+        .call(
+            "POST",
+            "/api/apps",
+            &admin,
+            Some(json!({ "name": "relay", "compose_yaml": compose, "privileged": true })),
+        )
+        .await;
+    assert_eq!(st, StatusCode::CREATED, "{app}");
+    let id = app["id"].as_str().unwrap().to_string();
+    env.wait_app_status(&admin, &id, "running").await;
+    let override_file = env.dir.join("data/apps").join(&id).join("caloud.override.yml");
+    assert!(!std::fs::read_to_string(&override_file).unwrap().contains("CALOUD_BIND_IP"));
+
+    for body in [
+        json!({ "address": "203.0.113.1" }),
+        json!({ "address": "203.0.113.9", "usage": "dedicated", "bind_address": "10.0.0.9" }),
+    ] {
+        assert_eq!(env.call("POST", "/api/admin/ips", &admin, Some(body)).await.0, StatusCode::CREATED);
+    }
+    let assign = "/api/admin/ips/203.0.113.9/assignment";
+    let (st, ip) = env.call("PUT", assign, &admin, Some(json!({ "kind": "app", "target": id }))).await;
+    assert_eq!(st, StatusCode::OK, "{ip}");
+    assert_eq!(ip["redeploy_needed"], true, "分配後還沒部署");
+    assert_eq!(ip["dns_status"], "none");
+
+    // 重新部署：port 綁在主機上實際的位址（一對一 NAT 時是 bind_address），host 網路的服務取得環境變數
+    let (st, _) = env.call("POST", &format!("/api/apps/{id}/deploy"), &admin, None).await;
+    assert!(st.is_success(), "{st}");
+    env.wait_app_status(&admin, &id, "running").await;
+    let ov = std::fs::read_to_string(&override_file).unwrap();
+    assert!(ov.contains("10.0.0.9:7842:7842/udp") && !ov.contains("443:443"), "{ov}");
+    assert!(ov.contains("CALOUD_BIND_IP: 10.0.0.9"), "{ov}");
+    let (_, list) = env.call("GET", "/api/admin/ips", &admin, None).await;
+    let ip = list.as_array().unwrap().iter().find(|i| i["address"] == "203.0.113.9").unwrap();
+    assert_eq!(ip["redeploy_needed"], false, "{ip}");
+
+    // 收回後下一次部署解除綁定
+    assert_eq!(env.call("DELETE", assign, &admin, None).await.0, StatusCode::OK);
+    env.call("POST", &format!("/api/apps/{id}/deploy"), &admin, None).await;
+    env.wait_app_status(&admin, &id, "running").await;
+    let ov = std::fs::read_to_string(&override_file).unwrap();
+    assert!(!ov.contains("10.0.0.9"), "{ov}");
 }
 
 // ───────────────────────── 用戶托管網域（ADR 0038） ─────────────────────────

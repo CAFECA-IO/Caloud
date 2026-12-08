@@ -252,8 +252,8 @@ Caloud 是自架的容器托管平台。管理者以 CAFECA 身分登入 Web 介
 | FR-OPS-15 | 控制面與 agent 以編譯時寫入的 commit 識別版本：`GET /api/version`、回應標頭 `X-Caloud-Build`、主控台顯示版本並在伺服器更新後提示重新整理；節點頁標示 agent 版本與控制面不同（[ADR 0023](adr/0023-versions.md)） | P0 | M7 |
 | FR-OPS-14 | 祕密（Cloudflare 權杖，之後的祕密變數）以主金鑰 `CALOUD_MASTER_KEY` 加密保存（ChaCha20-Poly1305）；主金鑰只來自環境變數，不寫入資料庫、日誌或 API 回應；未設定時拒絕設定祕密 | P0 | M4 |
 | FR-OPS-16 | 固定 IP 池：Admin 以上在後台登記固定 IP（IPv4／IPv6）：位址、所在位置（Edge 或 Runner 的網段群組）、主機上實際綁定的位址（一對一 NAT 時）、用途（共用／專屬）、備註；登記時實際檢查可綁定；分配中的 IP 不能移除；至少保留一個共用 IP，介面提示的 A／AAAA 記錄由此取得（[ADR 0037](adr/0037-ip-pool.md)） | P1 | M7 |
-| FR-OPS-17 | 專屬 IP 分配：Admin 以上可把專屬 IP 分配給系統服務、專案的 production 環境或單一網域，可隨時改派、收回；一個 IP 同時只屬於一個對象；5 秒內生效、不重新啟動 Caloud、寫稽核；網域池有 Cloudflare 權杖時自動建立與刪除平臺子網域的 A／AAAA 記錄；用戶可看到自己專案的專屬 IP（ADR 0037） | P1 | M7 |
-| FR-OPS-18 | Edge 上的專屬 IP：`:80`／`:443` 只服務分配對象的網域，其他 Host 回 404；可設定 TCP port 轉發表（對外 port → 服務:port），經 Runner 通道原封轉送，可選 PROXY protocol v2；不可轉發 25 與 Caloud 本體使用的 port；不轉發 UDP（ADR 0037） | P1 | M7 |
+| FR-OPS-17 | 專屬 IP 分配：Admin 以上可把專屬 IP 分配給系統服務、專案的 production 環境或單一網域，可隨時改派、收回；一個 IP 同時只屬於一個對象；5 秒內生效、不重新啟動 Caloud、寫稽核；系統服務的主機 port 在下一次部署時改綁到專屬 IP，後台標示尚未生效；網域池有 Cloudflare 權杖時，IP 檢查通過後自動建立平臺子網域的 A／AAAA 記錄，收回時刪除（刪除失敗不收回）；用戶可看到自己專案的專屬 IP（ADR 0037） | P1 | M7 |
+| FR-OPS-18 | Edge 上的專屬 IP：`:80`／`:443` 只服務分配對象的網域，其他 Host 回 404；沒有 SNI 的 TLS 連線交給分配對象的主要網域；可設定 TCP port 轉發表（對外 port → 服務:port），經 Runner 通道原封轉送，可選 PROXY protocol v2；不可轉發 25 與 Caloud 本體使用的 port；不轉發 UDP（ADR 0037） | P1 | M7 |
 | FR-OPS-19 | Runner 直連的專屬 IP：位於 Runner 網段群組的 IP 由 agent 綁到環境所在節點，以 DNAT 把指定的 TCP／UDP port 轉給環境，出站可用該 IP；環境只能排在同群組的節點；agent 與控制面失聯超過搬移門檻時自行釋放該 IP（ADR 0037） | P2 | M7 |
 | FR-OPS-20 | 自動搬移：平臺節點持續離線超過搬移門檻（預設 5 分鐘，後台可調 1～60 分鐘，可整體或依節點關閉）時，其上的 production 依專案的搬移方式（FR-ENV-18）自動在其他平臺節點重建，子網域、用戶主機名稱與 Edge 上的專屬 IP 不變；容量不足時等待並告警；staging 於下次喚醒時重建，驗證重新排隊，用戶自有設備上的環境不自動搬移（ADR 0039） | P1 | M7 |
 | FR-OPS-21 | 搬移的誤判防護與隔離：同時離線的平臺節點超過半數時暫停自動搬移並告警；同一環境 30 分鐘內最多自動搬移一次；原節點重新連線時 agent 依控制面的清單先停止已搬走的環境才接新工作，其 volume 保留 7 天並列在後台（ADR 0039） | P1 | M7 |

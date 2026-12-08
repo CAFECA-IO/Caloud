@@ -406,11 +406,14 @@
 
 ```json
 { "address": "203.0.113.9", "location": "edge", "bind_address": null, "usage": "dedicated", "status": "ready", "note": "", "checked_at": 0, "created_at": 0,
-  "target_kind": "environment", "target": "jhp72w0x", "target_label": "Unimatrix（jhp72w0x.caloud.tw）", "assigned_at": 0 }
+  "target_kind": "environment", "target": "jhp72w0x", "target_label": "Unimatrix（jhp72w0x.caloud.tw）", "assigned_at": 0,
+  "dns_status": "ok", "dns_error": null, "redeploy_needed": false }
 ```
 
 - `usage`：`shared`（共用，給所有網域）｜`dedicated`（專屬，分配給一個對象）。`status`：`pending`（尚未檢查）｜`ready`｜`unreachable`。
 - `target_kind`：`app`（系統服務，`target` 為 App ID）｜`environment`（production 環境，`target` 為子網域 ID）｜`domain`（單一主機名稱）。未分配時三個 `target*` 欄位為 null；對象已不存在時 `target_label` 為 null，這個 IP 不服務任何網域。
+- `dns_status`（只有分配給環境時有意義）：`none`（不需要：平臺子網域所屬的網域池沒有 Cloudflare 權杖）｜`pending`（IP 還沒檢查通過，通過後自動建立）｜`ok`（A／AAAA 記錄已建立）｜`error`（建立失敗，原因在 `dns_error`，再按一次檢查會重試）。未分配時為 null。
+- `redeploy_needed`：分配給特權系統服務，而最近一次成功部署還沒有把主機 port 綁到這個 IP 時為 true（ADR 0037 §5）。
 
 **POST /api/admin/ips** `{ "address": "203.0.113.9", "usage": "shared" | "dedicated", "note"?, "bind_address"? }` → `201 IpAddress`；位址會正規化；`400` 格式錯誤或不能對外使用的位址；`409` 已登記。
 
@@ -418,9 +421,9 @@
 
 **DELETE /api/admin/ips/{address}** → `204`；分配中或最後一個共用 IP（還有其他 IP 時）回 `409`。
 
-**PUT /api/admin/ips/{address}/assignment** `{ "kind": "app" | "environment" | "domain", "target": "…" }` → `200 IpAddress`；**DELETE** 同一路徑為收回（`200 IpAddress`；PUT 傳 `null` 也可以）；只有專屬 IP 可以分配；已分配時直接改派。變更後路由規則立即重新載入。
+**PUT /api/admin/ips/{address}/assignment** `{ "kind": "app" | "environment" | "domain", "target": "…" }` → `200 IpAddress`；**DELETE** 同一路徑為收回（`200 IpAddress`；PUT 傳 `null` 也可以）；只有專屬 IP 可以分配；已分配時直接改派。變更後路由規則立即重新載入。原本分配給環境並建有 Cloudflare 記錄時，收回或改派會先刪除記錄；刪除失敗回 `503`，分配不變。分配給系統服務時，主機 port 在下一次部署才改綁或解除（不自動重新部署）。
 
-**POST /api/admin/ips/{address}/check** → `200 IpAddress`：平臺連到該位址的 `:80` 讀取 `/.well-known/caloud-ip`，回應等於登記的位址才是 `ready`，否則 `unreachable`。
+**POST /api/admin/ips/{address}/check** → `200 IpAddress`：平臺連到該位址的 `:80` 讀取 `/.well-known/caloud-ip`，回應等於登記的位址才是 `ready`，否則 `unreachable`。結果為 `ready` 且分配給環境時，一併建立（或重試）Cloudflare A／AAAA 記錄。
 
 `GET /api/projects/{id}` 另回 `ips`：這個專案 production 環境的專屬 IP（字串陣列，FR-OPS-17）。用戶主機名稱的 `dns_records`（根網域的 A／AAAA）與「已指向」判斷：IP 池有檢查通過（`ready`）的位址時，以環境的專屬 IP（沒有則共用 IP）為準；沒有可用的位址時維持以環境平臺子網域解析到的位址為準。還沒檢查或連不到的 IP 不會拿來請用戶設定 DNS。
 

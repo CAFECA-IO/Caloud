@@ -89,7 +89,11 @@ async fn handle(mut client: TcpStream, peer: SocketAddr, proxy: Proxy, acceptor:
         }
     })
     .await??;
-    let Some(sni) = sni else { anyhow::bail!("no SNI") };
+    // FR-OPS-18：專屬 IP 上沒有 SNI 的連線交給分配對象的主要網域；共用 IP 上關閉
+    let fallback = sni.is_none();
+    let Some(sni) = sni.or_else(|| proxy.routes.ip_primary_host(dst)) else {
+        anyhow::bail!("no SNI")
+    };
     // FR-OPS-18：專屬 IP 只服務分配對象的網域
     if !proxy.routes.ip_allows(dst, &sni) {
         anyhow::bail!("{sni} is not served on this address");
@@ -101,9 +105,15 @@ async fn handle(mut client: TcpStream, peer: SocketAddr, proxy: Proxy, acceptor:
         tokio::io::copy_bidirectional(&mut client, &mut upstream).await?;
         return Ok(());
     }
-    if proxy.certs.resolve(&sni).is_none() {
+    let Some(cert) = proxy.certs.resolve(&sni) else {
         anyhow::bail!("no passthrough route or certificate for {sni}");
-    }
+    };
+    // ClientHello 沒有 SNI 時 rustls 選不到憑證：直接指定主要網域的憑證
+    let acceptor = if fallback {
+        TlsAcceptor::from(crate::tls::single_cert_config(cert.key))
+    } else {
+        acceptor
+    };
     // ADR 0016：已讀出的 ClientHello 先交還給 rustls
     let tls = tokio::time::timeout(
         Duration::from_secs(10),
@@ -243,20 +253,27 @@ mod tests {
 
     /// 組出最小的 ClientHello（含 server_name 與 ALPN 兩個擴充）
     fn hello(sni: &str) -> Vec<u8> {
-        let name = sni.as_bytes();
-        let mut sn = vec![];
-        sn.extend(((name.len() + 3) as u16).to_be_bytes());
-        sn.push(0);
-        sn.extend((name.len() as u16).to_be_bytes());
-        sn.extend(name);
+        hello_with(Some(sni))
+    }
+
+    /// `sni` 為 None 時只有 ALPN 擴充
+    fn hello_with(sni: Option<&str>) -> Vec<u8> {
         let alpn = b"\x00\x0b\x0aacme-tls/1";
         let mut ext = vec![];
         ext.extend(16u16.to_be_bytes());
         ext.extend((alpn.len() as u16).to_be_bytes());
         ext.extend(alpn);
-        ext.extend(0u16.to_be_bytes());
-        ext.extend((sn.len() as u16).to_be_bytes());
-        ext.extend(sn);
+        if let Some(sni) = sni {
+            let name = sni.as_bytes();
+            let mut sn = vec![];
+            sn.extend(((name.len() + 3) as u16).to_be_bytes());
+            sn.push(0);
+            sn.extend((name.len() as u16).to_be_bytes());
+            sn.extend(name);
+            ext.extend(0u16.to_be_bytes());
+            ext.extend((sn.len() as u16).to_be_bytes());
+            ext.extend(sn);
+        }
         let mut body = vec![0x03, 0x03];
         body.extend([7u8; 32]);
         body.push(0); // session id
@@ -329,6 +346,72 @@ mod tests {
         c.write_all(&hello("other.cafeca.io")).await.unwrap();
         let mut b = [0u8; 1];
         assert_eq!(c.read(&mut b).await.unwrap_or(0), 0);
+    }
+
+    // FR-OPS-18：專屬 IP 上沒有 SNI 的連線交給分配對象的主要網域；共用 IP 與還沒分配的專屬 IP 關閉
+    #[tokio::test]
+    async fn no_sni_on_dedicated_ip_goes_to_primary_host() {
+        use caloud_core::model::Route;
+        let upstream = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let up_addr = upstream.local_addr().unwrap();
+        let routes = RouteTable::default();
+        routes.replace(vec![Route {
+            hostname: "db.example.com".into(),
+            upstream: "http://x".into(),
+            passthrough: Some(up_addr.to_string()),
+            node: None,
+            commit: None,
+            paused: false,
+            sleeping: false,
+            moving: false,
+        }]);
+        routes.set_ip_rules(vec![
+            ("203.0.113.9".into(), vec!["db.example.com".into(), "other.example.com".into()]),
+            ("203.0.113.10".into(), vec![]),
+        ]);
+        let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = l.local_addr().unwrap();
+        tokio::spawn(serve_tls_relay_listener(
+            l,
+            routes,
+            TunnelRegistry::default(),
+            CertStore::default(),
+            vec!["127.0.0.1".parse().unwrap()],
+        ));
+        let h = hello_with(None);
+        assert_eq!(parse_sni(&h), Hello::Done(None));
+        let connect = |dst: &'static str| {
+            let h = h.clone();
+            async move {
+                let mut c = TcpStream::connect(addr).await.unwrap();
+                c.write_all(&crate::relay::encode(
+                    "198.51.100.7:40000".parse().unwrap(),
+                    format!("{dst}:443").parse().unwrap(),
+                ))
+                .await
+                .unwrap();
+                c.write_all(&h).await.unwrap();
+                c
+            }
+        };
+        let expect = h.clone();
+        let server = tokio::spawn(async move {
+            let (mut s, _) = upstream.accept().await.unwrap();
+            let mut got = vec![0u8; expect.len()];
+            s.read_exact(&mut got).await.unwrap();
+            assert_eq!(got, expect);
+            s.write_all(b"pong").await.unwrap();
+        });
+        let mut c = connect("203.0.113.9").await;
+        let mut pong = [0u8; 4];
+        c.read_exact(&mut pong).await.unwrap();
+        assert_eq!(&pong, b"pong");
+        server.await.unwrap();
+        for dst in ["203.0.113.10", "198.51.100.1"] {
+            let mut c = connect(dst).await;
+            let mut b = [0u8; 1];
+            assert_eq!(c.read(&mut b).await.unwrap_or(0), 0, "{dst}");
+        }
     }
 
     /// 回應請求的 x-forwarded-proto 與 host 的上游

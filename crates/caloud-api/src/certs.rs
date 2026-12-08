@@ -560,7 +560,7 @@ async fn txt_visible(s: &AppState, name: &str, value: &str) -> bool {
 }
 
 /// 解開網域池的 Cloudflare 權杖，回傳（權杖, zone id）
-async fn pool_token(s: &AppState, root: &str) -> anyhow::Result<(String, String)> {
+pub(crate) async fn pool_token(s: &AppState, root: &str) -> anyhow::Result<(String, String)> {
     let key = s
         .master_key
         .as_ref()

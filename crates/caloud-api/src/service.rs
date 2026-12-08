@@ -581,6 +581,12 @@ fn spawn_deploy(s: AppState, app: App, compose: Option<ValidatedCompose>) {
             };
             let services = app.service_list();
             let reserved = s.cfg.reserved_ports();
+            // FR-OPS-17：特權 App 的主機 port 只綁在分配給它的專屬 IP
+            let bind_ips = if app.privileged {
+                ips::bind_addresses(&s.db, &app.id).await?
+            } else {
+                Vec::new()
+            };
             let spec = DeploySpec {
                 compose: &compose,
                 git: git.as_ref(),
@@ -588,8 +594,16 @@ fn spawn_deploy(s: AppState, app: App, compose: Option<ValidatedCompose>) {
                 services: services.as_deref(),
                 privileged: app.privileged,
                 reserved_ports: &reserved,
+                bind_ips: &bind_ips,
             };
-            s.runner.deploy(&app.id, spec).await
+            let project = s.runner.deploy(&app.id, spec).await?;
+            // 記下這次部署套用的位址，後台據此標示分配是否已生效（ADR 0037 §5）
+            sqlx::query("UPDATE apps SET bind_ips = ? WHERE id = ?")
+                .bind(bind_ips.join(","))
+                .bind(&app.id)
+                .execute(&s.db)
+                .await?;
+            Ok(project)
         };
         let result = match tokio::time::timeout(limit, job).await {
             Ok(r) => r,

@@ -38,6 +38,11 @@ pub struct IpAddress {
     pub assigned_at: Option<i64>,
     /// 分配對象的顯示名稱；對象已不存在時為 None
     pub target_label: Option<String>,
+    /// Cloudflare A／AAAA 記錄：`none`｜`pending`｜`ok`｜`error`（ADR 0037 §5）；未分配時為 None
+    pub dns_status: Option<String>,
+    pub dns_error: Option<String>,
+    /// 分配給特權系統服務，但最近一次成功部署還沒有把主機 port 綁到這個 IP
+    pub redeploy_needed: bool,
 }
 
 const SELECT: &str = "SELECT i.address, i.location, i.bind_address, i.usage, i.status, i.note, i.checked_at, i.created_at, \
@@ -46,7 +51,8 @@ const SELECT: &str = "SELECT i.address, i.location, i.bind_address, i.usage, i.s
        WHEN 'app' THEN (SELECT name FROM apps WHERE id = a.target) \
        WHEN 'environment' THEN (SELECT COALESCE(p.name || '（' || e.hostname || '）', e.hostname) FROM environments e LEFT JOIN projects p ON p.id = e.project WHERE e.subdomain = a.target) \
        WHEN 'domain' THEN (SELECT hostname FROM domains WHERE hostname = a.target) \
-     END AS target_label \
+     END AS target_label, a.dns_status, a.dns_error, \
+     COALESCE(CASE WHEN a.target_kind = 'app' THEN (SELECT privileged AND instr(',' || bind_ips || ',', ',' || COALESCE(i.bind_address, i.address) || ',') = 0 FROM apps WHERE id = a.target) END, 0) AS redeploy_needed \
      FROM ip_addresses i LEFT JOIN ip_assignments a ON a.address = i.address";
 
 #[derive(Debug, Default, Deserialize)]
@@ -230,6 +236,13 @@ pub async fn delete(s: &AppState, me: &CurrentUser, address: &str) -> ApiResult<
 pub async fn assign(s: &AppState, me: &CurrentUser, address: &str, input: Option<AssignInput>) -> ApiResult<IpAddress> {
     me.require_admin()?;
     let cur = get(s, &key(address)).await?;
+    // 原本的對象有 Cloudflare 記錄時先刪除；刪不掉就不變更（ADR 0037 §5）。對象沒變時不動記錄
+    let same = input.as_ref().is_some_and(|a| {
+        cur.target_kind.as_deref() == Some(a.kind.as_str()) && cur.target.as_deref() == Some(a.target.trim().to_ascii_lowercase().as_str())
+    });
+    if !same {
+        remove_dns(s, me, &cur).await?;
+    }
     let Some(a) = input else {
         sqlx::query("DELETE FROM ip_assignments WHERE address = ?")
             .bind(&cur.address)
@@ -289,10 +302,156 @@ pub async fn assign(s: &AppState, me: &CurrentUser, address: &str, input: Option
         me.audit_detail(Some(&detail)).as_deref(),
     )
     .await;
+    sync_dns(s, me, &get(s, &cur.address).await?).await?;
     get(s, &cur.address).await
 }
 
-/// `POST /api/admin/ips/{address}/check`：從平臺連到這個 IP 的 80 port，確認連線經轉接容器送達並帶著正確的目的位址
+fn record_kind(address: &str) -> &'static str {
+    if address.contains(':') {
+        "AAAA"
+    } else {
+        "A"
+    }
+}
+
+/// 這個分配要管理的 Cloudflare 記錄：（主機名稱, 網域池）。
+/// 只有分配給環境、而且環境的平臺子網域屬於設有 Cloudflare 權杖的網域池時才有
+async fn dns_target(s: &AppState, ip: &IpAddress) -> ApiResult<Option<(String, String)>> {
+    if ip.target_kind.as_deref() != Some("environment") {
+        return Ok(None);
+    }
+    let Some(hostname): Option<String> = sqlx::query_scalar("SELECT hostname FROM environments WHERE subdomain = ?")
+        .bind(&ip.target)
+        .fetch_optional(&s.db)
+        .await?
+    else {
+        return Ok(None);
+    };
+    let roots: Vec<String> =
+        sqlx::query_scalar("SELECT root FROM domain_pools WHERE cloudflare_token_enc IS NOT NULL AND cloudflare_zone_id IS NOT NULL")
+            .fetch_all(&s.db)
+            .await?;
+    Ok(roots
+        .into_iter()
+        .filter(|r| hostname.strip_suffix(r.as_str()).is_some_and(|p| p.ends_with('.')))
+        .max_by_key(String::len)
+        .map(|root| (hostname, root)))
+}
+
+/// FR-OPS-17：為取得專屬 IP 的平臺子網域建立 A／AAAA 記錄（覆蓋 wildcard）。
+/// IP 檢查通過才建立；失敗只記錄狀態，不影響分配
+async fn sync_dns(s: &AppState, me: &CurrentUser, ip: &IpAddress) -> ApiResult<()> {
+    if ip.target.is_none() {
+        return Ok(());
+    }
+    let (status, error) = match dns_target(s, ip).await? {
+        None => ("none", None),
+        Some(_) if ip.status != "ready" => ("pending", None),
+        Some((hostname, root)) => {
+            let kind = record_kind(&ip.address);
+            let r = async {
+                let (token, zone) = crate::certs::pool_token(s, &root).await?;
+                let cf = crate::cloudflare::Cloudflare {
+                    http: &s.http,
+                    base: &s.cfg.cloudflare_api,
+                    token: &token,
+                };
+                if cf.find_records(&zone, kind, &hostname, &ip.address).await?.is_empty() {
+                    cf.create_address(&zone, kind, &hostname, &ip.address).await?;
+                    return Ok(true);
+                }
+                anyhow::Ok(false)
+            }
+            .await;
+            match r {
+                Ok(created) => {
+                    if created {
+                        let detail = format!("{kind} {hostname}");
+                        audit(
+                            &s.db,
+                            Some(&me.0.account),
+                            "ip_dns_create",
+                            Some(&ip.address),
+                            me.audit_detail(Some(&detail)).as_deref(),
+                        )
+                        .await;
+                    }
+                    ("ok", None)
+                }
+                Err(e) => {
+                    tracing::warn!(address = %ip.address, error = %e, "failed to create DNS record for dedicated IP");
+                    ("error", Some(e.to_string()))
+                }
+            }
+        }
+    };
+    sqlx::query("UPDATE ip_assignments SET dns_status = ?, dns_error = ? WHERE address = ?")
+        .bind(status)
+        .bind(error)
+        .bind(&ip.address)
+        .execute(&s.db)
+        .await?;
+    Ok(())
+}
+
+/// 收回或改派前刪除記錄。記錄留著而 IP 已不服務這個網域，網站會變成 404，所以刪不掉就回報錯誤、不變更分配；
+/// 記錄已經不存在視為成功
+async fn remove_dns(s: &AppState, me: &CurrentUser, ip: &IpAddress) -> ApiResult<()> {
+    if !matches!(ip.dns_status.as_deref(), Some("ok" | "error")) {
+        return Ok(());
+    }
+    let Some((hostname, root)) = dns_target(s, ip).await? else {
+        return Ok(());
+    };
+    let kind = record_kind(&ip.address);
+    let r = async {
+        let (token, zone) = crate::certs::pool_token(s, &root).await?;
+        let cf = crate::cloudflare::Cloudflare {
+            http: &s.http,
+            base: &s.cfg.cloudflare_api,
+            token: &token,
+        };
+        let ids = cf.find_records(&zone, kind, &hostname, &ip.address).await?;
+        for id in &ids {
+            cf.delete_record(&zone, id).await?;
+        }
+        anyhow::Ok(!ids.is_empty())
+    }
+    .await;
+    match r {
+        Ok(deleted) => {
+            if deleted {
+                let detail = format!("{kind} {hostname}");
+                audit(
+                    &s.db,
+                    Some(&me.0.account),
+                    "ip_dns_delete",
+                    Some(&ip.address),
+                    me.audit_detail(Some(&detail)).as_deref(),
+                )
+                .await;
+            }
+            Ok(())
+        }
+        Err(e) => Err(ApiError::Unavailable(format!(
+            "無法刪除 {hostname} 的 {kind} 記錄，分配沒有變更：{e}。請稍後再試，或先在 Cloudflare 手動刪除這筆記錄。"
+        ))),
+    }
+}
+
+/// 分配給這個系統服務的專屬 IP 在主機上綁定的位址（FR-OPS-17）：部署時主機 port 只綁在這些位址
+pub async fn bind_addresses(db: &caloud_core::db::Db, app_id: &str) -> Result<Vec<String>, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT COALESCE(i.bind_address, i.address) FROM ip_addresses i JOIN ip_assignments a ON a.address = i.address \
+         WHERE i.location = 'edge' AND a.target_kind = 'app' AND a.target = ? ORDER BY i.address",
+    )
+    .bind(app_id)
+    .fetch_all(db)
+    .await
+}
+
+/// `POST /api/admin/ips/{address}/check`：從平臺連到這個 IP 的 80 port，確認連線經轉接容器送達並帶著正確的目的位址；
+/// 通過且分配給環境時一併建立 Cloudflare A／AAAA 記錄
 pub async fn check(s: &AppState, me: &CurrentUser, address: &str) -> ApiResult<IpAddress> {
     me.require_admin()?;
     let cur = get(s, &key(address)).await?;
@@ -315,6 +474,8 @@ pub async fn check(s: &AppState, me: &CurrentUser, address: &str) -> ApiResult<I
         .bind(&cur.address)
         .execute(&s.db)
         .await?;
+    // 檢查通過後補建（或重試）Cloudflare 記錄
+    sync_dns(s, me, &get(s, &cur.address).await?).await?;
     get(s, &cur.address).await
 }
 

@@ -153,6 +153,24 @@ pub fn server_config(store: CertStore) -> Arc<ServerConfig> {
     Arc::new(cfg)
 }
 
+/// 固定使用一張憑證的 rustls 設定：專屬 IP 上沒有 SNI 的連線用主要網域的憑證（FR-OPS-18，ADR 0037 §5）
+pub fn single_cert_config(key: Arc<CertifiedKey>) -> Arc<ServerConfig> {
+    #[derive(Debug)]
+    struct Fixed(Arc<CertifiedKey>);
+    impl ResolvesServerCert for Fixed {
+        fn resolve(&self, _: ClientHello<'_>) -> Option<Arc<CertifiedKey>> {
+            Some(self.0.clone())
+        }
+    }
+    let mut cfg = ServerConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+        .with_safe_default_protocol_versions()
+        .expect("ring 支援預設 TLS 版本")
+        .with_no_client_auth()
+        .with_cert_resolver(Arc::new(Fixed(key)));
+    cfg.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
+    Arc::new(cfg)
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;

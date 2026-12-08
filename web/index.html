@@ -1898,7 +1898,7 @@ async function drawIps() {
   tbody.innerHTML = list.map((i) => {
     const target = i.usage === "shared" ? '<span class="u-muted">所有網域</span>'
       : !i.target ? '<span class="u-muted">尚未分配（不服務任何網域）</span>'
-      : `${esc(i.target_label || "對象已不存在")}<div class="c-table__secondary">${esc(IP_KIND[i.target_kind] || i.target_kind)}</div>`;
+      : `${esc(i.target_label || "對象已不存在")}<div class="c-table__secondary">${esc(IP_KIND[i.target_kind] || i.target_kind)}</div>${ipNotes(i)}`;
     return `<tr data-ip="${esc(i.address)}"><td><div class="c-table__primary u-mono">${esc(i.address)}</div>${i.note ? `<div class="c-table__secondary">${esc(i.note)}</div>` : ""}</td>
       <td>${i.usage === "shared" ? "共用" : "專屬"}</td><td>${statusPill("ip", i.status)}</td><td>${target}</td>
       <td><div class="c-table__actions"><button class="c-btn c-btn--sm" data-ip-act="check">${icon("refresh")}<span>檢查</span></button>
@@ -1917,7 +1917,7 @@ document.addEventListener("click", async (e) => {
     else if (act === "assign") return openIpAssign(ip);
     else if (act === "edit") return openIp(ip);
     else if (act === "release") {
-      if (!(await confirmDialog({ title: `收回 ${address}？`, body: `${ip.target_label || "原本的對象"} 在這個 IP 上會立即停止服務。指向這個 IP 的 DNS 紀錄要另外修改。`, confirmText: "收回" }))) return;
+      if (!(await confirmDialog({ title: `收回 ${address}？`, body: `${ip.target_label || "原本的對象"} 在這個 IP 上會立即停止服務。${ip.dns_status === "ok" ? "平臺子網域的 DNS 記錄會先刪除，改回共用 IP；" : ""}${ip.target_kind === "app" ? "系統服務的主機 port 要重新部署後才會解除綁定；" : ""}自訂網域指向這個 IP 的 DNS 記錄要另外修改。`, confirmText: "收回" }))) return;
       await api(`${base}/assignment`, { method: "DELETE" }); toast(`已收回 ${address}`);
     } else if (act === "delete") {
       if (!(await confirmDialog({ title: `移除 ${address}？`, body: "只是從 IP 池移除紀錄，不會改變主機網卡上的設定。", confirmText: "移除" }))) return;
@@ -1926,6 +1926,15 @@ document.addEventListener("click", async (e) => {
   } catch (err) { toast(err.message, "danger"); }
   drawIps();
 });
+/** 分配的附註：系統服務是否已套用、Cloudflare 記錄的狀態（ADR 0037 §5） */
+function ipNotes(i) {
+  const notes = [];
+  if (i.redeploy_needed) notes.push("重新部署這個系統服務後，主機 port 才會綁到這個 IP");
+  if (i.dns_status === "ok") notes.push("平臺子網域的 DNS 記錄已建立");
+  else if (i.dns_status === "pending") notes.push("DNS 記錄等待建立：IP 檢查通過後自動建立");
+  else if (i.dns_status === "error") notes.push(`DNS 記錄建立失敗：${i.dns_error || "原因不明"}。按「檢查」重試`);
+  return notes.map((n) => `<div class="c-table__secondary">${esc(n)}</div>`).join("");
+}
 /** 登記或編輯固定 IP */
 function openIp(ip) {
   const dr = drawer({ title: ip ? ip.address : "登記固定 IP", subtitle: "只登記 Edge 主機（主控台所在的主機）網卡上的 IP。Runner 節點的 IP 不在這裡登記。", onClose: () => currentPage() === "ips" && drawIps() });
@@ -1969,7 +1978,7 @@ async function openIpAssign(ip) {
     <span class="c-field__error" id="ia-err" role="alert"></span>
     <div><button class="c-btn c-btn--primary" id="ia-save">${icon("link")}<span>${ip.target ? "改派" : "分配"}</span></button></div></div>`;
   const kind = $("#ia-kind", dr.el), target = $("#ia-target", dr.el);
-  const HINT = { app: "綁到這個系統服務的已驗證網域。", environment: "這個環境的平臺子網域，以及指到它的用戶主機名稱。", domain: "只有這一個主機名稱。" };
+  const HINT = { app: "綁到這個系統服務的已驗證網域。主機 port 在下一次部署這個系統服務時才會改綁到這個 IP。", environment: "這個環境的平臺子網域，以及指到它的用戶主機名稱。網域池設有 Cloudflare 權杖時，平臺子網域的 DNS 記錄會在 IP 檢查通過後自動建立。", domain: "只有這一個主機名稱。" };
   const fill = () => {
     target.innerHTML = opts[kind.value].map(([v, label]) => `<option value="${esc(v)}" ${v === ip.target ? "selected" : ""}>${esc(label)}</option>`).join("");
     $("#ia-save", dr.el).disabled = !opts[kind.value].length;
@@ -1979,7 +1988,7 @@ async function openIpAssign(ip) {
   fill();
   $("#ia-save", dr.el).addEventListener("click", async (e) => {
     showMsg($("#ia-err", dr.el), null);
-    try { await busy(e.currentTarget, api(`/api/admin/ips/${encodeURIComponent(ip.address)}/assignment`, { method: "PUT", body: { kind: kind.value, target: target.value } })); toast(`${ip.address} 已分配`); dr.close(); }
+    try { await busy(e.currentTarget, api(`/api/admin/ips/${encodeURIComponent(ip.address)}/assignment`, { method: "PUT", body: { kind: kind.value, target: target.value } })); toast(kind.value === "app" ? `${ip.address} 已分配，重新部署系統服務後 port 才會改綁` : `${ip.address} 已分配`); dr.close(); }
     catch (err) { showMsg($("#ia-err", dr.el), err); }
   });
 }

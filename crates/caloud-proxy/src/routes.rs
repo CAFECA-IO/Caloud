@@ -34,7 +34,7 @@ pub struct RouteTable {
     acme: Arc<ArcSwap<HashMap<String, String>>>,
     changed: Arc<tokio::sync::Notify>,
     /// 專屬 IP → 只服務這些主機名稱（ADR 0037）；不在表中的 IP 視為共用
-    ip_rules: Arc<ArcSwap<HashMap<IpAddr, HashSet<String>>>>,
+    ip_rules: Arc<ArcSwap<HashMap<IpAddr, IpRule>>>,
     /// 系統路由（例：管理介面網域，ADR 0017）：每次 `replace` 都一併載入
     fixed: Arc<ArcSwap<Vec<Route>>>,
     /// 每個主機名稱最近一次請求（Unix 秒，ADR 0032）
@@ -42,6 +42,13 @@ pub struct RouteTable {
     /// 喚醒休眠的 staging：送出主機名稱（ADR 0032）
     waker: Arc<std::sync::Mutex<Option<tokio::sync::mpsc::UnboundedSender<String>>>>,
     woken: Arc<std::sync::Mutex<HashMap<String, std::time::Instant>>>,
+}
+
+/// 專屬 IP 的規則：允許的主機名稱，以及沒有 SNI 時使用的主要網域（清單的第一個）
+#[derive(Clone, Debug, Default)]
+struct IpRule {
+    hosts: HashSet<String>,
+    primary: Option<String>,
 }
 
 impl RouteTable {
@@ -117,14 +124,17 @@ impl RouteTable {
         Ok(())
     }
 
-    /// 設定專屬 IP 的規則：`(位址, 允許的主機名稱)`；格式不對的位址略過
+    /// 設定專屬 IP 的規則：`(位址, 允許的主機名稱)`，第一個主機名稱是主要網域；格式不對的位址略過
     pub fn set_ip_rules(&self, rules: Vec<(String, Vec<String>)>) {
-        let map: HashMap<IpAddr, HashSet<String>> = rules
+        let map: HashMap<IpAddr, IpRule> = rules
             .into_iter()
             .filter_map(|(ip, hosts)| {
                 Some((
                     ip.parse::<IpAddr>().ok()?.to_canonical(),
-                    hosts.iter().map(|h| normalize(h)).collect(),
+                    IpRule {
+                        primary: hosts.first().map(|h| normalize(h)),
+                        hosts: hosts.iter().map(|h| normalize(h)).collect(),
+                    },
                 ))
             })
             .collect();
@@ -135,9 +145,15 @@ impl RouteTable {
     /// `dst` 為 None（不是經轉接容器進來）或不是專屬 IP 時不限制
     pub fn ip_allows(&self, dst: Option<IpAddr>, host: &str) -> bool {
         match dst.and_then(|ip| self.ip_rules.load().get(&ip.to_canonical()).cloned()) {
-            Some(hosts) => hosts.contains(&normalize(host)),
+            Some(rule) => rule.hosts.contains(&normalize(host)),
             None => true,
         }
+    }
+
+    /// FR-OPS-18：連到專屬 IP 的 TLS 連線沒有 SNI 時，當作連到分配對象的主要網域（ADR 0037 §5）。
+    /// 共用 IP、不是經轉接容器進來、或還沒分配時為 None
+    pub fn ip_primary_host(&self, dst: Option<IpAddr>) -> Option<String> {
+        self.ip_rules.load().get(&dst?.to_canonical())?.primary.clone()
     }
 
     pub fn acme_challenge(&self, token: &str) -> Option<String> {
@@ -276,5 +292,10 @@ mod tests {
         assert!(t.ip_allows(ip("198.51.100.1"), "other.example.com"), "共用 IP");
         assert!(t.ip_allows(None, "other.example.com"));
         assert!(t.ip_allows(ip("::ffff:203.0.113.9"), "app.example.com"));
+        // 沒有 SNI 時的主要網域
+        assert_eq!(t.ip_primary_host(ip("203.0.113.9")).as_deref(), Some("app.example.com"));
+        assert_eq!(t.ip_primary_host(ip("203.0.113.10")), None, "還沒分配");
+        assert_eq!(t.ip_primary_host(ip("198.51.100.1")), None, "共用 IP");
+        assert_eq!(t.ip_primary_host(None), None);
     }
 }

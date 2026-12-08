@@ -45,6 +45,8 @@ pub struct DeploySpec<'a> {
     pub privileged: bool,
     /// Caloud 保留的主機連接埠，會從特權 App 的 `ports` 移除
     pub reserved_ports: &'a [u16],
+    /// 分配給這個 App 的專屬 IP（主機上實際綁定的位址）：主機 port 只綁在這些位址（FR-OPS-17，ADR 0037 §5）
+    pub bind_ips: &'a [String],
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -263,14 +265,14 @@ impl ComposeRunner {
                 svc.insert("mem_limit".into(), "1g".into());
                 svc.insert("pids_limit".into(), 512.into());
             }
-            // 特權 App：移除 Caloud 保留的主機連接埠，改由網域轉發
+            // 特權 App：移除 Caloud 保留的主機連接埠，改由網域轉發；有專屬 IP 時其餘的 port 只綁在該 IP
             if let Some(ports) = orig.get("ports").and_then(Value::as_sequence) {
                 let kept: Vec<Value> = ports
                     .iter()
                     .filter(|p| !host_port(p).is_some_and(|h| spec.reserved_ports.contains(&h)))
-                    .cloned()
+                    .flat_map(|p| bind_port(p, spec.bind_ips))
                     .collect();
-                if kept.len() != ports.len() {
+                if &kept != ports {
                     svc.insert(
                         "ports".into(),
                         Value::Tagged(Box::new(TaggedValue {
@@ -279,6 +281,13 @@ impl ComposeRunner {
                         })),
                     );
                 }
+            }
+            // host 網路的服務無法由 Docker 限制位址：交給服務自行綁定
+            if let Some(first) = spec.bind_ips.iter().find(|i| !i.contains(':')).or(spec.bind_ips.first()) {
+                let mut env = Mapping::new();
+                env.insert("CALOUD_BIND_IP".into(), first.clone().into());
+                env.insert("CALOUD_BIND_IPS".into(), spec.bind_ips.join(",").into());
+                svc.insert("environment".into(), Value::Mapping(env));
             }
             services.insert(name.clone().into(), Value::Mapping(svc));
         }
@@ -388,6 +397,40 @@ fn host_port(p: &Value) -> Option<u16> {
     }
 }
 
+/// 把沒有指定主機位址的 port 改綁到每個專屬 IP；已寫明位址、只有容器埠或含變數的項目不動
+fn bind_port(p: &Value, ips: &[String]) -> Vec<Value> {
+    if ips.is_empty() {
+        return vec![p.clone()];
+    }
+    match p {
+        Value::String(s) if !s.contains('$') && !s.starts_with('[') => {
+            let (spec, proto) = match s.split_once('/') {
+                Some((a, b)) => (a, format!("/{b}")),
+                None => (s.as_str(), String::new()),
+            };
+            match spec.split(':').collect::<Vec<_>>()[..] {
+                [host, container] => ips
+                    .iter()
+                    .map(|ip| {
+                        let ip = if ip.contains(':') { format!("[{ip}]") } else { ip.clone() };
+                        Value::String(format!("{ip}:{host}:{container}{proto}"))
+                    })
+                    .collect(),
+                _ => vec![p.clone()],
+            }
+        }
+        Value::Mapping(m) if m.contains_key("published") && !m.contains_key("host_ip") => ips
+            .iter()
+            .map(|ip| {
+                let mut m = m.clone();
+                m.insert("host_ip".into(), ip.clone().into());
+                Value::Mapping(m)
+            })
+            .collect(),
+        _ => vec![p.clone()],
+    }
+}
+
 async fn run(cmd: &mut Command) -> anyhow::Result<String> {
     let out = cmd.stdin(Stdio::null()).kill_on_drop(true).output().await?;
     if !out.status.success() {
@@ -436,6 +479,7 @@ mod tests {
             services: None,
             privileged: true,
             reserved_ports: &[80, 443, 8080],
+            bind_ips: &[],
         };
         let out = runner().override_yaml("12345678-aaaa-bbbb-cccc-000000000000", &spec).unwrap();
         let v: Value = serde_yaml::from_str(&out).unwrap();
@@ -462,11 +506,58 @@ mod tests {
             services: None,
             privileged: false,
             reserved_ports: &[80],
+            bind_ips: &[],
         };
         let v: Value = serde_yaml::from_str(&runner().override_yaml("12345678-aaaa-bbbb-cccc-000000000000", &spec).unwrap()).unwrap();
         assert_eq!(v["services"]["web"]["mem_limit"], "1g");
         assert_eq!(v["services"]["web"]["restart"], "unless-stopped");
         assert!(v["services"]["web"]["networks"].get("edge").is_some());
+    }
+
+    // FR-OPS-17：有專屬 IP 時主機 port 只綁在該 IP，host 網路的服務取得 CALOUD_BIND_IP
+    #[test]
+    fn dedicated_ips_bind_host_ports() {
+        let y = "services:\n  relay:\n    build: .\n    ports: ['80:80', '7842:7842/udp', '127.0.0.1:9000:9000', '3000', {target: 5349, published: 5349}]\n  lk:\n    build: .\n    network_mode: host\n";
+        let c = validate_with(
+            y,
+            Policy {
+                privileged: true,
+                repo_depth: Some(1),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let ips = vec!["2001:db8::9".to_string(), "203.0.113.9".to_string()];
+        let spec = DeploySpec {
+            compose: &c,
+            git: None,
+            env: None,
+            services: None,
+            privileged: true,
+            reserved_ports: &[80, 443],
+            bind_ips: &ips,
+        };
+        let out = runner().override_yaml("12345678-aaaa-bbbb-cccc-000000000000", &spec).unwrap();
+        let v: Value = serde_yaml::from_str(&out).unwrap();
+        let Value::Tagged(t) = &v["services"]["relay"]["ports"] else {
+            panic!("ports 應為 !override：{out}")
+        };
+        let ports = t.value.as_sequence().unwrap();
+        assert_eq!(ports[0], Value::from("[2001:db8::9]:7842:7842/udp"));
+        assert_eq!(ports[1], Value::from("203.0.113.9:7842:7842/udp"));
+        assert_eq!(ports[2], Value::from("127.0.0.1:9000:9000"), "已寫明位址的不動");
+        assert_eq!(ports[3], Value::from("3000"));
+        assert_eq!(ports[4]["host_ip"], "2001:db8::9");
+        assert_eq!(ports[5]["host_ip"], "203.0.113.9");
+        assert_eq!(ports.len(), 6);
+        let env = &v["services"]["lk"]["environment"];
+        assert_eq!(env["CALOUD_BIND_IP"], "203.0.113.9", "優先 IPv4");
+        assert_eq!(env["CALOUD_BIND_IPS"], "2001:db8::9,203.0.113.9");
+        assert_eq!(bind_port(&"7842:7842".into(), &[]), vec![Value::from("7842:7842")]);
+        assert_eq!(
+            bind_port(&"${PORT:-7843}:7843/udp".into(), &ips),
+            vec![Value::from("${PORT:-7843}:7843/udp")]
+        );
     }
 
     #[test]

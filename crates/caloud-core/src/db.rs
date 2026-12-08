@@ -213,15 +213,17 @@ pub async fn load_ip_rules(db: &Db) -> anyhow::Result<Vec<(String, Vec<String>)>
     for (address, kind, target) in ips {
         let hosts: Vec<String> = match (kind.as_deref(), target) {
             (Some("app"), Some(t)) => {
-                sqlx::query_scalar("SELECT hostname FROM domains WHERE scope = 'system' AND app_id = ? AND verified = 1")
-                    .bind(t)
-                    .fetch_all(db)
-                    .await?
+                sqlx::query_scalar(
+                    "SELECT hostname FROM domains WHERE scope = 'system' AND app_id = ? AND verified = 1 ORDER BY created_at, hostname",
+                )
+                .bind(t)
+                .fetch_all(db)
+                .await?
             }
             (Some("environment"), Some(t)) => {
                 sqlx::query_scalar(
-                    "SELECT hostname FROM environments WHERE subdomain = ?1 \
-                     UNION SELECT hostname FROM domains WHERE scope = 'user' AND env_subdomain = ?1",
+                    "SELECT hostname FROM (SELECT hostname, 0 AS o FROM environments WHERE subdomain = ?1 \
+                     UNION ALL SELECT hostname, 1 FROM domains WHERE scope = 'user' AND env_subdomain = ?1) ORDER BY o, hostname",
                 )
                 .bind(t)
                 .fetch_all(db)

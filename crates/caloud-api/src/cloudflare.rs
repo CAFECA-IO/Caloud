@@ -1,4 +1,5 @@
-//! Cloudflare DNS API（ADR 0016）：驗證權杖、寫入與刪除 `_acme-challenge` TXT。
+//! Cloudflare DNS API（ADR 0016）：驗證權杖、寫入與刪除 `_acme-challenge` TXT；
+//! 專屬 IP 的 A／AAAA 記錄（FR-OPS-17，ADR 0037 §5）。
 //!
 //! 錯誤訊息只帶 Cloudflare 回傳的錯誤，不含權杖。
 use serde_json::{json, Value};
@@ -58,6 +59,36 @@ impl Cloudflare<'_> {
             .as_str()
             .map(str::to_string)
             .ok_or_else(|| anyhow::anyhow!("Cloudflare 沒有回傳記錄 id"))
+    }
+
+    /// 新增 A／AAAA 記錄（不經 Cloudflare 代理），回傳記錄 id
+    pub async fn create_address(&self, zone_id: &str, kind: &str, name: &str, content: &str) -> anyhow::Result<String> {
+        let v = self
+            .call(
+                self.http
+                    .post(format!("{}/zones/{zone_id}/dns_records", self.base))
+                    .json(&json!({ "type": kind, "name": name, "content": content, "ttl": 300, "proxied": false })),
+            )
+            .await?;
+        v["result"]["id"]
+            .as_str()
+            .map(str::to_string)
+            .ok_or_else(|| anyhow::anyhow!("Cloudflare 沒有回傳記錄 id"))
+    }
+
+    /// 以名稱＋類型＋內容找記錄，回傳記錄 id
+    pub async fn find_records(&self, zone_id: &str, kind: &str, name: &str, content: &str) -> anyhow::Result<Vec<String>> {
+        let v = self
+            .call(self.http.get(format!("{}/zones/{zone_id}/dns_records", self.base)).query(&[
+                ("type", kind),
+                ("name", name),
+                ("content", content),
+            ]))
+            .await?;
+        Ok(v["result"]
+            .as_array()
+            .map(|a| a.iter().filter_map(|r| r["id"].as_str().map(str::to_string)).collect())
+            .unwrap_or_default())
     }
 
     pub async fn delete_record(&self, zone_id: &str, id: &str) -> anyhow::Result<()> {
