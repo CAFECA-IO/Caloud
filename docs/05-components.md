@@ -59,7 +59,7 @@
 | Flow | `c-flow`、`c-flow__step`、`c-flow__label`、`c-flow__meta` | 驗證、部署的階段流程條；步驟加 `is-done`／`is-current`／`is-failed` | FR-UI-14 |
 | Toolbar | `c-toolbar`、`c-toolbar__actions`、`c-toolbar__btn`、`c-toolbar__btn--primary`、`c-toolbar__btn--risk`、`c-toolbar__btn--admin`、`c-toolbar__divider`、`c-toolbar__risk`、`c-toolbar__admin`、`c-toolbar__reason` | 頁首 44×44 圖示操作列（`role="toolbar"`）；`__risk` 為紅底的高風險群組（`role="group"`），`__admin` 為紫底的 Admin 專用群組（04 §3.1），`__reason` 說明停用原因 | FR-UI-15 |
 | ActionBar | `c-actionbar`、`c-actionbar__text` | 頁面底部固定的操作列：有待確認或未儲存的修改時，說明範圍並提供唯一的主要按鈕 | FR-UI-15 |
-| Tooltip | `c-tooltip`、`c-tooltip--float`、`is-visible` | 圖示按鈕內的文字說明（`role="tooltip"`），滑過或聚焦時顯示；`--float` 為頁面層級的浮動 Tooltip，顯示任何帶 `data-tip` 元素的文字 | FR-UI-15 |
+| Tooltip | `c-tooltip`、`c-tooltip--float`、`is-visible` | 圖示按鈕內的文字說明（`role="tooltip"`），滑過或聚焦時顯示；`--float` 為頁面層級的浮動 Tooltip，顯示任何帶 `data-tip` 元素的文字；寬度 ≤ 640px 時，Toolbar 內的 Tooltip 以整個工具列為定位基準並可換行，不可超出畫面（隱藏中的 Tooltip 也會撐寬頁面） | FR-UI-15 |
 | Breadcrumb | `c-breadcrumb` | 頁面標題上方的上層連結 | FR-UI-15 |
 | VersionCard | `c-version`、`c-version--next`、`c-version__main`、`c-version__head`、`c-version__commit`、`c-version__meta`、`c-version__note`、`c-version__note--ok` | 專案的線上版本／下一個版本 | FR-UI-15 |
 | TodoList | `c-todo`、`c-todo__item`、`c-todo__body`、`c-todo__title` | 需要處理的事項，一項一列 | FR-UI-15 |

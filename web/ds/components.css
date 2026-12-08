@@ -377,7 +377,10 @@ a.c-stat:hover, button.c-stat:hover { border-color: var(--color-border-strong); 
   .c-toolbar { align-items: flex-start; }
   .c-toolbar__actions { justify-content: flex-start; }
   .c-toolbar__reason { text-align: left; }
-  .c-tooltip { right: auto; left: 0; }
+  /* 窄螢幕：Tooltip 改以整個工具列為基準並可換行，靠右的按鈕才不會把頁面撐寬（隱藏中的 Tooltip 也會算進捲動寬度） */
+  .c-toolbar__actions { position: relative; }
+  .c-toolbar__btn { position: static; }
+  .c-tooltip { right: auto; left: 0; width: max-content; max-width: 100%; white-space: normal; }
   .c-commits__item { grid-template-columns: minmax(0, 1fr) auto; }
   .c-commits__status { grid-column: 1 / -1; grid-row: 2; }
 }
