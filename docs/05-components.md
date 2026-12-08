@@ -54,7 +54,7 @@
 | Search | `c-search` | 帶圖示的搜尋框 | FR-UI-08 |
 | Segmented | `c-segmented`、`c-segmented__item` | 篩選切換（`aria-pressed`） | FR-UI-08 |
 | Tabs | `c-tabs`、`c-tabs__item`、`c-tabs__count` | Drawer 內分頁（`role="tab"`）；頁面分頁以連結（`aria-current="page"`），`__count` 標示待處理數 | FR-UI-10、FR-UI-14 |
-| Switch | `c-switch`、`c-switch__track`、`c-switch__text` | 開關設定（`<input type="checkbox" role="switch">`）；取代開關用途的 Checkbox | FR-UI-14 |
+| Switch | `c-switch`、`c-switch__track`、`c-switch__text` | 開關設定（`<input type="checkbox" role="switch">`）；取代開關用途的 Checkbox。立即生效或代表「啟用／停用」的設定一律用 Switch，不用 Checkbox；Checkbox 只用於多選與勾選確認 | FR-UI-14 |
 | Diff | `c-diff`、`c-diff__line`、`c-diff__line--add`、`c-diff__line--del` | compose 等文字的逐行差異 | FR-UI-14、FR-ENV-15 |
 | Flow | `c-flow`、`c-flow__step`、`c-flow__label`、`c-flow__meta` | 驗證、部署的階段流程條；步驟加 `is-done`／`is-current`／`is-failed` | FR-UI-14 |
 | Toolbar | `c-toolbar`、`c-toolbar__actions`、`c-toolbar__btn`、`c-toolbar__btn--primary`、`c-toolbar__btn--risk`、`c-toolbar__btn--admin`、`c-toolbar__divider`、`c-toolbar__risk`、`c-toolbar__admin`、`c-toolbar__reason` | 頁首 44×44 圖示操作列（`role="toolbar"`）；`__risk` 為紅底的高風險群組（`role="group"`），`__admin` 為紫底的 Admin 專用群組（04 §3.1），`__reason` 說明停用原因 | FR-UI-15 |

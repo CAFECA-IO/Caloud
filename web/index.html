@@ -1810,7 +1810,7 @@ async function openHost(d, hostname) {
         <label class="c-field"><span class="c-field__label">環境</span><select class="c-select" id="mh-env"></select></label>
         <label class="c-field"><span class="c-field__label">Service</span><select class="c-select" id="mh-svc"></select></label>
         <label class="c-field"><span class="c-field__label">Port</span><input class="c-input" id="mh-port" inputmode="numeric" value="${esc(h?.port ?? "")}"></label></div>
-      <label class="c-check"><input type="checkbox" id="mh-pass" ${h?.tls_mode === "passthrough" ? "checked" : ""}><span>TLS 直通：443 的連線原封不動轉給服務，由服務自己處理 HTTPS 與憑證</span></label>
+      ${UI.switchHtml({ id: "mh-pass", label: "TLS 直通", hint: "443 的連線原封不動轉給服務，由服務自己處理 HTTPS 與憑證。", checked: h?.tls_mode === "passthrough" })}
       <label class="c-field ${h?.tls_mode === "passthrough" ? "" : "u-hidden"}" id="mh-tls-field"><span class="c-field__label">服務的 TLS port</span><input class="c-input" id="mh-tls" inputmode="numeric" placeholder="443" value="${esc(h?.tls_port ?? "")}"></label>
       <span class="c-field__error" id="mh-err" role="alert"></span>
       <div><button class="c-btn c-btn--primary" id="mh-save">${icon("link")}<span>${h ? "套用" : "新增"}</span></button></div>
@@ -2031,7 +2031,7 @@ async function drawFailoverSettings(data) {
     <div><button class="c-btn c-btn--primary" id="fo-save">${icon("check")}<span>儲存</span></button></div>
     <div class="c-table-wrap"><table class="c-table"><thead><tr><th>平臺節點</th><th>狀態</th><th>離線時自動搬移</th></tr></thead><tbody>${f.nodes.map((n) => `<tr>
       <td class="c-table__primary">${esc(n.name)}</td><td>${statusPill("node", n.status)}${n.offline_secs ? ` <span class="u-small u-muted">已離線 ${mins(n.offline_secs)}</span>` : ""}</td>
-      <td><label class="c-check"><input type="checkbox" data-fo-node="${esc(n.id)}" ${n.failover ? "checked" : ""}><span>${n.failover ? "開啟" : "關閉（例如預定維護）"}</span></label></td></tr>`).join("") || `<tr><td colspan="3" class="u-small u-muted">還沒有平臺節點</td></tr>`}</tbody></table></div>
+      <td><div class="l-row">${UI.switchHtml({ id: `fo-node-${n.id}`, label: n.failover ? "開啟" : "關閉", hint: n.failover ? "" : "例如預定維護", checked: n.failover })}</div></td></tr>`).join("") || `<tr><td colspan="3" class="u-small u-muted">還沒有平臺節點</td></tr>`}</tbody></table></div>
     ${f.orphans.length ? `<p class="u-small u-muted">殘留環境：節點重新連線時，已搬到其他節點（或已不存在）的環境會被停止。資料保留 7 天後自動清除。</p>
     <div class="c-table-wrap"><table class="c-table"><thead><tr><th>環境</th><th>節點</th><th>停止時間</th><th><span class="u-sr-only">操作</span></th></tr></thead><tbody>${f.orphans.map((o) => `<tr>
       <td class="c-table__primary u-mono">${esc(o.env)}</td><td>${esc(o.node_name)}</td><td>${relTime(o.stopped_at)}</td>
@@ -2041,8 +2041,8 @@ async function drawFailoverSettings(data) {
     try { drawFailoverSettings(await busy(e.currentTarget, api("/api/admin/failover", { method: "PUT", body: { enabled: $("#fo-enabled").checked, threshold_minutes: Number($("#fo-min").value) } }))); toast("已儲存自動搬移設定"); }
     catch (err) { showMsg($("#fo-err"), err); }
   });
-  $$("[data-fo-node]", box).forEach((c) => c.addEventListener("change", async (e) => {
-    try { drawFailoverSettings(await api(`/api/admin/nodes/${encodeURIComponent(e.currentTarget.dataset.foNode)}/failover`, { method: "PUT", body: { enabled: e.currentTarget.checked } })); toast("已更新節點設定"); }
+  $$('[id^="fo-node-"]', box).forEach((c) => c.addEventListener("change", async (e) => {
+    try { drawFailoverSettings(await api(`/api/admin/nodes/${encodeURIComponent(e.currentTarget.id.slice("fo-node-".length))}/failover`, { method: "PUT", body: { enabled: e.currentTarget.checked } })); toast("已更新節點設定"); }
     catch (err) { toast(err.message, "danger"); drawFailoverSettings(); }
   }));
   $$("[data-fo-orphan]", box).forEach((b) => b.addEventListener("click", async (e) => {
