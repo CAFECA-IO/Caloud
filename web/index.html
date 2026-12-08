@@ -1886,7 +1886,7 @@ async function renderIps() {
     `<section class="c-card"><div class="c-card__body c-card__body--flush"><div class="c-table-wrap"><table class="c-table">
       <thead><tr><th>位址</th><th>用途</th><th>狀態</th><th>分配給</th><th><span class="u-sr-only">操作</span></th></tr></thead><tbody id="ips">${skeletonRows(5)}</tbody></table></div></div></section>
     <p class="c-msg c-msg--danger" id="ips-msg" role="alert"></p>
-    <p class="u-small u-muted">「檢查」會從平臺連到該 IP 的 80 port，確認連線經轉接容器送達。轉接容器還沒接手 80／443 之前，檢查結果會是「連不到」。</p>`;
+    <p class="u-small u-muted">「檢查」會從平臺連到該 IP 的 80 port，確認連線經轉接容器送達。轉接容器還沒接手 80／443 之前，檢查結果會是「連不到」。只有「可用」的 IP 會拿來請用戶設定 DNS。</p>`;
   $("#ip-new").addEventListener("click", () => openIp());
   await drawIps();
 }
@@ -1928,7 +1928,7 @@ document.addEventListener("click", async (e) => {
 });
 /** 登記或編輯固定 IP */
 function openIp(ip) {
-  const dr = drawer({ title: ip ? ip.address : "登記固定 IP", subtitle: "IP 要先掛在主機網卡上；這裡只是讓 Caloud 知道它的用途。", onClose: () => currentPage() === "ips" && drawIps() });
+  const dr = drawer({ title: ip ? ip.address : "登記固定 IP", subtitle: "只登記 Edge 主機（主控台所在的主機）網卡上的 IP。Runner 節點的 IP 不在這裡登記。", onClose: () => currentPage() === "ips" && drawIps() });
   const usage = ip?.usage || "shared";
   dr.body.innerHTML = `<div class="l-stack">
     ${ip ? "" : `<label class="c-field"><span class="c-field__label">IP 位址</span><input class="c-input u-mono" id="ip-addr" placeholder="203.0.113.10" autocomplete="off" spellcheck="false"></label>`}

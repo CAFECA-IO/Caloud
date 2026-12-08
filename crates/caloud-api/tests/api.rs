@@ -6288,9 +6288,25 @@ async fn admin_manages_ip_pool_and_assignments() {
         .call("PUT", "/api/admin/ips/203.0.113.9", &admin, Some(json!({ "usage": "shared" })))
         .await;
     assert_eq!(st, StatusCode::CONFLICT);
-    // 專案看得到自己的專屬 IP；根網域的 A 記錄改指專屬 IP
+    // 專案看得到自己的專屬 IP
     let (_, pj) = env.call("GET", "/api/projects/p-ip", &member, None).await;
     assert_eq!(pj["ips"], json!(["203.0.113.9"]));
+    // 還沒檢查通過的 IP 不會拿來請用戶設定 DNS：退回環境平臺子網域解析到的位址
+    env.mock
+        .a
+        .lock()
+        .unwrap()
+        .insert("ip4envx9.caloud.tw".into(), "198.51.100.50".into());
+    let (_, l) = env.call("GET", "/api/my/domains", &member, None).await;
+    assert_eq!(
+        l["domains"][0]["hosts"][0]["dns_records"],
+        json!([{ "type": "A", "name": "fixed.dev", "value": "198.51.100.50" }])
+    );
+    // 檢查通過後，根網域的 A 記錄改指專屬 IP
+    sqlx::query("UPDATE ip_addresses SET status = 'ready'")
+        .execute(&env.db)
+        .await
+        .unwrap();
     let (_, l) = env.call("GET", "/api/my/domains", &member, None).await;
     assert_eq!(
         l["domains"][0]["hosts"][0]["dns_records"],

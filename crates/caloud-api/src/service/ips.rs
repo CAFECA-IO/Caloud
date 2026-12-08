@@ -318,11 +318,13 @@ pub async fn check(s: &AppState, me: &CurrentUser, address: &str) -> ApiResult<I
     get(s, &cur.address).await
 }
 
-/// 某個環境可以讓網域指向的位址：有專屬 IP 用專屬的，否則用共用 IP；IP 池是空的時回傳空清單
+/// 某個環境可以讓網域指向的位址：有專屬 IP 用專屬的，否則用共用 IP。
+/// 只回傳檢查通過（`ready`）的位址：還沒確認連得到 Edge 的 IP 不能拿去請用戶設定 DNS。
+/// 沒有可用的位址時回傳空清單，呼叫端退回解析環境的平臺子網域
 pub async fn addresses_for_env(s: &AppState, env_subdomain: &str) -> ApiResult<Vec<String>> {
     let dedicated: Vec<String> = sqlx::query_scalar(
         "SELECT i.address FROM ip_addresses i JOIN ip_assignments a ON a.address = i.address \
-         WHERE i.location = 'edge' AND a.target_kind = 'environment' AND a.target = ? ORDER BY i.address",
+         WHERE i.location = 'edge' AND i.status = 'ready' AND a.target_kind = 'environment' AND a.target = ? ORDER BY i.address",
     )
     .bind(env_subdomain)
     .fetch_all(&s.db)
@@ -330,11 +332,11 @@ pub async fn addresses_for_env(s: &AppState, env_subdomain: &str) -> ApiResult<V
     if !dedicated.is_empty() {
         return Ok(dedicated);
     }
-    Ok(
-        sqlx::query_scalar("SELECT address FROM ip_addresses WHERE location = 'edge' AND usage = 'shared' ORDER BY address")
-            .fetch_all(&s.db)
-            .await?,
+    Ok(sqlx::query_scalar(
+        "SELECT address FROM ip_addresses WHERE location = 'edge' AND usage = 'shared' AND status = 'ready' ORDER BY address",
     )
+    .fetch_all(&s.db)
+    .await?)
 }
 
 /// 專案看得到自己 production 環境的專屬 IP（FR-OPS-17）

@@ -422,7 +422,7 @@
 
 **POST /api/admin/ips/{address}/check** → `200 IpAddress`：平臺連到該位址的 `:80` 讀取 `/.well-known/caloud-ip`，回應等於登記的位址才是 `ready`，否則 `unreachable`。
 
-`GET /api/projects/{id}` 另回 `ips`：這個專案 production 環境的專屬 IP（字串陣列，FR-OPS-17）。用戶主機名稱的 `dns_records`（根網域的 A／AAAA）與「已指向」判斷：IP 池有登記時，以環境的專屬 IP（沒有則共用 IP）為準；IP 池是空的時維持以環境平臺子網域解析到的位址為準。
+`GET /api/projects/{id}` 另回 `ips`：這個專案 production 環境的專屬 IP（字串陣列，FR-OPS-17）。用戶主機名稱的 `dns_records`（根網域的 A／AAAA）與「已指向」判斷：IP 池有檢查通過（`ready`）的位址時，以環境的專屬 IP（沒有則共用 IP）為準；沒有可用的位址時維持以環境平臺子網域解析到的位址為準。還沒檢查或連不到的 IP 不會拿來請用戶設定 DNS。
 
 稽核動作：`ip_create`、`ip_update`、`ip_delete`、`ip_assign`、`ip_release`。
 
