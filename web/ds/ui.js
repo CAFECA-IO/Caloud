@@ -51,6 +51,8 @@ const UI = (() => {
     app: { running: ["運作中", "success"], deploying: ["部署中", "warning", true], failed: ["失敗", "danger"], stopped: ["已停止", ""] },
     domain: { true: ["已驗證", "success"], false: ["待驗證", "warning"] },
     route: { live: ["轉發中", "success"], idle: ["App 未運作", "warning"], none: ["未綁定", ""] },
+    hosted: { pending: ["待驗證", "warning"], verified: ["已驗證", "success"], failing: ["驗證失效", "warning"], suspended: ["已停止轉發", "danger"] },
+    host: { unverified: ["網域未驗證", "warning"], unbound: ["未指向", ""], waiting_dns: ["等待 DNS", "warning"], idle: ["環境未運作", "warning"], live: ["轉發中", "success"] },
     tls: { issued: ["已簽發", "success"], pending: ["申請中", "warning"], failed: ["失敗", "danger"], none: ["未啟用", ""], passthrough: ["TLS 直通", "accent"] },
     role: { super_admin: ["Super Admin", "accent"], admin: ["Admin", "accent"], member: ["Member", ""], pending: ["待核准", "warning"], disabled: ["已停用", "danger"] },
     project: { analyzing: ["解析中", "warning", true], needs_review: ["待確認", "warning"], confirmed: ["已確認", "success"], error: ["失敗", "danger"] },
@@ -65,6 +67,8 @@ const UI = (() => {
     app: { stopped: "stop" },
     domain: { false: "clock" },
     route: { idle: "pause" },
+    hosted: { pending: "clock" },
+    host: { unverified: "clock", waiting_dns: "clock", idle: "pause" },
     tls: { issued: "shield", pending: "clock", passthrough: "link" },
     role: { super_admin: "shield", admin: "shield", member: "user", pending: "clock" },
     deploy: { paused: "pause", sleeping: "moon" },
@@ -80,7 +84,7 @@ const UI = (() => {
     return `<span class="${cls}" role="img" tabindex="0" aria-label="${esc(label)}" data-tip="${esc(label)}">${icon(iconName)}</span>`;
   }
 
-  /** 產生 Badge（StatusPill）HTML；kind 為 app／domain／route／tls／role／project／confidence／deploy／node／verify／severity */
+  /** 產生 Badge（StatusPill）HTML；kind 為 app／domain／route／hosted／host／tls／role／project／confidence／deploy／node／verify／severity */
   function statusPill(kind, value) {
     const [label, tone = "", pulse] = STATUS[kind][String(value)] || [String(value), ""];
     const name = STATUS_ICON[kind]?.[String(value)] || (pulse ? "loader" : TONE_ICON[tone] || "circle");

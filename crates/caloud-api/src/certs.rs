@@ -115,7 +115,17 @@ pub async fn wanted(s: &AppState) -> anyhow::Result<Vec<Want>> {
     }
     let domains: Vec<(String,)> = sqlx::query_as(
         "SELECT d.hostname FROM domains d JOIN apps a ON a.id = d.app_id
-         WHERE d.verified = 1 AND d.tls_mode = 'none' AND a.status = 'running' AND d.service IS NOT NULL ORDER BY d.hostname",
+         WHERE d.scope = 'system' AND d.verified = 1 AND d.tls_mode = 'none' AND a.status = 'running' AND d.service IS NOT NULL
+         UNION
+         -- FR-DOM-12：用戶主機名稱在 DNS 已指到 Edge 後才申請（ADR 0038）
+         SELECT d.hostname FROM domains d
+         JOIN domains r ON r.hostname = COALESCE(d.parent, d.hostname)
+         JOIN users u ON u.account = d.owner
+         JOIN environments e ON e.subdomain = d.env_subdomain
+         WHERE d.scope = 'user' AND r.verified = 1 AND u.role != 'disabled' AND d.tls_mode = 'none' AND d.dns_ok = 1
+           AND e.status IN ('running', 'paused', 'resuming', 'sleeping', 'waking')
+           AND NOT EXISTS (SELECT 1 FROM blocked_hosts b WHERE b.hostname = d.hostname OR b.hostname = r.hostname)
+         ORDER BY 1",
     )
     .fetch_all(&s.db)
     .await?;

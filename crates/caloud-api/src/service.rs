@@ -23,6 +23,7 @@ pub mod limits;
 pub mod projects;
 pub mod staging;
 pub mod strategy;
+pub mod user_domains;
 pub mod vars;
 pub mod verify;
 pub mod volume;
@@ -631,9 +632,11 @@ fn spawn_deploy(s: AppState, app: App, compose: Option<ValidatedCompose>) {
 pub async fn list_domains(s: &AppState, me: &CurrentUser) -> ApiResult<Vec<Domain>> {
     me.require_deploy()?;
     let rows = if me.role().is_admin() {
-        sqlx::query_as("SELECT * FROM domains ORDER BY hostname").fetch_all(&s.db).await?
+        sqlx::query_as("SELECT * FROM domains WHERE scope = 'system' ORDER BY hostname")
+            .fetch_all(&s.db)
+            .await?
     } else {
-        sqlx::query_as("SELECT * FROM domains WHERE owner = ? ORDER BY hostname")
+        sqlx::query_as("SELECT * FROM domains WHERE scope = 'system' AND owner = ? ORDER BY hostname")
             .bind(&me.0.account)
             .fetch_all(&s.db)
             .await?
@@ -692,7 +695,8 @@ pub async fn create_domain(s: &AppState, me: &CurrentUser, hostname: &str) -> Ap
 async fn owned_domain(s: &AppState, me: &CurrentUser, hostname: &str) -> ApiResult<Domain> {
     me.require_deploy()?;
     let hostname = hostname.trim().trim_end_matches('.').to_ascii_lowercase();
-    let d: Domain = sqlx::query_as("SELECT * FROM domains WHERE hostname = ?")
+    // 用戶托管網域（scope = user）由 `user_domains` 管理
+    let d: Domain = sqlx::query_as("SELECT * FROM domains WHERE scope = 'system' AND hostname = ?")
         .bind(&hostname)
         .fetch_optional(&s.db)
         .await?
@@ -878,6 +882,8 @@ pub async fn set_user_role(s: &AppState, me: &CurrentUser, account: &str, role: 
             .execute(&s.db)
             .await?;
     }
+    // FR-DOM-13：停用即停止用戶網域的路由，恢復後重新載入
+    s.routes.reload(&s.db).await?;
     audit(
         &s.db,
         Some(&me.0.account),

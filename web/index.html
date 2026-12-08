@@ -50,7 +50,7 @@
 const { $, $$, esc, api, relTime, statusPill, tag, showMsg, toast, confirmDialog, drawer, busy, copyField, empty, skeletonRows, icon } = UI;
 
 // ─────────────── 狀態 ───────────────
-const state = { me: null, apps: [], domains: [], users: [], cafeca: null, appFilter: "all", appQuery: "", domainQuery: "" };
+const state = { me: null, apps: [], domains: [], users: [], my: { domains: [], limits: null }, cafeca: null, appFilter: "all", appQuery: "", domainQuery: "" };
 const isAdmin = () => ["super_admin", "admin"].includes(state.me?.role);
 const appName = (id) => state.apps.find((a) => a.id === id)?.name ?? "（已刪除）";
 /** 帳戶的顯示名稱：代稱或縮短的地址 */
@@ -175,6 +175,7 @@ function openQrLogin() {
 const PAGES = [
   { id: "overview", label: "總覽", icon: "home", render: renderOverview },
   { id: "projects", label: "專案", icon: "branch", render: renderProjects },
+  { id: "mydomains", label: "我的網域", icon: "globe", render: renderMyDomains },
   { id: "tokens", label: "API 權杖", icon: "key", render: renderTokens },
   // ADR 0033：系統管理（Admin 以上）；Member 只在擁有既有 App／網域時看到「舊版」項目
   { id: "apps", label: "系統服務", icon: "box", render: renderApps, admin: true, legacy: "Apps（舊版）" },
@@ -244,7 +245,7 @@ async function renderOverview() {
     `<div class="l-grid" id="stats">${Array(3).fill('<div class="c-stat"><span class="c-skeleton"></span><span class="c-skeleton"></span></div>').join("")}</div><div id="todo"></div><div id="sys"></div>`;
   let projects;
   try {
-    [projects] = await Promise.all([api("/api/projects"), isAdmin() ? refresh("apps", "domains", "users") : null]);
+    [projects, state.my] = await Promise.all([api("/api/projects"), api("/api/my/domains"), isAdmin() ? refresh("apps", "domains", "users") : null]);
     renderShell();
   } catch (err) { return page.insertAdjacentHTML("beforeend", `<p class="c-msg c-msg--danger" role="alert">${esc(err.message)}</p>`); }
   const mine = isAdmin() ? projects.filter((p) => p.owner === state.me.account) : projects;
@@ -259,6 +260,9 @@ async function renderOverview() {
   const items = [
     ...badVerify.map((p) => ({ tone: "danger", icon: "alert", title: `${p.name} 驗證未通過`, body: "查看驗證報告中的 Blocker 與 High 問題。", href: `#projects/${p.id}`, action: "查看" })),
     ...review.map((p) => ({ tone: "warning", icon: "alert", title: `${p.name} 需要確認設定`, body: "確認解析結果後才能驗證與部署。", href: `#projects/${p.id}/settings`, action: "前往設定" })),
+    // FR-DOM-13、FR-DOM-12：托管網域待驗證或驗證失效、主機名稱等待 DNS
+    ...state.my.domains.filter((x) => x.state !== "verified").map((x) => ({ tone: x.state === "suspended" ? "danger" : "warning", icon: "globe", title: `${x.hostname} ${{ pending: "尚未驗證", failing: "驗證失效", suspended: "已停止轉發" }[x.state]}`, body: "設定 DNS TXT 紀錄後按「驗證」。", href: "#mydomains", action: "前往驗證" })),
+    ...state.my.domains.flatMap((x) => x.hosts).filter((x) => x.state === "waiting_dns").map((x) => ({ tone: "warning", icon: "globe", title: `${x.hostname} 等待 DNS`, body: "把 DNS 紀錄指到 Caloud 後才會申請 HTTPS 憑證。", href: "#mydomains", action: "查看紀錄" })),
   ];
   $("#todo").innerHTML = `<section class="c-card"><div class="c-card__header"><h2 class="c-card__title">需要處理</h2></div><div class="c-card__body">${
     items.length ? items.map(row).join("") : empty({ iconName: "check", title: "目前沒有待處理事項", body: mine.length ? "你的專案都運作正常。" : "從 GitHub 匯入第一個專案開始。", action: mine.length ? "" : `<a class="c-btn c-btn--primary" href="#projects">前往專案</a>` })}</div></section>`;
@@ -951,6 +955,8 @@ function drawOverview(id, box) {
   const kv = [
     ["網址", d?.url ? `<a class="u-mono" href="${esc(d.url)}" target="_blank" rel="noopener">${esc(d.hostname)}</a>${s.paused ? ' <span class="u-small u-muted">（暫停中，回 503）</span>' : ""}` : '<span class="u-muted">部署後產生</span>'],
     ["資源", `${esc(res)}${gpu ? ` ${tag("cpu", "accent", "使用 GPU")}` : ""}`],
+    // FR-DOM-15：指向這個專案的主機名稱
+    ["自訂網域", `${(pj.data.hosts || []).map((x) => `<span class="l-row"><span class="u-mono">${esc(x.hostname)}</span><span class="u-small u-muted">${esc(x.env || "")}</span>${statusPill("host", x.state)}</span>`).join("")}<a href="#mydomains">${(pj.data.hosts || []).length ? "管理" : "指到我的網域"}</a>`],
     ["紀錄", [liveRun ? `<a href="#projects/${esc(id)}/verifications/${esc(liveRun.id)}">驗證報告</a>` : "", `<a href="#projects/${esc(id)}/history">全部紀錄</a>`].filter(Boolean).join(" · ")],
   ];
   out.push(`<section class="c-version" aria-label="線上版本"><div class="c-version__main">
@@ -1525,7 +1531,9 @@ async function renderDomains() {
     `<section class="c-card"><div class="c-card__header"><label class="c-search">${icon("search")}<span class="u-sr-only">搜尋網域</span><input class="c-input" id="dom-q" placeholder="搜尋網域" value="${esc(state.domainQuery)}"></label></div>
     <div class="c-card__body c-card__body--flush"><div class="c-table-wrap"><table class="c-table">
       <thead><tr><th>網域</th><th>驗證</th><th>轉發</th><th>TLS</th></tr></thead><tbody id="domains">${skeletonRows(4)}</tbody></table></div></div></section>
-    <p class="c-msg c-msg--danger" id="domains-msg" role="alert"></p>`;
+    <p class="c-msg c-msg--danger" id="domains-msg" role="alert"></p>
+    ${isAdmin() ? `<section class="c-card"><div class="c-card__header"><h2 class="c-card__title">用戶托管網域</h2></div><div class="c-card__body l-stack" id="ud-admin"><span class="c-skeleton"></span></div></section>` : ""}`;
+  drawUserDomainAdmin();
   $("#new-dom")?.addEventListener("click", () => openDomain(null));
   $("#dom-q").addEventListener("input", (e) => { state.domainQuery = e.target.value; drawDomains(); });
   try { await refresh("domains", "apps"); showMsg($("#domains-msg"), null); } catch (err) { return showMsg($("#domains-msg"), err); }
@@ -1548,6 +1556,36 @@ document.addEventListener("click", (e) => {
   if (e.target.closest("[data-new]")) return openDomain(null);
   const tr = e.target.closest("tr[data-host]"); if (tr) openDomain(tr.dataset.host);
 });
+
+/** Admin：用戶托管網域的上限與全部托管網域（FR-DOM-13，ADR 0038） */
+async function drawUserDomainAdmin() {
+  const box = $("#ud-admin"); if (!box) return;
+  let set, all;
+  try { [set, all] = await Promise.all([api("/api/admin/domain-settings"), api("/api/my/domains?all=true")]); } catch (err) { return showMsg(box, err); }
+  const own = Object.fromEntries(set.users.map((u) => [u.account, u.max_domains]));
+  box.innerHTML = `<p class="u-small u-muted">用戶在「我的網域」托管自己的網域並指到專案。這裡設定數量上限；Admin 以上不受限。</p>
+    <div class="l-grid">
+      <label class="c-field"><span class="c-field__label">每位用戶的托管網域數</span><input class="c-input u-mono" id="ud-max-d" type="number" min="1" max="1000" value="${esc(set.max_domains)}"></label>
+      <label class="c-field"><span class="c-field__label">每個托管網域的主機名稱數</span><input class="c-input u-mono" id="ud-max-h" type="number" min="1" max="1000" value="${esc(set.max_hosts)}"></label>
+    </div>
+    <span class="c-field__error" id="ud-err" role="alert"></span>
+    <div><button class="c-btn c-btn--primary" id="ud-save">${icon("check")}<span>儲存</span></button></div>
+    <div class="c-table-wrap"><table class="c-table"><thead><tr><th>托管網域</th><th>擁有者</th><th>狀態</th><th>主機名稱</th><th>擁有者的上限</th></tr></thead><tbody>${all.domains.map((d) => `<tr>
+      <td class="c-table__primary u-mono">${esc(d.hostname)}</td><td class="u-mono u-small">${esc(d.owner.slice(0, 6) + "…" + d.owner.slice(-4))}</td><td>${statusPill("hosted", d.state)}</td><td class="u-mono">${d.hosts.length}</td>
+      <td><div class="l-row"><input class="c-input u-mono" type="number" min="1" max="1000" placeholder="${esc(set.max_domains)}" value="${esc(own[d.owner] ?? "")}" aria-label="${esc(d.owner)} 的托管網域數上限" data-ud-limit="${esc(d.owner)}"><button class="c-btn c-btn--sm" data-ud-apply="${esc(d.owner)}">套用</button></div></td></tr>`).join("") || `<tr><td colspan="5" class="u-small u-muted">還沒有用戶托管網域</td></tr>`}</tbody></table></div>`;
+  $("#ud-save").addEventListener("click", async (e) => {
+    showMsg($("#ud-err"), null);
+    try { await busy(e.currentTarget, api("/api/admin/domain-settings", { method: "PUT", body: { max_domains: Number($("#ud-max-d").value), max_hosts: Number($("#ud-max-h").value) } })); toast("已儲存托管網域上限"); drawUserDomainAdmin(); }
+    catch (err) { showMsg($("#ud-err"), err); }
+  });
+  box.addEventListener("click", async (e) => {
+    const btn = e.target.closest("[data-ud-apply]"); if (!btn) return;
+    const input = btn.parentElement.querySelector("[data-ud-limit]");
+    showMsg($("#ud-err"), null);
+    try { await busy(btn, api(`/api/admin/domain-settings/users/${encodeURIComponent(btn.dataset.udApply)}`, { method: "PUT", body: { max_domains: input.value ? Number(input.value) : null } })); toast(input.value ? "已設定這位用戶的上限" : "已回到全站預設"); drawUserDomainAdmin(); }
+    catch (err) { showMsg($("#ud-err"), err); }
+  });
+}
 
 /** 網域設定精靈：1 輸入 → 2 DNS → 3 驗證 → 4 綁定（FR-UI-07） */
 function openDomain(hostname) {
@@ -1627,6 +1665,189 @@ function openDomain(hostname) {
     $("#dm-del", dr.el)?.addEventListener("click", async () => {
       if (!(await confirmDialog({ title: `刪除 ${d.hostname}？`, body: "此網域會立即停止轉發流量。", confirmText: "刪除網域" }))) return;
       try { await api(`/api/domains/${encodeURIComponent(d.hostname)}`, { method: "DELETE" }); toast(`已刪除 ${d.hostname}`); dr.close(); }
+      catch (err) { toast(err.message, "danger"); }
+    });
+  };
+  draw();
+}
+
+// ─────────────── 我的網域 FR-DOM-11～15（ADR 0038） ───────────────
+async function renderMyDomains() {
+  $("#page").innerHTML = pageHeader("我的網域", "托管自己的網域，再把網域或子網域指到專案的環境。驗證一次，底下的子網域都不必再驗證。",
+    `<button class="c-btn c-btn--primary" id="md-new">${icon("plus")}<span>托管網域</span></button>`) +
+    `<div class="l-stack" id="md-list"><section class="c-card"><div class="c-card__body c-card__body--flush"><div class="c-table-wrap"><table class="c-table"><tbody>${skeletonRows(4)}</tbody></table></div></div></section></div>
+    <p class="c-msg c-msg--danger" id="md-msg" role="alert"></p>`;
+  $("#md-new").addEventListener("click", openHostDomain);
+  await loadMyDomains();
+}
+async function loadMyDomains() {
+  try { state.my = await api("/api/my/domains"); if ($("#md-msg")) showMsg($("#md-msg"), null); }
+  catch (err) { if ($("#md-msg")) showMsg($("#md-msg"), err); return; }
+  drawMyDomains();
+}
+const hostTarget = (h) => h.project
+  ? `${esc(h.project_name || h.project)} · ${esc(h.env || "")}<div class="c-table__secondary u-mono">${esc(h.service || "對外服務")}${h.port ? ":" + esc(h.port) : ""}</div>`
+  : '<span class="u-muted">—</span>';
+const HOSTED_NOTICE = {
+  pending: "到 DNS 服務商新增以下 TXT 紀錄，再按「驗證」。7 天內沒有通過驗證，這個網域會自動釋出。",
+  failing: "找不到驗證用的 TXT 紀錄，請補回這筆紀錄。連續 7 天找不到會停止轉發。",
+  suspended: "TXT 紀錄已失效超過 7 天，底下的主機名稱都已停止轉發。補回紀錄後按「驗證」即可恢復；再 30 天沒有恢復，這個網域會釋出。",
+};
+function domainCard(d) {
+  const txt = d.dns_records[0];
+  const verifyBox = d.state === "verified" ? "" : `<div class="c-card__body l-stack">
+      <div class="c-banner ${d.state === "suspended" ? "c-banner--danger" : "c-banner--warning"}">${icon("alert")}<div class="c-banner__body"><span class="u-small">${esc(HOSTED_NOTICE[d.state])}</span></div><button class="c-btn c-btn--sm c-btn--primary" data-md-verify>${icon("shield")}<span>驗證</span></button></div>
+      <div class="l-grid"><div class="c-field"><span class="c-label">TXT 紀錄 · 名稱</span>${copyField(txt.name, "紀錄名稱")}</div><div class="c-field"><span class="c-label">TXT 紀錄 · 值</span>${copyField(txt.value, "驗證值")}</div></div>
+      <span class="c-field__error" data-md-err role="alert"></span></div>`;
+  return `<section class="c-card" data-domain="${esc(d.hostname)}">
+    <div class="c-card__header"><h2 class="c-card__title u-mono">${esc(d.hostname)}</h2>${statusPill("hosted", d.state)}<span class="l-spacer"></span>
+      ${d.verified ? `<button class="c-btn c-btn--sm" data-md-add>${icon("plus")}<span>新增主機名稱</span></button>` : ""}
+      <button class="c-btn c-btn--ghost c-btn--icon c-btn--sm" data-md-release aria-label="移除托管網域" title="移除托管網域">${icon("trash")}</button></div>
+    ${verifyBox}
+    <div class="c-card__body c-card__body--flush"><div class="c-table-wrap"><table class="c-table">
+      <thead><tr><th>主機名稱</th><th>指到</th><th>狀態</th><th>HTTPS</th></tr></thead><tbody>${d.hosts.map((h) => `<tr class="is-clickable" data-host="${esc(h.hostname)}" tabindex="0">
+        <td class="c-table__primary u-mono">${esc(h.hostname)}</td><td>${hostTarget(h)}</td>
+        <td>${statusPill("host", h.state)}</td><td>${statusPill("tls", h.tls_mode === "passthrough" ? "passthrough" : h.tls_status)}</td></tr>`).join("")}</tbody></table></div></div></section>`;
+}
+function drawMyDomains() {
+  const box = $("#md-list"); if (!box) return;
+  const { domains, limits } = state.my;
+  if (!domains.length) return (box.innerHTML = `<section class="c-card"><div class="c-card__body">${empty({ iconName: "globe", title: "還沒有托管的網域", body: "托管網域後設定一筆 TXT 紀錄驗證擁有權，就能把它和底下的子網域指到你的專案。", action: `<button class="c-btn c-btn--primary" data-md-new>${icon("plus")}<span>托管網域</span></button>` })}</div></section>`);
+  box.innerHTML = domains.map(domainCard).join("") +
+    (limits ? `<p class="u-muted u-small">已托管 ${domains.length} / ${esc(limits.max_domains)} 個網域，每個網域最多 ${esc(limits.max_hosts)} 個主機名稱。</p>` : "");
+}
+document.addEventListener("click", async (e) => {
+  if (!e.target.closest("#md-list")) return;
+  if (e.target.closest("[data-md-new]")) return openHostDomain();
+  const card = e.target.closest("[data-domain]"); if (!card) return;
+  const name = card.dataset.domain, d = state.my.domains.find((x) => x.hostname === name);
+  const btn = e.target.closest("button");
+  if (btn?.matches("[data-md-verify]")) {
+    const errEl = $("[data-md-err]", card);
+    showMsg(errEl, null);
+    try { await busy(btn, api(`/api/my/domains/${encodeURIComponent(name)}/verify`, { method: "POST" })); toast(`${name} 已驗證`); loadMyDomains(); }
+    catch (err) { showMsg(errEl, err); }
+    return;
+  }
+  if (btn?.matches("[data-md-release]")) {
+    const n = d.hosts.length - 1;
+    if (!(await confirmDialog({ title: `移除 ${name}？`, body: `${n ? `底下 ${n} 個主機名稱會一併移除。` : ""}這個網域會立即停止轉發，之後其他人可以托管它。`, confirmText: "移除托管網域" }))) return;
+    try { await api(`/api/my/domains/${encodeURIComponent(name)}`, { method: "DELETE" }); toast(`已移除 ${name}`); loadMyDomains(); }
+    catch (err) { toast(err.message, "danger"); }
+    return;
+  }
+  if (btn?.matches("[data-md-add]")) return openHost(d, null);
+  if (btn) return;
+  const tr = e.target.closest("tr[data-host]"); if (tr) openHost(d, tr.dataset.host);
+});
+
+/** 托管網域：輸入 → 建立後回到列表設定 TXT（FR-DOM-11） */
+function openHostDomain() {
+  const dr = drawer({ title: "托管網域", subtitle: "輸入你註冊的網域。之後設定一筆 TXT 紀錄驗證擁有權。", onClose: () => currentPage() === "mydomains" && loadMyDomains() });
+  dr.body.innerHTML = `<div class="l-stack"><label class="c-field"><span class="c-field__label">網域</span><input class="c-input u-mono" id="hd-host" placeholder="example.com" autocomplete="off" autocapitalize="off" spellcheck="false"><span class="c-field__hint">輸入網域本身即可，底下的子網域（www、api…）驗證後都能使用。</span><span class="c-field__error" id="hd-err" role="alert"></span></label>
+    <div><button class="c-btn c-btn--primary" id="hd-create">${icon("plus")}<span>托管</span></button></div></div>`;
+  const host = $("#hd-host", dr.el);
+  host.focus();
+  host.addEventListener("keydown", (e) => { if (e.key === "Enter") $("#hd-create", dr.el).click(); });
+  $("#hd-create", dr.el).addEventListener("click", async (e) => {
+    host.removeAttribute("aria-invalid"); showMsg($("#hd-err", dr.el), null);
+    try { const d = await busy(e.currentTarget, api("/api/my/domains", { method: "POST", body: { hostname: host.value } })); toast(`已新增 ${d.hostname}，請設定 TXT 紀錄後驗證`); dr.close(); }
+    catch (err) { host.setAttribute("aria-invalid", "true"); showMsg($("#hd-err", dr.el), err); }
+  });
+}
+
+const HOST_STATE_HELP = {
+  unverified: "托管網域通過驗證後才會開始轉發。",
+  unbound: "還沒有指到任何環境。",
+  waiting_dns: "DNS 還沒有指到 Caloud。設定下方的紀錄後按「重新檢查」；生效可能需要幾分鐘。",
+  idle: "DNS 已指向，但環境目前沒有在運作。",
+  live: "轉發中。",
+};
+/** 主機名稱：指到自己專案的環境、服務與 port（FR-DOM-14、FR-DOM-12） */
+async function openHost(d, hostname) {
+  let h = hostname ? d.hosts.find((x) => x.hostname === hostname) : null;
+  const dr = drawer({ title: h ? h.hostname : "新增主機名稱", subtitle: "選擇要指到的專案環境。改指不需要重新驗證，也不需要重新部署。", onClose: () => currentPage() === "mydomains" && loadMyDomains() });
+  dr.body.innerHTML = `<p class="u-muted">載入中…</p>`;
+  let targets;
+  try { targets = (await api(`/api/my/hosts/${encodeURIComponent(d.hostname)}/targets`)).projects.filter((p) => p.envs.length); }
+  catch (err) { dr.body.innerHTML = `<p class="c-msg c-msg--danger" role="alert">${esc(err.message)}</p>`; return; }
+  const dnsBox = () => {
+    if (!h?.project) return "";
+    const recs = h.dns_records.map((r) => `<div class="c-field"><span class="c-label">${esc(r.type)} 紀錄 · ${esc(r.name)}</span>${copyField(r.value, "紀錄值")}</div>`).join("");
+    const none = h.apex && !h.dns_records.length ? '<p class="u-muted u-small">目前查不到平臺的位址，請稍後再試。</p>' : "";
+    return `<div class="l-stack"><div class="c-field"><span class="c-label">狀態</span><div class="l-row">${statusPill("host", h.state)}<span class="u-small u-muted">${esc(HOST_STATE_HELP[h.state] || "")}</span></div></div>
+      ${h.tls_mode === "passthrough" ? "" : `<div class="c-field"><span class="c-label">HTTPS 憑證</span><div class="l-row">${statusPill("tls", h.tls_status)}<span class="u-small u-muted">DNS 指到 Caloud 後自動申請，通常幾分鐘內完成。</span></div></div>`}
+      <p class="u-muted u-small">到你的 DNS 服務商設定${h.apex ? "（根網域只能用 A／AAAA 紀錄）" : ""}：</p>${recs}${none}
+      <div><button class="c-btn c-btn--sm" id="mh-check">${icon("refresh")}<span>重新檢查</span></button></div></div>`;
+  };
+  const draw = () => {
+    const projOpts = `<option value="">（不指向）</option>` + targets.map((p) => `<option value="${esc(p.id)}" ${p.id === h?.project ? "selected" : ""}>${esc(p.name)}</option>`).join("");
+    dr.body.innerHTML = `<div class="l-stack">
+      ${h ? "" : `<label class="c-field"><span class="c-field__label">主機名稱</span><input class="c-input u-mono" id="mh-host" placeholder="app.${esc(d.hostname)}" autocomplete="off" autocapitalize="off" spellcheck="false"><span class="c-field__hint">必須是 ${esc(d.hostname)} 的子網域。</span></label>`}
+      <label class="c-field"><span class="c-field__label">專案</span><select class="c-select" id="mh-proj">${projOpts}</select>${targets.length ? "" : '<span class="c-field__hint">還沒有已部署的專案。先部署專案，再回來指向。</span>'}</label>
+      <div class="l-grid" id="mh-target">
+        <label class="c-field"><span class="c-field__label">環境</span><select class="c-select" id="mh-env"></select></label>
+        <label class="c-field"><span class="c-field__label">Service</span><select class="c-select" id="mh-svc"></select></label>
+        <label class="c-field"><span class="c-field__label">Port</span><input class="c-input" id="mh-port" inputmode="numeric" value="${esc(h?.port ?? "")}"></label></div>
+      <label class="c-check"><input type="checkbox" id="mh-pass" ${h?.tls_mode === "passthrough" ? "checked" : ""}><span>TLS 直通：443 的連線原封不動轉給服務，由服務自己處理 HTTPS 與憑證</span></label>
+      <label class="c-field ${h?.tls_mode === "passthrough" ? "" : "u-hidden"}" id="mh-tls-field"><span class="c-field__label">服務的 TLS port</span><input class="c-input" id="mh-tls" inputmode="numeric" placeholder="443" value="${esc(h?.tls_port ?? "")}"></label>
+      <span class="c-field__error" id="mh-err" role="alert"></span>
+      <div><button class="c-btn c-btn--primary" id="mh-save">${icon("link")}<span>${h ? "套用" : "新增"}</span></button></div>
+      ${dnsBox()}</div>`;
+    const removable = h && h.hostname !== d.hostname;
+    dr.footer.classList.remove("u-hidden");
+    dr.footer.innerHTML = `${removable ? `<button class="c-btn c-btn--danger" id="mh-del">${icon("trash")}<span>刪除主機名稱</span></button>` : ""}<span class="l-spacer"></span><button class="c-btn" data-close>完成</button>`;
+    wire();
+  };
+  const wire = () => {
+    const proj = $("#mh-proj", dr.el), envSel = $("#mh-env", dr.el), svc = $("#mh-svc", dr.el), port = $("#mh-port", dr.el);
+    const envOf = () => targets.find((p) => p.id === proj.value)?.envs.find((x) => x.env === envSel.value);
+    const fillPort = (keep) => {
+      const en = envOf(); if (!en) return;
+      const declared = en.services.find((x) => x.name === (svc.value || en.public_service))?.ports || [];
+      port.placeholder = svc.value ? String(declared[0] ?? "") : String(en.public_port);
+      if (!keep) port.value = svc.value && declared.length ? String(declared[0]) : "";
+    };
+    const fillSvc = (keep) => {
+      const en = envOf();
+      svc.innerHTML = en ? `<option value="">對外服務（${esc(en.public_service)}）</option>` + en.services.filter((x) => x.name !== en.public_service).map((x) => `<option ${keep && x.name === h?.service ? "selected" : ""}>${esc(x.name)}</option>`).join("") : "";
+      fillPort(keep);
+    };
+    const fillEnv = (keep) => {
+      const p = targets.find((x) => x.id === proj.value);
+      $("#mh-target", dr.el).classList.toggle("u-hidden", !p);
+      envSel.innerHTML = p ? p.envs.map((x) => `<option value="${esc(x.env)}" ${keep && x.env === h?.env ? "selected" : ""}>${esc(x.env)}（${esc(x.hostname)}）</option>`).join("") : "";
+      fillSvc(keep);
+    };
+    proj.addEventListener("change", () => fillEnv(false));
+    envSel.addEventListener("change", () => fillSvc(false));
+    svc.addEventListener("change", () => fillPort(false));
+    $("#mh-pass", dr.el).addEventListener("change", (e) => $("#mh-tls-field", dr.el).classList.toggle("u-hidden", !e.target.checked));
+    fillEnv(true);
+    $("#mh-host", dr.el)?.focus();
+    $("#mh-save", dr.el).addEventListener("click", async (e) => {
+      showMsg($("#mh-err", dr.el), null);
+      const pass = $("#mh-pass", dr.el).checked;
+      const target = proj.value
+        ? { project_id: proj.value, env: envSel.value, service: svc.value || null, port: Number(port.value) || null, tls_mode: pass ? "passthrough" : "none", tls_port: pass ? Number($("#mh-tls", dr.el).value) || null : null }
+        : { project_id: null };
+      try {
+        if (h) h = await busy(e.currentTarget, api(`/api/my/hosts/${encodeURIComponent(h.hostname)}`, { method: "PUT", body: target }));
+        else {
+          h = await busy(e.currentTarget, api(`/api/my/domains/${encodeURIComponent(d.hostname)}/hosts`, { method: "POST", body: { hostname: $("#mh-host", dr.el).value, ...(proj.value ? target : {}) } }));
+          $(".c-drawer__title", dr.el).textContent = h.hostname;
+        }
+        toast(h.project ? `${h.hostname} 已指到 ${h.project_name || "專案"}` : `${h.hostname} 未指向任何環境`);
+        draw();
+      } catch (err) { showMsg($("#mh-err", dr.el), err); }
+    });
+    $("#mh-check", dr.el)?.addEventListener("click", async (e) => {
+      try { h = await busy(e.currentTarget, api(`/api/my/hosts/${encodeURIComponent(h.hostname)}/check`, { method: "POST" })); draw(); if (h.dns_ok) toast("DNS 已指到 Caloud"); }
+      catch (err) { showMsg($("#mh-err", dr.el), err); }
+    });
+    $("#mh-del", dr.el)?.addEventListener("click", async () => {
+      if (!(await confirmDialog({ title: `刪除 ${h.hostname}？`, body: "這個主機名稱會立即停止轉發。", confirmText: "刪除主機名稱" }))) return;
+      try { await api(`/api/my/hosts/${encodeURIComponent(h.hostname)}`, { method: "DELETE" }); toast(`已刪除 ${h.hostname}`); dr.close(); }
       catch (err) { toast(err.message, "danger"); }
     });
   };

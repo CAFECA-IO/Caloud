@@ -230,6 +230,8 @@ pub async fn get(s: &AppState, me: &CurrentUser, id: &str) -> ApiResult<Value> {
         "staging": staging,
         "verification": verification,
         "build_usage": build_usage,
+        // FR-DOM-15：指向這個專案的用戶主機名稱
+        "hosts": super::user_domains::hosts_of_project(s, id).await?,
     }))
 }
 

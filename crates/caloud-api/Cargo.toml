@@ -25,6 +25,7 @@ caloud-orchestrator.workspace = true
 caloud-proxy.workspace = true
 caloud-analyzer.workspace = true
 serde_yaml.workspace = true
+psl.workspace = true
 tokio-yamux.workspace = true
 futures-util.workspace = true
 bytes.workspace = true

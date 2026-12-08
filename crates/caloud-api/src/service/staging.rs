@@ -111,11 +111,14 @@ pub(crate) async fn info(s: &AppState, p: &Project) -> ApiResult<Option<Value>> 
 
 /// Edge 收到休眠中主機名稱的請求：改為 waking 並送出 Start
 pub async fn wake(s: &AppState, host: &str) -> ApiResult<bool> {
-    let row: Option<(String, String)> =
-        sqlx::query_as("SELECT subdomain, node FROM environments WHERE hostname = ? AND kind = 'staging' AND status = 'sleeping'")
-            .bind(host)
-            .fetch_optional(&s.db)
-            .await?;
+    let row: Option<(String, String)> = sqlx::query_as(
+        // FR-DOM-14：指到 staging 的用戶主機名稱也能喚醒
+        "SELECT subdomain, node FROM environments WHERE kind = 'staging' AND status = 'sleeping' \
+             AND (hostname = ?1 OR subdomain = (SELECT env_subdomain FROM domains WHERE hostname = ?1 AND scope = 'user'))",
+    )
+    .bind(host)
+    .fetch_optional(&s.db)
+    .await?;
     let Some((sub, node)) = row else { return Ok(false) };
     if !s.agents.is_connected(&node) {
         return Ok(false);
@@ -143,7 +146,8 @@ pub async fn wake(s: &AppState, host: &str) -> ApiResult<bool> {
 pub async fn sweep(s: &AppState, idle_secs: i64, check_idle: bool) -> ApiResult<()> {
     for (host, at) in s.routes.take_last_seen() {
         sqlx::query(
-            "UPDATE environments SET last_request_at = MAX(COALESCE(last_request_at, 0), ?) WHERE hostname = ? AND kind = 'staging'",
+            "UPDATE environments SET last_request_at = MAX(COALESCE(last_request_at, 0), ?1) WHERE kind = 'staging' \
+             AND (hostname = ?2 OR subdomain = (SELECT env_subdomain FROM domains WHERE hostname = ?2 AND scope = 'user'))",
         )
         .bind(at)
         .bind(&host)

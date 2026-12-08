@@ -12,6 +12,7 @@ mod error;
 pub mod github;
 pub mod guard;
 mod mcp;
+mod my_domains;
 mod projects;
 pub mod service;
 mod tokens;
@@ -79,6 +80,17 @@ pub fn router(state: AppState) -> Router {
         .route("/api/domains/{hostname}", delete(domains::remove))
         .route("/api/domains/{hostname}/verify", post(domains::verify))
         .route("/api/domains/{hostname}/bind", put(domains::bind))
+        // 用戶托管網域（ADR 0038）
+        .route("/api/my/domains", get(my_domains::list).post(my_domains::create))
+        .route("/api/my/domains/{domain}", delete(my_domains::remove))
+        .route("/api/my/domains/{domain}/verify", post(my_domains::verify))
+        .route("/api/my/domains/{domain}/hosts", post(my_domains::create_host))
+        .route(
+            "/api/my/hosts/{hostname}",
+            put(my_domains::set_host).delete(my_domains::remove_host),
+        )
+        .route("/api/my/hosts/{hostname}/targets", get(my_domains::targets))
+        .route("/api/my/hosts/{hostname}/check", post(my_domains::check_host))
         // App（docker compose）
         .route("/api/apps", get(apps::list).post(apps::create))
         .route("/api/apps/{id}", get(apps::get).put(apps::update).delete(apps::remove))
@@ -126,6 +138,11 @@ pub fn router(state: AppState) -> Router {
         .route("/api/admin/blocked-hosts", get(admin::list_blocked).post(admin::block_host))
         .route("/api/admin/blocked-hosts/{hostname}", delete(admin::unblock_host))
         .route("/api/admin/subdomain-ids", post(admin::subdomain_id))
+        .route(
+            "/api/admin/domain-settings",
+            get(my_domains::settings).put(my_domains::set_settings),
+        )
+        .route("/api/admin/domain-settings/users/{account}", put(my_domains::set_user_limit))
         .route("/api/admin/nodes", get(admin::list_nodes))
         .route(
             "/api/admin/build-settings",

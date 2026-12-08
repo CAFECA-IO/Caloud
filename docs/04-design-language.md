@@ -217,8 +217,8 @@ Member 看不到任何 Admin 區域。Admin 區域內的卡片、表格維持一
 
 由 `UI.statusPill(kind, value)` 產生，不可手寫；其他分類標籤用 `UI.tag(icon, tone, label)`。標籤只顯示圖示（[ADR 0029](adr/0029-project-overview-toolbar.md) §5），下表文字為 `aria-label` 與滑過時的 Tooltip。圖示依色調：success → `check`、danger → `x`、warning → `alert`、accent（脈動）→ `loader`（旋轉）、accent → `info`、neutral → `circle`。以下例外：
 
-- 等待類（verify queued、domain false、tls pending、role pending）→ `clock`；
-- 暫停類（deploy paused、route idle、node draining）→ `pause`；deploy sleeping → `moon`；app stopped → `stop`；
+- 等待類（verify queued、domain false、tls pending、role pending、hosted pending、host unverified／waiting_dns）→ `clock`；
+- 暫停類（deploy paused、route idle、host idle、node draining）→ `pause`；deploy sleeping → `moon`；app stopped → `stop`；
 - role super_admin／admin → `shield`、member → `user`；tls issued → `shield`、passthrough → `link`；
 - severity low → `info`。
 
@@ -227,6 +227,8 @@ Member 看不到任何 Admin 區域。Admin 區域內的卡片、表格維持一
 | `app` | running → 運作中（success）· deploying → 部署中（warning，脈動）· failed → 失敗（danger）· stopped → 已停止（neutral） |
 | `domain` | true → 已驗證（success）· false → 待驗證（warning） |
 | `route` | live → 轉發中（success）· idle → App 未運作（warning）· none → 未綁定（neutral） |
+| `hosted` | 托管網域（ADR 0038）：pending → 待驗證（warning）· verified → 已驗證（success）· failing → 驗證失效（warning）· suspended → 已停止轉發（danger） |
+| `host` | 用戶主機名稱：unverified → 網域未驗證（warning）· unbound → 未指向（neutral）· waiting_dns → 等待 DNS（warning）· idle → 環境未運作（warning）· live → 轉發中（success） |
 | `tls` | issued → 已簽發 · pending → 申請中 · failed → 失敗 · none → 未啟用 · passthrough → TLS 直通（accent） |
 | `role` | super_admin → Super Admin · admin → Admin（accent）· member → Member · pending → 待核准（warning）· disabled → 已停用（danger） |
 | `project` | analyzing → 解析中（warning，脈動）· needs_review → 待確認（warning）· confirmed → 已確認（success）· error → 失敗（danger） |

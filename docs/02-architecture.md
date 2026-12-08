@@ -160,6 +160,27 @@ MCP 用戶端 ──POST /mcp (Bearer cld_…)──► mcp.rs ──► service
 - `caloud-api::certs` 背景任務：網域池（有 Cloudflare 權杖）以 DNS-01 申請 `root`＋`*.root`；已驗證、非直通、綁定運作中 App 的網域以 HTTP-01 申請。到期前 30 天續簽，失敗退避重試，結果寫入 `certificates` 與 `domains.tls_status`。
 - Cloudflare 權杖以 `caloud_core::secret`（主金鑰 `CALOUD_MASTER_KEY`）加密保存，只在簽發時解開。
 
+### 用戶托管網域（M7-04，[ADR 0038](adr/0038-user-domains.md)）
+
+`domains` 是全站唯一的主機名稱登記處，以 `scope` 分開兩種用途：`system`（Admin 的系統服務網域，綁 App，上面 1～6）與 `user`（用戶托管網域，綁專案環境）。
+
+```
+托管網域（parent 為空，TXT 驗證） 1 ──< 主機名稱（parent = 托管網域）
+主機名稱或托管網域本身 ──► 環境（env_subdomain）／服務／port
+```
+
+1. **托管**：`POST /api/my/domains` 建立托管網域並產生 `verify_token`。拒絕：公共後綴、平臺網域池與主控台網域（及其上下層）、封鎖清單、已存在的主機名稱、別人托管網域的上層或下層。
+2. **驗證**：TXT `_caloud-challenge.<網域>`，機制同 FR-DOM-02；通過後其下所有主機名稱視為已驗證（路由與憑證都以托管網域的 `verified` 為準）。
+3. **指向**：主機名稱指到「自己的專案 → production 或 staging 環境 → 服務 → port」。路由目標是該服務在環境網段的固定 IP（`environments.services`），經環境所在節點的通道轉發；沒有指定服務時用環境的對外服務與 port。環境搬到其他節點、藍綠切換後服務 IP 改變，都在路由重新載入時跟著更新。
+4. **路由條件**：托管網域已驗證、擁有者未停用、不在封鎖清單、環境為 running／paused／sleeping（含 resuming、waking）且服務有 IP。休眠中的 staging 由自訂主機名稱的請求喚醒，閒置時間也計入。
+5. **DNS 檢查**：以 DoH 查主機名稱的 A／AAAA，全部落在該環境平臺子網域解析到的位址之內才算「已指向」（`dns_ok`）。指向時、用戶按「檢查 DNS」時，以及背景任務每 5 分鐘（只查尚未指向的）各檢查一次。M7-43 的 IP 池完成後改以 IP 池的位址比對。
+6. **憑證**：已指向、非直通的主機名稱以 HTTP-01 申請（FR-DOM-12），沿用 `caloud-api::certs`；未指向的不申請。
+7. **每日重驗與釋出**（`service::user_domains::sweep`，每小時執行一次，每個托管網域每 24 小時查一次）：
+   - TXT 失效：記下 `verify_failed_since`；連續 7 天 → `verified = 0`、停止路由、稽核 `domain_suspend`；再 30 天 → 刪除托管網域與其主機名稱、稽核 `domain_release`。期間 TXT 恢復即清除紀錄並恢復路由。
+   - DoH 查詢本身失敗（網路錯誤）不算失效。
+   - 新增後 7 天都沒有通過驗證的托管網域自動釋出，避免占住名稱。
+8. **上限**：`domain_settings`（全站預設：每位用戶的托管網域數、每個托管網域的主機名稱數）與 `domain_limits`（個別用戶的托管網域數）；Admin 以上不受限。
+
 ## 7. 資料模型
 
 定義於 `crates/caloud-core/migrations/`，migration 只能新增、不可修改已發布的檔案。
@@ -171,7 +192,9 @@ MCP 用戶端 ──POST /mcp (Bearer cld_…)──► mcp.rs ──► service
 | `login_nonces` | `nonce` | 一次性登入 nonce | FR-AUTH-02 |
 | `login_relays` | `id`、`nonce`、`secret_hash`、`link`、`response`、`expires_at` | 跨裝置 QR 登入：綁定發起的瀏覽器，暫存錢包回傳的結果（10 分鐘，ADR 0030） | FR-AUTH-09 |
 | `apps` | `id`（UUID） | compose 原文、狀態、最後錯誤；來源（上傳／Git：網址、ref、目錄、檔名）、環境變數、指定 service、特權 | FR-APP-* |
-| `domains` | `hostname` | 驗證 token、是否已驗證、綁定的 app/service/port、轉發目標主機、TLS 模式（一般／直通）與直通 port、TLS 狀態 | FR-DOM-* |
+| `domains` | `hostname` | 驗證 token、是否已驗證、綁定的 app/service/port、轉發目標主機、TLS 模式（一般／直通）與直通 port、TLS 狀態；用途 `scope`（system／user）；用戶網域另有所屬托管網域 `parent`、指向的專案與環境（`project`、`env_subdomain`，刪除時設為 NULL）、TXT 失效起始時間與上次檢查時間、DNS 是否已指向與檢查時間（ADR 0038） | FR-DOM-* |
+| `domain_settings` | `id`（固定 1） | 用戶托管網域的全站上限：每位用戶的托管網域數（預設 5）、每個托管網域的主機名稱數（預設 20） | FR-DOM-13 |
+| `domain_limits` | `account` | 個別用戶的托管網域數上限（覆蓋全站預設） | FR-DOM-13 |
 | `audit_log` | 自增 `id` | 操作者、動作、對象、細節、時間 | FR-AUD-01 |
 | `api_tokens` | `id`（UUID） | 擁有者、名稱、token 雜湊、前綴、建立／到期／最後使用時間 | FR-MCP-02、FR-MCP-03 |
 | `domain_pools` | `root` | 根網域、用途（production／staging／verify／system）、Cloudflare zone 與 zone id、權杖密文與提示、ID 長度 | FR-OPS-03、FR-OPS-14 |
@@ -206,6 +229,8 @@ users 1 ──< sessions
 users 1 ──< api_tokens
 users 1 ──< apps 1 ──< domains (app_id, ON DELETE SET NULL)
 users 1 ──< domains
+domains（托管網域）1 ──< domains（主機名稱，parent，ON DELETE CASCADE）
+projects／environments 1 ──< domains（project、env_subdomain，ON DELETE SET NULL）
 users 1 ──< nodes（owner，自有設備）
 users 1 ──< projects 1 ──< analyses（ON DELETE CASCADE）
 nodes 1 ──< environments（node, subnet_index 唯一）
@@ -230,6 +255,16 @@ nodes 1 ──< environments（node, subnet_index 唯一）
 ```
 created(verified=0) ──verify 成功──► verified(verified=1) ──bind──► bound（進入路由表，若 App running）
                                                        ◄─unbind──
+```
+
+用戶托管網域（`scope = user`，ADR 0038）：
+
+```
+托管網域：pending ──verify──► verified ──TXT 失效 7 天──► suspended ──再 30 天──► 釋出（刪除）
+              │ 7 天未驗證                    ◄──TXT 恢復或重新驗證──┘
+              └──► 釋出
+主機名稱：未指向 ──指到環境──► 等待 DNS ──DNS 已指向──► 轉發中（憑證申請中 → 已簽發）
+              ◄──解除指向、環境或專案刪除──
 ```
 
 ## 8. API

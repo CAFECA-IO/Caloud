@@ -147,6 +147,88 @@
 
 **PUT /api/domains/{hostname}/bind** `{ "app_id": "uuid" | null, "service": "web", "port": 80, "tls_mode": "none" | "passthrough", "tls_port": 443 }` → `200 Domain`。`tls_mode: passthrough` 時 `tls_port` 必填（FR-DOM-09）。`app_id: null` 表示解除綁定。`400`：缺 service／port、service 不在 compose 中。
 
+#### 用戶托管網域（FR-DOM-11～15，[ADR 0038](adr/0038-user-domains.md)）
+
+| Method | Path | 權限 | 需求 |
+| --- | --- | --- | --- |
+| GET | `/api/my/domains` | member+ | FR-DOM-11（自己的；admin+ 加 `?all=true` 看全部） |
+| POST | `/api/my/domains` | member+ | FR-DOM-11、FR-DOM-13 |
+| POST | `/api/my/domains/{domain}/verify` | 擁有者 | FR-DOM-11 |
+| DELETE | `/api/my/domains/{domain}` | 擁有者 | FR-DOM-11 |
+| POST | `/api/my/domains/{domain}/hosts` | 擁有者 | FR-DOM-14、FR-DOM-13 |
+| GET | `/api/my/hosts/{hostname}/targets` | 擁有者 | FR-DOM-14 |
+| PUT | `/api/my/hosts/{hostname}` | 擁有者 | FR-DOM-14、FR-DOM-12 |
+| POST | `/api/my/hosts/{hostname}/check` | 擁有者 | FR-DOM-14 |
+| DELETE | `/api/my/hosts/{hostname}` | 擁有者 | FR-DOM-14 |
+| GET | `/api/admin/domain-settings` | admin+ | FR-DOM-13 |
+| PUT | `/api/admin/domain-settings` | admin+ | FR-DOM-13 |
+| PUT | `/api/admin/domain-settings/users/{account}` | admin+ | FR-DOM-13 |
+
+「擁有者」含 admin+。`{domain}` 是托管網域；`{hostname}` 是托管網域本身或其下的主機名稱。
+
+**HostedDomain**
+
+```json
+{ "hostname": "example.com", "owner": "0x…", "verified": true, "state": "verified",
+  "verify_failed_since": null, "created_at": 0,
+  "dns_records": [ { "type": "TXT", "name": "_caloud-challenge.example.com", "value": "caloud-…" } ],
+  "hosts": [ Host ] }
+```
+
+- `state`：`pending`（尚未驗證）｜`verified`｜`failing`（TXT 失效未滿 7 天，仍在轉發）｜`suspended`（失效滿 7 天，停止轉發）。
+- `hosts` 的第一筆固定是托管網域本身（可以指向，也可以不指向），其餘依主機名稱排序。
+
+**Host**
+
+```json
+{ "hostname": "api.example.com", "parent": "example.com", "apex": false,
+  "project": "uuid", "project_name": "AquaMind", "env": "production", "env_hostname": "zb0s9r4b.caloud.tw", "env_status": "running",
+  "service": "api", "port": 8080, "tls_mode": "none", "tls_port": null, "tls_status": "issued",
+  "dns_ok": true, "dns_checked_at": 0, "state": "live",
+  "dns_records": [ { "type": "CNAME", "name": "api.example.com", "value": "zb0s9r4b.caloud.tw" } ] }
+```
+
+- `state`：`unverified`（托管網域未驗證或已停止，一律不轉發）｜`unbound`（未指向）｜`waiting_dns`（DNS 尚未指到 Caloud；HTTP 仍會轉發，但不申請憑證）｜`idle`（環境不在運作）｜`live`（轉發中）。
+- `GET /api/projects/{id}` 的回應另有 `hosts`：指向該專案的主機名稱 `[{ hostname, env, service, port, tls_mode, tls_status, state }]`（FR-DOM-15）。
+- `service`、`port` 為 null 表示用環境的對外服務與 port。
+- `dns_records`：已指向環境時才有。`apex: true`（可註冊網域本身）用 `A`／`AAAA`，值為環境平臺子網域目前解析到的位址；其餘用 `CNAME` 指向環境的平臺子網域。
+
+**GET /api/my/domains** → `200 { "limits": { "max_domains": 5, "max_hosts": 20 }, "domains": [ HostedDomain ] }`。admin+ 的 `limits` 為 null（不受限）。
+
+**POST /api/my/domains** `{ "hostname": "Example.com." }` → `201 HostedDomain`；`400` 格式錯誤、公共後綴、平臺網域或封鎖清單；`409` 已被托管（含上層、下層網域）或超過上限。
+
+**POST /api/my/domains/{domain}/verify** → `200 HostedDomain`；`400`「找不到 TXT 紀錄 …」。
+
+**DELETE /api/my/domains/{domain}** → `204`；其下主機名稱一併刪除並立即停止轉發。
+
+**POST /api/my/domains/{domain}/hosts** `{ "hostname": "api.example.com", …HostTarget }` → `201 Host`；主機名稱必須是托管網域的子網域；可同時帶指向。`409` 已存在或超過上限。
+
+**PUT /api/my/hosts/{hostname}** `HostTarget` → `200 Host`
+
+```json
+{ "project_id": "uuid" | null, "env": "production" | "staging", "service": "api" | null, "port": 8080 | null,
+  "tls_mode": "none" | "passthrough", "tls_port": 443 | null }
+```
+
+- `project_id: null` 解除指向。專案必須屬於網域的擁有者；該專案要已有對應的環境，否則 `400`。
+- `service` 省略時為環境的對外服務；指定其他服務時必須存在於環境的 compose，且 `port` 必填。
+- `tls_mode: passthrough` 時 `tls_port` 必填：`:443` 依 SNI 原封轉到該服務的 `tls_port`，不申請憑證（FR-DOM-12）。
+- 儲存後立即檢查一次 DNS。
+
+**GET /api/my/hosts/{hostname}/targets** → `200 { "projects": [ { "id", "name", "envs": [ { "env": "production", "hostname", "status", "public_service", "public_port", "services": [ { "name": "api", "ports": [8080] } ] } ] } ] }`：網域擁有者可以指向的專案、環境與服務；`ports` 取自 compose 的 `expose` 與 `ports`。
+
+**POST /api/my/hosts/{hostname}/check** → `200 Host`：立即重新檢查 DNS；每個主機名稱 10 秒內只查一次。
+
+**DELETE /api/my/hosts/{hostname}** → `204`；托管網域本身不能用這個端點刪除（`400`），要解除指向請用 PUT。
+
+**GET /api/admin/domain-settings** → `200 { "max_domains": 5, "max_hosts": 20, "users": [ { "account": "0x…", "max_domains": 10 } ] }`
+
+**PUT /api/admin/domain-settings** `{ "max_domains": 5, "max_hosts": 20 }` → `200`（同 GET）；範圍 1～1000。
+
+**PUT /api/admin/domain-settings/users/{account}** `{ "max_domains": 10 | null }` → `200`（同 GET）；null 表示回到全站預設。
+
+稽核動作：`domain_host`（托管）、`domain_verify`、`domain_bind`（主機名稱建立或改指）、`domain_unbind`（解除指向或刪除主機名稱）、`domain_release`（刪除托管網域，含自動釋出）、`domain_suspend`（TXT 失效滿 7 天）、`domain_settings`。
+
 ### 3.4 App
 
 | Method | Path | 權限 | 需求 |
@@ -620,6 +702,12 @@
 | `verify_domain` | `hostname` | Domain | I | `POST /api/domains/{hostname}/verify` | admin+ |
 | `bind_domain` | `hostname`、`app_id?`（null 解除）、`service?`、`port?`、`tls_passthrough_port?` | Domain | I | `PUT /api/domains/{hostname}/bind` | admin+ |
 | `delete_domain` | `hostname`、`confirm: true` | `{ deleted: hostname }` | D | `DELETE /api/domains/{hostname}` | admin+ |
+| `list_my_domains` | — | `{ limits, domains: [HostedDomain], targets }`（`targets` 同 `GET /api/my/hosts/{hostname}/targets` 的 `projects`） | R | `GET /api/my/domains` | member+ |
+| `host_domain` | `domain` | HostedDomain（含要設定的 TXT） | — | `POST /api/my/domains` | member+ |
+| `verify_my_domain` | `domain` | HostedDomain | I | `POST /api/my/domains/{domain}/verify` | 擁有者 |
+| `set_domain_host` | `hostname`、`project_id?`（null 解除指向）、`env?`（`production`｜`staging`，預設 production）、`service?`、`port?`、`tls_passthrough_port?` | Host（含要設定的 DNS 記錄）；主機名稱不存在時在所屬托管網域下建立 | I | `POST /api/my/domains/{domain}/hosts`、`PUT /api/my/hosts/{hostname}` | 擁有者 |
+| `remove_domain_host` | `hostname`、`confirm: true` | `{ deleted: hostname }` | D | `DELETE /api/my/hosts/{hostname}` | 擁有者 |
+| `release_domain` | `domain`、`confirm: true` | `{ deleted: domain }` | D | `DELETE /api/my/domains/{domain}` | 擁有者 |
 | `list_users` | — | `{ users: [User] }` | R | `GET /api/users` | admin+ |
 | `set_user_role` | `account`、`role` | User | I | `PUT /api/users/{account}` | admin+ |
 

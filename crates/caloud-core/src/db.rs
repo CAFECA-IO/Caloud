@@ -58,7 +58,7 @@ pub async fn load_routes(db: &Db) -> anyhow::Result<Vec<Route>> {
     let rows: Vec<Row> = sqlx::query_as(
         "SELECT d.hostname, d.app_id, d.service, d.port, d.tls_mode, d.tls_port, d.target_host FROM domains d
          JOIN apps a ON a.id = d.app_id
-         WHERE d.verified = 1 AND a.status = 'running' AND d.service IS NOT NULL AND d.port IS NOT NULL",
+         WHERE d.scope = 'system' AND d.verified = 1 AND a.status = 'running' AND d.service IS NOT NULL AND d.port IS NOT NULL",
     )
     .fetch_all(db)
     .await?;
@@ -81,7 +81,74 @@ pub async fn load_routes(db: &Db) -> anyhow::Result<Vec<Route>> {
             }
         })
         .chain(load_env_routes(db).await?)
+        .chain(load_user_routes(db).await?)
         .collect())
+}
+
+/// FR-DOM-14：用戶主機名稱 → 專案環境的服務（ADR 0038）。
+///
+/// 條件：托管網域已驗證、擁有者未停用、不在封鎖清單、環境在運作（或暫停、休眠）且服務有固定 IP。
+async fn load_user_routes(db: &Db) -> anyhow::Result<Vec<Route>> {
+    #[derive(sqlx::FromRow)]
+    struct Row {
+        hostname: String,
+        service: Option<String>,
+        port: Option<i64>,
+        tls_mode: String,
+        tls_port: Option<i64>,
+        public_service: String,
+        public_ip: String,
+        public_port: i64,
+        services: String,
+        node: String,
+        commit: Option<String>,
+        status: String,
+    }
+    let rows: Vec<Row> = sqlx::query_as(
+        "SELECT d.hostname, d.service, d.port, d.tls_mode, d.tls_port, e.public_service, e.public_ip, e.public_port, e.services, e.node, \
+                CASE WHEN p.commit_header = 1 THEN e.running_commit END AS \"commit\", e.status \
+         FROM domains d \
+         JOIN domains r ON r.hostname = COALESCE(d.parent, d.hostname) \
+         JOIN users u ON u.account = d.owner \
+         JOIN environments e ON e.subdomain = d.env_subdomain \
+         LEFT JOIN projects p ON p.id = e.project \
+         WHERE d.scope = 'user' AND r.verified = 1 AND u.role != 'disabled' \
+           AND e.status IN ('running', 'paused', 'resuming', 'sleeping', 'waking') AND e.public_ip IS NOT NULL \
+           AND NOT EXISTS (SELECT 1 FROM blocked_hosts b WHERE b.hostname = d.hostname OR b.hostname = r.hostname)",
+    )
+    .fetch_all(db)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .filter_map(|r| {
+            let ip = match r.service.as_deref() {
+                Some(svc) if svc != r.public_service => service_ip(&r.services, svc)?,
+                _ => r.public_ip,
+            };
+            let port = r.port.unwrap_or(r.public_port);
+            Some(Route {
+                hostname: r.hostname,
+                upstream: format!("http://{ip}:{port}"),
+                passthrough: (r.tls_mode == "passthrough")
+                    .then(|| r.tls_port.map(|p| format!("{ip}:{p}")))
+                    .flatten(),
+                node: Some(r.node),
+                commit: r.commit.map(|c| c.chars().take(7).collect()),
+                paused: matches!(r.status.as_str(), "paused" | "resuming"),
+                sleeping: matches!(r.status.as_str(), "sleeping" | "waking"),
+            })
+        })
+        .collect())
+}
+
+/// `environments.services`（`[{name, ip}]`）中某個服務的固定 IP
+fn service_ip(services: &str, name: &str) -> Option<String> {
+    let list: Vec<serde_json::Value> = serde_json::from_str(services).ok()?;
+    list.iter()
+        .find(|x| x["name"].as_str() == Some(name))
+        .and_then(|x| x["ip"].as_str())
+        .filter(|ip| !ip.is_empty())
+        .map(str::to_string)
 }
 
 /// FR-OPS-13：running 的平臺環境經所在節點的通道轉發到對外服務的固定 IP（ADR 0015）

@@ -40,6 +40,8 @@ type Tamper = Box<dyn FnOnce(&mut SignInMessage, &mut u64) + Send>;
 struct MockState {
     base: Arc<Mutex<String>>,
     txt: Arc<Mutex<HashMap<String, String>>>,
+    /// DoH 的 A 紀錄：主機名稱 → 位址（每行一個）
+    a: Arc<Mutex<HashMap<String, String>>>,
     /// 替身 GitHub 收到的 Checks 與留言呼叫：(方法, 路徑, 內容)
     gh: Arc<Mutex<Vec<(String, String, Value)>>>,
     /// 替身 GitHub 收到的 Deployments 呼叫（ADR 0023）：(路徑, 內容)
@@ -251,6 +253,20 @@ async fn spawn_mock() -> (String, MockState) {
             "/dns-query",
             get(|State(s): State<MockState>, Query(q): Query<HashMap<String, String>>| async move {
                 let name = q.get("name").cloned().unwrap_or_default();
+                let kind = q.get("type").cloned().unwrap_or_default();
+                if kind == "A" || kind == "AAAA" {
+                    let answer: Vec<Value> = match kind.as_str() {
+                        "A" => s
+                            .a
+                            .lock()
+                            .unwrap()
+                            .get(&name)
+                            .map(|v| v.lines().map(|ip| json!({ "name": name, "type": 1, "data": ip })).collect())
+                            .unwrap_or_default(),
+                        _ => Vec::new(),
+                    };
+                    return Json(json!({ "Status": 0, "Answer": answer }));
+                }
                 let answer: Vec<Value> = s
                     .txt
                     .lock()
@@ -5721,4 +5737,713 @@ async fn offline_node_envs_are_rebuilt_elsewhere() {
     assert_eq!(n, 1);
     let (st, _) = env.call("DELETE", &format!("/api/admin/nodes/{node_a}"), &admin, None).await;
     assert_eq!(st, StatusCode::NO_CONTENT);
+}
+
+// ───────────────────────── 用戶托管網域（ADR 0038） ─────────────────────────
+
+/// 建立一個節點、屬於 `owner` 的專案與運作中的 production 環境（web 為對外服務，另有 api）
+async fn seed_project_env(env: &Env, owner: &str, pid: &str, sub: &str, node: &str, octet: u8) {
+    sqlx::query(
+        "INSERT INTO nodes (id, name, specs, alloc_cpu, alloc_mem, token_hash, last_seen, created_at) VALUES (?, 'n', '{}', 1000, 1000, ?, 0, 0) \
+         ON CONFLICT(id) DO NOTHING",
+    )
+    .bind(node)
+    .bind(format!("h-{node}"))
+    .execute(&env.db)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO projects (id, owner, name, repo_url, status, created_at, updated_at) VALUES (?, ?, ?, 'https://x/y', 'ready', 0, 0)",
+    )
+    .bind(pid)
+    .bind(owner)
+    .bind(format!("proj-{pid}"))
+    .execute(&env.db)
+    .await
+    .unwrap();
+    sqlx::query(
+        "INSERT INTO environments (subdomain, hostname, kind, node, subnet_index, compose, public_service, public_port, public_ip, cpu_millis, memory_bytes, \
+         status, services, created_by, created_at, updated_at, project, commit_sha) \
+         VALUES (?, ?, 'production', ?, (SELECT COUNT(*) FROM environments), ?, 'web', 3000, ?, 100, 100, 'running', ?, ?, 0, 0, ?, 'abc')",
+    )
+    .bind(sub)
+    .bind(format!("{sub}.caloud.tw"))
+    .bind(node)
+    .bind("services:\n  web:\n    expose: [3000]\n  api:\n    expose: [8080]\n  db:\n    image: postgres\n")
+    .bind(format!("10.240.{octet}.10"))
+    .bind(json!([{ "name": "web", "ip": format!("10.240.{octet}.10") }, { "name": "api", "ip": format!("10.240.{octet}.11") }, { "name": "db", "ip": format!("10.240.{octet}.12") }]).to_string())
+    .bind(owner)
+    .bind(pid)
+    .execute(&env.db)
+    .await
+    .unwrap();
+}
+
+async fn approve(env: &Env, admin: &str, user: &Value) {
+    let (st, _) = env
+        .call(
+            "PUT",
+            &format!("/api/users/{}", user["account"].as_str().unwrap()),
+            admin,
+            Some(json!({ "role": "member" })),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK);
+}
+
+// FR-DOM-11、FR-DOM-12、FR-DOM-14：托管、驗證、主機名稱指到自己專案的服務、DNS 指向後才申請憑證
+#[tokio::test]
+async fn user_hosts_domain_and_points_hosts_at_own_project() {
+    let env = Env::new().await;
+    let (admin, _) = env.login(acct(0xa1)).await;
+    let (member, m) = env.login(acct(0xb2)).await;
+    let (other, o) = env.login(acct(0xc3)).await;
+    approve(&env, &admin, &m).await;
+    approve(&env, &admin, &o).await;
+    let owner = m["account"].as_str().unwrap().to_string();
+    env.call(
+        "POST",
+        "/api/admin/domain-pools",
+        &admin,
+        Some(json!({ "root": "caloud.tw", "purposes": ["production", "staging", "verify"] })),
+    )
+    .await;
+
+    // 托管：正規化、產生 TXT
+    let (st, d) = env
+        .call("POST", "/api/my/domains", &member, Some(json!({ "hostname": " Example.COM. " })))
+        .await;
+    assert_eq!(st, StatusCode::CREATED, "{d}");
+    assert_eq!(d["hostname"], "example.com");
+    assert_eq!(d["state"], "pending");
+    assert_eq!(d["dns_records"][0]["type"], "TXT");
+    assert_eq!(d["dns_records"][0]["name"], "_caloud-challenge.example.com");
+    let token = d["dns_records"][0]["value"].as_str().unwrap().to_string();
+    assert_eq!(d["hosts"][0]["hostname"], "example.com");
+    assert_eq!(d["hosts"][0]["state"], "unverified");
+
+    // 不能托管：公共後綴、平臺網域、格式錯誤
+    for bad in ["com.tw", "github.io", "x.caloud.tw", "caloud.tw", "nodot"] {
+        let (st, _) = env.call("POST", "/api/my/domains", &member, Some(json!({ "hostname": bad }))).await;
+        assert_eq!(st, StatusCode::BAD_REQUEST, "{bad}");
+    }
+    // 全站唯一，含上層與下層
+    for taken in ["example.com", "shop.example.com"] {
+        let (st, _) = env
+            .call("POST", "/api/my/domains", &other, Some(json!({ "hostname": taken })))
+            .await;
+        assert_eq!(st, StatusCode::CONFLICT, "{taken}");
+    }
+    let (st, _) = env
+        .call("POST", "/api/my/domains", &other, Some(json!({ "hostname": "deep.other.org" })))
+        .await;
+    assert_eq!(st, StatusCode::CREATED);
+    let (st, _) = env
+        .call("POST", "/api/my/domains", &member, Some(json!({ "hostname": "other.org" })))
+        .await;
+    assert_eq!(st, StatusCode::CONFLICT, "下層已被他人托管");
+
+    // 驗證：TXT 不存在 → 400；設定後通過
+    let (st, _) = env.call("POST", "/api/my/domains/example.com/verify", &member, None).await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    let (st, _) = env.call("POST", "/api/my/domains/example.com/verify", &other, None).await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+    env.mock.txt.lock().unwrap().insert("_caloud-challenge.example.com".into(), token);
+    let (st, d) = env.call("POST", "/api/my/domains/example.com/verify", &member, None).await;
+    assert_eq!(st, StatusCode::OK, "{d}");
+    assert_eq!(d["state"], "verified");
+
+    seed_project_env(&env, &owner, "p-mine", "zb0s9r4b", "n-ud", 1).await;
+    seed_project_env(&env, o["account"].as_str().unwrap(), "p-theirs", "ab1cd2ef", "n-ud", 2).await;
+
+    // 可以指向的目標：自己的專案、環境、服務與宣告的 port
+    let (st, t) = env.call("GET", "/api/my/hosts/example.com/targets", &member, None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(t["projects"].as_array().unwrap().len(), 1);
+    let e = &t["projects"][0]["envs"][0];
+    assert_eq!(e["env"], "production");
+    assert_eq!(e["hostname"], "zb0s9r4b.caloud.tw");
+    let ports = |name: &str| e["services"].as_array().unwrap().iter().find(|x| x["name"] == name).unwrap()["ports"].clone();
+    assert_eq!(ports("web"), json!([3000]));
+    assert_eq!(ports("api"), json!([8080]));
+
+    // 主機名稱必須在托管網域之下；指向要合法，失敗時不留下半成品
+    let hosts = "/api/my/domains/example.com/hosts";
+    for (body, why) in [
+        (json!({ "hostname": "api.elsewhere.com" }), "不在托管網域之下"),
+        (json!({ "hostname": "example.com" }), "托管網域本身"),
+        (json!({ "hostname": "api.example.com", "project_id": "p-theirs" }), "別人的專案"),
+        (
+            json!({ "hostname": "api.example.com", "project_id": "p-mine", "env": "staging" }),
+            "沒有 staging 環境",
+        ),
+        (
+            json!({ "hostname": "api.example.com", "project_id": "p-mine", "service": "nope", "port": 80 }),
+            "沒有這個 service",
+        ),
+        (
+            json!({ "hostname": "api.example.com", "project_id": "p-mine", "service": "api" }),
+            "其他 service 要指定 port",
+        ),
+        (
+            json!({ "hostname": "api.example.com", "project_id": "p-mine", "tls_mode": "passthrough" }),
+            "直通要指定 port",
+        ),
+    ] {
+        let (st, b) = env.call("POST", hosts, &member, Some(body)).await;
+        assert_eq!(st, StatusCode::BAD_REQUEST, "{why}: {b}");
+    }
+    let (st, _) = env
+        .call("POST", hosts, &other, Some(json!({ "hostname": "api.example.com" })))
+        .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+
+    // 子網域指到 api 服務的 8080：經環境所在節點的通道，目標是該服務的固定 IP
+    let (st, h) = env
+        .call(
+            "POST",
+            hosts,
+            &member,
+            Some(json!({ "hostname": "API.example.com", "project_id": "p-mine", "service": "api", "port": 8080 })),
+        )
+        .await;
+    assert_eq!(st, StatusCode::CREATED, "{h}");
+    assert_eq!(h["hostname"], "api.example.com");
+    assert_eq!(h["env"], "production");
+    assert_eq!(h["state"], "waiting_dns");
+    assert_eq!(
+        h["dns_records"],
+        json!([{ "type": "CNAME", "name": "api.example.com", "value": "zb0s9r4b.caloud.tw" }])
+    );
+    let up = env.routes.lookup_route("api.example.com").unwrap();
+    assert_eq!(up.target, "http://10.240.1.11:8080");
+    assert_eq!(up.node.as_deref(), Some("n-ud"));
+    // 托管網域本身指到對外服務
+    let (st, h) = env
+        .call("PUT", "/api/my/hosts/example.com", &member, Some(json!({ "project_id": "p-mine" })))
+        .await;
+    assert_eq!(st, StatusCode::OK, "{h}");
+    assert_eq!(h["apex"], true);
+    assert_eq!(env.routes.lookup("example.com").as_deref(), Some("http://10.240.1.10:3000"));
+    // 直通：443 依 SNI 轉到服務的 tls_port，80 仍照 port 轉發
+    let (st, _) = env
+        .call(
+            "POST",
+            hosts,
+            &member,
+            Some(json!({ "hostname": "tls.example.com", "project_id": "p-mine", "service": "api", "port": 8080, "tls_mode": "passthrough", "tls_port": 8443 })),
+        )
+        .await;
+    assert_eq!(st, StatusCode::CREATED);
+    assert_eq!(
+        env.routes.lookup_passthrough("tls.example.com").as_deref(),
+        Some("10.240.1.11:8443")
+    );
+    // 其他人不能改、不能看目標
+    for (method, path) in [
+        ("PUT", "/api/my/hosts/api.example.com"),
+        ("GET", "/api/my/hosts/api.example.com/targets"),
+        ("DELETE", "/api/my/hosts/api.example.com"),
+        ("DELETE", "/api/my/domains/example.com"),
+    ] {
+        let body = (method == "PUT").then(|| json!({ "project_id": null }));
+        assert_eq!(
+            env.call(method, path, &other, body).await.0,
+            StatusCode::FORBIDDEN,
+            "{method} {path}"
+        );
+    }
+    // 系統服務的網域 API 看不到用戶網域
+    let (_, sys) = env.call("GET", "/api/domains", &admin, None).await;
+    assert_eq!(sys, json!([]));
+    assert_eq!(
+        env.call("DELETE", "/api/domains/api.example.com", &admin, None).await.0,
+        StatusCode::NOT_FOUND
+    );
+
+    // DNS 尚未指向：不申請憑證
+    let wanted = || async {
+        caloud_api::certs::wanted(&env.state)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|w| w.name)
+            .collect::<Vec<_>>()
+    };
+    assert!(!wanted().await.iter().any(|n| n.ends_with("example.com")));
+    // DNS 指到環境平臺子網域解析到的位址後：已指向、申請憑證；直通的主機名稱不申請
+    {
+        let mut a = env.mock.a.lock().unwrap();
+        a.insert("zb0s9r4b.caloud.tw".into(), "203.0.113.9".into());
+        a.insert("api.example.com".into(), "203.0.113.9".into());
+        a.insert("example.com".into(), "198.51.100.7".into());
+        a.insert("tls.example.com".into(), "203.0.113.9".into());
+    }
+    sqlx::query("UPDATE domains SET dns_checked_at = 0 WHERE scope = 'user'")
+        .execute(&env.db)
+        .await
+        .unwrap();
+    let (st, h) = env.call("POST", "/api/my/hosts/api.example.com/check", &member, None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(h["dns_ok"], true);
+    assert_eq!(h["state"], "live");
+    // 指到別處的不算
+    let (_, h) = env.call("POST", "/api/my/hosts/example.com/check", &member, None).await;
+    assert_eq!(h["dns_ok"], false);
+    // 根網域用 A 記錄，值為環境平臺子網域目前的位址
+    assert_eq!(
+        h["dns_records"],
+        json!([{ "type": "A", "name": "example.com", "value": "203.0.113.9" }])
+    );
+    env.call("POST", "/api/my/hosts/tls.example.com/check", &member, None).await;
+    let names = wanted().await;
+    assert!(names.contains(&"api.example.com".to_string()), "{names:?}");
+    assert!(!names.contains(&"example.com".to_string()) && !names.contains(&"tls.example.com".to_string()));
+
+    // 列表：托管網域本身排第一，其餘依名稱
+    let (_, l) = env.call("GET", "/api/my/domains", &member, None).await;
+    assert_eq!(l["limits"], json!({ "max_domains": 5, "max_hosts": 20 }));
+    let list: Vec<&str> = l["domains"][0]["hosts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|h| h["hostname"].as_str().unwrap())
+        .collect();
+    assert_eq!(list, ["example.com", "api.example.com", "tls.example.com"]);
+    let (_, l) = env.call("GET", "/api/my/domains?all=true", &admin, None).await;
+    assert_eq!(l["domains"].as_array().unwrap().len(), 2);
+    assert_eq!(l["limits"], Value::Null);
+    // 專案頁列出指向它的主機名稱
+    let (_, p) = env.call("GET", "/api/projects/p-mine", &member, None).await;
+    assert_eq!(p["hosts"].as_array().unwrap().len(), 3);
+
+    // 改指不需要重新驗證；解除指向即停止轉發
+    let (st, h) = env
+        .call(
+            "PUT",
+            "/api/my/hosts/api.example.com",
+            &member,
+            Some(json!({ "project_id": "p-mine", "service": "web" })),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(h["service"], Value::Null);
+    assert_eq!(h["dns_ok"], true, "同一個環境不必重新等 DNS");
+    assert_eq!(env.routes.lookup("api.example.com").as_deref(), Some("http://10.240.1.10:3000"));
+    let (_, h) = env
+        .call("PUT", "/api/my/hosts/api.example.com", &member, Some(json!({ "project_id": null })))
+        .await;
+    assert_eq!(h["state"], "unbound");
+    assert!(env.routes.lookup("api.example.com").is_none());
+    env.call(
+        "PUT",
+        "/api/my/hosts/api.example.com",
+        &member,
+        Some(json!({ "project_id": "p-mine" })),
+    )
+    .await;
+
+    // 封鎖清單擋路由；解除後恢復
+    env.call(
+        "POST",
+        "/api/admin/blocked-hosts",
+        &admin,
+        Some(json!({ "hostname": "api.example.com", "reason": "釣魚" })),
+    )
+    .await;
+    assert!(env.routes.lookup("api.example.com").is_none() && env.routes.lookup("example.com").is_some());
+    env.call("DELETE", "/api/admin/blocked-hosts/api.example.com", &admin, None).await;
+    assert!(env.routes.lookup("api.example.com").is_some());
+    // 用戶停用即停止路由
+    let m_path = format!("/api/users/{owner}");
+    env.call("PUT", &m_path, &admin, Some(json!({ "role": "disabled" }))).await;
+    assert!(env.routes.lookup("api.example.com").is_none() && env.routes.lookup("example.com").is_none());
+    env.call("PUT", &m_path, &admin, Some(json!({ "role": "member" }))).await;
+    assert!(env.routes.lookup("example.com").is_some());
+    let (member, _) = env.login(acct(0xb2)).await;
+
+    // 環境刪除 → 主機名稱改為未指向，但保留
+    sqlx::query("DELETE FROM environments WHERE subdomain = 'zb0s9r4b'")
+        .execute(&env.db)
+        .await
+        .unwrap();
+    env.routes.reload(&env.db).await.unwrap();
+    assert!(env.routes.lookup("example.com").is_none());
+    let (_, l) = env.call("GET", "/api/my/domains", &member, None).await;
+    assert!(l["domains"][0]["hosts"].as_array().unwrap().iter().all(|h| h["state"] == "unbound"));
+
+    // 刪除：托管網域本身不能用主機名稱端點刪；刪除托管網域連同主機名稱
+    assert_eq!(
+        env.call("DELETE", "/api/my/hosts/example.com", &member, None).await.0,
+        StatusCode::BAD_REQUEST
+    );
+    assert_eq!(
+        env.call("DELETE", "/api/my/hosts/tls.example.com", &member, None).await.0,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        env.call("DELETE", "/api/my/domains/example.com", &member, None).await.0,
+        StatusCode::NO_CONTENT
+    );
+    let (_, l) = env.call("GET", "/api/my/domains", &member, None).await;
+    assert_eq!(l["domains"], json!([]));
+    let left: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM domains WHERE hostname LIKE '%example.com'")
+        .fetch_one(&env.db)
+        .await
+        .unwrap();
+    assert_eq!(left, 0);
+
+    let actions: Vec<String> = sqlx::query_scalar(
+        "SELECT DISTINCT action FROM audit_log WHERE action LIKE 'domain_%' AND action != 'domain_pool_create' ORDER BY action",
+    )
+    .fetch_all(&env.db)
+    .await
+    .unwrap();
+    assert_eq!(
+        actions,
+        ["domain_bind", "domain_host", "domain_release", "domain_unbind", "domain_verify"]
+    );
+}
+
+// FR-DOM-13：數量上限、每日重驗、失效 7 天停止路由、再 30 天釋出、未驗證 7 天釋出
+#[tokio::test]
+async fn user_domain_limits_reverify_and_release() {
+    use caloud_api::service::user_domains::{sweep, RELEASE_AFTER, SUSPEND_AFTER};
+    const DAY: i64 = 86_400;
+    let env = Env::new().await;
+    let (admin, member) = admin_and_member(&env).await;
+    let owner = format!("{:#x}", acct(0xb2));
+    let host = |h: &str| json!({ "hostname": h });
+
+    // 後台設定上限；Member 不能看
+    assert_eq!(
+        env.call("GET", "/api/admin/domain-settings", &member, None).await.0,
+        StatusCode::FORBIDDEN
+    );
+    let (st, _) = env
+        .call(
+            "PUT",
+            "/api/admin/domain-settings",
+            &admin,
+            Some(json!({ "max_domains": 0, "max_hosts": 1 })),
+        )
+        .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    let (st, set) = env
+        .call(
+            "PUT",
+            "/api/admin/domain-settings",
+            &admin,
+            Some(json!({ "max_domains": 1, "max_hosts": 1 })),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(set["max_domains"], 1);
+    assert_eq!(
+        env.call("POST", "/api/my/domains", &member, Some(host("one.com"))).await.0,
+        StatusCode::CREATED
+    );
+    assert_eq!(
+        env.call("POST", "/api/my/domains", &member, Some(host("two.com"))).await.0,
+        StatusCode::CONFLICT
+    );
+    // 個別用戶的上限覆蓋全站預設
+    let (st, set) = env
+        .call(
+            "PUT",
+            &format!("/api/admin/domain-settings/users/{owner}"),
+            &admin,
+            Some(json!({ "max_domains": 3 })),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(set["users"], json!([{ "account": owner, "max_domains": 3 }]));
+    assert_eq!(
+        env.call("POST", "/api/my/domains", &member, Some(host("two.com"))).await.0,
+        StatusCode::CREATED
+    );
+    // 每個托管網域的主機名稱數
+    let hosts = "/api/my/domains/one.com/hosts";
+    assert_eq!(
+        env.call("POST", hosts, &member, Some(host("a.one.com"))).await.0,
+        StatusCode::CREATED
+    );
+    assert_eq!(
+        env.call("POST", hosts, &member, Some(host("b.one.com"))).await.0,
+        StatusCode::CONFLICT
+    );
+    // Admin 不受限
+    for h in ["adm1.net", "adm2.net"] {
+        assert_eq!(
+            env.call("POST", "/api/my/domains", &admin, Some(host(h))).await.0,
+            StatusCode::CREATED
+        );
+    }
+
+    // 驗證 one.com 並指到環境
+    let token: String = sqlx::query_scalar("SELECT verify_token FROM domains WHERE hostname = 'one.com'")
+        .fetch_one(&env.db)
+        .await
+        .unwrap();
+    env.mock
+        .txt
+        .lock()
+        .unwrap()
+        .insert("_caloud-challenge.one.com".into(), token.clone());
+    env.call("POST", "/api/my/domains/one.com/verify", &member, None).await;
+    seed_project_env(&env, &owner, "p-one", "kq3mz8xa", "n-rv", 3).await;
+    env.call("PUT", "/api/my/hosts/one.com", &member, Some(json!({ "project_id": "p-one" })))
+        .await;
+    assert!(env.routes.lookup("one.com").is_some());
+    let state = || async {
+        let (_, l) = env.call("GET", "/api/my/domains", &member, None).await;
+        l["domains"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|d| d["hostname"] == "one.com")
+            .map(|d| d["state"].as_str().unwrap().to_string())
+    };
+    let t0 = caloud_core::now();
+
+    // 24 小時內不重複檢查；TXT 還在 → 維持
+    env.mock.txt.lock().unwrap().remove("_caloud-challenge.one.com");
+    sweep(&env.state, t0 + 3600).await.unwrap();
+    assert_eq!(state().await.as_deref(), Some("verified"));
+    // TXT 失效：先標記，仍在轉發
+    let t1 = t0 + DAY + 60;
+    sweep(&env.state, t1).await.unwrap();
+    assert_eq!(state().await.as_deref(), Some("failing"));
+    assert!(env.routes.lookup("one.com").is_some());
+    // 期間恢復 → 清除
+    env.mock
+        .txt
+        .lock()
+        .unwrap()
+        .insert("_caloud-challenge.one.com".into(), token.clone());
+    sweep(&env.state, t1 + DAY).await.unwrap();
+    assert_eq!(state().await.as_deref(), Some("verified"));
+    // 再次失效，連續 7 天 → 停止路由
+    env.mock.txt.lock().unwrap().remove("_caloud-challenge.one.com");
+    let t2 = t1 + 2 * DAY;
+    sweep(&env.state, t2).await.unwrap();
+    sweep(&env.state, t2 + SUSPEND_AFTER - DAY).await.unwrap();
+    assert_eq!(state().await.as_deref(), Some("failing"));
+    sweep(&env.state, t2 + SUSPEND_AFTER).await.unwrap();
+    assert_eq!(state().await.as_deref(), Some("suspended"));
+    assert!(env.routes.lookup("one.com").is_none());
+    // 停止後 TXT 恢復 → 自動恢復路由
+    env.mock.txt.lock().unwrap().insert("_caloud-challenge.one.com".into(), token);
+    sweep(&env.state, t2 + SUSPEND_AFTER + DAY).await.unwrap();
+    assert_eq!(state().await.as_deref(), Some("verified"));
+    assert!(env.routes.lookup("one.com").is_some());
+    // 失效後再 30 天 → 釋出，其他人可以托管
+    env.mock.txt.lock().unwrap().remove("_caloud-challenge.one.com");
+    let t3 = t2 + SUSPEND_AFTER + 2 * DAY;
+    sweep(&env.state, t3).await.unwrap();
+    sweep(&env.state, t3 + SUSPEND_AFTER).await.unwrap();
+    sweep(&env.state, t3 + SUSPEND_AFTER + RELEASE_AFTER - DAY).await.unwrap();
+    assert_eq!(state().await.as_deref(), Some("suspended"));
+    sweep(&env.state, t3 + SUSPEND_AFTER + RELEASE_AFTER).await.unwrap();
+    assert_eq!(state().await, None);
+    let left: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM domains WHERE hostname LIKE '%one.com'")
+        .fetch_one(&env.db)
+        .await
+        .unwrap();
+    assert_eq!(left, 0, "主機名稱一併釋出");
+
+    // 一直沒有驗證的托管網域 7 天後釋出（上面的 sweep 已超過 7 天）
+    let pending: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM domains WHERE hostname IN ('two.com', 'adm1.net')")
+        .fetch_one(&env.db)
+        .await
+        .unwrap();
+    assert_eq!(pending, 0);
+    let actions: Vec<String> = sqlx::query_scalar(
+        "SELECT DISTINCT action FROM audit_log WHERE action IN ('domain_suspend', 'domain_release', 'domain_settings') ORDER BY action",
+    )
+    .fetch_all(&env.db)
+    .await
+    .unwrap();
+    assert_eq!(actions, ["domain_release", "domain_settings", "domain_suspend"]);
+}
+
+// FR-DOM-14：指到 staging 的主機名稱也能喚醒休眠中的環境、計入閒置時間；背景任務重新檢查尚未指向的 DNS
+#[tokio::test]
+async fn user_host_wakes_staging_and_dns_is_rechecked() {
+    use caloud_api::service::{staging, user_domains};
+    let env = Env::new().await;
+    let (_admin, member) = admin_and_member(&env).await;
+    let owner = format!("{:#x}", acct(0xb2));
+    env.call("POST", "/api/my/domains", &member, Some(json!({ "hostname": "wake.dev" })))
+        .await;
+    sqlx::query("UPDATE domains SET verified = 1, verify_checked_at = ? WHERE hostname = 'wake.dev'")
+        .bind(caloud_core::now())
+        .execute(&env.db)
+        .await
+        .unwrap();
+    seed_project_env(&env, &owner, "p-wake", "stg4wake8abc", "n-wake", 4).await;
+    sqlx::query("UPDATE environments SET kind = 'staging', status = 'sleeping' WHERE subdomain = 'stg4wake8abc'")
+        .execute(&env.db)
+        .await
+        .unwrap();
+    let (st, h) = env
+        .call(
+            "POST",
+            "/api/my/domains/wake.dev/hosts",
+            &member,
+            Some(json!({ "hostname": "beta.wake.dev", "project_id": "p-wake", "env": "staging" })),
+        )
+        .await;
+    assert_eq!(st, StatusCode::CREATED, "{h}");
+    assert_eq!(h["env"], "staging");
+    assert!(env.routes.lookup_route("beta.wake.dev").unwrap().sleeping);
+
+    // 請求時間記在環境上
+    env.routes.touch("beta.wake.dev");
+    staging::sweep(&env.state, 7200, false).await.unwrap();
+    let last: Option<i64> = sqlx::query_scalar("SELECT last_request_at FROM environments WHERE subdomain = 'stg4wake8abc'")
+        .fetch_one(&env.db)
+        .await
+        .unwrap();
+    assert!(last.is_some_and(|t| t > 0));
+    // 節點沒有連線時不喚醒（與平臺子網域相同的規則），但找得到環境
+    assert!(!staging::wake(&env.state, "beta.wake.dev").await.unwrap());
+    assert!(!staging::wake(&env.state, "nope.wake.dev").await.unwrap());
+
+    // DNS 之後才指向：背景任務 5 分鐘後重新檢查
+    assert_eq!(h["dns_ok"], false);
+    {
+        let mut a = env.mock.a.lock().unwrap();
+        a.insert("stg4wake8abc.caloud.tw".into(), "203.0.113.9\n203.0.113.10".into());
+        a.insert("beta.wake.dev".into(), "203.0.113.10".into());
+    }
+    let t = caloud_core::now();
+    user_domains::sweep(&env.state, t + 60).await.unwrap();
+    let ok = || async {
+        sqlx::query_scalar::<_, bool>("SELECT dns_ok FROM domains WHERE hostname = 'beta.wake.dev'")
+            .fetch_one(&env.db)
+            .await
+            .unwrap()
+    };
+    assert!(!ok().await, "5 分鐘內不重查");
+    user_domains::sweep(&env.state, t + 400).await.unwrap();
+    assert!(ok().await);
+}
+
+// FR-DOM-15：Member 的 MCP 網域工具
+#[tokio::test]
+async fn mcp_tools_manage_user_domains() {
+    let env = Env::new().await;
+    let (_admin, member) = admin_and_member(&env).await;
+    let owner = format!("{:#x}", acct(0xb2));
+    let token = env.create_token(&member, "Claude Code").await;
+    let tools: Vec<String> = env.rpc(&token, "tools/list", json!({})).await["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["name"].as_str().unwrap().to_string())
+        .collect();
+    for t in [
+        "list_my_domains",
+        "host_domain",
+        "verify_my_domain",
+        "set_domain_host",
+        "remove_domain_host",
+        "release_domain",
+    ] {
+        assert!(tools.contains(&t.to_string()), "{t}");
+    }
+    let init = env.rpc(&token, "initialize", json!({ "protocolVersion": "2025-06-18" })).await;
+    assert!(init["result"]["instructions"].as_str().unwrap().contains("host_domain"));
+
+    let r = env.tool(&token, "host_domain", json!({ "domain": "Shop.Example.org" })).await;
+    let d = &r["structuredContent"];
+    assert_eq!(d["hostname"], "shop.example.org");
+    let txt = d["dns_records"][0].clone();
+    // 尚未驗證：錯誤以 isError 回報
+    let r = env.tool(&token, "verify_my_domain", json!({ "domain": "shop.example.org" })).await;
+    assert_eq!(r["isError"], true);
+    env.mock.txt.lock().unwrap().insert(
+        txt["name"].as_str().unwrap().to_string(),
+        txt["value"].as_str().unwrap().to_string(),
+    );
+    let r = env.tool(&token, "verify_my_domain", json!({ "domain": "shop.example.org" })).await;
+    assert_eq!(r["structuredContent"]["state"], "verified");
+
+    seed_project_env(&env, &owner, "p-mcp", "mc7pq2rs", "n-mcp", 5).await;
+    let r = env.tool(&token, "list_my_domains", json!({})).await;
+    assert_eq!(r["structuredContent"]["domains"][0]["hostname"], "shop.example.org");
+    assert_eq!(r["structuredContent"]["targets"][0]["id"], "p-mcp");
+
+    // 主機名稱不存在時自動建立在所屬的托管網域下
+    let r = env
+        .tool(
+            &token,
+            "set_domain_host",
+            json!({ "hostname": "api.shop.example.org", "project_id": "p-mcp", "service": "api", "port": 8080 }),
+        )
+        .await;
+    assert_eq!(r["structuredContent"]["parent"], "shop.example.org", "{r}");
+    assert_eq!(r["structuredContent"]["dns_records"][0]["type"], "CNAME");
+    assert_eq!(
+        env.routes.lookup("api.shop.example.org").as_deref(),
+        Some("http://10.240.5.11:8080")
+    );
+    // 已存在時改指；直通
+    let r = env
+        .tool(
+            &token,
+            "set_domain_host",
+            json!({ "hostname": "api.shop.example.org", "project_id": "p-mcp", "tls_passthrough_port": 8443 }),
+        )
+        .await;
+    assert_eq!(r["structuredContent"]["tls_mode"], "passthrough");
+    let r = env
+        .tool(
+            &token,
+            "set_domain_host",
+            json!({ "hostname": "x.unknown.org", "project_id": "p-mcp" }),
+        )
+        .await;
+    assert_eq!(r["isError"], true);
+    let r = env
+        .tool(
+            &token,
+            "set_domain_host",
+            json!({ "hostname": "api.shop.example.org", "project_id": null }),
+        )
+        .await;
+    assert_eq!(r["structuredContent"]["state"], "unbound");
+
+    // 刪除類需要 confirm
+    let r = env
+        .tool(
+            &token,
+            "remove_domain_host",
+            json!({ "hostname": "api.shop.example.org", "confirm": false }),
+        )
+        .await;
+    assert!(r["isError"] == true || r == Value::Null, "{r}");
+    let exists: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM domains WHERE hostname = 'api.shop.example.org'")
+        .fetch_one(&env.db)
+        .await
+        .unwrap();
+    assert_eq!(exists, 1);
+    let r = env
+        .tool(
+            &token,
+            "remove_domain_host",
+            json!({ "hostname": "api.shop.example.org", "confirm": true }),
+        )
+        .await;
+    assert_eq!(r["structuredContent"]["deleted"], "api.shop.example.org");
+    let r = env
+        .tool(&token, "release_domain", json!({ "domain": "shop.example.org", "confirm": true }))
+        .await;
+    assert_eq!(r["structuredContent"]["deleted"], "shop.example.org");
+    let via: Vec<String> = sqlx::query_scalar("SELECT detail FROM audit_log WHERE action = 'domain_host'")
+        .fetch_all(&env.db)
+        .await
+        .unwrap();
+    assert!(via[0].contains("via=mcp:Claude Code"), "{via:?}");
 }

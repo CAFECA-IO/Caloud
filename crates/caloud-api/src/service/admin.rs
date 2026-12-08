@@ -380,6 +380,8 @@ pub async fn block_host(s: &AppState, me: &CurrentUser, hostname: &str, reason: 
         me.audit_detail(Some(reason)).as_deref(),
     )
     .await;
+    // FR-DOM-11：封鎖清單同時擋用戶網域的路由（ADR 0038）
+    s.routes.reload(&s.db).await?;
     Ok(row)
 }
 
@@ -402,6 +404,7 @@ pub async fn unblock_host(s: &AppState, me: &CurrentUser, hostname: &str) -> Api
         me.audit_detail(None).as_deref(),
     )
     .await;
+    s.routes.reload(&s.db).await?;
     Ok(())
 }
 

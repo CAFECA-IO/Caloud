@@ -288,6 +288,7 @@
 | `AppInput`、`BindInput` | `caloud-api::service` | App 建立／更新、網域綁定的輸入（REST 與 MCP 共用） | 新欄位只加在這裡，兩個入口同時生效 |
 | `GitSource`、`DeploySpec` | `caloud-orchestrator::compose` | Git 來源與一次部署的設定 | 部署前先 `fetch_git` 並依政策檢查 |
 | `git::fetch_repo(git_bin, dir, url, ref)` | `caloud-orchestrator` | 淺層取得公開儲存庫並回傳 commit 與分支；套用 [07 §1](07-security.md#1-威脅模型) 的 git 安全設定與大小上限 | 取得任何儲存庫都經此（Git 來源 App、平臺專案），不另組 git 指令 |
+| `service::user_domains::*` | `caloud-api::service` | 用戶托管網域：托管、驗證、主機名稱指向、DNS 檢查、上限、每日重驗與釋出（FR-DOM-11～15，[ADR 0038](adr/0038-user-domains.md)） | 用戶網域（`domains.scope = 'user'`）只經此模組讀寫；系統服務網域仍用 `service::*_domain`；路由由 `load_routes` 產生 |
 | `service::projects::*` | `caloud-api::service` | 平臺專案的匯入、解析、確認（FR-GH-04、FR-AN-10） | 解析在背景任務以 `spawn_blocking` 呼叫 `caloud_analyzer::analyze` |
 | `service::*` | `caloud-api::service` | App、網域、使用者的業務操作（權限、驗證、稽核） | REST handler 與 MCP 工具**只能**經由服務層操作資源，不得直接寫 SQL 或呼叫 `ComposeRunner` |
 | `tokens::authenticate(state, bearer)` | `caloud-api::tokens` | API 權杖驗證，回傳 `CurrentUser` | `/mcp` 唯一的身分來源 |

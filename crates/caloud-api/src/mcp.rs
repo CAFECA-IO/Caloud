@@ -23,7 +23,8 @@ const MEMBER_INSTRUCTIONS: &str =
 1. get_project_status：看線上版本、分支最新 commit 與它的驗證摘要、驗證計畫，以及 staging 狀態。\n\
 2. get_verification → get_issues：每個問題有位置、程式碼片段與修正方向；需要時用 get_logs、get_report。\n\
 3. 修正後 commit、push 到專案追蹤的分支；wait_for_verification 帶新的 commit 等待結果。\n\
-4. 通過驗證後可用 deploy_staging 部署到 staging 測試；production 由專案設定自動或在網頁部署。";
+4. 通過驗證後可用 deploy_staging 部署到 staging 測試；production 由專案設定自動或在網頁部署。\n\
+自己的網域：host_domain 托管 → 請使用者設定回傳的 TXT → verify_my_domain → set_domain_host 把網域或子網域指到專案的環境（list_my_domains 的 targets 列出可指向的專案、環境與服務），再請使用者設定回傳的 CNAME 或 A 記錄。";
 
 /// Admin 以上的個人權杖：系統服務（App）、網域與專案
 const INSTRUCTIONS: &str = "這是 Caloud MCP。Caloud 是自架容器托管平台：上傳 docker compose 檔建立 App 並立即部署，再把網域轉發到 App 的 service:port。\n\
@@ -31,6 +32,7 @@ const INSTRUCTIONS: &str = "這是 Caloud MCP。Caloud 是自架容器托管平�
 1. 部署：create_app（compose 不可使用 ports、privileged、主機路徑掛載、build）→ list_apps／get_app 查看狀態（deploying → running／failed）→ get_app_logs 排查（部署失敗或卡住時帶 source: \"deploy\" 看部署輸出）；部署中的 App 不能再部署或更新，先 stop_app 會中止部署。\n\
 2. 網域：create_domain → 請使用者依回傳的 dns_records 設定 DNS → verify_domain → bind_domain 指定 app_id、service、port。\n\
 刪除類工具需要 confirm: true，執行前請先向使用者確認。\n\
+用戶托管網域（指到專案環境）：host_domain → verify_my_domain → set_domain_host；list_my_domains 查看狀態與可指向的目標。\n\
 專案驗證工具（get_project_status 等）需帶 project_id，用法見下方唯讀金鑰的流程。";
 
 /// `initialize` 的 serverInfo：顯示名稱「Caloud MCP」與 Caloud 標誌
@@ -455,6 +457,61 @@ fn tools() -> Vec<Tool> {
             &["project_id", "commit"],
             W,
         ),
+        tool(
+            "list_my_domains",
+            "列出我的網域",
+            "列出自己托管的網域、驗證狀態、其下每個主機名稱指到哪個專案環境、DNS 是否已指向與憑證狀態；targets 為可以指向的專案、環境與服務。",
+            json!({}),
+            &[],
+            R,
+        ),
+        tool(
+            "host_domain",
+            "托管網域",
+            "托管自己的網域（例如 example.com）。回傳要到 DNS 服務商設定的 TXT 紀錄；設定後呼叫 verify_my_domain。驗證一次即涵蓋所有子網域。",
+            json!({ "domain": { "type": "string", "description": "要托管的網域，例如 example.com" } }),
+            &["domain"],
+            W,
+        ),
+        tool(
+            "verify_my_domain",
+            "驗證我的網域",
+            "查詢 TXT 紀錄 _caloud-challenge.<domain> 驗證擁有權。DNS 生效可能需要數分鐘。",
+            json!({ "domain": { "type": "string", "description": "托管網域" } }),
+            &["domain"],
+            I,
+        ),
+        tool(
+            "set_domain_host",
+            "設定主機名稱指向",
+            "把托管網域本身或其下的子網域指到自己專案的環境；主機名稱不存在時自動建立。回傳要設定的 DNS 記錄（子網域用 CNAME，根網域用 A）；DNS 指到 Caloud 後才會申請 HTTPS 憑證。project_id 為 null 時解除指向。",
+            json!({
+                "hostname": { "type": "string", "description": "主機名稱，例如 api.example.com；必須在已托管的網域之下" },
+                "project_id": { "type": ["string", "null"], "description": "目標專案 ID；null 表示解除指向" },
+                "env": { "type": "string", "enum": ["production", "staging"], "description": "目標環境，預設 production" },
+                "service": { "type": "string", "description": "環境中的 service 名稱；省略時為對外服務" },
+                "port": { "type": "integer", "minimum": 1, "maximum": 65535, "description": "service 監聽的 port；指到對外服務以外的 service 時必填" },
+                "tls_passthrough_port": { "type": ["integer", "null"], "minimum": 1, "maximum": 65535, "description": "設定時啟用 TLS 直通：443 的連線依 SNI 原封轉到此 port，由服務自己處理憑證" },
+            }),
+            &["hostname"],
+            I,
+        ),
+        tool(
+            "remove_domain_host",
+            "刪除主機名稱",
+            "刪除托管網域下的一個主機名稱，立即停止轉發。托管網域本身請用 set_domain_host 解除指向。執行前務必向使用者確認。",
+            json!({ "hostname": { "type": "string", "description": "要刪除的主機名稱" }, "confirm": confirm }),
+            &["hostname", "confirm"],
+            D,
+        ),
+        tool(
+            "release_domain",
+            "移除托管網域",
+            "移除托管網域與其下所有主機名稱，全部立即停止轉發。執行前務必向使用者確認。",
+            json!({ "domain": { "type": "string", "description": "托管網域" }, "confirm": confirm }),
+            &["domain", "confirm"],
+            D,
+        ),
         tool("list_users", "列出使用者", "（Admin）列出所有使用者與角色。", json!({}), &[], R),
         tool(
             "set_user_role",
@@ -798,6 +855,50 @@ async fn call(s: &AppState, me: &CurrentUser, name: &str, a: Args<'_>) -> CallRe
                 )));
             }
             biz(service::delete_domain(s, me, host).await.map(|_| json!({ "deleted": host })))
+        }
+        "list_my_domains" => {
+            let list = service::user_domains::list(s, me, false).await;
+            let targets = service::user_domains::targets_for(s, &me.0.account).await;
+            biz(list.and_then(|mut v| {
+                v["targets"] = targets?["projects"].take();
+                Ok(v)
+            }))
+        }
+        "host_domain" => biz(service::user_domains::host_domain(s, me, a.str("domain")?).await),
+        "verify_my_domain" => biz(service::user_domains::verify(s, me, a.str("domain")?).await),
+        "set_domain_host" => {
+            let tls_port = a.opt_u64("tls_passthrough_port", 65535)?.map(|n| n as u16);
+            let target = service::user_domains::HostTarget {
+                project_id: a.opt_str("project_id")?.map(str::to_string),
+                env: a.opt_str("env")?.map(str::to_string),
+                service: a.opt_str("service")?.map(str::to_string),
+                port: a.opt_u64("port", 65535)?.map(|n| n as u16),
+                tls_mode: Some(if tls_port.is_some() { "passthrough" } else { "none" }.into()),
+                tls_port,
+            };
+            biz(service::user_domains::upsert_host(s, me, a.str("hostname")?, target).await)
+        }
+        "remove_domain_host" => {
+            let host = a.str("hostname")?;
+            if a.opt_bool("confirm")? != Some(true) {
+                return Ok(Err(format!(
+                    "刪除主機名稱 {host} 需要確認：請向使用者確認後，以 confirm: true 再呼叫。"
+                )));
+            }
+            biz(service::user_domains::delete_host(s, me, host)
+                .await
+                .map(|_| json!({ "deleted": host })))
+        }
+        "release_domain" => {
+            let domain = a.str("domain")?;
+            if a.opt_bool("confirm")? != Some(true) {
+                return Ok(Err(format!(
+                    "移除托管網域 {domain} 與其下所有主機名稱需要確認：請向使用者確認後，以 confirm: true 再呼叫。"
+                )));
+            }
+            biz(service::user_domains::release(s, me, domain)
+                .await
+                .map(|_| json!({ "deleted": domain })))
         }
         "list_users" => biz(service::list_users(s, me).await.map(|u| json!({ "users": u }))),
         "set_user_role" => {
