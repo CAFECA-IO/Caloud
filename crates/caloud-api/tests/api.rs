@@ -2337,6 +2337,7 @@ async fn edge_forwards_through_runner_tunnel_and_upgrades() {
         commit: None,
         paused: host.starts_with("paused."),
         sleeping: host.starts_with("sleepy."),
+        moving: false,
     };
     routes.replace(vec![
         route("tun.test", format!("http://{app}"), Some(id.clone())),
@@ -2359,6 +2360,7 @@ async fn edge_forwards_through_runner_tunnel_and_upgrades() {
             route("paused.test", format!("http://{app}"), Some(node2.clone())),
             Route {
                 sleeping: false,
+                moving: false,
                 ..route("sleepy.test", format!("http://{app}"), Some(node2))
             },
         ]);
@@ -5737,6 +5739,341 @@ async fn offline_node_envs_are_rebuilt_elsewhere() {
     assert_eq!(n, 1);
     let (st, _) = env.call("DELETE", &format!("/api/admin/nodes/{node_a}"), &admin, None).await;
     assert_eq!(st, StatusCode::NO_CONTENT);
+}
+
+// FR-OPS-20、FR-OPS-21、FR-ENV-18：節點離線超過門檻後自動搬移、誤判防護、原節點重新連線時停止已搬走的環境
+#[tokio::test]
+async fn offline_node_production_fails_over_automatically() {
+    use caloud_api::service::failover::sweep;
+    use caloud_runner::client::{run_once, Options};
+    use caloud_runner::envs::EnvRunner;
+    use caloud_runner::selfcheck::SelfCheck;
+    let env = Env::new().await;
+    let (admin, member) = admin_and_member(&env).await;
+    env.call(
+        "POST",
+        "/api/admin/domain-pools",
+        &admin,
+        Some(json!({ "root": "caloud.tw", "purposes": ["production", "staging", "verify"] })),
+    )
+    .await;
+    set_repo(
+        &env,
+        &[(
+            "package.json",
+            "{\n  \"scripts\": { \"build\": \"next build\", \"start\": \"next start\" },\n  \"dependencies\": { \"next\": \"15\" }\n}\n",
+        )],
+    );
+    let (_, p) = env
+        .call(
+            "POST",
+            "/api/projects",
+            &member,
+            Some(json!({ "repo_url": "https://github.com/CAFECA-IO/SwarmStorage" })),
+        )
+        .await;
+    let id = p["id"].as_str().unwrap().to_string();
+    wait_project(&env, &member, &id).await;
+    env.call(
+        "PUT",
+        &format!("/api/projects/{id}/analysis"),
+        &member,
+        Some(json!({ "public_service": "web" })),
+    )
+    .await;
+    let smoke = smoke_server().await;
+    // `join`：第一次以加入權杖註冊；之後以狀態目錄裡的節點權杖重新連線
+    let start = |name: &'static str, join: bool| {
+        let env = &env;
+        let admin = admin.clone();
+        let smoke = smoke.clone();
+        async move {
+            let join_token = if join {
+                let (_, jt) = env.call("POST", "/api/admin/nodes/join-tokens", &admin, Some(json!({}))).await;
+                Some(jt["token"].as_str().unwrap().to_string())
+            } else {
+                None
+            };
+            let mut runner = EnvRunner::new(
+                env.dir.join("fake-docker.sh").display().to_string(),
+                env.dir.join(name),
+                vec!["1.1.1.1".into()],
+            );
+            runner.git_bin = env.dir.join("fake-git.sh").display().to_string();
+            runner.smoke_target = Some(smoke);
+            let opts = Options {
+                server: env.base.clone(),
+                join_token,
+                name: name.into(),
+                state_dir: env.dir.join(name),
+                envs: runner,
+                check: SelfCheck {
+                    gvisor: true,
+                    isolation: true,
+                    buildkit: true,
+                    reason: None,
+                    ..Default::default()
+                },
+            };
+            let agent = tokio::spawn(async move { run_once(&opts).await });
+            let node = wait_node(env, &admin, name, "active").await;
+            (agent, node["id"].as_str().unwrap().to_string())
+        }
+    };
+    let (agent_a, node_a) = start("runner-a", true).await;
+    let deploy = format!("/api/projects/{id}/deploy");
+    env.call("POST", &deploy, &admin, Some(json!({ "force": true }))).await;
+    let d = wait_deploy(&env, &member, &id, |d| d["status"] == "running" && d["stage"] == "done").await;
+    let sub = d["subdomain"].as_str().unwrap().to_string();
+    let host = d["hostname"].as_str().unwrap().to_string();
+    assert_eq!(d["node"], node_a.as_str());
+
+    // 後台設定：預設啟用、門檻 5 分鐘；Member 不能看；門檻範圍 1～60
+    let (st, f) = env.call("GET", "/api/admin/failover", &admin, None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(f["enabled"], true);
+    assert_eq!(f["threshold_minutes"], 5);
+    assert_eq!(env.call("GET", "/api/admin/failover", &member, None).await.0, StatusCode::FORBIDDEN);
+    let (st, _) = env
+        .call(
+            "PUT",
+            "/api/admin/failover",
+            &admin,
+            Some(json!({ "enabled": true, "threshold_minutes": 0 })),
+        )
+        .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    // 專案沒有 volume：預設自動搬移
+    let (_, v) = env.call("GET", &format!("/api/projects/{id}"), &member, None).await;
+    assert_eq!(v["failover"], json!({ "mode": null, "effective": "auto", "has_volumes": false }));
+
+    // 節點 A 離線、B 加入
+    agent_a.abort();
+    let (_agent_b, node_b) = start("runner-b", true).await;
+    let t = caloud_core::now();
+    let offline_for = |secs: i64| {
+        let (db, node_a) = (env.db.clone(), node_a.clone());
+        async move {
+            sqlx::query("UPDATE nodes SET status = 'offline', last_seen = ? WHERE id = ?")
+                .bind(t - secs)
+                .bind(&node_a)
+                .execute(&db)
+                .await
+                .unwrap();
+        }
+    };
+    let node_of = || async {
+        sqlx::query_scalar::<_, String>("SELECT node FROM environments WHERE subdomain = ?")
+            .bind(&sub)
+            .fetch_one(&env.db)
+            .await
+            .unwrap()
+    };
+    let count = |action: &'static str| {
+        let db = env.db.clone();
+        async move {
+            sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM audit_log WHERE action = ?")
+                .bind(action)
+                .fetch_one(&db)
+                .await
+                .unwrap()
+        }
+    };
+
+    // 離線還沒超過門檻（心跳逾時 60 秒＋5 分鐘）：不動
+    offline_for(200).await;
+    sweep(&env.state, t).await.unwrap();
+    assert_eq!(node_of().await, node_a);
+    offline_for(400).await;
+    // 整體關閉、或這個節點關閉：不動
+    env.call(
+        "PUT",
+        "/api/admin/failover",
+        &admin,
+        Some(json!({ "enabled": false, "threshold_minutes": 5 })),
+    )
+    .await;
+    sweep(&env.state, t).await.unwrap();
+    assert_eq!(node_of().await, node_a);
+    env.call(
+        "PUT",
+        "/api/admin/failover",
+        &admin,
+        Some(json!({ "enabled": true, "threshold_minutes": 5 })),
+    )
+    .await;
+    let node_switch = format!("/api/admin/nodes/{node_a}/failover");
+    let (st, f) = env.call("PUT", &node_switch, &admin, Some(json!({ "enabled": false }))).await;
+    assert_eq!(st, StatusCode::OK);
+    let a = f["nodes"].as_array().unwrap().iter().find(|n| n["id"] == node_a.as_str()).unwrap();
+    assert_eq!(a["failover"], false);
+    assert!(a["offline_secs"].as_i64().unwrap() >= 400);
+    sweep(&env.state, t).await.unwrap();
+    assert_eq!(node_of().await, node_a);
+    env.call("PUT", &node_switch, &admin, Some(json!({ "enabled": true }))).await;
+
+    // 專案設為不自動搬移：只記錄一次，不搬
+    let patch = format!("/api/projects/{id}");
+    let (st, _) = env.call("PATCH", &patch, &member, Some(json!({ "failover": "nope" }))).await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    let (st, pj) = env.call("PATCH", &patch, &member, Some(json!({ "failover": "manual" }))).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(pj["failover"], "manual");
+    sweep(&env.state, t).await.unwrap();
+    sweep(&env.state, t + 3600).await.unwrap();
+    assert_eq!(node_of().await, node_a);
+    assert_eq!(count("env_failover_skip").await, 1);
+    let (_, v) = env.call("GET", &format!("/api/projects/{id}"), &member, None).await;
+    assert!(v["deployment"]["failover_note"].as_str().unwrap().contains("不自動搬移"), "{v}");
+
+    // 大量離線保護：兩個平臺節點都離線 → 暫停，不搬移
+    env.call("PATCH", &patch, &member, Some(json!({ "failover": null }))).await;
+    sqlx::query("UPDATE nodes SET status = 'offline' WHERE id = ?")
+        .bind(&node_b)
+        .execute(&env.db)
+        .await
+        .unwrap();
+    sweep(&env.state, t).await.unwrap();
+    sweep(&env.state, t).await.unwrap();
+    assert_eq!(node_of().await, node_a);
+    assert_eq!(count("failover_pause").await, 1);
+    let (_, f) = env.call("GET", "/api/admin/failover", &admin, None).await;
+    assert!(f["paused_reason"].as_str().unwrap().contains("2 / 2"), "{f}");
+    sqlx::query("UPDATE nodes SET status = 'active' WHERE id = ?")
+        .bind(&node_b)
+        .execute(&env.db)
+        .await
+        .unwrap();
+
+    // 自動搬移：改在 B 以同一個版本重建，子網域不變
+    sweep(&env.state, t).await.unwrap();
+    assert_eq!(node_of().await, node_b);
+    assert_eq!(count("failover_resume").await, 1);
+    assert_eq!(count("env_failover").await, 1);
+    let d = wait_deploy(&env, &member, &id, |d| {
+        d["status"] == "running" && d["stage"] == "done" && d["node"] == node_b.as_str()
+    })
+    .await;
+    assert_eq!(d["subdomain"], sub.as_str());
+    assert_eq!(d["moving"], false, "部署結束後清除搬移中標記");
+    assert!(d["failover_note"].as_str().unwrap().contains("已自動搬到 runner-b"), "{d}");
+    assert_eq!(d["failover_from"], "runner-a");
+    assert!(env.routes.lookup_route(&host).is_some_and(|u| !u.moving));
+    let trigger: String =
+        sqlx::query_scalar("SELECT trigger FROM deployments WHERE project = ? ORDER BY created_at DESC, rowid DESC LIMIT 1")
+            .bind(&id)
+            .fetch_one(&env.db)
+            .await
+            .unwrap();
+    assert_eq!(trigger, "failover");
+    // 30 分鐘內不再處理同一個環境
+    sweep(&env.state, t + 60).await.unwrap();
+    assert_eq!(count("env_failover").await, 1);
+
+    // 原節點重新連線：停止已搬走的環境、保留資料、回報殘留
+    let (_agent_a2, node_a2) = start("runner-a", false).await;
+    assert_eq!(node_a2, node_a, "以節點權杖重新連線，身分不變");
+    let mut orphans = json!([]);
+    for _ in 0..200 {
+        let (_, f) = env.call("GET", "/api/admin/failover", &admin, None).await;
+        orphans = f["orphans"].clone();
+        if orphans.as_array().is_some_and(|o| !o.is_empty()) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert_eq!(orphans[0]["env"], sub.as_str(), "{orphans}");
+    assert_eq!(orphans[0]["node_name"], "runner-a");
+    assert!(env.dir.join("runner-a/envs").join(&sub).join("fenced").exists());
+    assert!(!env.dir.join("runner-b/envs").join(&sub).join("fenced").exists());
+    // 在 B 上的環境不受影響
+    let (_, v) = env.call("GET", &format!("/api/projects/{id}"), &member, None).await;
+    assert_eq!(v["deployment"]["status"], "running");
+
+    // Admin 刪除殘留資料
+    let orphan = format!("/api/admin/nodes/{node_a}/orphans/{sub}");
+    assert_eq!(env.call("DELETE", &orphan, &member, None).await.0, StatusCode::FORBIDDEN);
+    assert_eq!(
+        env.call("DELETE", &format!("/api/admin/nodes/{node_b}/orphans/{sub}"), &admin, None)
+            .await
+            .0,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(env.call("DELETE", &orphan, &admin, None).await.0, StatusCode::NO_CONTENT);
+    for _ in 0..200 {
+        if !env.dir.join("runner-a/envs").join(&sub).exists() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert!(!env.dir.join("runner-a/envs").join(&sub).exists(), "殘留環境已從原節點刪除");
+    let (_, f) = env.call("GET", "/api/admin/failover", &admin, None).await;
+    assert_eq!(f["orphans"], json!([]));
+    let (_, v) = env.call("GET", &format!("/api/projects/{id}"), &member, None).await;
+    assert_eq!(v["deployment"]["status"], "running", "刪除殘留不影響搬移後的環境");
+}
+
+// FR-ENV-18：搬移中的環境保留路由並回 503；有 volume 的專案預設不自動搬移
+#[tokio::test]
+async fn moving_route_and_volume_projects_stay_put() {
+    use caloud_api::service::failover::sweep;
+    let env = Env::new().await;
+    let (_admin, member) = admin_and_member(&env).await;
+    let owner = format!("{:#x}", acct(0xb2));
+    seed_project_env(&env, &owner, "p-vol", "vo1ume5x", "n-dead", 6).await;
+    seed_project_env(&env, &owner, "p-mov", "mo7ing3k", "n-live", 7).await;
+    // 第三個平臺節點在線，離線的才不到半數
+    sqlx::query(
+        "INSERT INTO nodes (id, name, specs, alloc_cpu, alloc_mem, token_hash, last_seen, created_at) VALUES ('n-third', 'third', '{}', 1000, 1000, 'h-third', 0, 0)",
+    )
+    .execute(&env.db)
+    .await
+    .unwrap();
+    let t = caloud_core::now();
+    sqlx::query("UPDATE nodes SET status = 'offline', last_seen = ? WHERE id = 'n-dead'")
+        .bind(t - 1000)
+        .execute(&env.db)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE environments SET running_commit = 'abc', compose = ? WHERE subdomain = 'vo1ume5x'")
+        .bind("services:\n  web:\n    expose: [3000]\n  db:\n    image: postgres\n    volumes: [\"data:/var/lib/postgresql/data\"]\nvolumes:\n  data: {}\n")
+        .execute(&env.db)
+        .await
+        .unwrap();
+    let (_, v) = env.call("GET", "/api/projects/p-vol", &member, None).await;
+    assert_eq!(v["failover"], json!({ "mode": null, "effective": "restore", "has_volumes": true }));
+    sweep(&env.state, t).await.unwrap();
+    let (node, note): (String, Option<String>) =
+        sqlx::query_as("SELECT node, failover_note FROM environments WHERE subdomain = 'vo1ume5x'")
+            .fetch_one(&env.db)
+            .await
+            .unwrap();
+    assert_eq!(node, "n-dead", "有 volume 的專案不自動搬移");
+    assert!(note.unwrap().contains("有資料 volume"));
+
+    // 搬移中：沒有服務 IP 也保留路由，並標示 moving（Edge 回 503）
+    env.call("POST", "/api/my/domains", &member, Some(json!({ "hostname": "moving.dev" })))
+        .await;
+    sqlx::query("UPDATE domains SET verified = 1 WHERE hostname = 'moving.dev'")
+        .execute(&env.db)
+        .await
+        .unwrap();
+    env.call("PUT", "/api/my/hosts/moving.dev", &member, Some(json!({ "project_id": "p-mov" })))
+        .await;
+    sqlx::query("UPDATE environments SET status = 'deploying', public_ip = NULL, moving = 1 WHERE subdomain = 'mo7ing3k'")
+        .execute(&env.db)
+        .await
+        .unwrap();
+    env.routes.reload(&env.db).await.unwrap();
+    assert!(env.routes.lookup_route("mo7ing3k.caloud.tw").unwrap().moving);
+    assert!(env.routes.lookup_route("moving.dev").unwrap().moving, "用戶主機名稱同樣標示搬移中");
+    // 一般的部署中（不是搬移）沒有路由
+    sqlx::query("UPDATE environments SET moving = 0 WHERE subdomain = 'mo7ing3k'")
+        .execute(&env.db)
+        .await
+        .unwrap();
+    env.routes.reload(&env.db).await.unwrap();
+    assert!(env.routes.lookup_route("mo7ing3k.caloud.tw").is_none());
 }
 
 // ───────────────────────── 用戶托管網域（ADR 0038） ─────────────────────────

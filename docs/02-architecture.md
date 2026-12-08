@@ -181,6 +181,21 @@ MCP 用戶端 ──POST /mcp (Bearer cld_…)──► mcp.rs ──► service
    - 新增後 7 天都沒有通過驗證的托管網域自動釋出，避免占住名稱。
 8. **上限**：`domain_settings`（全站預設：每位用戶的托管網域數、每個托管網域的主機名稱數）與 `domain_limits`（個別用戶的托管網域數）；Admin 以上不受限。
 
+### Runner 離線自動搬移（M7-46，[ADR 0039](adr/0039-auto-failover.md)）
+
+`service::failover::sweep`（每 30 秒）：
+
+1. 讀 `failover_settings`；關閉時不做事。
+2. **大量離線保護**：離線的平臺節點超過平臺節點總數的一半 → 寫入 `paused_reason`、稽核 `failover_pause`，本輪不搬移；恢復後清除。
+3. 取「離線、開關為開、距最後心跳 ≥ 60 秒＋搬移門檻」的平臺節點（`owner` 為空）上，`running` 的專案 production 環境。
+4. 同一環境 30 分鐘內處理過（`failover_at`）就跳過。
+5. 依專案的搬移方式（`projects.failover`；NULL 時沒有 volume 為 `auto`、有 volume 為 `restore`）：
+   - `auto`：以執行中的 commit 與當時的設定呼叫 `deploy::start_target`（觸發為 `failover`）。原節點離線，所以走 ADR 0035 的重建：子網域不變、改排到其他節點、先停後啟。成功後標記 `moving = 1`，寫入 `failover_at`、`failover_from`、`failover_note`。
+   - `manual`，以及 `restore`（還原式搬移是 M7-47）：不搬移，只寫 `failover_note` 與稽核 `env_failover_skip`。
+   - 排不進去或其他錯誤：寫 `failover_note`、稽核 `env_failover_wait`，5 分鐘後重試。
+6. **搬移中的路由**：`moving = 1` 且 `deploying` 的環境保留路由並標示 `moving`，Edge 回 503「服務搬移中」與 `Retry-After: 30`（平臺子網域與用戶主機名稱都一樣）。部署結束（成功或失敗）時清除 `moving`。
+7. **隔離原節點**：agent 註冊時，`ack` 帶這個節點在 `environments` 表中的全部環境 ID。agent 停止清單以外的環境（有驗證標記的除外），在環境目錄留下 `fenced` 標記（內容為時間），並以 `orphans` 回報；控制面存入 `node_orphans`。之後同一個環境再被派到這個節點時，部署會移除標記。超過 7 天的殘留由 agent 每小時清除。
+
 ## 7. 資料模型
 
 定義於 `crates/caloud-core/migrations/`，migration 只能新增、不可修改已發布的檔案。
@@ -193,6 +208,8 @@ MCP 用戶端 ──POST /mcp (Bearer cld_…)──► mcp.rs ──► service
 | `login_relays` | `id`、`nonce`、`secret_hash`、`link`、`response`、`expires_at` | 跨裝置 QR 登入：綁定發起的瀏覽器，暫存錢包回傳的結果（10 分鐘，ADR 0030） | FR-AUTH-09 |
 | `apps` | `id`（UUID） | compose 原文、狀態、最後錯誤；來源（上傳／Git：網址、ref、目錄、檔名）、環境變數、指定 service、特權 | FR-APP-* |
 | `domains` | `hostname` | 驗證 token、是否已驗證、綁定的 app/service/port、轉發目標主機、TLS 模式（一般／直通）與直通 port、TLS 狀態；用途 `scope`（system／user）；用戶網域另有所屬托管網域 `parent`、指向的專案與環境（`project`、`env_subdomain`，刪除時設為 NULL）、TXT 失效起始時間與上次檢查時間、DNS 是否已指向與檢查時間（ADR 0038） | FR-DOM-* |
+| `failover_settings` | `id`（固定 1） | 自動搬移：是否啟用、門檻秒數（預設 300）、暫停原因（ADR 0039） | FR-OPS-20、FR-OPS-21 |
+| `node_orphans` | `(node, env)` | 節點重新連線時被停下的殘留環境與停止時間；節點刪除時一併刪除 | FR-OPS-21 |
 | `domain_settings` | `id`（固定 1） | 用戶托管網域的全站上限：每位用戶的托管網域數（預設 5）、每個托管網域的主機名稱數（預設 20） | FR-DOM-13 |
 | `domain_limits` | `account` | 個別用戶的托管網域數上限（覆蓋全站預設） | FR-DOM-13 |
 | `audit_log` | 自增 `id` | 操作者、動作、對象、細節、時間 | FR-AUD-01 |
@@ -201,15 +218,15 @@ MCP 用戶端 ──POST /mcp (Bearer cld_…)──► mcp.rs ──► service
 | `certificates` | `name` | 憑證：類型（dns01／http01）、名稱清單、狀態（pending／issued／failed）、到期、錯誤、下次重試 | FR-OPS-10、FR-DOM-05 |
 | `reserved_names` | `name` | 子網域保留字 | FR-OPS-03、FR-ENV-07 |
 | `blocked_hosts` | `hostname` | 封鎖的主機名稱、理由、操作者 | FR-OPS-03 |
-| `nodes` | `id`（UUID） | 名稱、擁有者（空值＝平臺節點）、偵測規格、可配置量、已配置量、狀態（active／draining／offline）、節點權杖雜湊、最後心跳 | FR-OPS-04、FR-OPS-06 |
+| `nodes` | `id`（UUID） | 名稱、擁有者（空值＝平臺節點）、偵測規格、可配置量、已配置量、狀態（active／draining／offline）、節點權杖雜湊、最後心跳；自動搬移開關 `failover`（ADR 0039） | FR-OPS-04、FR-OPS-06 |
 | `node_join_tokens` | `token_hash` | 一次性加入權杖、擁有者、到期、使用時間 | FR-OPS-04 |
-| `projects` | `id`（UUID） | 平臺專案：擁有者、名稱、儲存庫網址、ref、預設分支、根目錄、狀態（analyzing／needs_review／confirmed／error）、錯誤、已確認的解析、GitHub 安裝與儲存庫全名（私有儲存庫）、記憶體與 CPU 合計上限（NULL＝每個服務 1 GB、1 核，ADR 0025）、部署策略（auto／recreate，ADR 0031） | FR-GH-01、FR-GH-04、FR-AN-06、FR-AN-10 |
+| `projects` | `id`（UUID） | 平臺專案：擁有者、名稱、儲存庫網址、ref、預設分支、根目錄、狀態（analyzing／needs_review／confirmed／error）、錯誤、已確認的解析、GitHub 安裝與儲存庫全名（私有儲存庫）、記憶體與 CPU 合計上限（NULL＝每個服務 1 GB、1 核，ADR 0025）、部署策略（auto／recreate，ADR 0031）；節點離線時的搬移方式 `failover`（auto／restore／manual，NULL＝依有無 volume，ADR 0039） | FR-GH-01、FR-GH-04、FR-AN-06、FR-AN-10 |
 | `github_app` | `id`（固定 1） | GitHub App：App ID、slug、Client ID；client secret、私鑰、webhook secret 的密文與提示 | FR-GH-05 |
 | `github_installations` | `id`（GitHub installation id） | 擁有者（Caloud 帳號）、GitHub 帳號名稱與類型、是否暫停 | FR-GH-01 |
 | `github_installation_members` | `(installation, account)` | 安裝的成員：GitHub 帳號、可匯入的儲存庫（JSON；NULL＝安裝內全部）、連結時間（ADR 0027） | FR-GH-01 |
 | `github_deliveries` | `delivery_id` | webhook 去重：事件類型、收到時間（保留 7 天） | FR-GH-02 |
 | `analyses` | `id`（UUID） | 專案、ref、commit、解析結果（`caloud_analyzer::Analysis` JSON）、用戶編輯的 compose、對外服務、已確認的低信心項目、確認者與時間、確認方式（user／auto，ADR 0024） | FR-AN-03、FR-AN-04、FR-AN-10 |
-| `environments` | `subdomain` | 環境：所屬專案、本次部署的目標 commit 與階段（fetch／build／release／start／health／done）、執行中的 commit 與上線時間（健康檢查通過才更新，ADR 0023）、主機名稱、用途（production／staging／verify）、所在節點、節點內網段索引、compose、對外服務與 port、狀態（deploying／running／failed／destroying；專案環境另有 paused／resuming，ADR 0026；staging 另有 sleeping／waking 與最後請求時間 `last_request_at`，ADR 0032）、錯誤、服務 IP、建立者 | FR-OPS-13 |
+| `environments` | `subdomain` | 環境：所屬專案、本次部署的目標 commit 與階段（fetch／build／release／start／health／done）、執行中的 commit 與上線時間（健康檢查通過才更新，ADR 0023）、主機名稱、用途（production／staging／verify）、所在節點、節點內網段索引、compose、對外服務與 port、狀態（deploying／running／failed／destroying；專案環境另有 paused／resuming，ADR 0026；staging 另有 sleeping／waking 與最後請求時間 `last_request_at`，ADR 0032）、錯誤、服務 IP、建立者；自動搬移紀錄 `failover_at`、`failover_from`、`failover_note` 與搬移中標記 `moving`（ADR 0039） | FR-OPS-13 |
 | `deployments` | `id`（UUID） | 部署紀錄：專案、環境、commit、使用的解析（回滾依據，ADR 0024）、觸發（manual／forced／push）、狀態（in_progress／success／failure）、失敗階段、錯誤、GitHub deployment ID、建立者、開始與結束時間（ADR 0023）、策略（blue_green／recreate）與改用先停後啟的原因（ADR 0031） | FR-ENV-14、FR-ENV-15、FR-GH-06 |
 | `deploy_logs` | 自增 `id` | 部署 log：環境、階段、內容、時間；每個環境保留最近 2000 行（ADR 0018） | FR-ENV-12 |
 | `project_vars` | `(project, env, name)` | 秘密變數：值以主金鑰加密、提示（末 4 碼）、是否平臺產生、更新者與時間；`projects.vars_rev` 每次變更加 1，`environments.vars_rev` 記錄部署時的版本（ADR 0019） | FR-ENV-05、FR-APP-11 |

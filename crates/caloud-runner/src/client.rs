@@ -118,12 +118,13 @@ pub async fn run_session(opts: &Options, reports: &mut Reports) -> anyhow::Resul
             Some(Err(e)) => return Err(e.into()),
         }
     };
-    let (node_id, heartbeat_secs, node_token) = match ack {
+    let (node_id, heartbeat_secs, node_token, expected) = match ack {
         ServerMsg::Ack {
             node_id,
             node_token,
             status,
             heartbeat_secs,
+            envs,
         } => {
             let token = match (node_token, &saved) {
                 (Some(token), _) => {
@@ -141,7 +142,7 @@ pub async fn run_session(opts: &Options, reports: &mut Reports) -> anyhow::Resul
                 (None, None) => anyhow::bail!("控制面未發給節點權杖"),
             };
             tracing::info!(node = %node_id, %status, "registered");
-            (node_id, heartbeat_secs.max(1), token)
+            (node_id, heartbeat_secs.max(1), token, envs)
         }
         ServerMsg::Error { message } => return Ok(Outcome::Rejected(message)),
         _ => anyhow::bail!("控制面回應順序錯誤"),
@@ -161,10 +162,31 @@ pub async fn run_session(opts: &Options, reports: &mut Reports) -> anyhow::Resul
         }
     }
 
+    // FR-OPS-21：先停止已不屬於這個節點的環境，再開始心跳與接工作（ADR 0039）
+    if let Some(keep) = expected {
+        let orphans = AgentMsg::Orphans {
+            envs: opts.envs.fence(&keep).await,
+        };
+        if ws.send(Message::Text(serde_json::to_string(&orphans)?.into())).await.is_err() {
+            return Ok(Outcome::Disconnected { registered: true });
+        }
+    }
+
     let mut usage = Usage::new();
     let mut tick = tokio::time::interval(Duration::from_secs(heartbeat_secs));
+    // 每小時清除超過保留期的殘留環境
+    let mut purge = tokio::time::interval(Duration::from_secs(3600));
     loop {
         tokio::select! {
+            _ = purge.tick() => {
+                let (removed, left) = opts.envs.purge_orphans(caloud_core::now()).await;
+                if removed {
+                    let msg = AgentMsg::Orphans { envs: left };
+                    if ws.send(Message::Text(serde_json::to_string(&msg)?.into())).await.is_err() {
+                        break;
+                    }
+                }
+            }
             _ = tick.tick() => {
                 let hb = AgentMsg::Heartbeat { used: usage.sample() };
                 if ws.send(Message::Text(serde_json::to_string(&hb)?.into())).await.is_err() {

@@ -16,6 +16,8 @@ pub struct Upstream {
     pub paused: bool,
     /// Staging 休眠中：先喚醒（ADR 0032）
     pub sleeping: bool,
+    /// 正在其他節點重建：回 503「服務搬移中」（ADR 0039）
+    pub moving: bool,
 }
 
 /// 同一個主機名稱多久內只通知一次喚醒（ADR 0032）
@@ -77,6 +79,7 @@ impl RouteTable {
                             commit: None,
                             paused: r.paused,
                             sleeping: r.sleeping,
+                            moving: r.moving,
                         },
                     )
                 })
@@ -93,6 +96,7 @@ impl RouteTable {
                         commit: r.commit,
                         paused: r.paused,
                         sleeping: r.sleeping,
+                        moving: r.moving,
                     },
                 )
             })
@@ -188,6 +192,7 @@ mod tests {
             commit: None,
             paused: false,
             sleeping: false,
+            moving: false,
         }]);
         assert_eq!(t.lookup("App.Example.com:443").as_deref(), Some("http://x:80"));
         assert_eq!(t.lookup("app.example.com.").as_deref(), Some("http://x:80"));
@@ -208,6 +213,7 @@ mod tests {
             commit: None,
             paused: false,
             sleeping: false,
+            moving: false,
         }]);
         t.replace(vec![]);
         assert_eq!(t.lookup("caloud.cafeca.io").as_deref(), Some("http://127.0.0.1:8080"));
@@ -219,6 +225,7 @@ mod tests {
             commit: None,
             paused: false,
             sleeping: false,
+            moving: false,
         }]);
         assert!(t.lookup("caloud.cafeca.io").is_some() && t.lookup("a.example.com").is_some());
     }

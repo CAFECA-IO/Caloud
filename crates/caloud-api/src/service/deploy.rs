@@ -714,6 +714,14 @@ async fn relocate(
 /// 部署結束（ADR 0023）：更新部署紀錄並回寫 GitHub Deployments。
 /// `kept_old`：失敗時舊版仍在執行（取得原始碼、建置、發布前任務）
 pub(crate) async fn finish(s: &AppState, env_id: &str, ok: bool, stage: Option<&str>, error: Option<&str>, kept_old: bool) {
+    // ADR 0039：搬移結束（成功或失敗），不再回 503「服務搬移中」
+    if let Err(e) = sqlx::query("UPDATE environments SET moving = 0 WHERE subdomain = ? AND moving = 1")
+        .bind(env_id)
+        .execute(&s.db)
+        .await
+    {
+        tracing::warn!(error = %e, "clear moving flag failed");
+    }
     let row: Option<(String, String, String)> = sqlx::query_as(
         "SELECT id, project, commit_sha FROM deployments WHERE env = ? AND status = 'in_progress' ORDER BY created_at DESC, rowid DESC LIMIT 1",
     )

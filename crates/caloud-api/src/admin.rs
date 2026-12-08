@@ -155,3 +155,38 @@ pub async fn set_build_settings(
 ) -> ApiResult<Json<serde_json::Value>> {
     Ok(Json(crate::service::build::set(&s, &me, b).await?))
 }
+
+// ───────────────────────── 自動搬移（ADR 0039） ─────────────────────────
+
+pub async fn failover(State(s): State<AppState>, me: CurrentUser) -> ApiResult<Json<Value>> {
+    Ok(Json(crate::service::failover::view(&s, &me).await?))
+}
+
+#[derive(Deserialize)]
+pub struct FailoverSettings {
+    enabled: bool,
+    threshold_minutes: i64,
+}
+
+pub async fn set_failover(State(s): State<AppState>, me: CurrentUser, Json(b): Json<FailoverSettings>) -> ApiResult<Json<Value>> {
+    Ok(Json(crate::service::failover::set(&s, &me, b.enabled, b.threshold_minutes).await?))
+}
+
+#[derive(Deserialize)]
+pub struct NodeFailover {
+    enabled: bool,
+}
+
+pub async fn set_node_failover(
+    State(s): State<AppState>,
+    me: CurrentUser,
+    Path(id): Path<String>,
+    Json(b): Json<NodeFailover>,
+) -> ApiResult<Json<Value>> {
+    Ok(Json(crate::service::failover::set_node(&s, &me, &id, b.enabled).await?))
+}
+
+pub async fn delete_orphan(State(s): State<AppState>, me: CurrentUser, Path((id, env)): Path<(String, String)>) -> ApiResult<StatusCode> {
+    crate::service::failover::delete_orphan(&s, &me, &id, &env).await?;
+    Ok(StatusCode::NO_CONTENT)
+}

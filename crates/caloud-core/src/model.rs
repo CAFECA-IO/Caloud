@@ -137,6 +137,8 @@ pub struct Route {
     pub paused: bool,
     /// Staging 休眠中：Edge 先喚醒再轉發（ADR 0032）
     pub sleeping: bool,
+    /// 節點離線、正在其他節點重建：Edge 回 503「服務搬移中」（ADR 0039）
+    pub moving: bool,
 }
 
 /// host 網路 service 的轉發目標（FR-DOM-10）
@@ -179,6 +181,8 @@ pub struct Project {
     pub cpu_limit: Option<f64>,
     /// 部署策略（ADR 0031）：`auto`（預設藍綠）或 `recreate`
     pub deploy_strategy: String,
+    /// 節點離線時的搬移方式（ADR 0039）：`auto`｜`restore`｜`manual`；None＝依有無 volume
+    pub failover: Option<String>,
 }
 
 /// 一次解析的紀錄；`result` 為 `caloud_analyzer::Analysis` JSON

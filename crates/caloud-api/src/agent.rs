@@ -110,11 +110,21 @@ async fn session(s: AppState, mut sock: WebSocket) {
         Err(crate::ApiError::Unauthorized) => return reject(sock, "權杖無效、已使用或已過期。").await,
         Err(e) => return reject(sock, &e.public_message()).await,
     };
+    // FR-OPS-21：告訴 agent 這個節點應該有哪些環境，其餘的由 agent 停止（ADR 0039）
+    let envs = match crate::service::failover::expected_envs(&s, &node.id).await {
+        Ok(list) => Some(list),
+        Err(e) => {
+            // 查不到清單時不要求隔離，避免誤停環境
+            tracing::warn!(error = %e, "expected environments lookup failed");
+            None
+        }
+    };
     let ack = ServerMsg::Ack {
         node_id: node.id.clone(),
         node_token: token,
         status: node.status.clone(),
         heartbeat_secs: HEARTBEAT_SECS,
+        envs,
     };
     if !send(&mut sock, &ack).await {
         return;
@@ -169,6 +179,11 @@ async fn session(s: AppState, mut sock: WebSocket) {
                     Ok(AgentMsg::VerifyDone { id, error, kept }) => {
                         if let Err(e) = crate::service::verify::on_done(&s, &node.id, &id, error, kept).await {
                             tracing::warn!(error = %e, "verify done failed");
+                        }
+                    }
+                    Ok(AgentMsg::Orphans { envs }) => {
+                        if let Err(e) = crate::service::failover::set_orphans(&s, &node.id, envs).await {
+                            tracing::warn!(error = %e, "orphans report failed");
                         }
                     }
                     Ok(AgentMsg::EnvLog { env_id, stage, line }) => {

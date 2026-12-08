@@ -88,6 +88,13 @@ async fn handle(mut req: Request<Incoming>, peer: SocketAddr, https: bool, p: Pr
         // FR-DOM-07
         return Ok(text(StatusCode::NOT_FOUND, format!("此網域尚未綁定運作中的 App：{host}")));
     };
+    // ADR 0039：節點離線、正在其他節點重建
+    if up.moving {
+        let mut r = text(StatusCode::SERVICE_UNAVAILABLE, "服務搬移中，請稍後再試。".into());
+        r.headers_mut()
+            .insert(hyper::header::RETRY_AFTER, hyper::header::HeaderValue::from_static("30"));
+        return Ok(r);
+    }
     p.routes.touch(&host);
     // ADR 0032：休眠中的 staging——通知喚醒，最多等 25 秒
     if up.sleeping {
@@ -289,6 +296,7 @@ mod tests {
         let up = |commit: Option<&str>| Upstream {
             paused: false,
             sleeping: false,
+            moving: false,
             target: "http://x:80".into(),
             node: None,
             commit: commit.map(Into::into),

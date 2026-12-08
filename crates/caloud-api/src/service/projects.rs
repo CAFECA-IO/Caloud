@@ -85,6 +85,14 @@ pub struct ProjectInput {
     pub commit_header: Option<bool>,
     /// 部署策略（ADR 0031）：`auto` 或 `recreate`
     pub deploy_strategy: Option<String>,
+    /// 節點離線時的搬移方式（ADR 0039）：`auto`｜`restore`｜`manual`；明確傳 null 回到預設
+    #[serde(default, deserialize_with = "present")]
+    pub failover: Option<Option<String>>,
+}
+
+/// 區分「沒有帶這個欄位」與「帶了 null」
+fn present<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Option<String>>, D::Error> {
+    Option::<String>::deserialize(d).map(Some)
 }
 
 /// 空字串視為「未指定」
@@ -213,7 +221,16 @@ pub async fn get(s: &AppState, me: &CurrentUser, id: &str) -> ApiResult<Value> {
         _ => None,
     };
     let limits = super::limits::view(&p, super::deploy::confirmed_compose(s, &p).await?.as_ref());
-    let deployment = super::deploy::deployment(s, &p).await?;
+    let mut deployment = super::deploy::deployment(s, &p).await?;
+    // ADR 0039：最近一次自動搬移的紀錄與專案的搬移方式
+    if let Some(d) = deployment.as_mut() {
+        super::failover::annotate(s, d).await?;
+    }
+    let env_compose: Option<String> = sqlx::query_scalar("SELECT compose FROM environments WHERE project = ? AND kind = 'production'")
+        .bind(id)
+        .fetch_optional(&s.db)
+        .await?;
+    let failover = super::failover::project_view(&p, env_compose.as_deref());
     let staging = super::staging::info(s, &p).await?;
     let verification = super::verify::summary(s, &p).await?;
     let build_usage = json!({
@@ -230,6 +247,7 @@ pub async fn get(s: &AppState, me: &CurrentUser, id: &str) -> ApiResult<Value> {
         "staging": staging,
         "verification": verification,
         "build_usage": build_usage,
+        "failover": failover,
         // FR-DOM-15：指向這個專案的用戶主機名稱
         "hosts": super::user_domains::hosts_of_project(s, id).await?,
     }))
@@ -264,18 +282,34 @@ pub async fn update(s: &AppState, me: &CurrentUser, id: &str, input: ProjectInpu
         Some(v @ ("auto" | "recreate")) => v.to_string(),
         Some(_) => return Err(ApiError::BadRequest("deploy_strategy 需為 auto 或 recreate。".into())),
     };
-    sqlx::query("UPDATE projects SET name = ?, git_ref = ?, root = ?, commit_header = ?, deploy_strategy = ?, updated_at = ? WHERE id = ?")
+    let failover = match &input.failover {
+        None => p.failover.clone(),
+        Some(None) => None,
+        Some(Some(v)) if matches!(v.as_str(), "auto" | "restore" | "manual") => Some(v.clone()),
+        Some(Some(_)) => return Err(ApiError::BadRequest("failover 需為 auto、restore、manual 或 null。".into())),
+    };
+    sqlx::query(
+        "UPDATE projects SET name = ?, git_ref = ?, root = ?, commit_header = ?, deploy_strategy = ?, failover = ?, updated_at = ? WHERE id = ?",
+    )
         .bind(&name)
         .bind(&git_ref)
         .bind(&root)
         .bind(commit_header)
         .bind(&deploy_strategy)
+        .bind(&failover)
         .bind(now())
         .bind(id)
         .execute(&s.db)
         .await?;
     if commit_header != p.commit_header {
         crate::service::environments::reload_routes(s).await;
+    }
+    // ADR 0039：改了搬移方式就重新判斷，不受冷卻時間限制
+    if failover != p.failover {
+        sqlx::query("UPDATE environments SET failover_at = NULL WHERE project = ?")
+            .bind(id)
+            .execute(&s.db)
+            .await?;
     }
     audit(
         &s.db,

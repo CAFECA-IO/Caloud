@@ -218,6 +218,10 @@ pub enum AgentMsg {
     Heartbeat {
         used: Resources,
     },
+    /// 節點上被停下的殘留環境（FR-OPS-21，ADR 0039）
+    Orphans {
+        envs: Vec<Orphan>,
+    },
     /// 部署進度與結果：`deploying`（附 stage）| `running` | `failed` | `destroyed`
     EnvStatus {
         env_id: String,
@@ -320,6 +324,17 @@ pub struct VerifySpec {
     pub keep_on_failure: bool,
 }
 
+/// 殘留環境：已不屬於這個節點、被 agent 停下的環境（ADR 0039）
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Orphan {
+    pub env_id: String,
+    /// 停止時間（Unix 秒）
+    pub stopped_at: i64,
+}
+
+/// 殘留環境的 volume 保留時間（秒）
+pub const ORPHAN_TTL_SECS: i64 = 7 * 86_400;
+
 /// 控制面 → agent
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -330,6 +345,9 @@ pub enum ServerMsg {
         node_token: Option<String>,
         status: String,
         heartbeat_secs: u64,
+        /// 這個節點應該有的環境；agent 停止清單以外的環境（FR-OPS-21，ADR 0039）
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        envs: Option<Vec<String>>,
     },
     Status {
         status: String,
@@ -381,6 +399,7 @@ mod tests {
             node_token: None,
             status: "active".into(),
             heartbeat_secs: 15,
+            envs: None,
         };
         let s = serde_json::to_string(&ack).unwrap();
         assert_eq!(s, r#"{"type":"ack","node_id":"n","status":"active","heartbeat_secs":15}"#);

@@ -78,6 +78,7 @@ pub async fn load_routes(db: &Db) -> anyhow::Result<Vec<Route>> {
                 commit: None,
                 paused: false,
                 sleeping: false,
+                moving: false,
             }
         })
         .chain(load_env_routes(db).await?)
@@ -97,23 +98,26 @@ async fn load_user_routes(db: &Db) -> anyhow::Result<Vec<Route>> {
         tls_mode: String,
         tls_port: Option<i64>,
         public_service: String,
-        public_ip: String,
+        public_ip: Option<String>,
         public_port: i64,
         services: String,
         node: String,
         commit: Option<String>,
         status: String,
+        moving: bool,
     }
     let rows: Vec<Row> = sqlx::query_as(
         "SELECT d.hostname, d.service, d.port, d.tls_mode, d.tls_port, e.public_service, e.public_ip, e.public_port, e.services, e.node, \
-                CASE WHEN p.commit_header = 1 THEN e.running_commit END AS \"commit\", e.status \
+                CASE WHEN p.commit_header = 1 THEN e.running_commit END AS \"commit\", e.status, \
+                (e.moving = 1 AND e.status = 'deploying') AS moving \
          FROM domains d \
          JOIN domains r ON r.hostname = COALESCE(d.parent, d.hostname) \
          JOIN users u ON u.account = d.owner \
          JOIN environments e ON e.subdomain = d.env_subdomain \
          LEFT JOIN projects p ON p.id = e.project \
          WHERE d.scope = 'user' AND r.verified = 1 AND u.role != 'disabled' \
-           AND e.status IN ('running', 'paused', 'resuming', 'sleeping', 'waking') AND e.public_ip IS NOT NULL \
+           AND ((e.status IN ('running', 'paused', 'resuming', 'sleeping', 'waking') AND e.public_ip IS NOT NULL) \
+                OR (e.moving = 1 AND e.status = 'deploying')) \
            AND NOT EXISTS (SELECT 1 FROM blocked_hosts b WHERE b.hostname = d.hostname OR b.hostname = r.hostname)",
     )
     .fetch_all(db)
@@ -121,9 +125,11 @@ async fn load_user_routes(db: &Db) -> anyhow::Result<Vec<Route>> {
     Ok(rows
         .into_iter()
         .filter_map(|r| {
+            // ADR 0039：搬移中還沒有服務 IP，只保留路由讓 Edge 回 503
             let ip = match r.service.as_deref() {
+                _ if r.moving => String::new(),
                 Some(svc) if svc != r.public_service => service_ip(&r.services, svc)?,
-                _ => r.public_ip,
+                _ => r.public_ip?,
             };
             let port = r.port.unwrap_or(r.public_port);
             Some(Route {
@@ -136,6 +142,7 @@ async fn load_user_routes(db: &Db) -> anyhow::Result<Vec<Route>> {
                 commit: r.commit.map(|c| c.chars().take(7).collect()),
                 paused: matches!(r.status.as_str(), "paused" | "resuming"),
                 sleeping: matches!(r.status.as_str(), "sleeping" | "waking"),
+                moving: r.moving,
             })
         })
         .collect())
@@ -156,23 +163,37 @@ async fn load_env_routes(db: &Db) -> anyhow::Result<Vec<Route>> {
     // ADR 0023：專案環境帶執行中的 commit（專案可關閉）
     // ADR 0026：暫停中的環境保留路由（憑證續期），Edge 回 503
     // ADR 0032：休眠中的 staging 也保留路由，Edge 先喚醒
-    let rows: Vec<(String, String, i64, String, Option<String>, String)> = sqlx::query_as(
-        "SELECT e.hostname, e.public_ip, e.public_port, e.node, CASE WHEN p.commit_header = 1 THEN e.running_commit END, e.status \
+    // ADR 0039：搬移中（moving 且 deploying）還沒有服務 IP，保留路由讓 Edge 回 503
+    #[derive(sqlx::FromRow)]
+    struct Row {
+        hostname: String,
+        public_ip: Option<String>,
+        public_port: i64,
+        node: String,
+        commit: Option<String>,
+        status: String,
+        moving: bool,
+    }
+    let rows: Vec<Row> = sqlx::query_as(
+        "SELECT e.hostname, e.public_ip, e.public_port, e.node, CASE WHEN p.commit_header = 1 THEN e.running_commit END AS \"commit\", e.status, \
+                (e.moving = 1 AND e.status = 'deploying') AS moving \
          FROM environments e LEFT JOIN projects p ON p.id = e.project \
-         WHERE e.status IN ('running', 'paused', 'resuming', 'sleeping', 'waking') AND e.public_ip IS NOT NULL",
+         WHERE (e.status IN ('running', 'paused', 'resuming', 'sleeping', 'waking') AND e.public_ip IS NOT NULL) \
+            OR (e.moving = 1 AND e.status = 'deploying')",
     )
     .fetch_all(db)
     .await?;
     Ok(rows
         .into_iter()
-        .map(|(hostname, ip, port, node, commit, status)| Route {
-            hostname,
-            upstream: format!("http://{ip}:{port}"),
+        .map(|r| Route {
+            hostname: r.hostname,
+            upstream: format!("http://{}:{}", r.public_ip.unwrap_or_default(), r.public_port),
             passthrough: None,
-            node: Some(node),
-            commit: commit.map(|c| c.chars().take(7).collect()),
-            paused: matches!(status.as_str(), "paused" | "resuming"),
-            sleeping: matches!(status.as_str(), "sleeping" | "waking"),
+            node: Some(r.node),
+            commit: r.commit.map(|c| c.chars().take(7).collect()),
+            paused: matches!(r.status.as_str(), "paused" | "resuming"),
+            sleeping: matches!(r.status.as_str(), "sleeping" | "waking"),
+            moving: r.moving,
         })
         .collect())
 }

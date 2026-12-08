@@ -649,7 +649,7 @@ const projectTab = () => { const t = location.hash.slice(1).split("/")[2] || "";
 const DEPLOY_STAGES = [["fetch", "取得原始碼"], ["build", "建置"], ["release", "發布前任務"], ["start", "啟動"], ["health", "健康檢查"]];
 const VERIFY_STAGES = [["fetch", "取得"], ["analyze", "解析"], ["build", "建置"], ["static", "靜態檢查"], ["start", "啟動"], ["test", "測試"], ["smoke", "煙霧測試"], ["logs", "日誌"], ["report", "彙整"], ["destroy", "銷毀"]];
 const TRIGGER_LABEL = { manual: "手動", push: "push", deploy: "部署前", pr: "PR" };
-const DEPLOY_TRIGGER = { manual: "手動", forced: "強制", push: "push" };
+const DEPLOY_TRIGGER = { manual: "手動", forced: "強制", push: "push", failover: "自動搬移" };
 const triggerLabel = (v) => (v.trigger === "pr" && v.pr_number ? `PR #${v.pr_number}` : TRIGGER_LABEL[v.trigger] || v.trigger);
 const short = (c) => (c ? c.slice(0, 7) : "");
 const sameCommit = (a, b) => !!a && !!b && (a.startsWith(b) || b.startsWith(a));
@@ -939,6 +939,9 @@ function drawOverview(id, box) {
   const s = projectState();
   const { p, c, d } = s;
   const out = [];
+  // ADR 0039：最近一週的自動搬移（或沒有搬移的原因）
+  if (d?.failover_note && d.failover_at && Date.now() / 1000 - d.failover_at < 7 * 86400)
+    out.push(`<div class="c-banner c-banner--warning">${icon("alert")}<div class="c-banner__body"><strong>${d.moving ? "服務搬移中" : "節點離線"}</strong><span class="u-small">${esc(d.failover_note)}（${relTime(d.failover_at)}）</span></div><a class="c-btn c-btn--sm" href="#projects/${esc(id)}/settings">搬移設定</a></div>`);
   // 線上版本：左側版本，右側網址、資源、紀錄
   const liveCommit = d?.running_commit;
   const liveRun = s.runs.find((r) => sameCommit(r.commit, liveCommit) && r.status === "passed");
@@ -1239,6 +1242,15 @@ function drawSettings(id, box) {
     <label class="c-check"><input type="radio" name="ps-strategy" value="recreate" ${auto ? "" : "checked"}><span>一律先停後啟（部署時網站會中斷到新版啟動）</span></label>
     ${strat ? `<p class="u-small">下次部署：<strong>${strat.mode === "blue_green" ? "藍綠" : "先停後啟"}</strong>${strat.reasons.length ? `。原因：${strat.reasons.map(fmtMsg).join("；")}` : ""}</p>` : ""}`));
 
+  // ADR 0039：節點離線時的搬移方式
+  const fo = pj.data.failover || { mode: null, effective: "auto", has_volumes: false };
+  const foOpt = (value, label) => `<label class="c-check"><input type="radio" name="ps-failover" value="${value}" ${fo.effective === value ? "checked" : ""}><span>${label}</span></label>`;
+  out.push(card("節點離線時", `<p class="u-small u-muted">服務所在的 Runner 節點離線超過門檻（預設 5 分鐘）時怎麼處理。網址不會改變。${fo.has_volumes ? "這個專案有資料 volume，資料留在原節點上，不會跟著搬移。" : "這個專案沒有資料 volume，可以直接在其他節點重建。"}</p>
+    ${foOpt("auto", `自動在其他節點重建${fo.has_volumes ? "（資料會是空的）" : "（預設）"}`)}
+    ${foOpt("restore", `以最近一次備份還原後重建${fo.has_volumes ? "（預設）" : ""}。備份功能尚未提供，目前等同「不自動搬移」`)}
+    ${foOpt("manual", "不自動搬移，只在專案頁提示")}
+    ${fo.mode ? `<div><button class="c-btn c-btn--sm" id="ps-failover-reset">回到預設</button></div>` : ""}`));
+
   // 專案設定
   out.push(card("專案設定", `<div class="l-grid">
       <label class="c-field"><span class="c-field__label">分支／標籤</span><input class="c-input u-mono" id="ps-ref" value="${esc(p.git_ref || "")}" placeholder="預設分支（${esc(p.branch || "—")}）"></label>
@@ -1329,6 +1341,15 @@ function drawSettings(id, box) {
     try { await busy(e.currentTarget, api(`/api/projects/${encodeURIComponent(id)}`, { method: "PATCH", body: { git_ref: $("#ps-ref").value.trim(), root: $("#ps-root").value.trim() } })); toast("已儲存"); renderProject(id); }
     catch (err) { showMsg($("#ps-err"), err); }
   });
+  const setFailover = async (mode) => {
+    const fo = pj.data.failover || {};
+    if (mode === "auto" && fo.has_volumes && !(await confirmDialog({ title: "搬移後資料會是空的", body: "這個專案有資料 volume。節點離線時自動在其他節點重建，資料庫與上傳的檔案都不會跟過去，服務會以空的資料上線。", confirmText: "仍要自動重建" }))) return renderProject(id);
+    try { await api(`/api/projects/${encodeURIComponent(id)}`, { method: "PATCH", body: { failover: mode } }); toast("已更新節點離線時的處理方式"); }
+    catch (err) { toast(err.message, "danger"); }
+    renderProject(id);
+  };
+  $$("[name='ps-failover']").forEach((r) => r.addEventListener("change", (e) => setFailover(e.currentTarget.value)));
+  $("#ps-failover-reset")?.addEventListener("click", () => setFailover(null));
   $$("[name='ps-strategy']").forEach((r) => r.addEventListener("change", async (e) => {
     try { await api(`/api/projects/${encodeURIComponent(id)}`, { method: "PATCH", body: { deploy_strategy: e.currentTarget.value } }); toast("已更新部署策略"); renderProject(id); }
     catch (err) { toast(err.message, "danger"); renderProject(id); }
@@ -1893,8 +1914,10 @@ async function renderNodes() {
       <thead><tr><th>節點</th><th>狀態</th><th>自我檢查</th><th>已配置／可配置</th><th>最後回報</th><th><span class="u-sr-only">操作</span></th></tr></thead>
       <tbody id="nodes">${skeletonRows(6)}</tbody></table></div></div></section>
     <p class="c-msg c-msg--danger" id="nodes-msg" role="alert"></p>
+    <section class="c-card"><div class="c-card__header"><h2 class="c-card__title">自動搬移</h2></div><div class="c-card__body l-stack" id="failover-settings"><span class="c-skeleton"></span></div></section>
     <section class="c-card"><div class="c-card__header"><h2 class="c-card__title">建置資源</h2></div><div class="c-card__body l-stack" id="build-settings"><span class="c-skeleton"></span></div></section>`;
   $("#new-node").addEventListener("click", openJoin);
+  drawFailoverSettings();
   drawBuildSettings();
   let nodes;
   try { nodes = await api("/api/admin/nodes"); showMsg($("#nodes-msg"), null); }
@@ -1992,6 +2015,42 @@ function openPool(p) {
       toast("已儲存網域池"); dr.close();
     } catch (err) { showMsg($("#pl-err", dr.el), err); }
   });
+}
+
+/** 自動搬移設定、各節點開關與殘留環境（FR-OPS-20、FR-OPS-21，ADR 0039） */
+async function drawFailoverSettings(data) {
+  const box = $("#failover-settings"); if (!box) return;
+  let f = data;
+  try { f = f || await api("/api/admin/failover"); } catch (err) { return showMsg(box, err); }
+  const mins = (s) => `${Math.floor(s / 60)} 分鐘`;
+  box.innerHTML = `${f.paused_reason ? `<div class="c-banner c-banner--danger">${icon("alert")}<div class="c-banner__body"><strong>自動搬移已暫停</strong><span class="u-small">${esc(f.paused_reason)}</span></div></div>` : ""}
+    <p class="u-small u-muted">平臺節點離線超過門檻時，其上沒有資料 volume 的 production 會自動在其他節點重建，網址不變。有資料 volume 的專案不會自動搬移。超過半數節點同時離線時會暫停，避免控制面網路異常時誤搬。</p>
+    ${UI.switchHtml({ id: "fo-enabled", label: "啟用自動搬移", hint: "關閉後節點離線只會標示離線，不會搬移任何服務。", checked: f.enabled })}
+    <div class="l-grid"><label class="c-field"><span class="c-field__label">搬移門檻（分鐘）</span><input class="c-input u-mono" id="fo-min" type="number" min="1" max="60" value="${esc(f.threshold_minutes)}"><span class="c-field__hint">節點沒有心跳 60 秒標為離線，再持續這麼久才搬移。</span></label></div>
+    <span class="c-field__error" id="fo-err" role="alert"></span>
+    <div><button class="c-btn c-btn--primary" id="fo-save">${icon("check")}<span>儲存</span></button></div>
+    <div class="c-table-wrap"><table class="c-table"><thead><tr><th>平臺節點</th><th>狀態</th><th>離線時自動搬移</th></tr></thead><tbody>${f.nodes.map((n) => `<tr>
+      <td class="c-table__primary">${esc(n.name)}</td><td>${statusPill("node", n.status)}${n.offline_secs ? ` <span class="u-small u-muted">已離線 ${mins(n.offline_secs)}</span>` : ""}</td>
+      <td><label class="c-check"><input type="checkbox" data-fo-node="${esc(n.id)}" ${n.failover ? "checked" : ""}><span>${n.failover ? "開啟" : "關閉（例如預定維護）"}</span></label></td></tr>`).join("") || `<tr><td colspan="3" class="u-small u-muted">還沒有平臺節點</td></tr>`}</tbody></table></div>
+    ${f.orphans.length ? `<p class="u-small u-muted">殘留環境：節點重新連線時，已搬到其他節點（或已不存在）的環境會被停止。資料保留 7 天後自動清除。</p>
+    <div class="c-table-wrap"><table class="c-table"><thead><tr><th>環境</th><th>節點</th><th>停止時間</th><th><span class="u-sr-only">操作</span></th></tr></thead><tbody>${f.orphans.map((o) => `<tr>
+      <td class="c-table__primary u-mono">${esc(o.env)}</td><td>${esc(o.node_name)}</td><td>${relTime(o.stopped_at)}</td>
+      <td><div class="c-table__actions"><button class="c-btn c-btn--sm c-btn--danger" data-fo-orphan="${esc(o.node)}" data-env="${esc(o.env)}">${icon("trash")}<span>立即刪除</span></button></div></td></tr>`).join("")}</tbody></table></div>` : ""}`;
+  $("#fo-save").addEventListener("click", async (e) => {
+    showMsg($("#fo-err"), null);
+    try { drawFailoverSettings(await busy(e.currentTarget, api("/api/admin/failover", { method: "PUT", body: { enabled: $("#fo-enabled").checked, threshold_minutes: Number($("#fo-min").value) } }))); toast("已儲存自動搬移設定"); }
+    catch (err) { showMsg($("#fo-err"), err); }
+  });
+  $$("[data-fo-node]", box).forEach((c) => c.addEventListener("change", async (e) => {
+    try { drawFailoverSettings(await api(`/api/admin/nodes/${encodeURIComponent(e.currentTarget.dataset.foNode)}/failover`, { method: "PUT", body: { enabled: e.currentTarget.checked } })); toast("已更新節點設定"); }
+    catch (err) { toast(err.message, "danger"); drawFailoverSettings(); }
+  }));
+  $$("[data-fo-orphan]", box).forEach((b) => b.addEventListener("click", async (e) => {
+    const { foOrphan: node, env } = e.currentTarget.dataset;
+    if (!(await confirmDialog({ title: `刪除殘留環境 ${env}？`, body: "會刪除這個節點上該環境的容器與資料 volume，無法復原。已搬到其他節點的環境不受影響。", confirmText: "刪除殘留資料" }))) return;
+    try { await api(`/api/admin/nodes/${encodeURIComponent(node)}/orphans/${encodeURIComponent(env)}`, { method: "DELETE" }); toast(`已刪除 ${env} 的殘留資料`); drawFailoverSettings(); }
+    catch (err) { toast(err.message, "danger"); }
+  }));
 }
 
 /** 建置資源與本月建置分鐘（FR-CI-06，ADR 0021） */

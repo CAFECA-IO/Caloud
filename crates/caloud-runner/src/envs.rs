@@ -3,7 +3,7 @@
 //! 每個環境的檔案在 `<state>/envs/<id>/`：`compose.yml`、`caloud.override.yml`、`resolv.conf`；
 //! 以 `docker compose -p caloud-env-<id>` 執行，容器跑在 gVisor 與環境自己的網段。
 use crate::build::{self, Log, BUILD_TIMEOUT};
-use caloud_core::agent::{valid_env_id, AgentMsg, EnvService, EnvSource, EnvSpec, EnvValue, STRATEGY_BLUE_GREEN};
+use caloud_core::agent::{valid_env_id, AgentMsg, EnvService, EnvSource, EnvSpec, EnvValue, Orphan, ORPHAN_TTL_SECS, STRATEGY_BLUE_GREEN};
 use caloud_orchestrator::sandbox::{self, EnvNet, Limits};
 use caloud_orchestrator::{validate_with, Policy};
 use std::collections::HashMap;
@@ -418,6 +418,8 @@ impl EnvRunner {
         }
         let lock = self.lock(&env.id);
         let _guard = lock.lock().await;
+        // ADR 0039：環境又被派回這個節點，不再是殘留
+        let _ = tokio::fs::remove_file(self.fenced_marker(&env.id)).await;
         let stage = |s: &str| {
             if let Some(tx) = tx {
                 let _ = tx.send(AgentMsg::EnvStatus {
@@ -928,6 +930,81 @@ impl EnvRunner {
     }
 
     /// 停止並刪除環境與其 volume
+    /// 殘留標記：內容為停止時間（Unix 秒），ADR 0039
+    fn fenced_marker(&self, env_id: &str) -> PathBuf {
+        self.dir.join(env_id).join("fenced")
+    }
+
+    /// 節點上有 compose 檔的環境
+    async fn local_envs(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        if let Ok(mut rd) = tokio::fs::read_dir(&self.dir).await {
+            while let Ok(Some(e)) = rd.next_entry().await {
+                let id = e.file_name().to_string_lossy().into_owned();
+                if valid_env_id(&id) && tokio::fs::try_exists(self.dir.join(&id).join("compose.yml")).await.unwrap_or(false) {
+                    out.push(id);
+                }
+            }
+        }
+        out.sort();
+        out
+    }
+
+    /// FR-OPS-21：停止不在 `keep` 清單內的環境（已搬到其他節點，或控制面已沒有紀錄），保留 volume 並記下時間。
+    /// 進行中的驗證不動。回傳目前所有殘留環境
+    pub async fn fence(&self, keep: &[String]) -> Vec<Orphan> {
+        for id in self.local_envs().await {
+            if keep.contains(&id)
+                || tokio::fs::try_exists(self.verify_marker(&id)).await.unwrap_or(false)
+                || tokio::fs::try_exists(self.fenced_marker(&id)).await.unwrap_or(false)
+            {
+                continue;
+            }
+            let lock = self.lock(&id);
+            let _guard = lock.lock().await;
+            let mut res = self.compose(&id, &["stop"], DEPLOY_TIMEOUT).await;
+            if res.is_ok() && self.has_slot_b(&id) {
+                res = self.compose_b(&id, &["stop"], DEPLOY_TIMEOUT, &[]).await;
+            }
+            match res {
+                Ok(_) => {
+                    tracing::warn!(env = %id, "environment no longer belongs to this node; stopped");
+                    let _ = tokio::fs::write(self.fenced_marker(&id), caloud_core::now().to_string()).await;
+                }
+                // 沒停成功就不標記，下次連線再試
+                Err(e) => tracing::error!(env = %id, error = %e, "failed to stop orphan environment"),
+            }
+        }
+        self.orphans().await
+    }
+
+    /// 目前的殘留環境與停止時間
+    pub async fn orphans(&self) -> Vec<Orphan> {
+        let mut out = Vec::new();
+        for id in self.local_envs().await {
+            if let Ok(t) = tokio::fs::read_to_string(self.fenced_marker(&id)).await {
+                out.push(Orphan {
+                    env_id: id,
+                    stopped_at: t.trim().parse().unwrap_or_default(),
+                });
+            }
+        }
+        out
+    }
+
+    /// 刪除停止超過 7 天的殘留環境（含 volume）；回傳（是否有刪除、剩下的殘留）
+    pub async fn purge_orphans(&self, now: i64) -> (bool, Vec<Orphan>) {
+        let mut removed = false;
+        for o in self.orphans().await {
+            if now - o.stopped_at >= ORPHAN_TTL_SECS {
+                tracing::info!(env = %o.env_id, "orphan environment expired; removing");
+                self.destroy(&o.env_id).await;
+                removed = true;
+            }
+        }
+        (removed, self.orphans().await)
+    }
+
     /// 暫停（ADR 0026）：停止容器，保留容器與 volume
     pub async fn stop(&self, env_id: &str) -> AgentMsg {
         self.stop_start(env_id, true).await

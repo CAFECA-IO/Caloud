@@ -18,6 +18,7 @@ pub mod agent;
 pub mod build;
 pub mod deploy;
 pub mod environments;
+pub mod failover;
 pub mod keys;
 pub mod limits;
 pub mod projects;

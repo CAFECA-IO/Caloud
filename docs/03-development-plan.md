@@ -174,7 +174,7 @@
 | M7-43 | 固定 IP 池與分配（Edge）：`ip_addresses`／`ip_assignments`、後台「固定 IP」頁、Caloud 本體改 host 網路並依 IP 監聽、專屬 IP 的 `:80`／`:443` 只服務分配對象、系統服務 port 綁定專屬 IP、Cloudflare A／AAAA 記錄（[ADR 0037](adr/0037-ip-pool.md)） | FR-OPS-16、FR-OPS-17 | ⬜ |
 | M7-44 | 專屬 IP 的 TCP port 轉發表、PROXY protocol v2、port 白名單（ADR 0037） | FR-OPS-18 | ⬜ |
 | M7-45 | Runner 直連的專屬 IP：網段群組、agent 綁定與 DNAT、出站 SNAT、失聯自我釋放、同群組調度限制（ADR 0037） | FR-OPS-19 | ⬜ |
-| M7-46 | 自動搬移（第一級，沒有 volume 的 production）：搬移門檻與開關、大量離線暫停、次數上限、容量不足等待、原節點重新連線時停止已搬走的環境、503「服務搬移中」、通知與紀錄、專案的搬移方式設定（[ADR 0039](adr/0039-auto-failover.md)）；以 M7-38 的重建流程為基礎 | FR-OPS-20、FR-OPS-21、FR-ENV-18 | ⬜ |
+| M7-46 | 自動搬移（第一級，沒有 volume 的 production）：搬移門檻與開關、大量離線暫停、次數上限、容量不足等待、原節點重新連線時停止已搬走的環境、503「服務搬移中」、通知與紀錄、專案的搬移方式設定（[ADR 0039](adr/0039-auto-failover.md)）；以 M7-38 的重建流程為基礎。已完成：後端、agent、後台設定、專案設定與提示、整合測試；未完成：正式環境實測、搬移結果主動通知（沒有通知管道，目前顯示在專案頁） | FR-OPS-20、FR-OPS-21、FR-ENV-18 | 🚧 |
 | M7-47 | 還原式搬移（第二級）：以最近一次異地備份還原 volume 後啟動、標示資料時間點；前置為 M8-04（ADR 0039） | FR-ENV-18、FR-ENV-06 | ⬜ |
 | M7-48 | 備援副本（第三級）：兩個節點各一份、Edge 健康檢查與分送、失敗重試、依序藍綠發布（ADR 0039） | FR-ENV-19 | ⬜ |
 | M7-49 | 手機版專案頁被撐寬：工具列按鈕內的 Tooltip 在 ≤ 640px 時超出畫面右緣，iOS Safari 因此把整頁縮小、頂部列沒有滿版；改為以工具列為定位基準並可換行（2026-12-08 實機回報） | FR-UI-15、NFR-COMPAT-01 | ✅ |

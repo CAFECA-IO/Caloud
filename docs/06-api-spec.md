@@ -310,6 +310,10 @@
 | POST | `/api/admin/nodes/{id}/drain` | admin+ | FR-OPS-06 |
 | POST | `/api/admin/nodes/{id}/activate` | admin+ | FR-OPS-06 |
 | DELETE | `/api/admin/nodes/{id}` | admin+ | FR-OPS-06 |
+| GET | `/api/admin/failover` | admin+ | FR-OPS-20、FR-OPS-21 |
+| PUT | `/api/admin/failover` | admin+ | FR-OPS-20 |
+| PUT | `/api/admin/nodes/{id}/failover` | admin+ | FR-OPS-20 |
+| DELETE | `/api/admin/nodes/{id}/orphans/{env}` | admin+ | FR-OPS-21 |
 | GET | `/api/admin/environments` | admin+ | FR-OPS-13 |
 | POST | `/api/admin/environments` | admin+ | FR-OPS-13 |
 | DELETE | `/api/admin/environments/{subdomain}` | admin+ | FR-OPS-13 |
@@ -372,6 +376,23 @@
 **POST /api/admin/nodes/{id}/drain** → `200 Node`（`draining`，不再接新工作，FR-OPS-06）；**/activate** → `200 Node`（`active`，節點須在線，離線回 `409`）。
 
 **DELETE /api/admin/nodes/{id}** → `204`；只有 `draining` 或 `offline` 的節點可移除，否則 `409`；節點上還有環境時也回 `409`（「節點上還有 N 個環境，請先重新部署到其他節點」，ADR 0035）。移除後該節點權杖失效。
+
+**自動搬移**（FR-OPS-20、FR-OPS-21，[ADR 0039](adr/0039-auto-failover.md)）
+
+**GET /api/admin/failover** → `200 { "enabled": true, "threshold_minutes": 5, "paused_reason": null, "nodes": [ { "id", "name", "status", "failover": true, "offline_secs": 0 } ], "orphans": [ { "node", "node_name", "env", "stopped_at" } ] }`
+
+- `paused_reason`：同時離線的平臺節點超過半數時，自動搬移暫停並在此說明；節點恢復後自動清除。
+- `nodes`：平臺節點與各自的開關；`offline_secs` 為離線節點距離最後一次心跳的秒數。
+- `orphans`：節點重新連線時被停下的環境（已搬到其他節點，或控制面已沒有紀錄）；容器已停止，volume 保留 7 天後由 agent 清除。
+
+**PUT /api/admin/failover** `{ "enabled": true, "threshold_minutes": 5 }` → `200`（同 GET）；`threshold_minutes` 範圍 1～60。
+
+**PUT /api/admin/nodes/{id}/failover** `{ "enabled": false }` → `200`（同 GET）；關閉後這個節點離線時不自動搬移（例如預定維護）。只適用平臺節點。
+
+**DELETE /api/admin/nodes/{id}/orphans/{env}** → `204`；要求 agent 立即刪除這個殘留環境與其 volume（節點需在線，否則 `409`）。
+
+稽核動作：`failover_settings`、`env_failover`（已搬移）、`env_failover_skip`（依專案設定不搬移）、`env_failover_wait`（搬移失敗，例如容量不足，稍後重試）、`failover_pause`、`failover_resume`、`node_orphan_delete`。
+
 
 - `specs.isolation`：agent 自我檢查通過（FR-OPS-12，[ADR 0015](adr/0015-runner-sandbox.md)）；`specs.self_check` 為未通過的原因（通過時為 null）。平臺環境只調度到 `isolation: true` 的平臺節點。`specs.buildkit`：建置網路 `caloud-build` 與 BuildKit 映像就緒（ADR 0018），從原始碼部署只調度到這類節點。`specs.gpus`、`specs.gpu_driver`：偵測到的 NVIDIA GPU；`specs.gpu_ready`：GPU 自我檢查通過（驅動在 gVisor 支援清單、`runsc-gpu` 已註冊、探測容器看得到 GPU），`specs.gpu_check` 為未通過的原因；宣告 GPU 的環境只調度到 `gpu_ready: true` 的節點（FR-ENV-13，[ADR 0022](adr/0022-gpu.md)）。沒有舊欄位的 agent 視為沒有 GPU。
 
@@ -462,7 +483,7 @@
 - `confirmed_via`：`user`（用戶確認）或 `auto`（設定相同，沿用上一份確認，ADR 0024）。
 - 回應另有 `confirmed_diff`：最新解析未自動沿用確認時（設定有變動），最新與確認版本有效 compose 的差異 `{ "before", "after" }`；相同或沒有確認時為 null。
 
-**PATCH /api/projects/{id}** `{ "name"?, "git_ref"?, "root"?, "commit_header"?, "deploy_strategy"? }` → `200 Project`；`deploy_strategy`：`auto`（預設藍綠，必要時改先停後啟）或 `recreate`（一律先停後啟，ADR 0031）；`commit_header`（布林，預設 true）控制專案環境的回應是否帶 `X-Caloud-Commit`（ADR 0023）；`git_ref` 或 `root` 改變時重新解析（`git_ref` 給空字串表示預設分支）。
+**PATCH /api/projects/{id}** `{ "name"?, "git_ref"?, "root"?, "commit_header"?, "deploy_strategy"?, "failover"? }` → `200 Project`；`failover`（FR-ENV-18）：`auto`｜`restore`｜`manual`，或 null 回到預設（沒有 volume 為 `auto`，有 volume 為 `restore`；還原式搬移完成前 `restore` 的行為等同 `manual`）。`GET /api/projects/{id}` 另回 `failover: { "mode": "auto" | "restore" | "manual" | null, "effective": "auto", "has_volumes": false }`；`deployment` 另有 `failover_at`、`failover_from`、`failover_note`（最近一次自動搬移或未搬移的說明）與 `moving`。`deploy_strategy`：`auto`（預設藍綠，必要時改先停後啟）或 `recreate`（一律先停後啟，ADR 0031）；`commit_header`（布林，預設 true）控制專案環境的回應是否帶 `X-Caloud-Commit`（ADR 0023）；`git_ref` 或 `root` 改變時重新解析（`git_ref` 給空字串表示預設分支）。
 
 **DELETE /api/projects/{id}** → `204`；同時刪除解析紀錄與取得的原始碼。
 
@@ -752,12 +773,13 @@
 | `verify_log` | `id`、`stage`、`line` | 驗證過程的輸出；上限同 `env_log` |
 | `verify_done` | `id`、`error`?、`kept` | 驗證結束；`kept` 表示環境保留未銷毀 |
 | `build_usage` | `kind`（`deploy`／`verify`）、`id`（環境或驗證 ID）、`secs` | 建置與沙箱累計秒數（ADR 0021）；在部署切換前與驗證結束時送出 |
+| `orphans` | `envs`：`[{ env_id, stopped_at }]` | 節點上被停下的殘留環境清單（FR-OPS-21）；在處理 `ack` 的 `envs` 之後與每小時清理後送出。超過 7 天的由 agent 自行刪除（含 volume） |
 
 **控制面 → Agent**
 
 | type | 欄位 | 說明 |
 | --- | --- | --- |
-| `ack` | `node_id`、`node_token`（只在以加入權杖註冊時出現）、`status`、`heartbeat_secs` | 註冊成功 |
+| `ack` | `node_id`、`node_token`（只在以加入權杖註冊時出現）、`status`、`heartbeat_secs`、`envs`?（這個節點應該有的環境 ID） | 註冊成功。帶 `envs` 時，agent 先停止清單以外的環境（進行中的驗證除外；保留 volume 並記下時間），再開始心跳與接收工作（FR-OPS-21） |
 | `status` | `status` | 維運者排空或恢復節點時通知 |
 | `deploy` | `env`（`id`、`kind`、`compose`、`subnet_index`、`public_service`、`source`?、`vars`?、`build`?、`release`?、`platform_vars`?） | 部署或重新部署環境（FR-OPS-13）；agent 以平臺政策再檢查 compose。`source`（ADR 0018）：`repo_url`、`commit`、`git_ref`?、`compose_dir`、`auth_header`?；有 source 時 compose 可含 `build`（只限儲存庫內路徑與 `dockerfile_inline`），agent 先取得原始碼、在 gVisor BuildKit 建置後改寫為 image。`vars`（ADR 0019）：`[{name, value, user}]`，`docker compose up` 時放進行程環境變數；`user: true` 的名稱列入建置服務的 `environment`；build args 的 `${NAME}` 以此內插；log 與錯誤中的值遮蔽為 `***`。`build`（ADR 0021）：`{cpus, memory_mb}` 建置與沙箱資源；`release`：`[{service, command?}]` 發布前任務，以新設定 `docker compose run` 成功後才 `up`，失敗時回報 `stage: release` 並保留舊版。`platform_vars`（ADR 0023）：`[{name, value}]` 平臺提供的非秘密變數（`CALOUD_COMMIT` 等），對建置的服務同時作為執行期環境變數與 build arg，不遮蔽 |
 | `destroy` | `env_id` | 停止並刪除環境與其 volume |
