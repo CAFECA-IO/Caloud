@@ -132,9 +132,9 @@
 | M7-01 | 發布、production 藍綠切換、回滾、發布關卡（藍綠：[ADR 0031](adr/0031-blue-green.md)；回滾與關卡已於 M7-20、M6 完成） | FR-ENV-01、FR-ENV-03、FR-ENV-04、FR-ENV-10 | ✅ |
 | M7-02 | Staging 隨選部署、休眠與喚醒、變數沿用 production、MCP `deploy_staging`（[ADR 0032](adr/0032-staging.md)） | FR-ENV-02 | ✅ |
 | M7-03 | 秘密變數（加密、依環境、遮蔽）；專案頁依「環境變數」表填值，部署時注入（[ADR 0019](adr/0019-project-vars.md)）。提前於 M7 其他項目 | FR-ENV-05、FR-APP-11 | ✅ |
-| M7-04 | 自訂網域：驗證、憑證、直通、每日重驗、萬用字元網域 | FR-DOM-08、FR-DOM-11～13 | ⬜ |
+| M7-04 | 用戶托管網域：托管與驗證（子網域免驗證）、主機名稱指到專案環境的服務、等待 DNS 後申請憑證、直通、上限、每日重驗與釋出、網域頁與 MCP 工具；萬用字元主機名稱（DNS-01 委派）最後做（[ADR 0038](adr/0038-user-domains.md)） | FR-DOM-08、FR-DOM-11～15 | ⬜ |
 | M7-05 | 用戶自有設備：加入、執行位置、通道 | FR-DEV-01～03 | ⬜ |
-| M7-06 | 容量告警、離線節點重建 | FR-OPS-07 | ⬜ |
+| M7-06 | 容量告警與備援容量告警（N+1）；離線節點的自動重建見 M7-46 | FR-OPS-07 | ⬜ |
 | M7-07 | 範圍化 MCP 權杖、patch 驗證、部署工具、設定頁 | FR-MCP-09～12 | ⬜ |
 | M7-08 | 發布前任務（migration、seed）於切換前執行 | FR-ENV-08 | ✅ |
 | M7-09 | 常駐 worker 與排程任務 | FR-ENV-09 | ⬜ |
@@ -171,6 +171,12 @@
 | M7-40 | staging 部署完成時重設最後一次請求的時間，修正重新部署後立刻休眠（ADR 0032 補充） | FR-ENV-02 | ✅ |
 | M7-41 | 啟動時把留在 `deploying` 的 App 改為 `failed` 並寫入「部署因 Caloud 重新啟動而中斷」（2026-12-07 boltchain-mainnet 建置中更新 Caloud 本體，狀態停在部署中超過一小時） | FR-APP-09 | ✅ |
 | M7-42 | 系統服務部署互斥（409）、停止與刪除中止部署、部署總時限與部署輸出（`source=deploy`）；agent 回報跨重新連線保留、控制面啟動時接續健康檢查（[ADR 0036](adr/0036-deploy-lifecycle.md)，2026-12-07 boltchain-mainnet 兩個建置同時執行、卡住超過 20 分鐘） | FR-APP-05、FR-APP-08、FR-APP-17、FR-ENV-12 | ✅ |
+| M7-43 | 固定 IP 池與分配（Edge）：`ip_addresses`／`ip_assignments`、後台「固定 IP」頁、Caloud 本體改 host 網路並依 IP 監聽、專屬 IP 的 `:80`／`:443` 只服務分配對象、系統服務 port 綁定專屬 IP、Cloudflare A／AAAA 記錄（[ADR 0037](adr/0037-ip-pool.md)） | FR-OPS-16、FR-OPS-17 | ⬜ |
+| M7-44 | 專屬 IP 的 TCP port 轉發表、PROXY protocol v2、port 白名單（ADR 0037） | FR-OPS-18 | ⬜ |
+| M7-45 | Runner 直連的專屬 IP：網段群組、agent 綁定與 DNAT、出站 SNAT、失聯自我釋放、同群組調度限制（ADR 0037） | FR-OPS-19 | ⬜ |
+| M7-46 | 自動搬移（第一級，沒有 volume 的 production）：搬移門檻與開關、大量離線暫停、次數上限、容量不足等待、原節點重新連線時停止已搬走的環境、503「服務搬移中」、通知與紀錄、專案的搬移方式設定（[ADR 0039](adr/0039-auto-failover.md)）；以 M7-38 的重建流程為基礎 | FR-OPS-20、FR-OPS-21、FR-ENV-18 | ⬜ |
+| M7-47 | 還原式搬移（第二級）：以最近一次異地備份還原 volume 後啟動、標示資料時間點；前置為 M8-04（ADR 0039） | FR-ENV-18、FR-ENV-06 | ⬜ |
+| M7-48 | 備援副本（第三級）：兩個節點各一份、Edge 健康檢查與分送、失敗重試、依序藍綠發布（ADR 0039） | FR-ENV-19 | ⬜ |
 
 ### M8 訂閱與上線
 
@@ -179,7 +185,7 @@
 | M8-01 | 方案、訂閱、到期處理 | FR-ACC-01 | ⬜ |
 | M8-02 | 計量與用量頁 | FR-ACC-02 | ⬜ |
 | M8-03 | 後台：方案與價格、網域資源、Runner 節點、用戶管理畫面 | FR-OPS-02、FR-OPS-03、FR-OPS-05 | ⬜ |
-| M8-04 | Production volume 備份與還原 | FR-ENV-06 | ⬜ |
+| M8-04 | Production volume 異地備份與還原（S3 相容儲存、頻率與保留份數）；為 M7-47 的前置，提前於 M8 其他項目（ADR 0039） | FR-ENV-06 | ⬜ |
 
 ## 3. 完成定義（Definition of Done）
 

@@ -22,7 +22,7 @@ Caloud 是自架的容器托管平台。管理者以 CAFECA 身分登入 Web 介
 ### 1.2 範圍
 
 - **範圍內**：單機 Docker 主機、HTTP/HTTPS 轉發、CAFECA 登入、Web 管理介面；M4 起：控制面＋多台 Runner 節點（含用戶自有設備）、GitHub 整合、自動驗證、映像建置、訂閱與配額；GPU 服務（平臺 GPU 節點以 gVisor nvproxy 執行，[ADR 0022](adr/0022-gpu.md)）
-- **範圍外（目前）**：Kubernetes、非 GitHub 的 Git 服務、跨區域高可用、TCP/UDP 非 HTTP 轉發（TLS 直通與 App 自行對外的 UDP 除外）；需要 `docker.sock` 的服務只考慮未來在「信任的用戶自有設備」上執行
+- **範圍外（目前）**：Kubernetes、非 GitHub 的 Git 服務、跨區域高可用、TCP/UDP 非 HTTP 轉發（TLS 直通、App 自行對外的 UDP、專屬 IP 的 port 轉發 FR-OPS-18／FR-OPS-19 除外）；需要 `docker.sock` 的服務只考慮未來在「信任的用戶自有設備」上執行
 
 ## 2. 功能需求（FR）
 
@@ -93,9 +93,11 @@ Caloud 是自架的容器托管平台。管理者以 CAFECA 身分登入 Web 介
 | FR-DOM-08 | 同一 App 可綁多個網域（M4）；自訂萬用字元網域（DNS-01，需用戶的 DNS 委派）於 M7 | P2 | M4／M7 |
 | FR-DOM-09 | 網域可設為 **TLS 直通**：Caloud 在 443 依 TLS ClientHello 的 SNI 判斷網域，把整條 TCP 連線原封不動轉給 App 的指定 port，由 App 自己處理 TLS 與憑證（含 TLS-ALPN-01）；同一網域的 HTTP（80）仍依綁定的 port 轉發，供 App 的 HTTP-01 驗證使用 | P0 | M2 |
 | FR-DOM-10 | 綁定到 `network_mode: host` 的 service 時，Caloud 改以主機（`host.docker.internal`）的對應 port 轉發 | P0 | M2 |
-| FR-DOM-11 | 平臺用戶可在專案加入自己的網域，指到 production 或某個 staging；以 TXT `_caloud-challenge.<網域>` 驗證擁有權，並提示 CNAME 指向該環境的 caloud.tw 子網域（根網域用 A 記錄） | P1 | M7 |
-| FR-DOM-12 | 自訂網域驗證後由 Edge 以 HTTP-01 自動申請與續簽憑證；可改設 TLS 直通，由用戶服務自己處理憑證 | P1 | M7 |
-| FR-DOM-13 | 自訂網域數量依方案；每日重新檢查 TXT，連續 7 天失效即停止路由並通知；同一網域只能綁一個專案 | P1 | M7 |
+| FR-DOM-11 | 平臺用戶（Member 以上）可托管自己的網域：以 TXT `_caloud-challenge.<網域>` 驗證擁有權，驗證一次即涵蓋該網域與所有子網域；全站唯一，已被托管的網域及其上層、下層網域不可重複托管；不接受公共後綴與平臺網域池的網域；封鎖清單同樣適用（[ADR 0038](adr/0038-user-domains.md)） | P1 | M7 |
+| FR-DOM-12 | 用戶主機名稱的 DNS 已指到 Edge 後，才由 Edge 以 HTTP-01 自動申請與續簽憑證，未指向時顯示「等待 DNS」；可改設 TLS 直通，由用戶服務自己處理憑證 | P1 | M7 |
+| FR-DOM-13 | 托管網域與主機名稱的數量上限由後台設定（預設每位用戶 5 個托管網域、每個 20 個主機名稱，方案上線後依方案）；每日重新檢查 TXT，連續 7 天失效即停止路由並通知，再 30 天後釋出；用戶停用時停止路由；專案或環境刪除時主機名稱改為未指向 | P1 | M7 |
+| FR-DOM-14 | 用戶可在托管網域下建立主機名稱（網域本身或任一子網域），指到自己任一專案的 production 或 staging，並可指定環境中的服務與 port（預設為對外服務）；可隨時改指、解除，不需重新驗證或重新部署，1 秒內生效；介面顯示應設定的 DNS 記錄（子網域用 CNAME 指向環境的平臺子網域，根網域用 A／AAAA 指向共用或專屬 IP）並檢查是否已指向（ADR 0038） | P1 | M7 |
+| FR-DOM-15 | 「網域」頁開放給 Member：托管網域、驗證步驟、主機名稱與指向；專案頁顯示指向該專案的主機名稱；MCP 提供 Member 的網域工具（列出、托管、驗證、建立與改指主機名稱、解除），刪除類需 `confirm: true`（ADR 0038） | P1 | M7 |
 
 ### 2.5 MCP 與 API 權杖 MCP
 
@@ -191,7 +193,7 @@ Caloud 是自架的容器托管平台。管理者以 CAFECA 身分登入 Web 介
 | FR-ENV-03 | 一鍵回滾到前一個發布 | P0 | M7 |
 | FR-ENV-04 | 只有沒有 Blocker、High 的發布可上 production；強制發布需二次確認並寫稽核 | P0 | M7 |
 | FR-ENV-05 | 秘密變數依環境分開設定，只寫不讀；日誌與報告自動遮蔽。用戶變數只注入從儲存庫建置的服務；平臺產生的變數（資料庫密碼）第一次部署時自動產生、不可修改；變更後提示重新部署才生效（[ADR 0019](adr/0019-project-vars.md)） | P0 | M7 |
-| FR-ENV-06 | Production 資料 volume 每日備份、可還原 | P1 | M8 |
+| FR-ENV-06 | Production 的具名 volume 定時備份到後台設定的 S3 相容儲存：預設每日、專案可調到最短每小時，保留最近 7 份；可還原（[ADR 0039](adr/0039-auto-failover.md)） | P1 | M8 |
 | FR-ENV-08 | 發布前任務（資料庫 migration、seed 等）：在切換流量前以一次性容器執行，失敗則中止發布並保留舊版；任務來自 `.caloud/verify.yml` 的 `release`、帶 profiles 的 migrate／seed 服務或 Prisma migrations，以新設定執行成功後才啟動新版（ADR 0021） | P0 | M7 |
 | FR-ENV-09 | 常駐 worker（無對外 port 的長駐服務）與排程任務（cron 式，呼叫環境內的 HTTP 端點或執行指令）；排程結果與日誌可查 | P0 | M7 |
 | FR-ENV-10 | 部署策略：預設藍綠；有以檔案為資料庫的 volume、GPU 服務、非建置服務依賴建置服務、節點資源不足或用戶指定時，改為「先停舊版再啟新版」，並在部署紀錄寫明原因（ADR 0031） | P1 | M7 |
@@ -202,6 +204,8 @@ Caloud 是自架的容器托管平台。管理者以 CAFECA 身分登入 Web 介
 | FR-ENV-15 | 部署指定版本與回滾：已通過驗證的 commit 可直接部署，曾成功上線的 commit 可「回到這個版本」（以當時的設定，不還原資料與秘密變數）；持久化目錄未掛 volume 時，可預覽 compose 修改後一鍵加上具名 volume（[ADR 0024](adr/0024-project-page.md)） | P0 | M7 |
 | FR-ENV-16 | 專案資源上限：Admin 為專案設定記憶體與 CPU 的合計上限；服務在 compose 以 `mem_limit`／`cpus`（或 `deploy.resources.limits`）宣告用量，合計不超過上限即採用；未設定上限時每個服務最多 1 GB、1 核（[ADR 0025](adr/0025-project-limits.md)） | P1 | M7 |
 | FR-ENV-17 | 專案暫停與恢復：擁有者或 Admin 可暫停 production 環境（停止容器，保留 volume、子網域與節點預留量，網址回 503「暫停中」），暫停期間不部署；恢復時沿用原容器啟動（[ADR 0026](adr/0026-project-pause.md)） | P1 | M7 |
+| FR-ENV-18 | 專案可設定節點離線時的搬移方式：`auto`（直接重建，沒有 volume 的專案預設）、`restore`（以最近一次備份還原後啟動，有 volume 的專案預設）、`manual`（只通知）；`restore` 沒有可用備份時視為 `manual`；有 volume 的專案改為 `auto` 須二次確認。搬移期間網址回 503「服務搬移中」與 `Retry-After`；結果通知擁有者，部署紀錄與稽核寫明原因、原節點、新節點與資料時間點（ADR 0039） | P1 | M7 |
+| FR-ENV-19 | 備援副本：沒有 volume 的 production 可開啟第二份，排在不同節點；Edge 對兩份做健康檢查並分送，一份失敗時只送另一份；配置量以兩份計；發布時依序藍綠切換（ADR 0039） | P2 | M7 |
 | FR-ENV-07 | 子網域 ID 由 a-z、0-9 組成，以字母開頭且同時含字母與數字；長度即環境種類（預設 8／12／16，後台可調）；以 CSPRNG 產生，排除使用中、保留字（含包含保留字者）與封鎖清單 | P0 | M4 |
 
 ### 2.12 平臺：驗證與報告 CI、RPT
@@ -238,7 +242,7 @@ Caloud 是自架的容器托管平台。管理者以 CAFECA 身分登入 Web 介
 | FR-OPS-04 | Runner agent 啟動時自動偵測 CPU 核心數與架構、記憶體、可用磁碟、gVisor、BuildKit 與 NVIDIA GPU（ADR 0022），以一次性加入權杖註冊（1 小時有效、只存雜湊）；之後每 15 秒心跳；60 秒無心跳標為離線 | P0 | M4 |
 | FR-OPS-05 | 方案、價格與配額在後台設定，不需改程式 | P1 | M8 |
 | FR-OPS-06 | 節點可設為排空：不再接新工作，待驗證結束、環境搬移後才可移除；服務在線時即可加入或排空 | P0 | M4 |
-| FR-OPS-07 | 整體已配置量 > 80% 或驗證排隊 > 5 分鐘時告警；離線節點上的 production 於其他平臺節點重建 | P1 | M7 |
+| FR-OPS-07 | 整體已配置量 > 80% 或驗證排隊 > 5 分鐘時告警；任一平臺節點離線後其餘節點容不下其 production 時告警（備援容量）；離線節點上的 production 於其他平臺節點重建（部署時：[ADR 0035](adr/0035-relocate-offline-envs.md)；自動：FR-OPS-20） | P1 | M7 |
 | FR-OPS-08 | 調度依剩餘可配置量（偵測規格保留 10% 給主機）選擇節點；自有設備只接擁有者的工作 | P0 | M4 |
 | FR-OPS-09 | Edge 依 Host 路由到環境所在節點；經 Runner 主動建立的通道轉發 | P0 | M4 |
 | FR-OPS-10 | 網域池設有 Cloudflare 權杖時，`*.<根網域>` 與 `<根網域>`（如 `*.caloud.tw`、`caloud.tw`）以 ACME DNS-01 經 Cloudflare API 申請 wildcard 憑證；到期前 30 天自動續簽，失敗時退避重試（1 小時起、最多 24 小時）；`CALOUD_ACME_STAGING` 可改用 staging；後台可看各憑證狀態與錯誤（[ADR 0016](adr/0016-edge-tls.md)） | P0 | M4 |
@@ -247,6 +251,12 @@ Caloud 是自架的容器托管平台。管理者以 CAFECA 身分登入 Web 介
 | FR-OPS-13 | 維運者可經 Admin API 在節點開出、列出、刪除環境（image 版 compose），以「子網域 ID＋網域池根網域」經 Runner 通道對外 | P0 | M4 |
 | FR-OPS-15 | 控制面與 agent 以編譯時寫入的 commit 識別版本：`GET /api/version`、回應標頭 `X-Caloud-Build`、主控台顯示版本並在伺服器更新後提示重新整理；節點頁標示 agent 版本與控制面不同（[ADR 0023](adr/0023-versions.md)） | P0 | M7 |
 | FR-OPS-14 | 祕密（Cloudflare 權杖，之後的祕密變數）以主金鑰 `CALOUD_MASTER_KEY` 加密保存（ChaCha20-Poly1305）；主金鑰只來自環境變數，不寫入資料庫、日誌或 API 回應；未設定時拒絕設定祕密 | P0 | M4 |
+| FR-OPS-16 | 固定 IP 池：Admin 以上在後台登記固定 IP（IPv4／IPv6）：位址、所在位置（Edge 或 Runner 的網段群組）、主機上實際綁定的位址（一對一 NAT 時）、用途（共用／專屬）、備註；登記時實際檢查可綁定；分配中的 IP 不能移除；至少保留一個共用 IP，介面提示的 A／AAAA 記錄由此取得（[ADR 0037](adr/0037-ip-pool.md)） | P1 | M7 |
+| FR-OPS-17 | 專屬 IP 分配：Admin 以上可把專屬 IP 分配給系統服務、專案的 production 環境或單一網域，可隨時改派、收回；一個 IP 同時只屬於一個對象；5 秒內生效、不重新啟動 Caloud、寫稽核；網域池有 Cloudflare 權杖時自動建立與刪除平臺子網域的 A／AAAA 記錄；用戶可看到自己專案的專屬 IP（ADR 0037） | P1 | M7 |
+| FR-OPS-18 | Edge 上的專屬 IP：`:80`／`:443` 只服務分配對象的網域，其他 Host 回 404；可設定 TCP port 轉發表（對外 port → 服務:port），經 Runner 通道原封轉送，可選 PROXY protocol v2；不可轉發 25 與 Caloud 本體使用的 port；不轉發 UDP（ADR 0037） | P1 | M7 |
+| FR-OPS-19 | Runner 直連的專屬 IP：位於 Runner 網段群組的 IP 由 agent 綁到環境所在節點，以 DNAT 把指定的 TCP／UDP port 轉給環境，出站可用該 IP；環境只能排在同群組的節點；agent 與控制面失聯超過搬移門檻時自行釋放該 IP（ADR 0037） | P2 | M7 |
+| FR-OPS-20 | 自動搬移：平臺節點持續離線超過搬移門檻（預設 5 分鐘，後台可調 1～60 分鐘，可整體或依節點關閉）時，其上的 production 依專案的搬移方式（FR-ENV-18）自動在其他平臺節點重建，子網域、用戶主機名稱與 Edge 上的專屬 IP 不變；容量不足時等待並告警；staging 於下次喚醒時重建，驗證重新排隊，用戶自有設備上的環境不自動搬移（ADR 0039） | P1 | M7 |
+| FR-OPS-21 | 搬移的誤判防護與隔離：同時離線的平臺節點超過半數時暫停自動搬移並告警；同一環境 30 分鐘內最多自動搬移一次；原節點重新連線時 agent 依控制面的清單先停止已搬走的環境才接新工作，其 volume 保留 7 天並列在後台（ADR 0039） | P1 | M7 |
 
 ### 2.15 平臺：既有服務遷移 MIG
 
