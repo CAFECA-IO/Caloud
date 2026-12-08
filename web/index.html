@@ -1776,7 +1776,7 @@ async function openHost(d, hostname) {
     const recs = h.dns_records.map((r) => `<div class="c-field"><span class="c-label">${esc(r.type)} 紀錄 · ${esc(r.name)}</span>${copyField(r.value, "紀錄值")}</div>`).join("");
     const none = h.apex && !h.dns_records.length ? '<p class="u-muted u-small">目前查不到平臺的位址，請稍後再試。</p>' : "";
     return `<div class="l-stack"><div class="c-field"><span class="c-label">狀態</span><div class="l-row">${statusPill("host", h.state)}<span class="u-small u-muted">${esc(HOST_STATE_HELP[h.state] || "")}</span></div></div>
-      ${h.tls_mode === "passthrough" ? "" : `<div class="c-field"><span class="c-label">HTTPS 憑證</span><div class="l-row">${statusPill("tls", h.tls_status)}<span class="u-small u-muted">DNS 指到 Caloud 後自動申請，通常幾分鐘內完成。</span></div></div>`}
+      ${h.tls_mode === "passthrough" ? "" : `<div class="c-field"><span class="c-label">HTTPS 憑證</span><div class="l-row">${statusPill("tls", h.tls_status)}<span class="u-small u-muted">${h.tls_status === "issued" ? "已簽發，到期前自動續簽。" : h.tls_status === "failed" ? "申請失敗，系統會自動重試。" : h.dns_ok ? "DNS 已指向，憑證申請中，通常幾分鐘內完成；稍後按「重新檢查」更新狀態。" : "DNS 指到 Caloud 後自動申請，通常幾分鐘內完成。"}</span></div></div>`}
       <p class="u-muted u-small">到你的 DNS 服務商設定${h.apex ? "（根網域只能用 A／AAAA 紀錄）" : ""}：</p>${recs}${none}
       <div><button class="c-btn c-btn--sm" id="mh-check">${icon("refresh")}<span>重新檢查</span></button></div></div>`;
   };
@@ -1836,6 +1836,7 @@ async function openHost(d, hostname) {
         else {
           h = await busy(e.currentTarget, api(`/api/my/domains/${encodeURIComponent(d.hostname)}/hosts`, { method: "POST", body: { hostname: $("#mh-host", dr.el).value, ...(proj.value ? target : {}) } }));
           $(".c-drawer__title", dr.el).textContent = h.hostname;
+          dr.el.setAttribute("aria-label", h.hostname);
         }
         toast(h.project ? `${h.hostname} 已指到 ${h.project_name || "專案"}` : `${h.hostname} 未指向任何環境`);
         draw();
