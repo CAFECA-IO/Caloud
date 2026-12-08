@@ -2025,19 +2025,26 @@ async function drawFailoverSettings(data) {
   const mins = (s) => `${Math.floor(s / 60)} 分鐘`;
   box.innerHTML = `${f.paused_reason ? `<div class="c-banner c-banner--danger">${icon("alert")}<div class="c-banner__body"><strong>自動搬移已暫停</strong><span class="u-small">${esc(f.paused_reason)}</span></div></div>` : ""}
     <p class="u-small u-muted">平臺節點離線超過門檻時，其上沒有資料 volume 的 production 會自動在其他節點重建，網址不變。有資料 volume 的專案不會自動搬移。超過半數節點同時離線時會暫停，避免控制面網路異常時誤搬。</p>
-    ${UI.switchHtml({ id: "fo-enabled", label: "啟用自動搬移", hint: "關閉後節點離線只會標示離線，不會搬移任何服務。", checked: f.enabled })}
-    <div class="l-grid"><label class="c-field"><span class="c-field__label">搬移門檻（分鐘）</span><input class="c-input u-mono" id="fo-min" type="number" min="1" max="60" value="${esc(f.threshold_minutes)}"><span class="c-field__hint">節點沒有心跳 60 秒標為離線，再持續這麼久才搬移。</span></label></div>
-    <span class="c-field__error" id="fo-err" role="alert"></span>
-    <div><button class="c-btn c-btn--primary" id="fo-save">${icon("check")}<span>儲存</span></button></div>
+    ${UI.switchHtml({ id: "fo-enabled", label: "啟用自動搬移", hint: "關閉後節點離線只會標示離線，不會搬移任何服務。切換後立即生效。", checked: f.enabled })}
+    <div class="c-field"><label class="c-field__label" for="fo-min">搬移門檻（分鐘）</label>
+      <input class="c-input u-mono" id="fo-min" type="number" min="1" max="60" value="${esc(f.threshold_minutes)}">
+      <span class="c-field__hint">節點沒有心跳 60 秒標為離線，再持續這麼久才搬移。</span><span class="c-field__error" id="fo-err" role="alert"></span>
+      <div><button class="c-btn" id="fo-save" disabled>儲存門檻</button></div></div>
     <p class="u-small u-muted">各節點離線時是否自動搬移。預定維護前可以先關閉該節點。</p>
     ${f.nodes.map((n) => UI.switchHtml({ id: `fo-node-${n.id}`, label: n.name, hint: n.status === "offline" ? `已離線 ${mins(n.offline_secs)}` : n.status === "draining" ? "排空中" : "運作中", checked: n.failover })).join("") || '<p class="u-small u-muted">還沒有平臺節點。</p>'}
     ${f.orphans.length ? `<p class="u-small u-muted">殘留環境：節點重新連線時，已搬到其他節點（或已不存在）的環境會被停止。資料保留 7 天後自動清除。</p>
     <div class="c-table-wrap"><table class="c-table"><thead><tr><th>環境</th><th>節點</th><th>停止時間</th><th><span class="u-sr-only">操作</span></th></tr></thead><tbody>${f.orphans.map((o) => `<tr>
       <td class="c-table__primary u-mono">${esc(o.env)}</td><td>${esc(o.node_name)}</td><td>${relTime(o.stopped_at)}</td>
       <td><div class="c-table__actions"><button class="c-btn c-btn--sm c-btn--danger" data-fo-orphan="${esc(o.node)}" data-env="${esc(o.env)}">${icon("trash")}<span>立即刪除</span></button></div></td></tr>`).join("")}</tbody></table></div>` : ""}`;
+  // ADR 0029 §4：儲存動作分範圍。開關立即生效；門檻有自己的按鈕，沒有修改時停用
+  $("#fo-enabled").addEventListener("change", async (e) => {
+    try { drawFailoverSettings(await api("/api/admin/failover", { method: "PUT", body: { enabled: e.currentTarget.checked, threshold_minutes: f.threshold_minutes } })); toast(e.currentTarget.checked ? "已啟用自動搬移" : "已關閉自動搬移"); }
+    catch (err) { toast(err.message, "danger"); drawFailoverSettings(); }
+  });
+  $("#fo-min").addEventListener("input", (e) => { $("#fo-save").disabled = Number(e.currentTarget.value) === f.threshold_minutes; });
   $("#fo-save").addEventListener("click", async (e) => {
     showMsg($("#fo-err"), null);
-    try { drawFailoverSettings(await busy(e.currentTarget, api("/api/admin/failover", { method: "PUT", body: { enabled: $("#fo-enabled").checked, threshold_minutes: Number($("#fo-min").value) } }))); toast("已儲存自動搬移設定"); }
+    try { drawFailoverSettings(await busy(e.currentTarget, api("/api/admin/failover", { method: "PUT", body: { enabled: f.enabled, threshold_minutes: Number($("#fo-min").value) } }))); toast("已儲存搬移門檻"); }
     catch (err) { showMsg($("#fo-err"), err); }
   });
   $$('[id^="fo-node-"]', box).forEach((c) => c.addEventListener("change", async (e) => {
