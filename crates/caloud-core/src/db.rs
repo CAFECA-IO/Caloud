@@ -237,6 +237,66 @@ pub async fn load_ip_rules(db: &Db) -> anyhow::Result<Vec<(String, Vec<String>)>
     Ok(out)
 }
 
+/// FR-OPS-18：專屬 IP 的 TCP port 轉發表（ADR 0041）。
+///
+/// 目標依分配對象決定：環境 → 服務在環境網段的固定 IP，經所在節點的通道；系統服務 → Docker 網路別名。
+/// 環境不在執行中或找不到服務時 `target` 為 None：位址照樣監聽，連線進來直接關閉。
+pub async fn load_ip_forwards(db: &Db) -> anyhow::Result<Vec<crate::model::IpForward>> {
+    #[derive(sqlx::FromRow)]
+    struct Row {
+        listen: String,
+        port: i64,
+        service: String,
+        target_port: i64,
+        proxy_protocol: bool,
+        target_kind: String,
+        target: String,
+    }
+    let rows: Vec<Row> = sqlx::query_as(
+        "SELECT COALESCE(i.bind_address, i.address) AS listen, f.port, f.service, f.target_port, f.proxy_protocol, a.target_kind, a.target \
+         FROM ip_forwards f JOIN ip_addresses i ON i.address = f.address JOIN ip_assignments a ON a.address = f.address \
+         WHERE i.usage = 'dedicated' AND i.location = 'edge' AND a.target_kind IN ('app', 'environment')",
+    )
+    .fetch_all(db)
+    .await?;
+    let mut out = Vec::with_capacity(rows.len());
+    for r in rows {
+        let (Ok(ip), Ok(port)) = (r.listen.parse::<std::net::IpAddr>(), u16::try_from(r.port)) else {
+            continue;
+        };
+        let (target, node) = if r.target_kind == "app" {
+            (
+                Some(format!("{}:{}", crate::model_upstream_host(&r.target, &r.service), r.target_port)),
+                None,
+            )
+        } else {
+            let env: Option<(String, String)> =
+                sqlx::query_as("SELECT node, services FROM environments WHERE subdomain = ? AND status = 'running'")
+                    .bind(&r.target)
+                    .fetch_optional(db)
+                    .await?;
+            match env {
+                Some((node, services)) => {
+                    let list: Vec<serde_json::Value> = serde_json::from_str(&services).unwrap_or_default();
+                    let ip = list
+                        .iter()
+                        .find(|s| s["name"] == r.service.as_str())
+                        .and_then(|s| s["ip"].as_str().map(str::to_string));
+                    (ip.map(|ip| format!("{ip}:{}", r.target_port)), Some(node))
+                }
+                None => (None, None),
+            }
+        };
+        out.push(crate::model::IpForward {
+            listen: std::net::SocketAddr::new(ip.to_canonical(), port),
+            target,
+            node,
+            proxy_protocol: r.proxy_protocol,
+        });
+    }
+    Ok(out)
+}
+
 /// FR-AUD-01
 pub async fn audit(db: &Db, account: Option<&str>, action: &str, target: Option<&str>, detail: Option<&str>) {
     let r = sqlx::query("INSERT INTO audit_log (account, action, target, detail, at) VALUES (?, ?, ?, ?, ?)")

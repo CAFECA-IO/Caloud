@@ -172,7 +172,7 @@
 | M7-41 | 啟動時把留在 `deploying` 的 App 改為 `failed` 並寫入「部署因 Caloud 重新啟動而中斷」（2026-12-07 boltchain-mainnet 建置中更新 Caloud 本體，狀態停在部署中超過一小時） | FR-APP-09 | ✅ |
 | M7-42 | 系統服務部署互斥（409）、停止與刪除中止部署、部署總時限與部署輸出（`source=deploy`）；agent 回報跨重新連線保留、控制面啟動時接續健康檢查（[ADR 0036](adr/0036-deploy-lifecycle.md)，2026-12-07 boltchain-mainnet 兩個建置同時執行、卡住超過 20 分鐘） | FR-APP-05、FR-APP-08、FR-APP-17、FR-ENV-12 | ✅ |
 | M7-43 | 固定 IP 池與分配（Edge）：`ip_addresses`／`ip_assignments`、後台「固定 IP」頁、轉接容器 `caloud relay` 與 PROXY protocol v2（本體不改 host 網路，[ADR 0040](adr/0040-edge-ip-relay.md)）、專屬 IP 的 `:80`／`:443` 只服務分配對象、系統服務 port 綁定專屬 IP、Cloudflare A／AAAA 記錄（[ADR 0037](adr/0037-ip-pool.md)）。已完成：轉接模式與 PROXY protocol、IP 池與分配的資料表／API／後台頁、專屬 IP 只服務分配對象、用戶網域改以 IP 池判斷指向、系統服務 port 在部署時綁定專屬 IP、Cloudflare A／AAAA 自動建立與刪除、沒有 SNI 的 TLS 交給主要網域、整合測試；未完成：正式環境啟用轉接容器（並存驗證後把 `:80`／`:443` 交給轉接容器） | FR-OPS-16、FR-OPS-17 | 🚧 |
-| M7-44 | 專屬 IP 的 TCP port 轉發表、PROXY protocol v2、port 白名單（ADR 0037） | FR-OPS-18 | ⬜ |
+| M7-44 | 專屬 IP 的 TCP port 轉發表、PROXY protocol v2、不可轉發的 port（ADR 0037、[ADR 0041](adr/0041-ip-port-forwards.md)）：`ip_forwards`、本體的內部 TCP port、轉接容器動態監聽與回報、後台轉發表。已完成：後端、轉接容器、後台、整合測試；未完成：正式環境啟用（要先完成 M7-43 的轉接容器啟用，並在正式機的 compose 補上內部 port） | FR-OPS-18 | 🚧 |
 | M7-45 | Runner 直連的專屬 IP：網段群組、agent 綁定與 DNAT、出站 SNAT、失聯自我釋放、同群組調度限制（ADR 0037） | FR-OPS-19 | ⬜ |
 | M7-46 | 自動搬移（第一級，沒有 volume 的 production）：搬移門檻與開關、大量離線暫停、次數上限、容量不足等待、原節點重新連線時停止已搬走的環境、503「服務搬移中」、通知與紀錄、專案的搬移方式設定（[ADR 0039](adr/0039-auto-failover.md)）；以 M7-38 的重建流程為基礎。已完成：後端、agent、後台設定、專案設定與提示、整合測試；未完成：正式環境實測、搬移結果主動通知（沒有通知管道，目前顯示在專案頁） | FR-OPS-20、FR-OPS-21、FR-ENV-18 | 🚧 |
 | M7-47 | 還原式搬移（第二級）：以最近一次異地備份還原 volume 後啟動、標示資料時間點；前置為 M8-04（ADR 0039） | FR-ENV-18、FR-ENV-06 | ⬜ |

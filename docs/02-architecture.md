@@ -194,6 +194,7 @@ MCP 用戶端 ──POST /mcp (Bearer cld_…)──► mcp.rs ──► service
 - `RouteTable` 多一張表：專屬 IP → 允許的主機名稱（`db::load_ip_rules`，隨 `reload` 更新）。連線的目的 IP 在表中時，Host／SNI 不在清單內就回 404（TLS 直接關閉）；不在表中的 IP 視為共用，不限制。沒有經轉接容器進來的連線沒有目的 IP，一律視為共用。
 - 分配對象決定清單：系統服務 → 綁到該 App 的已驗證網域；環境 → 平臺子網域與指到它的用戶主機名稱；單一網域 → 該主機名稱。還沒分配或對象已不存在的專屬 IP 不服務任何網域。
 - 增減 IP 不需要重啟：轉接容器監聽萬用位址，IP 掛上主機網卡後就收得到。
+- **TCP port 轉發**（M7-44，[ADR 0041](adr/0041-ip-port-forwards.md)）：`ip_forwards` 記錄「專屬 IP 的 port → 分配對象的 service:port」。本體多一個內部 port（`CALOUD_RELAY_TCP_ADDR`）：轉接容器每 3 秒來取要監聽的位址清單（PROXY 標頭的目的位址為 `127.0.0.1:0` 表示查詢），只在 `<專屬 IP>:<port>` 上監聽並回報綁不上的位址；訪客連線進來後，本體以目的 IP 與 port 查表（`RouteTable::lookup_forward`，`db::load_ip_forwards` 隨 `reload` 更新），經節點通道（環境）或 Docker 網路別名（系統服務）原封轉送，可選擇先對服務送出 PROXY protocol v2。收回或改派時轉發表一併清除。
 - 每個專屬 IP 另記一個**主要網域**（清單的第一個：環境的平臺子網域、單一網域本身、系統服務最早綁定的網域）。連到專屬 IP 的 TLS 連線沒有 SNI 時當作連到主要網域：直通就整條轉發，否則以主要網域的憑證終結 TLS。共用 IP 上沒有 SNI 的連線維持關閉。
 - 系統服務取得專屬 IP 後，下一次部署的 override 把沒有指定位址的主機 port 改綁到該 IP（每個 IP 各一筆），並注入 `CALOUD_BIND_IP`／`CALOUD_BIND_IPS` 給 host 網路的服務。部署成功後把套用的位址寫入 `apps.bind_ips`；與目前的分配不同時，後台標示「重新部署後生效」。分配與收回不會自動重新部署。
 - 環境取得專屬 IP、IP 檢查通過、而且平臺子網域所屬的網域池有 Cloudflare 權杖時，`service::ips` 建立 `<子網域>.<池>` 的 A／AAAA 記錄（不經代理），收回或改派時先刪除記錄再變更分配。狀態在 `ip_assignments.dns_status`。
@@ -227,6 +228,7 @@ MCP 用戶端 ──POST /mcp (Bearer cld_…)──► mcp.rs ──► service
 | `domains` | `hostname` | 驗證 token、是否已驗證、綁定的 app/service/port、轉發目標主機、TLS 模式（一般／直通）與直通 port、TLS 狀態；用途 `scope`（system／user）；用戶網域另有所屬托管網域 `parent`、指向的專案與環境（`project`、`env_subdomain`，刪除時設為 NULL）、TXT 失效起始時間與上次檢查時間、DNS 是否已指向與檢查時間（ADR 0038） | FR-DOM-* |
 | `ip_addresses` | `address` | 固定 IP：所在位置（`edge` 或網段群組）、實際綁定位址（一對一 NAT 時）、用途（shared／dedicated）、狀態（pending／ready／unreachable）、備註、檢查時間（ADR 0037） | FR-OPS-16 |
 | `ip_assignments` | `address` | 專屬 IP 的分配：對象種類（app／environment／domain）與對象、分配者與時間；一個 IP 一個對象；Cloudflare 記錄的狀態 `dns_status`（none／pending／ok／error）與 `dns_error` | FR-OPS-17 |
+| `ip_forwards` | `address`＋`port` | 專屬 IP 的 TCP port 轉發：對象的 service 與 port、是否對服務送出 PROXY protocol；每個 IP 最多 32 筆；隨 IP 刪除、收回或改派而清除（ADR 0041） | FR-OPS-18 |
 | `failover_settings` | `id`（固定 1） | 自動搬移：是否啟用、門檻秒數（預設 300）、暫停原因（ADR 0039） | FR-OPS-20、FR-OPS-21 |
 | `node_orphans` | `(node, env)` | 節點重新連線時被停下的殘留環境與停止時間；節點刪除時一併刪除 | FR-OPS-21 |
 | `domain_settings` | `id`（固定 1） | 用戶托管網域的全站上限：每位用戶的托管網域數（預設 5）、每個托管網域的主機名稱數（預設 20） | FR-DOM-13 |

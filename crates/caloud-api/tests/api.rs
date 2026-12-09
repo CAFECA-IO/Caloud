@@ -405,6 +405,7 @@ impl Env {
             doh_url: format!("{mock_base}/dns-query"),
             relay_http_addr: None,
             relay_tls_addr: None,
+            relay_tcp_addr: None,
             git_bin: git.display().to_string(),
             cloudflare_api: format!("{mock_base}/cf"),
             github_api: format!("{mock_base}/gh"),
@@ -6525,6 +6526,137 @@ async fn system_service_binds_ports_to_dedicated_ip_on_next_deploy() {
     env.wait_app_status(&admin, &id, "running").await;
     let ov = std::fs::read_to_string(&override_file).unwrap();
     assert!(!ov.contains("10.0.0.9"), "{ov}");
+}
+
+// FR-OPS-18（ADR 0041）：專屬 IP 的 TCP port 轉發表：只能指到分配對象的 service、不可轉發的 port、
+// 目標跟著環境狀態更新、改派時清除
+#[tokio::test]
+async fn admin_manages_ip_port_forwards() {
+    let env = Env::new().await;
+    let (admin, member) = admin_and_member(&env).await;
+    let owner = format!("{:#x}", acct(0xb2));
+    seed_project_env(&env, &owner, "p-fw", "fwenv001", "n-fw", 11).await;
+    seed_project_env(&env, &owner, "p-fw2", "fwenv002", "n-fw", 12).await;
+    for body in [
+        json!({ "address": "203.0.113.1" }),
+        json!({ "address": "203.0.113.9", "usage": "dedicated" }),
+    ] {
+        assert_eq!(env.call("POST", "/api/admin/ips", &admin, Some(body)).await.0, StatusCode::CREATED);
+    }
+    let fw = "/api/admin/ips/203.0.113.9/forwards";
+    let db = json!({ "service": "db", "target_port": 5432 });
+    assert_eq!(env.call("GET", fw, &member, None).await.0, StatusCode::FORBIDDEN);
+    // 共用 IP、還沒分配的專屬 IP 都不能設定
+    for path in ["/api/admin/ips/203.0.113.1/forwards/5432", &format!("{fw}/5432")] {
+        assert_eq!(
+            env.call("PUT", path, &admin, Some(db.clone())).await.0,
+            StatusCode::BAD_REQUEST,
+            "{path}"
+        );
+    }
+    let assign = "/api/admin/ips/203.0.113.9/assignment";
+    env.call("PUT", assign, &admin, Some(json!({ "kind": "environment", "target": "fwenv001" })))
+        .await;
+    let (st, v) = env.call("GET", fw, &admin, None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(v, json!({ "forwards": [], "services": ["web", "api", "db"] }));
+
+    // 不可轉發的 port、範圍外的 port、不是對象的 service
+    for (port, body, why) in [
+        (25, db.clone(), "25"),
+        (80, db.clone(), "80"),
+        (443, db.clone(), "443"),
+        (0, db.clone(), "0"),
+        (70000, db.clone(), "超出範圍"),
+        (5432, json!({ "service": "db", "target_port": 0 }), "服務 port"),
+        (5432, json!({ "service": "nope", "target_port": 5432 }), "service 不存在"),
+    ] {
+        let (st, e) = env.call("PUT", &format!("{fw}/{port}"), &admin, Some(body)).await;
+        assert_eq!(st, StatusCode::BAD_REQUEST, "{why}: {e}");
+    }
+    let (st, v) = env.call("PUT", &format!("{fw}/5432"), &admin, Some(db.clone())).await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    assert_eq!(
+        v["forwards"],
+        json!([{ "port": 5432, "service": "db", "target_port": 5432, "proxy_protocol": false, "listening": null }])
+    );
+    // 路由立即生效：目標是服務在環境網段的固定 IP，經環境所在節點的通道
+    let dst = "203.0.113.9:5432".parse().unwrap();
+    let f = env.routes.lookup_forward(dst).unwrap();
+    assert_eq!(
+        (f.target.as_deref(), f.node.as_deref(), f.proxy_protocol),
+        (Some("10.240.11.12:5432"), Some("n-fw"), false)
+    );
+    assert_eq!(env.routes.forward_listeners(), [dst]);
+    // 更新同一個 port；轉接容器回報後顯示監聽狀態
+    let (_, v) = env
+        .call(
+            "PUT",
+            &format!("{fw}/5432"),
+            &admin,
+            Some(json!({ "service": "api", "target_port": 8080, "proxy_protocol": true })),
+        )
+        .await;
+    assert_eq!(v["forwards"].as_array().unwrap().len(), 1);
+    let f = env.routes.lookup_forward(dst).unwrap();
+    assert_eq!((f.target.as_deref(), f.proxy_protocol), (Some("10.240.11.11:8080"), true));
+    env.routes.set_relay_report(Default::default());
+    let (_, v) = env.call("GET", fw, &admin, None).await;
+    assert_eq!(v["forwards"][0]["listening"], true);
+    env.routes.set_relay_report([dst].into_iter().collect());
+    let (_, v) = env.call("GET", fw, &admin, None).await;
+    assert_eq!(v["forwards"][0]["listening"], false);
+    let (_, list) = env.call("GET", "/api/admin/ips", &admin, None).await;
+    let ip = list.as_array().unwrap().iter().find(|i| i["address"] == "203.0.113.9").unwrap();
+    assert_eq!(ip["forwards"], 1);
+
+    // 環境不在執行中：位址照樣監聽，但沒有目標
+    sqlx::query("UPDATE environments SET status = 'failed' WHERE subdomain = 'fwenv001'")
+        .execute(&env.db)
+        .await
+        .unwrap();
+    env.routes.reload(&env.db).await.unwrap();
+    assert_eq!(env.routes.lookup_forward(dst).unwrap().target, None);
+
+    // 每個 IP 最多 32 筆
+    for port in 6000..6031 {
+        sqlx::query("INSERT INTO ip_forwards (address, port, service, target_port, created_by, created_at) VALUES ('203.0.113.9', ?, 'web', 1, 'x', 0)")
+            .bind(port)
+            .execute(&env.db)
+            .await
+            .unwrap();
+    }
+    assert_eq!(
+        env.call("PUT", &format!("{fw}/7000"), &admin, Some(db.clone())).await.0,
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        env.call("PUT", &format!("{fw}/6000"), &admin, Some(db.clone())).await.0,
+        StatusCode::OK,
+        "更新既有的不受上限影響"
+    );
+    // 刪除；不存在回 404
+    let (st, v) = env.call("DELETE", &format!("{fw}/6000"), &admin, None).await;
+    assert_eq!((st, v["forwards"].as_array().unwrap().len()), (StatusCode::OK, 31));
+    assert_eq!(
+        env.call("DELETE", &format!("{fw}/6000"), &admin, None).await.0,
+        StatusCode::NOT_FOUND
+    );
+    // 重複分配給同一個對象不動轉發表；改派到另一個對象時清除
+    env.call("PUT", assign, &admin, Some(json!({ "kind": "environment", "target": "fwenv001" })))
+        .await;
+    let (_, v) = env.call("GET", fw, &admin, None).await;
+    assert_eq!(v["forwards"].as_array().unwrap().len(), 31);
+    env.call("PUT", assign, &admin, Some(json!({ "kind": "environment", "target": "fwenv002" })))
+        .await;
+    let (_, v) = env.call("GET", fw, &admin, None).await;
+    assert_eq!(v["forwards"], json!([]));
+    assert!(env.routes.forward_listeners().is_empty());
+    let actions: Vec<String> = sqlx::query_scalar("SELECT DISTINCT action FROM audit_log WHERE action LIKE 'ip_forward_%' ORDER BY action")
+        .fetch_all(&env.db)
+        .await
+        .unwrap();
+    assert_eq!(actions, ["ip_forward_delete", "ip_forward_set"]);
 }
 
 // ───────────────────────── 用戶托管網域（ADR 0038） ─────────────────────────

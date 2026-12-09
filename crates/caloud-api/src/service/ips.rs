@@ -43,6 +43,8 @@ pub struct IpAddress {
     pub dns_error: Option<String>,
     /// 分配給特權系統服務，但最近一次成功部署還沒有把主機 port 綁到這個 IP
     pub redeploy_needed: bool,
+    /// TCP port 轉發的筆數（ADR 0041）
+    pub forwards: i64,
 }
 
 const SELECT: &str = "SELECT i.address, i.location, i.bind_address, i.usage, i.status, i.note, i.checked_at, i.created_at, \
@@ -52,7 +54,8 @@ const SELECT: &str = "SELECT i.address, i.location, i.bind_address, i.usage, i.s
        WHEN 'environment' THEN (SELECT COALESCE(p.name || '（' || e.hostname || '）', e.hostname) FROM environments e LEFT JOIN projects p ON p.id = e.project WHERE e.subdomain = a.target) \
        WHEN 'domain' THEN (SELECT hostname FROM domains WHERE hostname = a.target) \
      END AS target_label, a.dns_status, a.dns_error, \
-     COALESCE(CASE WHEN a.target_kind = 'app' THEN (SELECT privileged AND instr(',' || bind_ips || ',', ',' || COALESCE(i.bind_address, i.address) || ',') = 0 FROM apps WHERE id = a.target) END, 0) AS redeploy_needed \
+     COALESCE(CASE WHEN a.target_kind = 'app' THEN (SELECT privileged AND instr(',' || bind_ips || ',', ',' || COALESCE(i.bind_address, i.address) || ',') = 0 FROM apps WHERE id = a.target) END, 0) AS redeploy_needed, \
+     (SELECT COUNT(*) FROM ip_forwards f WHERE f.address = i.address) AS forwards \
      FROM ip_addresses i LEFT JOIN ip_assignments a ON a.address = i.address";
 
 #[derive(Debug, Default, Deserialize)]
@@ -242,6 +245,11 @@ pub async fn assign(s: &AppState, me: &CurrentUser, address: &str, input: Option
     });
     if !same {
         remove_dns(s, me, &cur).await?;
+        // 轉發表指的是原對象的 service，對新對象沒有意義（ADR 0041）
+        sqlx::query("DELETE FROM ip_forwards WHERE address = ?")
+            .bind(&cur.address)
+            .execute(&s.db)
+            .await?;
     }
     let Some(a) = input else {
         sqlx::query("DELETE FROM ip_assignments WHERE address = ?")
@@ -477,6 +485,151 @@ pub async fn check(s: &AppState, me: &CurrentUser, address: &str) -> ApiResult<I
     // 檢查通過後補建（或重試）Cloudflare 記錄
     sync_dns(s, me, &get(s, &cur.address).await?).await?;
     get(s, &cur.address).await
+}
+
+// ───────────────────────── TCP port 轉發（FR-OPS-18，ADR 0041） ─────────────────────────
+
+/// 每個專屬 IP 的轉發筆數上限
+pub const MAX_FORWARDS: i64 = 32;
+
+#[derive(Debug, Deserialize)]
+pub struct ForwardInput {
+    pub service: String,
+    pub target_port: u32,
+    #[serde(default)]
+    pub proxy_protocol: bool,
+}
+
+/// 分配對象的 service 名稱（compose 檔的 `services`）；沒有分配或分配給單一網域時為空
+async fn target_services(s: &AppState, ip: &IpAddress) -> ApiResult<Vec<String>> {
+    let yaml: Option<String> = match ip.target_kind.as_deref() {
+        Some("app") => sqlx::query_scalar("SELECT compose_yaml FROM apps WHERE id = ?"),
+        Some("environment") => sqlx::query_scalar("SELECT compose FROM environments WHERE subdomain = ?"),
+        _ => return Ok(Vec::new()),
+    }
+    .bind(&ip.target)
+    .fetch_optional(&s.db)
+    .await?;
+    let doc: serde_yaml::Value = serde_yaml::from_str(yaml.as_deref().unwrap_or_default()).unwrap_or_default();
+    Ok(doc["services"]
+        .as_mapping()
+        .map(|m| m.keys().filter_map(|k| k.as_str().map(str::to_string)).collect())
+        .unwrap_or_default())
+}
+
+async fn forwards_view(s: &AppState, ip: &IpAddress) -> ApiResult<Value> {
+    let rows: Vec<(i64, String, i64, bool)> =
+        sqlx::query_as("SELECT port, service, target_port, proxy_protocol FROM ip_forwards WHERE address = ? ORDER BY port")
+            .bind(&ip.address)
+            .fetch_all(&s.db)
+            .await?;
+    let listen: Option<IpAddr> = ip.bind_address.as_deref().unwrap_or(&ip.address).parse().ok();
+    let forwards: Vec<Value> = rows
+        .into_iter()
+        .map(|(port, service, target_port, proxy_protocol)| {
+            let listening = listen
+                .zip(u16::try_from(port).ok())
+                .and_then(|(ip, p)| s.routes.forward_listening(std::net::SocketAddr::new(ip.to_canonical(), p)));
+            json!({ "port": port, "service": service, "target_port": target_port, "proxy_protocol": proxy_protocol, "listening": listening })
+        })
+        .collect();
+    Ok(json!({ "forwards": forwards, "services": target_services(s, ip).await? }))
+}
+
+/// `GET /api/admin/ips/{address}/forwards`
+pub async fn forwards(s: &AppState, me: &CurrentUser, address: &str) -> ApiResult<Value> {
+    me.require_admin()?;
+    forwards_view(s, &get(s, &key(address)).await?).await
+}
+
+fn check_port(port: u32, what: &str) -> ApiResult<u16> {
+    u16::try_from(port)
+        .ok()
+        .filter(|p| *p > 0)
+        .ok_or_else(|| bad(format!("{what}需在 1–65535 之間。")))
+}
+
+/// `PUT /api/admin/ips/{address}/forwards/{port}`：新增或更新一筆轉發
+pub async fn set_forward(s: &AppState, me: &CurrentUser, address: &str, port: u32, input: ForwardInput) -> ApiResult<Value> {
+    me.require_admin()?;
+    let cur = get(s, &key(address)).await?;
+    if cur.usage != "dedicated" || !matches!(cur.target_kind.as_deref(), Some("app" | "environment")) {
+        return Err(bad("只有已分配給系統服務或 production 環境的專屬 IP 可以設定 port 轉發。"));
+    }
+    let port = check_port(port, "對外 port ")?;
+    let target_port = check_port(input.target_port, "服務的 port ")?;
+    if matches!(port, 25 | 80 | 443) || s.cfg.reserved_ports().contains(&port) {
+        return Err(bad(match port {
+            25 => "不可轉發 25 port。".to_string(),
+            80 | 443 => format!("{port} 已由平臺的 HTTP／HTTPS 處理，請用網域綁定。"),
+            _ => format!("{port} 是 Caloud 自己使用的 port，不可轉發。"),
+        }));
+    }
+    let service = input.service.trim().to_string();
+    if !target_services(s, &cur).await?.contains(&service) {
+        return Err(bad("找不到這個服務，請從分配對象的 service 中選擇。"));
+    }
+    let (count, exists): (i64, i64) = sqlx::query_as(
+        "SELECT (SELECT COUNT(*) FROM ip_forwards WHERE address = ?1), (SELECT COUNT(*) FROM ip_forwards WHERE address = ?1 AND port = ?2)",
+    )
+    .bind(&cur.address)
+    .bind(port)
+    .fetch_one(&s.db)
+    .await?;
+    if exists == 0 && count >= MAX_FORWARDS {
+        return Err(conflict(format!("每個 IP 最多 {MAX_FORWARDS} 筆轉發。")));
+    }
+    sqlx::query(
+        "INSERT INTO ip_forwards (address, port, service, target_port, proxy_protocol, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?) \
+         ON CONFLICT(address, port) DO UPDATE SET service = excluded.service, target_port = excluded.target_port, proxy_protocol = excluded.proxy_protocol",
+    )
+    .bind(&cur.address)
+    .bind(port)
+    .bind(&service)
+    .bind(target_port)
+    .bind(input.proxy_protocol)
+    .bind(&me.0.account)
+    .bind(now())
+    .execute(&s.db)
+    .await?;
+    s.routes.reload(&s.db).await?;
+    let detail = format!(
+        "{port} → {service}:{target_port}{}",
+        if input.proxy_protocol { "（PROXY protocol）" } else { "" }
+    );
+    audit(
+        &s.db,
+        Some(&me.0.account),
+        "ip_forward_set",
+        Some(&cur.address),
+        me.audit_detail(Some(&detail)).as_deref(),
+    )
+    .await;
+    forwards_view(s, &cur).await
+}
+
+/// `DELETE /api/admin/ips/{address}/forwards/{port}`
+pub async fn delete_forward(s: &AppState, me: &CurrentUser, address: &str, port: u32) -> ApiResult<Value> {
+    me.require_admin()?;
+    let cur = get(s, &key(address)).await?;
+    let done = sqlx::query("DELETE FROM ip_forwards WHERE address = ? AND port = ?")
+        .bind(&cur.address)
+        .bind(port)
+        .execute(&s.db)
+        .await?;
+    if done.rows_affected() == 0 {
+        return Err(ApiError::NotFound);
+    }
+    s.routes.reload(&s.db).await?;
+    audit(
+        &s.db,
+        Some(&me.0.account),
+        "ip_forward_delete",
+        Some(&cur.address),
+        me.audit_detail(Some(&port.to_string())).as_deref(),
+    )
+    .await;
+    forwards_view(s, &cur).await
 }
 
 /// 某個環境可以讓網域指向的位址：有專屬 IP 用專屬的，否則用共用 IP。

@@ -16,10 +16,12 @@ services:
       # 轉接容器連進來的內部 port（ADR 0040）：只對本機發布，連線以 PROXY protocol 開頭
       - "127.0.0.1:8081:8081"
       - "127.0.0.1:8444:8444"
+      - "127.0.0.1:8445:8445"   # 專屬 IP 的 TCP port 轉發（ADR 0041）
     env_file: .env
     environment:
       CALOUD_RELAY_HTTP_ADDR: 0.0.0.0:8081
       CALOUD_RELAY_TLS_ADDR: 0.0.0.0:8444
+      CALOUD_RELAY_TCP_ADDR: 0.0.0.0:8445
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock
       - caloud-data:/data
@@ -47,6 +49,8 @@ services:
       CALOUD_RELAY_LISTEN_TLS: ${CALOUD_RELAY_LISTEN_TLS:-0.0.0.0:8843}
       CALOUD_RELAY_HTTP_TARGET: 127.0.0.1:8081
       CALOUD_RELAY_TLS_TARGET: 127.0.0.1:8444
+      # 專屬 IP 的 TCP port 轉發（ADR 0041）：每 3 秒向本體取得要監聽的 <IP>:<port>
+      CALOUD_RELAY_TCP_TARGET: 127.0.0.1:8445
       RUST_LOG: info
 
 volumes:

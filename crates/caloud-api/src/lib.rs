@@ -159,6 +159,11 @@ pub fn router(state: AppState) -> Router {
             put(admin::assign_ip).delete(admin::release_ip),
         )
         .route("/api/admin/ips/{address}/check", post(admin::check_ip))
+        .route("/api/admin/ips/{address}/forwards", get(admin::list_ip_forwards))
+        .route(
+            "/api/admin/ips/{address}/forwards/{port}",
+            put(admin::set_ip_forward).delete(admin::delete_ip_forward),
+        )
         // 自動搬移（ADR 0039）
         .route("/api/admin/failover", get(admin::failover).put(admin::set_failover))
         .route("/api/admin/nodes/{id}/failover", put(admin::set_node_failover))

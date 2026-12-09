@@ -15,6 +15,8 @@ pub struct Config {
     /// 轉接容器連進來的內部 HTTP／TLS 監聽位址（連線以 PROXY protocol 開頭，ADR 0040）；未設定時不開啟
     pub relay_http_addr: Option<String>,
     pub relay_tls_addr: Option<String>,
+    /// 轉接容器連進來的內部 TCP 轉發 port（`CALOUD_RELAY_TCP_ADDR`，ADR 0041）
+    pub relay_tcp_addr: Option<String>,
     /// CAFECA 錢包網址，用來讀取 /.well-known/cafeca-configuration
     pub cafeca_wallet: String,
     /// 覆寫 RPC（建議自架節點）
@@ -75,6 +77,7 @@ impl Config {
             Some(&self.api_listen),
             self.relay_http_addr.as_ref(),
             self.relay_tls_addr.as_ref(),
+            self.relay_tcp_addr.as_ref(),
         ]
         .iter()
         .flatten()
@@ -92,6 +95,7 @@ impl Config {
             https_listen: get("HTTPS_LISTEN", "0.0.0.0:443"),
             relay_http_addr: opt("RELAY_HTTP_ADDR"),
             relay_tls_addr: opt("RELAY_TLS_ADDR"),
+            relay_tcp_addr: opt("RELAY_TCP_ADDR"),
             cafeca_wallet: get("CAFECA_WALLET", "https://cafeca.io"),
             cafeca_rpc: opt("CAFECA_RPC"),
             cafeca_rpc_fallbacks: opt("CAFECA_RPC_FALLBACKS")
@@ -124,6 +128,8 @@ pub struct RelayConfig {
     pub listen_tls: String,
     pub http_target: String,
     pub tls_target: String,
+    /// 本體的內部 TCP 轉發 port（ADR 0041）：向它取得要監聽的位址，並把連線轉給它
+    pub tcp_target: String,
 }
 
 impl RelayConfig {
@@ -139,6 +145,7 @@ impl RelayConfig {
             listen_tls: get("RELAY_LISTEN_TLS", "0.0.0.0:443"),
             http_target: get("RELAY_HTTP_TARGET", "127.0.0.1:8081"),
             tls_target: get("RELAY_TLS_TARGET", "127.0.0.1:8444"),
+            tcp_target: get("RELAY_TCP_TARGET", "127.0.0.1:8445"),
         }
     }
 }

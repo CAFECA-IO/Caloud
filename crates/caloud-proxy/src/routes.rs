@@ -1,7 +1,7 @@
 use arc_swap::ArcSwap;
-use caloud_core::model::Route;
+use caloud_core::model::{IpForward, Route};
 use std::collections::{HashMap, HashSet};
-use std::net::IpAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 
 /// 轉發目標
@@ -35,6 +35,10 @@ pub struct RouteTable {
     changed: Arc<tokio::sync::Notify>,
     /// 專屬 IP → 只服務這些主機名稱（ADR 0037）；不在表中的 IP 視為共用
     ip_rules: Arc<ArcSwap<HashMap<IpAddr, IpRule>>>,
+    /// 專屬 IP 的 TCP port 轉發：監聽位址 → 目標（ADR 0041）
+    forwards: Arc<ArcSwap<HashMap<SocketAddr, IpForward>>>,
+    /// 轉接容器最近一次回報：（時間, 綁不上的位址）
+    relay_report: Arc<std::sync::Mutex<Option<RelayReport>>>,
     /// 系統路由（例：管理介面網域，ADR 0017）：每次 `replace` 都一併載入
     fixed: Arc<ArcSwap<Vec<Route>>>,
     /// 每個主機名稱最近一次請求（Unix 秒，ADR 0032）
@@ -43,6 +47,9 @@ pub struct RouteTable {
     waker: Arc<std::sync::Mutex<Option<tokio::sync::mpsc::UnboundedSender<String>>>>,
     woken: Arc<std::sync::Mutex<HashMap<String, std::time::Instant>>>,
 }
+
+/// 轉接容器的回報：（時間, 綁不上的位址）
+type RelayReport = (std::time::Instant, HashSet<SocketAddr>);
 
 /// 專屬 IP 的規則：允許的主機名稱，以及沒有 SNI 時使用的主要網域（清單的第一個）
 #[derive(Clone, Debug, Default)]
@@ -121,6 +128,7 @@ impl RouteTable {
     pub async fn reload(&self, db: &caloud_core::db::Db) -> anyhow::Result<()> {
         self.replace(caloud_core::db::load_routes(db).await?);
         self.set_ip_rules(caloud_core::db::load_ip_rules(db).await?);
+        self.set_forwards(caloud_core::db::load_ip_forwards(db).await?);
         Ok(())
     }
 
@@ -154,6 +162,38 @@ impl RouteTable {
     /// 共用 IP、不是經轉接容器進來、或還沒分配時為 None
     pub fn ip_primary_host(&self, dst: Option<IpAddr>) -> Option<String> {
         self.ip_rules.load().get(&dst?.to_canonical())?.primary.clone()
+    }
+
+    /// 設定 TCP port 轉發表（FR-OPS-18，ADR 0041）
+    pub fn set_forwards(&self, list: Vec<IpForward>) {
+        self.forwards.store(Arc::new(list.into_iter().map(|f| (f.listen, f)).collect()));
+    }
+
+    /// 訪客連到 `dst`（專屬 IP 與 port）時的轉發設定
+    pub fn lookup_forward(&self, dst: SocketAddr) -> Option<IpForward> {
+        self.forwards
+            .load()
+            .get(&SocketAddr::new(dst.ip().to_canonical(), dst.port()))
+            .cloned()
+    }
+
+    /// 轉接容器要監聽的位址（排序後）
+    pub fn forward_listeners(&self) -> Vec<SocketAddr> {
+        let mut v: Vec<SocketAddr> = self.forwards.load().keys().copied().collect();
+        v.sort();
+        v
+    }
+
+    /// 轉接容器取清單時回報綁不上的位址
+    pub fn set_relay_report(&self, failed: HashSet<SocketAddr>) {
+        *self.relay_report.lock().unwrap_or_else(|e| e.into_inner()) = Some((std::time::Instant::now(), failed));
+    }
+
+    /// 這個位址是否監聽中：轉接容器 15 秒內沒有回報時為 None
+    pub fn forward_listening(&self, addr: SocketAddr) -> Option<bool> {
+        let report = self.relay_report.lock().unwrap_or_else(|e| e.into_inner());
+        let (at, failed) = report.as_ref()?;
+        (at.elapsed() < std::time::Duration::from_secs(15)).then(|| !failed.contains(&addr))
     }
 
     pub fn acme_challenge(&self, token: &str) -> Option<String> {

@@ -238,6 +238,7 @@ Member 看不到任何 Admin 區域。Admin 區域內的卡片、表格維持一
 | `severity` | blocker → Blocker（danger）· high → High（danger）· medium → Medium（warning）· low → Low（neutral） |
 | `node` | active → 運作中（success）· draining → 排空中（warning）· offline → 離線（danger） |
 | `ip` | 固定 IP（ADR 0037）：pending → 尚未檢查（warning）· ready → 可用（success）· unreachable → 連不到（danger） |
+| `forward` | 專屬 IP 的 TCP port 轉發（ADR 0041）：true → 監聽中（success）· false → 監聽失敗（danger）· null → 未知，轉接容器沒有回報（neutral） |
 
 ### 6.4 按鈕文字
 

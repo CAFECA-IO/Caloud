@@ -141,6 +141,19 @@ pub struct Route {
     pub moving: bool,
 }
 
+/// 專屬 IP 的一筆 TCP port 轉發（FR-OPS-18，ADR 0041）
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IpForward {
+    /// 轉接容器監聽的位址（主機上實際綁定的 IP）與 port
+    pub listen: std::net::SocketAddr,
+    /// 轉發目標 `host:port`；None 表示目前沒有可用的目標（環境不在執行中）
+    pub target: Option<String>,
+    /// 環境所在的 Runner 節點；有值時經該節點的通道
+    pub node: Option<String>,
+    /// 先對服務送出 PROXY protocol v2 標頭
+    pub proxy_protocol: bool,
+}
+
 /// host 網路 service 的轉發目標（FR-DOM-10）
 pub const HOST_GATEWAY: &str = "host.docker.internal";
 

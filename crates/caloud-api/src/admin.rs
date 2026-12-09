@@ -193,7 +193,7 @@ pub async fn delete_orphan(State(s): State<AppState>, me: CurrentUser, Path((id,
 
 // ───────────────────────── 固定 IP 池（ADR 0037、ADR 0040） ─────────────────────────
 
-use crate::service::ips::{self, AssignInput, IpAddress, IpInput};
+use crate::service::ips::{self, AssignInput, ForwardInput, IpAddress, IpInput};
 
 pub async fn list_ips(State(s): State<AppState>, me: CurrentUser) -> ApiResult<Json<Vec<IpAddress>>> {
     Ok(Json(ips::list(&s, &me).await?))
@@ -233,4 +233,26 @@ pub async fn release_ip(State(s): State<AppState>, me: CurrentUser, Path(address
 
 pub async fn check_ip(State(s): State<AppState>, me: CurrentUser, Path(address): Path<String>) -> ApiResult<Json<IpAddress>> {
     Ok(Json(ips::check(&s, &me, &address).await?))
+}
+
+// TCP port 轉發（FR-OPS-18，ADR 0041）
+pub async fn list_ip_forwards(State(s): State<AppState>, me: CurrentUser, Path(address): Path<String>) -> ApiResult<Json<Value>> {
+    Ok(Json(ips::forwards(&s, &me, &address).await?))
+}
+
+pub async fn set_ip_forward(
+    State(s): State<AppState>,
+    me: CurrentUser,
+    Path((address, port)): Path<(String, u32)>,
+    Json(b): Json<ForwardInput>,
+) -> ApiResult<Json<Value>> {
+    Ok(Json(ips::set_forward(&s, &me, &address, port, b).await?))
+}
+
+pub async fn delete_ip_forward(
+    State(s): State<AppState>,
+    me: CurrentUser,
+    Path((address, port)): Path<(String, u32)>,
+) -> ApiResult<Json<Value>> {
+    Ok(Json(ips::delete_forward(&s, &me, &address, port).await?))
 }

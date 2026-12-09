@@ -119,6 +119,16 @@ async fn main() -> anyhow::Result<()> {
             }
         });
     }
+    // ADR 0041：專屬 IP 的 TCP port 轉發
+    if let Some(addr) = &cfg.relay_tcp_addr {
+        let l = tokio::net::TcpListener::bind(addr).await?;
+        let (r, t, tr) = (routes.clone(), tunnels.clone(), trusted.clone());
+        tokio::spawn(async move {
+            if let Err(e) = caloud_proxy::serve_tcp_relay_listener(l, r, t, tr).await {
+                tracing::error!(error = %e, "relay tcp listener stopped");
+            }
+        });
+    }
     let proxy = caloud_proxy::serve_http(cfg.http_listen.parse()?, routes.clone(), tunnels.clone(), certs.clone());
     let tls = caloud_proxy::serve_tls(cfg.https_listen.parse()?, routes, tunnels, certs);
 
@@ -137,9 +147,12 @@ async fn relay() -> anyhow::Result<()> {
     tracing::info!(http = %cfg.listen_http, tls = %cfg.listen_tls, "starting caloud relay");
     let http = caloud_proxy::serve_relay(cfg.listen_http.parse()?, cfg.http_target.parse()?);
     let tls = caloud_proxy::serve_relay(cfg.listen_tls.parse()?, cfg.tls_target.parse()?);
+    // ADR 0041：專屬 IP 的 TCP port 轉發，監聽的位址由本體決定
+    let forwards = caloud_proxy::serve_forwards(cfg.tcp_target.parse()?);
     tokio::select! {
         r = http => r?,
         r = tls => r?,
+        r = forwards => r?,
         _ = tokio::signal::ctrl_c() => tracing::info!("shutting down"),
     }
     Ok(())

@@ -1903,6 +1903,7 @@ async function drawIps() {
       <td>${i.usage === "shared" ? "共用" : "專屬"}</td><td>${statusPill("ip", i.status)}</td><td>${target}</td>
       <td><div class="c-table__actions"><button class="c-btn c-btn--sm" data-ip-act="check">${icon("refresh")}<span>檢查</span></button>
         ${i.usage === "dedicated" ? `<button class="c-btn c-btn--sm" data-ip-act="assign">${icon("link")}<span>${i.target ? "改派" : "分配"}</span></button>` : ""}
+        ${i.target && i.target_kind !== "domain" ? `<button class="c-btn c-btn--sm" data-ip-act="forwards">轉發</button>` : ""}
         ${i.target ? `<button class="c-btn c-btn--sm" data-ip-act="release">收回</button>` : ""}
         <button class="c-btn c-btn--sm" data-ip-act="edit">編輯</button>
         <button class="c-btn c-btn--ghost c-btn--icon c-btn--sm" data-ip-act="delete" aria-label="移除 ${esc(i.address)}" title="移除">${icon("trash")}</button></div></td></tr>`;
@@ -1915,9 +1916,10 @@ document.addEventListener("click", async (e) => {
   try {
     if (act === "check") { const r = await busy(btn, api(`${base}/check`, { method: "POST" })); toast(r.status === "ready" ? `${address} 可用` : `${address} 連不到，或連線沒有經過轉接容器`, r.status === "ready" ? "success" : "danger"); }
     else if (act === "assign") return openIpAssign(ip);
+    else if (act === "forwards") return openIpForwards(ip);
     else if (act === "edit") return openIp(ip);
     else if (act === "release") {
-      if (!(await confirmDialog({ title: `收回 ${address}？`, body: `${ip.target_label || "原本的對象"} 在這個 IP 上會立即停止服務。${ip.dns_status === "ok" ? "平臺子網域的 DNS 記錄會先刪除，改回共用 IP；" : ""}${ip.target_kind === "app" ? "系統服務的主機 port 要重新部署後才會解除綁定；" : ""}自訂網域指向這個 IP 的 DNS 記錄要另外修改。`, confirmText: "收回" }))) return;
+      if (!(await confirmDialog({ title: `收回 ${address}？`, body: `${ip.target_label || "原本的對象"} 在這個 IP 上會立即停止服務。${ip.dns_status === "ok" ? "平臺子網域的 DNS 記錄會先刪除，改回共用 IP；" : ""}${ip.target_kind === "app" ? "系統服務的主機 port 要重新部署後才會解除綁定；" : ""}${ip.forwards ? `${ip.forwards} 筆 TCP port 轉發會一併清除；` : ""}自訂網域指向這個 IP 的 DNS 記錄要另外修改。`, confirmText: "收回" }))) return;
       await api(`${base}/assignment`, { method: "DELETE" }); toast(`已收回 ${address}`);
     } else if (act === "delete") {
       if (!(await confirmDialog({ title: `移除 ${address}？`, body: "只是從 IP 池移除紀錄，不會改變主機網卡上的設定。", confirmText: "移除" }))) return;
@@ -1929,6 +1931,7 @@ document.addEventListener("click", async (e) => {
 /** 分配的附註：系統服務是否已套用、Cloudflare 記錄的狀態（ADR 0037 §5） */
 function ipNotes(i) {
   const notes = [];
+  if (i.forwards) notes.push(`TCP port 轉發 ${i.forwards} 筆`);
   if (i.redeploy_needed) notes.push("重新部署這個系統服務後，主機 port 才會綁到這個 IP");
   if (i.dns_status === "ok") notes.push("平臺子網域的 DNS 記錄已建立");
   else if (i.dns_status === "pending") notes.push("DNS 記錄等待建立：IP 檢查通過後自動建立");
@@ -1973,6 +1976,7 @@ async function openIpAssign(ip) {
   } catch (err) { dr.body.innerHTML = `<p class="c-msg c-msg--danger" role="alert">${esc(err.message)}</p>`; return; }
   const kind0 = ip.target_kind || "environment";
   dr.body.innerHTML = `<div class="l-stack">
+    ${ip.forwards ? `<div class="c-banner c-banner--warning">${icon("alert")}<div class="c-banner__body"><span class="u-small">改派到另一個對象時，這個 IP 的 ${ip.forwards} 筆 TCP port 轉發會清除。</span></div></div>` : ""}
     <label class="c-field"><span class="c-field__label">對象種類</span><select class="c-select" id="ia-kind">${Object.entries(IP_KIND).map(([k, v]) => `<option value="${k}" ${k === kind0 ? "selected" : ""}>${v}</option>`).join("")}</select></label>
     <label class="c-field"><span class="c-field__label">對象</span><select class="c-select" id="ia-target"></select><span class="c-field__hint" id="ia-hint"></span></label>
     <span class="c-field__error" id="ia-err" role="alert"></span>
@@ -1991,6 +1995,42 @@ async function openIpAssign(ip) {
     try { await busy(e.currentTarget, api(`/api/admin/ips/${encodeURIComponent(ip.address)}/assignment`, { method: "PUT", body: { kind: kind.value, target: target.value } })); toast(kind.value === "app" ? `${ip.address} 已分配，重新部署系統服務後 port 才會改綁` : `${ip.address} 已分配`); dr.close(); }
     catch (err) { showMsg($("#ia-err", dr.el), err); }
   });
+}
+/** 專屬 IP 的 TCP port 轉發（FR-OPS-18，ADR 0041） */
+async function openIpForwards(ip) {
+  const base = `/api/admin/ips/${encodeURIComponent(ip.address)}/forwards`;
+  const dr = drawer({ title: `${ip.address} 的 port 轉發`, subtitle: `把這個 IP 的 TCP port 原封轉給 ${ip.target_label || "分配對象"} 的服務。80 與 443 由網域處理，不在這裡設定。`, onClose: () => currentPage() === "ips" && drawIps() });
+  dr.body.innerHTML = `<p class="u-muted">載入中…</p>`;
+  const draw = (v) => {
+    const rows = v.forwards.map((f) => `<tr data-port="${f.port}"><td class="u-mono">${f.port}</td><td><span class="u-mono">${esc(f.service)}:${f.target_port}</span>${f.proxy_protocol ? '<div class="c-table__secondary">送出 PROXY protocol 標頭</div>' : ""}</td>
+      <td>${statusPill("forward", String(f.listening))}</td>
+      <td><div class="c-table__actions"><button class="c-btn c-btn--ghost c-btn--icon c-btn--sm" data-fw-del aria-label="移除 ${f.port} 的轉發" title="移除">${icon("trash")}</button></div></td></tr>`).join("")
+      || `<tr><td colspan="4" class="u-muted">還沒有轉發。</td></tr>`;
+    dr.body.innerHTML = `<div class="l-stack">
+      <div class="c-table-wrap"><table class="c-table"><thead><tr><th>對外 port</th><th>轉給</th><th>狀態</th><th><span class="u-sr-only">操作</span></th></tr></thead><tbody>${rows}</tbody></table></div>
+      <p class="u-small u-muted">「監聽失敗」表示這個 IP 沒有掛在主機網卡上，或 port 已被主機上其他程式使用。「未知」表示轉接容器沒有回報：還沒啟動，或剛變更還沒同步（約 3 秒）。</p>
+      <h3 class="c-card__title">新增轉發</h3>
+      <label class="c-field"><span class="c-field__label">對外 port</span><input class="c-input u-mono" id="fw-port" inputmode="numeric" placeholder="5432" autocomplete="off"><span class="c-field__hint">1–65535。不可使用 25、80、443 與 Caloud 自己的 port；填已有的 port 會更新那一筆。</span></label>
+      <label class="c-field"><span class="c-field__label">服務</span><select class="c-select" id="fw-service">${v.services.map((x) => `<option>${esc(x)}</option>`).join("")}</select></label>
+      <label class="c-field"><span class="c-field__label">服務的 port</span><input class="c-input u-mono" id="fw-target" inputmode="numeric" placeholder="5432" autocomplete="off"></label>
+      ${UI.switchHtml({ id: "fw-proxy", label: "送出 PROXY protocol 標頭", hint: "讓服務看得到訪客的 IP。服務必須支援 PROXY protocol v2，否則連線會失敗。" })}
+      <div class="c-banner c-banner--warning">${icon("alert")}<div class="c-banner__body"><span class="u-small">轉發後這個 port 對整個網際網路開放，存取控制（密碼、來源限制）由服務自己負責。</span></div></div>
+      <span class="c-field__error" id="fw-err" role="alert"></span>
+      <div><button class="c-btn c-btn--primary" id="fw-save" ${v.services.length ? "" : "disabled"}>${icon("plus")}<span>新增轉發</span></button></div></div>`;
+    $("#fw-save", dr.el).addEventListener("click", async (e) => {
+      showMsg($("#fw-err", dr.el), null);
+      const port = Number($("#fw-port", dr.el).value), target = Number($("#fw-target", dr.el).value || port);
+      if (!Number.isInteger(port) || !Number.isInteger(target) || port < 1 || target < 1) return showMsg($("#fw-err", dr.el), new Error("請輸入 1–65535 之間的 port。"));
+      try { draw(await busy(e.currentTarget, api(`${base}/${port}`, { method: "PUT", body: { service: $("#fw-service", dr.el).value, target_port: target, proxy_protocol: $("#fw-proxy", dr.el).checked } }))); toast(`已轉發 ${port}`); }
+      catch (err) { showMsg($("#fw-err", dr.el), err); }
+    });
+    $$("[data-fw-del]", dr.el).forEach((b) => b.addEventListener("click", async () => {
+      const port = b.closest("tr").dataset.port;
+      if (!(await confirmDialog({ title: `移除 ${port} 的轉發？`, body: "轉接容器會在幾秒內停止監聽這個 port，進行中的連線不受影響。", confirmText: "移除" }))) return;
+      try { draw(await api(`${base}/${port}`, { method: "DELETE" })); toast(`已移除 ${port}`); } catch (err) { toast(err.message, "danger"); }
+    }));
+  };
+  try { draw(await api(base)); } catch (err) { dr.body.innerHTML = `<p class="c-msg c-msg--danger" role="alert">${esc(err.message)}</p>`; }
 }
 
 // ─────────────── 使用者 FR-USER-01～02 ───────────────

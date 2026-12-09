@@ -321,6 +321,9 @@
 | PUT | `/api/admin/ips/{address}/assignment` | admin+ | FR-OPS-17 |
 | DELETE | `/api/admin/ips/{address}/assignment` | admin+ | FR-OPS-17（收回） |
 | POST | `/api/admin/ips/{address}/check` | admin+ | FR-OPS-16 |
+| GET | `/api/admin/ips/{address}/forwards` | admin+ | FR-OPS-18 |
+| PUT | `/api/admin/ips/{address}/forwards/{port}` | admin+ | FR-OPS-18 |
+| DELETE | `/api/admin/ips/{address}/forwards/{port}` | admin+ | FR-OPS-18 |
 | GET | `/api/admin/environments` | admin+ | FR-OPS-13 |
 | POST | `/api/admin/environments` | admin+ | FR-OPS-13 |
 | DELETE | `/api/admin/environments/{subdomain}` | admin+ | FR-OPS-13 |
@@ -407,7 +410,7 @@
 ```json
 { "address": "203.0.113.9", "location": "edge", "bind_address": null, "usage": "dedicated", "status": "ready", "note": "", "checked_at": 0, "created_at": 0,
   "target_kind": "environment", "target": "jhp72w0x", "target_label": "Unimatrix（jhp72w0x.caloud.tw）", "assigned_at": 0,
-  "dns_status": "ok", "dns_error": null, "redeploy_needed": false }
+  "dns_status": "ok", "dns_error": null, "redeploy_needed": false, "forwards": 0 }
 ```
 
 - `usage`：`shared`（共用，給所有網域）｜`dedicated`（專屬，分配給一個對象）。`status`：`pending`（尚未檢查）｜`ready`｜`unreachable`。
@@ -424,6 +427,24 @@
 **PUT /api/admin/ips/{address}/assignment** `{ "kind": "app" | "environment" | "domain", "target": "…" }` → `200 IpAddress`；**DELETE** 同一路徑為收回（`200 IpAddress`；PUT 傳 `null` 也可以）；只有專屬 IP 可以分配；已分配時直接改派。變更後路由規則立即重新載入。原本分配給環境並建有 Cloudflare 記錄時，收回或改派會先刪除記錄；刪除失敗回 `503`，分配不變。分配給系統服務時，主機 port 在下一次部署才改綁或解除（不自動重新部署）。
 
 **POST /api/admin/ips/{address}/check** → `200 IpAddress`：平臺連到該位址的 `:80` 讀取 `/.well-known/caloud-ip`，回應等於登記的位址才是 `ready`，否則 `unreachable`。結果為 `ready` 且分配給環境時，一併建立（或重試）Cloudflare A／AAAA 記錄。
+
+**TCP port 轉發**（FR-OPS-18，[ADR 0041](adr/0041-ip-port-forwards.md)）
+
+**GET /api/admin/ips/{address}/forwards** → `200`：
+
+```json
+{ "forwards": [ { "port": 5432, "service": "db", "target_port": 5432, "proxy_protocol": false, "listening": true } ],
+  "services": ["web", "api", "db"] }
+```
+
+- `listening`：轉接容器最近一次回報的結果。`true` 監聽中｜`false` 綁不上（IP 沒有掛在主機網卡上，或 port 被主機上其他程式占用）｜`null` 轉接容器 15 秒內沒有回報（沒有啟動，或變更後還沒輪到下一次同步）。
+- `services`：分配對象的 service 名稱，供介面選擇；沒有分配或分配給單一網域時為空陣列。
+
+**PUT /api/admin/ips/{address}/forwards/{port}** `{ "service": "db", "target_port": 5432, "proxy_protocol"?: false }` → `200`（同 GET 的回應）。新增或更新這個 port 的轉發。`400`：IP 不是專屬、還沒分配或分配給單一網域；`service` 不是對象的 service；port 不在 1–65535，或是不可轉發的 port（25、80、443、Caloud 本體使用的 port）。`409`：這個 IP 已有 32 筆轉發。變更後路由立即重新載入，轉接容器最慢 3 秒後開始監聽。
+
+**DELETE /api/admin/ips/{address}/forwards/{port}** → `200`（同 GET 的回應）；不存在回 `404`。
+
+`IpAddress` 另有 `forwards`：這個 IP 的轉發筆數。收回或改派到另一個對象時，轉發表一併清除。
 
 `GET /api/projects/{id}` 另回 `ips`：這個專案 production 環境的專屬 IP（字串陣列，FR-OPS-17）。用戶主機名稱的 `dns_records`（根網域的 A／AAAA）與「已指向」判斷：IP 池有檢查通過（`ready`）的位址時，以環境的專屬 IP（沒有則共用 IP）為準；沒有可用的位址時維持以環境平臺子網域解析到的位址為準。還沒檢查或連不到的 IP 不會拿來請用戶設定 DNS。
 
@@ -712,6 +733,7 @@
 | 代理 `:80` `/.well-known/acme-challenge/{token}` | ACME HTTP-01 回應（M2） |
 | 代理 `:80` `/.well-known/caloud-ip` | 回應訪客連到的 IP（經轉接容器進來時；否則 `unknown`），供後台檢查固定 IP（FR-OPS-16，ADR 0040） |
 | 內部 port（`CALOUD_RELAY_HTTP_ADDR`、`CALOUD_RELAY_TLS_ADDR`） | 轉接容器連進來的 HTTP／TLS：每條連線以 PROXY protocol v2 標頭開頭，只接受本機與容器預設閘道的來源；之後的處理同 `:80`／`:443`，另依專屬 IP 篩選網域（FR-OPS-18） |
+| 內部 port（`CALOUD_RELAY_TCP_ADDR`） | 轉接容器連進來的 TCP 轉發：同樣以 PROXY protocol v2 標頭開頭、只接受可信來源。目的位址為 `127.0.0.1:0` 時是轉接容器的查詢：轉接容器送一行 `failed <位址> …`（綁不上的位址，可為空），本體回應要監聽的位址（每行一個 `IP:port`）後關閉；其他目的位址依轉發表原封轉送，查不到即關閉（FR-OPS-18，ADR 0041） |
 | 代理 `:80` 其他路徑 | 依 Host 轉發至容器（FR-DOM-04、FR-DOM-07）；路由帶節點時經該節點通道（FR-OPS-09）；WebSocket／Upgrade 雙向轉接（FR-DOM-06） |
 | 代理 `:443` | 依 TLS SNI：直通網域轉發整條 TCP 連線到 `tls_port`（FR-DOM-09）；有 Edge 憑證的網域終結 TLS 後依 Host 轉發（ADR 0016）；`CALOUD_PUBLIC_ORIGIN` 的 host 轉到管理介面本身（ADR 0017）；其他關閉 |
 

@@ -62,6 +62,7 @@ const UI = (() => {
     severity: { blocker: ["Blocker", "danger"], high: ["High", "danger"], medium: ["Medium", "warning"], low: ["Low", ""] },
     node: { active: ["運作中", "success"], draining: ["排空中", "warning"], offline: ["離線", "danger"] },
     ip: { pending: ["尚未檢查", "warning"], ready: ["可用", "success"], unreachable: ["連不到", "danger"] },
+    forward: { true: ["監聽中", "success"], false: ["監聽失敗", "danger"], null: ["未知", ""] },
   };
   // 狀態圖示的例外（ADR 0029 §5）；其餘依色調
   const STATUS_ICON = {
@@ -77,6 +78,7 @@ const UI = (() => {
     severity: { low: "info" },
     node: { draining: "pause" },
     ip: { pending: "clock" },
+    forward: { null: "clock" },
   };
   const TONE_ICON = { success: "check", danger: "x", warning: "alert", accent: "info", "": "circle" };
 
