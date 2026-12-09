@@ -464,10 +464,13 @@ pub struct Node {
     pub used: Resources,
     pub last_seen: i64,
     pub created_at: i64,
+    /// 網段群組（ADR 0042）
+    pub segment: Option<String>,
 }
 
 #[derive(sqlx::FromRow)]
 struct NodeRow {
+    segment: Option<String>,
     id: String,
     name: String,
     owner: Option<String>,
@@ -504,6 +507,7 @@ impl TryFrom<NodeRow> for Node {
             status: r.status,
             last_seen: r.last_seen,
             created_at: r.created_at,
+            segment: r.segment,
         })
     }
 }

@@ -137,7 +137,7 @@ pub(crate) async fn refresh_assigned(s: &AppState, node: &str) -> ApiResult<()> 
 }
 
 /// 平臺節點中通過自我檢查者（FR-OPS-12）；可限定節點；`build` 時另需建置環境（ADR 0018）
-async fn candidates(s: &AppState, only: Option<&str>, build: bool, gpu: bool) -> ApiResult<Vec<Candidate>> {
+async fn candidates(s: &AppState, only: Option<&str>, build: bool, gpu: bool, segment: Option<&str>) -> ApiResult<Vec<Candidate>> {
     let rows: Vec<(String,)> = sqlx::query_as("SELECT id FROM nodes WHERE owner IS NULL ORDER BY id")
         .fetch_all(&s.db)
         .await?;
@@ -147,6 +147,10 @@ async fn candidates(s: &AppState, only: Option<&str>, build: bool, gpu: bool) ->
             continue;
         }
         let n = get_node(s, &id).await?;
+        // FR-OPS-19：有直連 IP 的環境只能排在同一個網段群組
+        if segment.is_some_and(|g| n.segment.as_deref() != Some(g)) {
+            continue;
+        }
         if !n.specs.isolation || (build && !n.specs.buildkit) || (gpu && !n.specs.gpu_ready) || !s.agents.is_connected(&n.id) {
             continue;
         }
@@ -177,10 +181,24 @@ pub(crate) async fn gpu_ready(s: &AppState, node: &str) -> ApiResult<bool> {
 
 /// 選節點並配置網段索引（M4-10）；`gpu`：只選 GPU 就緒的節點（ADR 0022）
 pub(crate) async fn place(s: &AppState, need: Resources, only: Option<&str>, build: bool, gpu: bool) -> ApiResult<(String, i64)> {
-    let nodes = candidates(s, only, build, gpu).await?;
+    place_in(s, need, only, build, gpu, None).await
+}
+
+/// 同 [`place`]；`segment` 有值時只選這個網段群組的節點（FR-OPS-19，ADR 0042）
+pub(crate) async fn place_in(
+    s: &AppState,
+    need: Resources,
+    only: Option<&str>,
+    build: bool,
+    gpu: bool,
+    segment: Option<&str>,
+) -> ApiResult<(String, i64)> {
+    let nodes = candidates(s, only, build, gpu, segment).await?;
     let node = choose_node(&nodes, need, Target::Platform)
         .ok_or_else(|| {
-            ApiError::Conflict(if gpu {
+            ApiError::Conflict(if let Some(g) = segment {
+                format!("網段群組「{g}」沒有可用的 Runner 節點：這個環境有直連的專屬 IP，只能排在同一個群組中在線、通過自我檢查且容量足夠的節點。")
+            } else if gpu {
                 "沒有可用 GPU 的 Runner 節點：需要在線、通過自我檢查（含 GPU 檢查）且容量足夠的平臺節點。".into()
             } else if build {
                 "沒有可用的 Runner 節點：需要在線、通過自我檢查、已安裝建置環境且容量足夠的平臺節點。".into()
@@ -323,6 +341,8 @@ pub(crate) async fn reload_routes(s: &AppState) {
     if let Err(e) = s.routes.reload(&s.db).await {
         tracing::error!(error = %e, "route reload failed");
     }
+    // ADR 0042：服務 IP 或環境所在節點改變後，直連 IP 的清單跟著更新
+    super::ips::push_nodes(s).await;
 }
 
 /// agent 回報（只接受該節點上的環境）

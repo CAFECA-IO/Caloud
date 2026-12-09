@@ -45,6 +45,19 @@ pub struct IpAddress {
     pub redeploy_needed: bool,
     /// TCP port 轉發的筆數（ADR 0041）
     pub forwards: i64,
+    /// 直連 IP 是否也作為環境的出站 IP（ADR 0042）
+    pub egress: bool,
+    /// 直連 IP 由節點回報的錯誤
+    pub error: Option<String>,
+    /// 直連 IP 目前掛在哪個節點
+    pub node_name: Option<String>,
+}
+
+impl IpAddress {
+    /// Runner 直連（位置是網段群組）
+    fn direct(&self) -> bool {
+        self.location != "edge"
+    }
 }
 
 const SELECT: &str = "SELECT i.address, i.location, i.bind_address, i.usage, i.status, i.note, i.checked_at, i.created_at, \
@@ -55,7 +68,10 @@ const SELECT: &str = "SELECT i.address, i.location, i.bind_address, i.usage, i.s
        WHEN 'domain' THEN (SELECT hostname FROM domains WHERE hostname = a.target) \
      END AS target_label, a.dns_status, a.dns_error, \
      COALESCE(CASE WHEN a.target_kind = 'app' THEN (SELECT privileged AND instr(',' || bind_ips || ',', ',' || COALESCE(i.bind_address, i.address) || ',') = 0 FROM apps WHERE id = a.target) END, 0) AS redeploy_needed, \
-     (SELECT COUNT(*) FROM ip_forwards f WHERE f.address = i.address) AS forwards \
+     (SELECT COUNT(*) FROM ip_forwards f WHERE f.address = i.address) AS forwards, \
+     COALESCE(a.egress, 0) AS egress, i.error, \
+     CASE WHEN i.location != 'edge' AND a.target_kind = 'environment' THEN \
+       (SELECT n.name FROM environments e JOIN nodes n ON n.id = e.node WHERE e.subdomain = a.target AND n.segment = i.location) END AS node_name \
      FROM ip_addresses i LEFT JOIN ip_assignments a ON a.address = i.address";
 
 #[derive(Debug, Default, Deserialize)]
@@ -64,6 +80,8 @@ pub struct IpInput {
     pub usage: Option<String>,
     pub note: Option<String>,
     pub bind_address: Option<String>,
+    /// `edge`（預設）或節點的網段群組（ADR 0042）；只在登記時使用
+    pub location: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -72,6 +90,9 @@ pub struct AssignInput {
     pub kind: String,
     /// App ID、環境子網域 ID 或主機名稱
     pub target: String,
+    /// 直連 IP：環境的出站流量也用這個 IP（ADR 0042）
+    #[serde(default)]
+    pub egress: bool,
 }
 
 /// 正規化位址文字（`::ffff:1.2.3.4` 還原為 IPv4）；拒絕不能對外使用的位址
@@ -135,16 +156,45 @@ pub async fn create(s: &AppState, me: &CurrentUser, input: IpInput) -> ApiResult
         None => None,
     };
     let address = ip.to_string();
-    sqlx::query("INSERT INTO ip_addresses (address, bind_address, usage, note, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?)")
-        .bind(&address)
-        .bind(&bind)
-        .bind(&usage)
-        .bind(&note)
-        .bind(&me.0.account)
-        .bind(now())
-        .execute(&s.db)
-        .await
-        .map_err(|_| conflict("這個 IP 已經登記過了。"))?;
+    let location = input
+        .location
+        .as_deref()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .unwrap_or("edge")
+        .to_string();
+    if location != "edge" {
+        // FR-OPS-19：Runner 直連的 IP
+        let nodes: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM nodes WHERE segment = ?")
+            .bind(&location)
+            .fetch_one(&s.db)
+            .await?;
+        if nodes == 0 {
+            return Err(bad("沒有節點屬於這個網段群組，請先在「Runner 節點」頁設定節點的群組。"));
+        }
+        if !ip.is_ipv4() {
+            return Err(bad("Runner 直連的 IP 只支援 IPv4。"));
+        }
+        if bind.is_some() {
+            return Err(bad("Runner 直連的 IP 不使用實際綁定位址。"));
+        }
+        if usage != "dedicated" {
+            return Err(bad("Runner 直連的 IP 只能是專屬 IP。"));
+        }
+    }
+    sqlx::query(
+        "INSERT INTO ip_addresses (address, location, bind_address, usage, note, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+    )
+    .bind(&address)
+    .bind(&location)
+    .bind(&bind)
+    .bind(&usage)
+    .bind(&note)
+    .bind(&me.0.account)
+    .bind(now())
+    .execute(&s.db)
+    .await
+    .map_err(|_| conflict("這個 IP 已經登記過了。"))?;
     s.routes.reload(&s.db).await?;
     audit(
         &s.db,
@@ -170,6 +220,9 @@ pub async fn update(s: &AppState, me: &CurrentUser, address: &str, input: IpInpu
         None => cur.note.clone(),
     };
     if usage != cur.usage {
+        if usage == "shared" && cur.direct() {
+            return Err(bad("Runner 直連的 IP 只能是專屬 IP。"));
+        }
         if usage == "shared" && cur.target.is_some() {
             return Err(conflict("這個 IP 已分配給特定對象，請先收回再改為共用。"));
         }
@@ -256,7 +309,14 @@ pub async fn assign(s: &AppState, me: &CurrentUser, address: &str, input: Option
             .bind(&cur.address)
             .execute(&s.db)
             .await?;
+        if cur.direct() {
+            sqlx::query("UPDATE ip_addresses SET status = 'pending', error = NULL WHERE address = ?")
+                .bind(&cur.address)
+                .execute(&s.db)
+                .await?;
+        }
         s.routes.reload(&s.db).await?;
+        push_nodes(s).await;
         audit(
             &s.db,
             Some(&me.0.account),
@@ -271,6 +331,30 @@ pub async fn assign(s: &AppState, me: &CurrentUser, address: &str, input: Option
         return Err(bad("只有專屬 IP 可以分配；共用 IP 給所有網域使用。"));
     }
     let target = a.target.trim().to_ascii_lowercase();
+    if cur.direct() {
+        // FR-OPS-19：直連 IP 只給 production 環境，而且環境要在這個群組的節點上
+        if a.kind != "environment" {
+            return Err(bad("Runner 直連的 IP 只能分配給專案的 production 環境。"));
+        }
+        let segment: Option<Option<String>> = sqlx::query_scalar(
+            "SELECT n.segment FROM environments e JOIN nodes n ON n.id = e.node WHERE e.subdomain = ? AND e.kind = 'production'",
+        )
+        .bind(&target)
+        .fetch_optional(&s.db)
+        .await?;
+        match segment {
+            None => return Err(bad("找不到這個 production 環境。")),
+            Some(g) if g.as_deref() != Some(cur.location.as_str()) => {
+                return Err(conflict(format!(
+                    "這個環境目前不在網段群組「{}」的節點上。請先把環境搬到這個群組的節點，再分配這個 IP。",
+                    cur.location
+                )))
+            }
+            Some(_) => {}
+        }
+    } else if a.egress {
+        return Err(bad("只有 Runner 直連的 IP 可以作為出站 IP。"));
+    }
     let exists: i64 = match a.kind.as_str() {
         "app" => sqlx::query_scalar("SELECT COUNT(*) FROM apps WHERE id = ?"),
         // 只有專案或維運者開出的 production 環境
@@ -289,13 +373,14 @@ pub async fn assign(s: &AppState, me: &CurrentUser, address: &str, input: Option
         }));
     }
     sqlx::query(
-        "INSERT INTO ip_assignments (address, target_kind, target, assigned_by, assigned_at) VALUES (?, ?, ?, ?, ?) \
-         ON CONFLICT(address) DO UPDATE SET target_kind = excluded.target_kind, target = excluded.target, \
+        "INSERT INTO ip_assignments (address, target_kind, target, egress, assigned_by, assigned_at) VALUES (?, ?, ?, ?, ?, ?) \
+         ON CONFLICT(address) DO UPDATE SET target_kind = excluded.target_kind, target = excluded.target, egress = excluded.egress, \
          assigned_by = excluded.assigned_by, assigned_at = excluded.assigned_at",
     )
     .bind(&cur.address)
     .bind(&a.kind)
     .bind(&target)
+    .bind(a.egress)
     .bind(&me.0.account)
     .bind(now())
     .execute(&s.db)
@@ -311,6 +396,7 @@ pub async fn assign(s: &AppState, me: &CurrentUser, address: &str, input: Option
     )
     .await;
     sync_dns(s, me, &get(s, &cur.address).await?).await?;
+    push_nodes(s).await;
     get(s, &cur.address).await
 }
 
@@ -325,7 +411,8 @@ fn record_kind(address: &str) -> &'static str {
 /// 這個分配要管理的 Cloudflare 記錄：（主機名稱, 網域池）。
 /// 只有分配給環境、而且環境的平臺子網域屬於設有 Cloudflare 權杖的網域池時才有
 async fn dns_target(s: &AppState, ip: &IpAddress) -> ApiResult<Option<(String, String)>> {
-    if ip.target_kind.as_deref() != Some("environment") {
+    // 直連 IP 不改 DNS：HTTP／HTTPS 仍經 Edge（ADR 0042）
+    if ip.target_kind.as_deref() != Some("environment") || ip.direct() {
         return Ok(None);
     }
     let Some(hostname): Option<String> = sqlx::query_scalar("SELECT hostname FROM environments WHERE subdomain = ?")
@@ -463,6 +550,11 @@ pub async fn bind_addresses(db: &caloud_core::db::Db, app_id: &str) -> Result<Ve
 pub async fn check(s: &AppState, me: &CurrentUser, address: &str) -> ApiResult<IpAddress> {
     me.require_admin()?;
     let cur = get(s, &key(address)).await?;
+    if cur.direct() {
+        // 直連 IP 的狀態由節點回報：重新送出清單，節點會再套用並回報
+        push_nodes(s).await;
+        return Ok(cur);
+    }
     let host = match cur.address.parse::<IpAddr>() {
         Ok(IpAddr::V6(v6)) => format!("[{v6}]"),
         _ => cur.address.clone(),
@@ -498,6 +590,15 @@ pub struct ForwardInput {
     pub target_port: u32,
     #[serde(default)]
     pub proxy_protocol: bool,
+    /// `tcp`（預設）或 `udp`（只限直連 IP，ADR 0042）
+    pub protocol: Option<String>,
+}
+
+fn check_protocol(p: Option<&str>) -> ApiResult<&str> {
+    match p.unwrap_or("tcp") {
+        p @ ("tcp" | "udp") => Ok(p),
+        _ => Err(bad("protocol 需為 tcp 或 udp。")),
+    }
 }
 
 /// 分配對象的 service 名稱（compose 檔的 `services`）；沒有分配或分配給單一網域時為空
@@ -518,19 +619,22 @@ async fn target_services(s: &AppState, ip: &IpAddress) -> ApiResult<Vec<String>>
 }
 
 async fn forwards_view(s: &AppState, ip: &IpAddress) -> ApiResult<Value> {
-    let rows: Vec<(i64, String, i64, bool)> =
-        sqlx::query_as("SELECT port, service, target_port, proxy_protocol FROM ip_forwards WHERE address = ? ORDER BY port")
-            .bind(&ip.address)
-            .fetch_all(&s.db)
-            .await?;
+    let rows: Vec<(String, i64, String, i64, bool)> = sqlx::query_as(
+        "SELECT protocol, port, service, target_port, proxy_protocol FROM ip_forwards WHERE address = ? ORDER BY port, protocol",
+    )
+    .bind(&ip.address)
+    .fetch_all(&s.db)
+    .await?;
     let listen: Option<IpAddr> = ip.bind_address.as_deref().unwrap_or(&ip.address).parse().ok();
     let forwards: Vec<Value> = rows
         .into_iter()
-        .map(|(port, service, target_port, proxy_protocol)| {
+        .map(|(protocol, port, service, target_port, proxy_protocol)| {
+            // 直連 IP 沒有轉接容器的回報，以 IP 的狀態為準
             let listening = listen
+                .filter(|_| !ip.direct())
                 .zip(u16::try_from(port).ok())
                 .and_then(|(ip, p)| s.routes.forward_listening(std::net::SocketAddr::new(ip.to_canonical(), p)));
-            json!({ "port": port, "service": service, "target_port": target_port, "proxy_protocol": proxy_protocol, "listening": listening })
+            json!({ "protocol": protocol, "port": port, "service": service, "target_port": target_port, "proxy_protocol": proxy_protocol, "listening": listening })
         })
         .collect();
     Ok(json!({ "forwards": forwards, "services": target_services(s, ip).await? }))
@@ -558,7 +662,17 @@ pub async fn set_forward(s: &AppState, me: &CurrentUser, address: &str, port: u3
     }
     let port = check_port(port, "對外 port ")?;
     let target_port = check_port(input.target_port, "服務的 port ")?;
-    if matches!(port, 25 | 80 | 443) || s.cfg.reserved_ports().contains(&port) {
+    let protocol = check_protocol(input.protocol.as_deref())?;
+    if cur.direct() {
+        if port == 25 {
+            return Err(bad("不可轉發 25 port。"));
+        }
+        if input.proxy_protocol {
+            return Err(bad("Runner 直連的 IP 不需要 PROXY protocol：服務直接看得到訪客的 IP。"));
+        }
+    } else if protocol != "tcp" {
+        return Err(bad("Edge 上的 IP 只能轉發 TCP；UDP 需要 Runner 直連的 IP。"));
+    } else if matches!(port, 25 | 80 | 443) || s.cfg.reserved_ports().contains(&port) {
         return Err(bad(match port {
             25 => "不可轉發 25 port。".to_string(),
             80 | 443 => format!("{port} 已由平臺的 HTTP／HTTPS 處理，請用網域綁定。"),
@@ -570,20 +684,22 @@ pub async fn set_forward(s: &AppState, me: &CurrentUser, address: &str, port: u3
         return Err(bad("找不到這個服務，請從分配對象的 service 中選擇。"));
     }
     let (count, exists): (i64, i64) = sqlx::query_as(
-        "SELECT (SELECT COUNT(*) FROM ip_forwards WHERE address = ?1), (SELECT COUNT(*) FROM ip_forwards WHERE address = ?1 AND port = ?2)",
+        "SELECT (SELECT COUNT(*) FROM ip_forwards WHERE address = ?1), (SELECT COUNT(*) FROM ip_forwards WHERE address = ?1 AND port = ?2 AND protocol = ?3)",
     )
     .bind(&cur.address)
     .bind(port)
+    .bind(protocol)
     .fetch_one(&s.db)
     .await?;
     if exists == 0 && count >= MAX_FORWARDS {
         return Err(conflict(format!("每個 IP 最多 {MAX_FORWARDS} 筆轉發。")));
     }
     sqlx::query(
-        "INSERT INTO ip_forwards (address, port, service, target_port, proxy_protocol, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?) \
-         ON CONFLICT(address, port) DO UPDATE SET service = excluded.service, target_port = excluded.target_port, proxy_protocol = excluded.proxy_protocol",
+        "INSERT INTO ip_forwards (address, protocol, port, service, target_port, proxy_protocol, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?) \
+         ON CONFLICT(address, protocol, port) DO UPDATE SET service = excluded.service, target_port = excluded.target_port, proxy_protocol = excluded.proxy_protocol",
     )
     .bind(&cur.address)
+    .bind(protocol)
     .bind(port)
     .bind(&service)
     .bind(target_port)
@@ -593,8 +709,9 @@ pub async fn set_forward(s: &AppState, me: &CurrentUser, address: &str, port: u3
     .execute(&s.db)
     .await?;
     s.routes.reload(&s.db).await?;
+    push_nodes(s).await;
     let detail = format!(
-        "{port} → {service}:{target_port}{}",
+        "{protocol} {port} → {service}:{target_port}{}",
         if input.proxy_protocol { "（PROXY protocol）" } else { "" }
     );
     audit(
@@ -609,27 +726,201 @@ pub async fn set_forward(s: &AppState, me: &CurrentUser, address: &str, port: u3
 }
 
 /// `DELETE /api/admin/ips/{address}/forwards/{port}`
-pub async fn delete_forward(s: &AppState, me: &CurrentUser, address: &str, port: u32) -> ApiResult<Value> {
+pub async fn delete_forward(s: &AppState, me: &CurrentUser, address: &str, port: u32, protocol: Option<&str>) -> ApiResult<Value> {
     me.require_admin()?;
     let cur = get(s, &key(address)).await?;
-    let done = sqlx::query("DELETE FROM ip_forwards WHERE address = ? AND port = ?")
+    let protocol = check_protocol(protocol)?;
+    let done = sqlx::query("DELETE FROM ip_forwards WHERE address = ? AND port = ? AND protocol = ?")
         .bind(&cur.address)
         .bind(port)
+        .bind(protocol)
         .execute(&s.db)
         .await?;
     if done.rows_affected() == 0 {
         return Err(ApiError::NotFound);
     }
     s.routes.reload(&s.db).await?;
+    push_nodes(s).await;
     audit(
         &s.db,
         Some(&me.0.account),
         "ip_forward_delete",
         Some(&cur.address),
-        me.audit_detail(Some(&port.to_string())).as_deref(),
+        me.audit_detail(Some(&format!("{protocol} {port}"))).as_deref(),
     )
     .await;
     forwards_view(s, &cur).await
+}
+
+// ───────────────────────── Runner 直連（FR-OPS-19，ADR 0042） ─────────────────────────
+
+/// 某個環境的直連 IP 所在的網段群組；有值時環境只能排在這個群組的節點
+pub(crate) async fn segment_for_env(s: &AppState, env_subdomain: &str) -> ApiResult<Option<String>> {
+    Ok(sqlx::query_scalar(
+        "SELECT i.location FROM ip_addresses i JOIN ip_assignments a ON a.address = i.address \
+         WHERE i.location != 'edge' AND a.target_kind = 'environment' AND a.target = ? ORDER BY i.address LIMIT 1",
+    )
+    .bind(env_subdomain)
+    .fetch_optional(&s.db)
+    .await?)
+}
+
+/// 這個節點應該有的直連 IP：分配給節點上的環境、而且節點在該 IP 的網段群組
+async fn node_ips(s: &AppState, node: &str) -> ApiResult<Vec<caloud_core::agent::NodeIp>> {
+    use caloud_core::agent::{IpPort, NodeIp};
+    #[derive(sqlx::FromRow)]
+    struct Row {
+        address: String,
+        env: String,
+        egress: bool,
+        subnet_index: i64,
+        services: String,
+        status: String,
+    }
+    let rows: Vec<Row> = sqlx::query_as(
+        "SELECT i.address, e.subdomain AS env, a.egress, e.subnet_index, e.services, e.status \
+         FROM ip_addresses i JOIN ip_assignments a ON a.address = i.address AND a.target_kind = 'environment' \
+         JOIN environments e ON e.subdomain = a.target JOIN nodes n ON n.id = e.node \
+         WHERE i.location != 'edge' AND n.segment = i.location AND e.node = ? ORDER BY i.address",
+    )
+    .bind(node)
+    .fetch_all(&s.db)
+    .await?;
+    let mut out = Vec::with_capacity(rows.len());
+    for r in rows {
+        let services: Vec<Value> = serde_json::from_str(&r.services).unwrap_or_default();
+        let forwards: Vec<(String, i64, String, i64)> =
+            sqlx::query_as("SELECT protocol, port, service, target_port FROM ip_forwards WHERE address = ? ORDER BY port, protocol")
+                .bind(&r.address)
+                .fetch_all(&s.db)
+                .await?;
+        // 環境不在執行中時沒有服務 IP：位址照樣掛著，port 先不開
+        let ports = forwards
+            .into_iter()
+            .filter(|_| r.status == "running")
+            .filter_map(|(protocol, port, service, target_port)| {
+                let ip = services.iter().find(|x| x["name"] == service.as_str())?["ip"].as_str()?;
+                Some(IpPort {
+                    protocol,
+                    port: u16::try_from(port).ok()?,
+                    target_ip: ip.to_string(),
+                    target_port: u16::try_from(target_port).ok()?,
+                })
+            })
+            .collect();
+        let subnet = u16::try_from(r.subnet_index)
+            .ok()
+            .and_then(caloud_orchestrator::sandbox::EnvNet::new)
+            .map(|n| n.subnet());
+        out.push(NodeIp {
+            address: r.address,
+            env_id: r.env,
+            egress_subnet: subnet.filter(|_| r.egress),
+            ports,
+        });
+    }
+    Ok(out)
+}
+
+/// 把清單送給一個節點（節點沒有網段群組或不在線時不送）
+pub(crate) async fn push_node(s: &AppState, node: &str) -> ApiResult<()> {
+    let segment: Option<Option<String>> = sqlx::query_scalar("SELECT segment FROM nodes WHERE id = ?")
+        .bind(node)
+        .fetch_optional(&s.db)
+        .await?;
+    if segment.flatten().is_none() || !s.agents.is_connected(node) {
+        return Ok(());
+    }
+    // 失聯多久要自行釋放：與自動搬移的門檻相同（ADR 0042 §5）
+    let threshold: i64 = sqlx::query_scalar("SELECT threshold_secs FROM failover_settings WHERE id = 1")
+        .fetch_optional(&s.db)
+        .await?
+        .unwrap_or(300);
+    s.agents.send(
+        node,
+        caloud_core::agent::ServerMsg::Ips {
+            release_after_secs: threshold.max(60) as u64,
+            ips: node_ips(s, node).await?,
+        },
+    );
+    Ok(())
+}
+
+/// 把清單送給所有有網段群組的節點；失敗只記錄
+pub(crate) async fn push_nodes(s: &AppState) {
+    let nodes: Vec<String> = match sqlx::query_scalar("SELECT id FROM nodes WHERE segment IS NOT NULL")
+        .fetch_all(&s.db)
+        .await
+    {
+        Ok(n) => n,
+        Err(e) => return tracing::warn!(error = %e, "dedicated IP push failed"),
+    };
+    for n in nodes {
+        if let Err(e) = push_node(s, &n).await {
+            tracing::warn!(node = %n, error = ?e, "dedicated IP push failed");
+        }
+    }
+}
+
+/// agent 回報套用結果：只更新這個節點所屬群組的 IP
+pub(crate) async fn on_status(s: &AppState, node: &str, reports: Vec<caloud_core::agent::IpReport>) -> ApiResult<()> {
+    for r in reports {
+        let error = r.error.map(|e| e.chars().take(300).collect::<String>());
+        sqlx::query(
+            "UPDATE ip_addresses SET status = ?, error = ?, checked_at = ? \
+             WHERE address = ? AND location != 'edge' AND location = (SELECT segment FROM nodes WHERE id = ?)",
+        )
+        .bind(if r.ok { "ready" } else { "unreachable" })
+        .bind(if r.ok { None } else { error })
+        .bind(now())
+        .bind(key(&r.address))
+        .bind(node)
+        .execute(&s.db)
+        .await?;
+    }
+    Ok(())
+}
+
+/// `PUT /api/admin/nodes/{id}/segment`：設定節點的網段群組；`None` 清除
+pub async fn set_node_segment(s: &AppState, me: &CurrentUser, node: &str, segment: Option<String>) -> ApiResult<()> {
+    me.require_admin()?;
+    let segment = segment.map(|g| g.trim().to_ascii_lowercase()).filter(|g| !g.is_empty());
+    if let Some(g) = &segment {
+        let ok = g.len() <= 32
+            && g != "edge"
+            && !g.starts_with('-')
+            && !g.ends_with('-')
+            && g.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-');
+        if !ok {
+            return Err(bad("群組名稱需為 1–32 字元的小寫英數與「-」，不可用 edge。"));
+        }
+    }
+    let cur: Option<Option<String>> = sqlx::query_scalar("SELECT segment FROM nodes WHERE id = ? AND owner IS NULL")
+        .bind(node)
+        .fetch_optional(&s.db)
+        .await?;
+    let cur = cur.ok_or(ApiError::NotFound)?;
+    if cur == segment {
+        return Ok(());
+    }
+    if !node_ips(s, node).await?.is_empty() {
+        return Err(conflict("這個節點上的環境正在使用這個群組的專屬 IP，請先收回再改群組。"));
+    }
+    sqlx::query("UPDATE nodes SET segment = ? WHERE id = ?")
+        .bind(&segment)
+        .bind(node)
+        .execute(&s.db)
+        .await?;
+    audit(
+        &s.db,
+        Some(&me.0.account),
+        "node_segment",
+        Some(node),
+        me.audit_detail(segment.as_deref()).as_deref(),
+    )
+    .await;
+    push_nodes(s).await;
+    Ok(())
 }
 
 /// 某個環境可以讓網域指向的位址：有專屬 IP 用專屬的，否則用共用 IP。

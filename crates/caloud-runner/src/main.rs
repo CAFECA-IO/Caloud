@@ -42,6 +42,7 @@ async fn main() -> anyhow::Result<()> {
         .map(PathBuf::from);
     let mut docker = "docker".to_string();
     let mut iptables = "iptables".to_string();
+    let mut ip_bin = "ip".to_string();
     let mut dns: Vec<String> = DEFAULT_DNS.iter().map(|s| s.to_string()).collect();
     let mut self_check_only = false;
     let mut args = std::env::args().skip(1);
@@ -55,12 +56,14 @@ async fn main() -> anyhow::Result<()> {
             "--work-dir" => work = Some(PathBuf::from(val())),
             "--docker" => docker = val(),
             "--iptables" => iptables = val(),
+            "--ip" => ip_bin = val(),
             "--dns" => dns = val().split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect(),
             "--self-check" => self_check_only = true,
             _ => usage(),
         }
     }
     let state_dir = dir.unwrap_or_else(state::default_dir);
+    let ips = caloud_runner::ips::IpManager::new(state_dir.clone(), ip_bin, iptables.clone());
     let mut envs = EnvRunner::new(docker, state_dir.clone(), dns);
     // ADR 0018 補充：建置目錄與快取放到較大的磁碟（例如 /workspace/caloud）；只有 root 可進入
     if let Some(w) = work {
@@ -121,6 +124,7 @@ async fn main() -> anyhow::Result<()> {
         state_dir,
         envs,
         check,
+        ips,
     })
     .await
 }

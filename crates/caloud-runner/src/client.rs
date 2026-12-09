@@ -24,6 +24,8 @@ pub struct Options {
     pub envs: EnvRunner,
     /// 啟動時的自我檢查結果（FR-OPS-12）
     pub check: SelfCheck,
+    /// 直連的專屬 IP（FR-OPS-19，ADR 0042）
+    pub ips: crate::ips::IpManager,
 }
 
 /// 由控制面網址算出 WebSocket 位址
@@ -142,6 +144,7 @@ pub async fn run_session(opts: &Options, reports: &mut Reports) -> anyhow::Resul
                 (None, None) => anyhow::bail!("控制面未發給節點權杖"),
             };
             tracing::info!(node = %node_id, %status, "registered");
+            opts.ips.touch();
             (node_id, heartbeat_secs.max(1), token, envs)
         }
         ServerMsg::Error { message } => return Ok(Outcome::Rejected(message)),
@@ -192,9 +195,19 @@ pub async fn run_session(opts: &Options, reports: &mut Reports) -> anyhow::Resul
                 if ws.send(Message::Text(serde_json::to_string(&hb)?.into())).await.is_err() {
                     break;
                 }
+                // ADR 0042 §5：控制面回 Pong，agent 才知道連線還活著（直連 IP 的失聯判斷）
+                if ws.send(Message::Ping(Vec::new().into())).await.is_err() {
+                    break;
+                }
             }
-            incoming = ws.next() => match incoming {
+            incoming = ws.next() => match incoming.inspect(|m| if m.is_ok() { opts.ips.touch() }) {
                 Some(Ok(Message::Text(t))) => match serde_json::from_str::<ServerMsg>(&t) {
+                    Ok(ServerMsg::Ips { release_after_secs, ips }) => {
+                        let (mgr, tx) = (opts.ips.clone(), results_tx.clone());
+                        tokio::spawn(async move {
+                            let _ = tx.send(AgentMsg::IpStatus { ips: mgr.apply(release_after_secs, ips).await });
+                        });
+                    }
                     Ok(ServerMsg::Status { status }) => tracing::info!(node = %node_id, %status, "status changed"),
                     Ok(ServerMsg::Error { message }) => return Ok(Outcome::Rejected(message)),
                     Ok(ServerMsg::Deploy { env }) => {
@@ -278,6 +291,8 @@ pub fn backoff(attempt: u32) -> Duration {
 pub async fn run(opts: Options) -> anyhow::Result<()> {
     let mut attempt = 0u32;
     let mut reports = Reports::default();
+    // ADR 0042 §5：與控制面失聯超過門檻時釋放直連的專屬 IP
+    opts.ips.spawn_watchdog();
     loop {
         match run_session(&opts, &mut reports).await {
             Ok(Outcome::Rejected(msg)) => anyhow::bail!("控制面拒絕連線：{msg}"),

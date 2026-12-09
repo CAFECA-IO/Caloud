@@ -680,7 +680,9 @@ async fn relocate(
     gpu: bool,
     by: Option<&str>,
 ) -> ApiResult<(Environment, String)> {
-    let (node, index) = envs::place(s, need, None, true, gpu).await?;
+    // FR-OPS-19：有直連 IP 的環境只能搬到同一個網段群組的節點
+    let segment = super::ips::segment_for_env(s, &e.subdomain).await?;
+    let (node, index) = envs::place_in(s, need, None, true, gpu, segment.as_deref()).await?;
     let name: String = sqlx::query_scalar("SELECT name FROM nodes WHERE id = ?")
         .bind(&node)
         .fetch_one(&s.db)

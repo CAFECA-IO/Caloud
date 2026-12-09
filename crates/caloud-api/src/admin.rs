@@ -249,10 +249,32 @@ pub async fn set_ip_forward(
     Ok(Json(ips::set_forward(&s, &me, &address, port, b).await?))
 }
 
+#[derive(Deserialize)]
+pub struct ForwardQuery {
+    protocol: Option<String>,
+}
+
 pub async fn delete_ip_forward(
     State(s): State<AppState>,
     me: CurrentUser,
     Path((address, port)): Path<(String, u32)>,
+    axum::extract::Query(q): axum::extract::Query<ForwardQuery>,
 ) -> ApiResult<Json<Value>> {
-    Ok(Json(ips::delete_forward(&s, &me, &address, port).await?))
+    Ok(Json(ips::delete_forward(&s, &me, &address, port, q.protocol.as_deref()).await?))
+}
+
+#[derive(Deserialize)]
+pub struct SegmentInput {
+    segment: Option<String>,
+}
+
+/// FR-OPS-19：節點的網段群組（ADR 0042）
+pub async fn set_node_segment(
+    State(s): State<AppState>,
+    me: CurrentUser,
+    Path(id): Path<String>,
+    Json(b): Json<SegmentInput>,
+) -> ApiResult<Json<Node>> {
+    ips::set_node_segment(&s, &me, &id, b.segment).await?;
+    Ok(Json(svc::get_node(&s, &id).await?))
 }

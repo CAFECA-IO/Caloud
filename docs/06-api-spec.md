@@ -313,6 +313,7 @@
 | GET | `/api/admin/failover` | admin+ | FR-OPS-20、FR-OPS-21 |
 | PUT | `/api/admin/failover` | admin+ | FR-OPS-20 |
 | PUT | `/api/admin/nodes/{id}/failover` | admin+ | FR-OPS-20 |
+| PUT | `/api/admin/nodes/{id}/segment` | admin+ | FR-OPS-19 |
 | DELETE | `/api/admin/nodes/{id}/orphans/{env}` | admin+ | FR-OPS-21 |
 | GET | `/api/admin/ips` | admin+ | FR-OPS-16 |
 | POST | `/api/admin/ips` | admin+ | FR-OPS-16 |
@@ -389,6 +390,8 @@
 
 **自動搬移**（FR-OPS-20、FR-OPS-21，[ADR 0039](adr/0039-auto-failover.md)）
 
+**PUT /api/admin/nodes/{id}/segment** `{ "segment": "office-hinet" | null }` → `200 Node`（`Node` 另有 `segment`）。設定節點的網段群組（1–32 字元的小寫英數與 `-`；`null` 清除）。同一群組的節點必須在同一個 L2 網段，群組內的直連 IP 才能掛在任一台上（[ADR 0042](adr/0042-runner-direct-ip.md)）。節點上的環境正在使用這個群組的 IP 時回 `409`。
+
 **GET /api/admin/failover** → `200 { "enabled": true, "threshold_minutes": 5, "paused_reason": null, "nodes": [ { "id", "name", "status", "failover": true, "offline_secs": 0 } ], "orphans": [ { "node", "node_name", "env", "stopped_at" } ] }`
 
 - `paused_reason`：同時離線的平臺節點超過半數時，自動搬移暫停並在此說明；節點恢復後自動清除。
@@ -428,21 +431,29 @@
 
 **POST /api/admin/ips/{address}/check** → `200 IpAddress`：平臺連到該位址的 `:80` 讀取 `/.well-known/caloud-ip`，回應等於登記的位址才是 `ready`，否則 `unreachable`。結果為 `ready` 且分配給環境時，一併建立（或重試）Cloudflare A／AAAA 記錄。
 
-**TCP port 轉發**（FR-OPS-18，[ADR 0041](adr/0041-ip-port-forwards.md)）
+**Runner 直連的 IP**（FR-OPS-19，[ADR 0042](adr/0042-runner-direct-ip.md)）
+
+- **POST /api/admin/ips** 可帶 `"location"`：`"edge"`（預設）或一個已有節點的網段群組名稱。直連 IP 只支援 IPv4、不可帶 `bind_address`；沒有節點屬於這個群組回 `400`。
+- **PUT …/assignment** 對直連 IP 只接受 `kind: "environment"`，可帶 `"egress": true`（環境的出站流量也用這個 IP）。環境目前所在的節點不在這個群組回 `409`。直連 IP 不會改變任何 DNS 記錄，HTTP／HTTPS 仍經 Edge。
+- `IpAddress` 另有 `egress`、`error`（節點回報的錯誤，例如「這個位址是主機自己的位址」）、`node_name`（IP 目前掛在哪個節點；Edge 的 IP 為 null）。直連 IP 的 `status` 由節點回報：分配後節點綁定成功為 `ready`，失敗為 `unreachable`，未分配為 `pending`。
+- **POST …/check** 對直連 IP 不做連線檢查，只把清單重新送給節點並回傳目前狀態。
+- 轉發表（見下）對直連 IP 可用 `protocol: "udp"`；不可轉發的 port 只有 25；不接受 `proxy_protocol`；`listening` 一律為 null（以 IP 的 `status` 為準）。
+
+**port 轉發**（FR-OPS-18、FR-OPS-19，[ADR 0041](adr/0041-ip-port-forwards.md)）
 
 **GET /api/admin/ips/{address}/forwards** → `200`：
 
 ```json
-{ "forwards": [ { "port": 5432, "service": "db", "target_port": 5432, "proxy_protocol": false, "listening": true } ],
+{ "forwards": [ { "protocol": "tcp", "port": 5432, "service": "db", "target_port": 5432, "proxy_protocol": false, "listening": true } ],
   "services": ["web", "api", "db"] }
 ```
 
 - `listening`：轉接容器最近一次回報的結果。`true` 監聽中｜`false` 綁不上（IP 沒有掛在主機網卡上，或 port 被主機上其他程式占用）｜`null` 轉接容器 15 秒內沒有回報（沒有啟動，或變更後還沒輪到下一次同步）。
 - `services`：分配對象的 service 名稱，供介面選擇；沒有分配或分配給單一網域時為空陣列。
 
-**PUT /api/admin/ips/{address}/forwards/{port}** `{ "service": "db", "target_port": 5432, "proxy_protocol"?: false }` → `200`（同 GET 的回應）。新增或更新這個 port 的轉發。`400`：IP 不是專屬、還沒分配或分配給單一網域；`service` 不是對象的 service；port 不在 1–65535，或是不可轉發的 port（25、80、443、Caloud 本體使用的 port）。`409`：這個 IP 已有 32 筆轉發。變更後路由立即重新載入，轉接容器最慢 3 秒後開始監聽。
+**PUT /api/admin/ips/{address}/forwards/{port}** `{ "service": "db", "target_port": 5432, "protocol"?: "tcp", "proxy_protocol"?: false }` → `200`（同 GET 的回應）。新增或更新這個 port 的轉發。`400`：IP 不是專屬、還沒分配或分配給單一網域；`service` 不是對象的 service；port 不在 1–65535，或是不可轉發的 port（25、80、443、Caloud 本體使用的 port）。`409`：這個 IP 已有 32 筆轉發。變更後路由立即重新載入，轉接容器最慢 3 秒後開始監聽。
 
-**DELETE /api/admin/ips/{address}/forwards/{port}** → `200`（同 GET 的回應）；不存在回 `404`。
+**DELETE /api/admin/ips/{address}/forwards/{port}**（`?protocol=udp`，預設 tcp）→ `200`（同 GET 的回應）；不存在回 `404`。
 
 `IpAddress` 另有 `forwards`：這個 IP 的轉發筆數。收回或改派到另一個對象時，轉發表一併清除。
 
@@ -834,6 +845,7 @@
 | `verify_log` | `id`、`stage`、`line` | 驗證過程的輸出；上限同 `env_log` |
 | `verify_done` | `id`、`error`?、`kept` | 驗證結束；`kept` 表示環境保留未銷毀 |
 | `build_usage` | `kind`（`deploy`／`verify`）、`id`（環境或驗證 ID）、`secs` | 建置與沙箱累計秒數（ADR 0021）；在部署切換前與驗證結束時送出 |
+| `ip_status` | `ips`：`[{ address, ok, error? }]` | 套用 `ips` 清單後每個位址的結果（FR-OPS-19，ADR 0042）；控制面據此更新 IP 的狀態 |
 | `orphans` | `envs`：`[{ env_id, stopped_at }]` | 節點上被停下的殘留環境清單（FR-OPS-21）；在處理 `ack` 的 `envs` 之後與每小時清理後送出。超過 7 天的由 agent 自行刪除（含 volume） |
 
 **控制面 → Agent**
@@ -841,6 +853,7 @@
 | type | 欄位 | 說明 |
 | --- | --- | --- |
 | `ack` | `node_id`、`node_token`（只在以加入權杖註冊時出現）、`status`、`heartbeat_secs`、`envs`?（這個節點應該有的環境 ID） | 註冊成功。帶 `envs` 時，agent 先停止清單以外的環境（進行中的驗證除外；保留 volume 並記下時間），再開始心跳與接收工作（FR-OPS-21） |
+| `ips` | `release_after_secs`、`ips`：`[{ address, env_id, egress_subnet?, ports: [{ protocol, port, target_ip, target_port }] }]` | 這個節點應該有的直連 IP 完整清單（FR-OPS-19，ADR 0042）。agent 把對外介面的位址與 `CALOUD-IP-*` 規則調整成與清單一致並回報 `ip_status`；與控制面失聯超過 `release_after_secs` 時自行移除。在註冊後、分配或轉發表變更後、路由重新載入時送出；只送給有網段群組的節點 |
 | `status` | `status` | 維運者排空或恢復節點時通知 |
 | `deploy` | `env`（`id`、`kind`、`compose`、`subnet_index`、`public_service`、`source`?、`vars`?、`build`?、`release`?、`platform_vars`?） | 部署或重新部署環境（FR-OPS-13）；agent 以平臺政策再檢查 compose。`source`（ADR 0018）：`repo_url`、`commit`、`git_ref`?、`compose_dir`、`auth_header`?；有 source 時 compose 可含 `build`（只限儲存庫內路徑與 `dockerfile_inline`），agent 先取得原始碼、在 gVisor BuildKit 建置後改寫為 image。`vars`（ADR 0019）：`[{name, value, user}]`，`docker compose up` 時放進行程環境變數；`user: true` 的名稱列入建置服務的 `environment`；build args 的 `${NAME}` 以此內插；log 與錯誤中的值遮蔽為 `***`。`build`（ADR 0021）：`{cpus, memory_mb}` 建置與沙箱資源；`release`：`[{service, command?}]` 發布前任務，以新設定 `docker compose run` 成功後才 `up`，失敗時回報 `stage: release` 並保留舊版。`platform_vars`（ADR 0023）：`[{name, value}]` 平臺提供的非秘密變數（`CALOUD_COMMIT` 等），對建置的服務同時作為執行期環境變數與 build arg，不遮蔽 |
 | `destroy` | `env_id` | 停止並刪除環境與其 volume |

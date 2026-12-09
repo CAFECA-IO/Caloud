@@ -255,7 +255,7 @@ pub async fn load_ip_forwards(db: &Db) -> anyhow::Result<Vec<crate::model::IpFor
     let rows: Vec<Row> = sqlx::query_as(
         "SELECT COALESCE(i.bind_address, i.address) AS listen, f.port, f.service, f.target_port, f.proxy_protocol, a.target_kind, a.target \
          FROM ip_forwards f JOIN ip_addresses i ON i.address = f.address JOIN ip_assignments a ON a.address = f.address \
-         WHERE i.usage = 'dedicated' AND i.location = 'edge' AND a.target_kind IN ('app', 'environment')",
+         WHERE i.usage = 'dedicated' AND i.location = 'edge' AND f.protocol = 'tcp' AND a.target_kind IN ('app', 'environment')",
     )
     .fetch_all(db)
     .await?;

@@ -218,6 +218,10 @@ pub enum AgentMsg {
     Heartbeat {
         used: Resources,
     },
+    /// 套用 `ips` 清單後每個位址的結果（FR-OPS-19，ADR 0042）
+    IpStatus {
+        ips: Vec<IpReport>,
+    },
     /// 節點上被停下的殘留環境（FR-OPS-21，ADR 0039）
     Orphans {
         envs: Vec<Orphan>,
@@ -324,6 +328,38 @@ pub struct VerifySpec {
     pub keep_on_failure: bool,
 }
 
+/// 掛在節點上的一個直連 IP（ADR 0042）
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NodeIp {
+    /// IPv4 位址
+    pub address: String,
+    pub env_id: String,
+    /// 有值時，這個網段往外的流量改用這個 IP（出站 SNAT）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub egress_subnet: Option<String>,
+    #[serde(default)]
+    pub ports: Vec<IpPort>,
+}
+
+/// 直連 IP 的一筆轉發：`<IP>:<port>` → 環境中服務的固定 IP
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IpPort {
+    /// `tcp` | `udp`
+    pub protocol: String,
+    pub port: u16,
+    pub target_ip: String,
+    pub target_port: u16,
+}
+
+/// agent 套用一個直連 IP 的結果
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct IpReport {
+    pub address: String,
+    pub ok: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
 /// 殘留環境：已不屬於這個節點、被 agent 停下的環境（ADR 0039）
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Orphan {
@@ -351,6 +387,12 @@ pub enum ServerMsg {
     },
     Status {
         status: String,
+    },
+    /// 這個節點應該有的直連 IP 完整清單（FR-OPS-19，ADR 0042）
+    Ips {
+        /// 與控制面失聯超過這麼久就自行移除位址與規則（秒）
+        release_after_secs: u64,
+        ips: Vec<NodeIp>,
     },
     Error {
         message: String,

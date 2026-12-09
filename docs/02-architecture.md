@@ -195,6 +195,7 @@ MCP 用戶端 ──POST /mcp (Bearer cld_…)──► mcp.rs ──► service
 - 分配對象決定清單：系統服務 → 綁到該 App 的已驗證網域；環境 → 平臺子網域與指到它的用戶主機名稱；單一網域 → 該主機名稱。還沒分配或對象已不存在的專屬 IP 不服務任何網域。
 - 增減 IP 不需要重啟：轉接容器監聽萬用位址，IP 掛上主機網卡後就收得到。
 - **TCP port 轉發**（M7-44，[ADR 0041](adr/0041-ip-port-forwards.md)）：`ip_forwards` 記錄「專屬 IP 的 port → 分配對象的 service:port」。本體多一個內部 port（`CALOUD_RELAY_TCP_ADDR`）：轉接容器每 3 秒來取要監聽的位址清單（PROXY 標頭的目的位址為 `127.0.0.1:0` 表示查詢），只在 `<專屬 IP>:<port>` 上監聽並回報綁不上的位址；訪客連線進來後，本體以目的 IP 與 port 查表（`RouteTable::lookup_forward`，`db::load_ip_forwards` 隨 `reload` 更新），經節點通道（環境）或 Docker 網路別名（系統服務）原封轉送，可選擇先對服務送出 PROXY protocol v2。收回或改派時轉發表一併清除。
+- **Runner 直連**（M7-45，[ADR 0042](adr/0042-runner-direct-ip.md)）：IP 的 `location` 是節點的網段群組（`nodes.segment`）時，IP 掛在環境所在的節點上。控制面送宣告式清單 `ips` 給節點（`service::ips::push_nodes`，在 agent 連線後、分配或轉發表變更後、路由重新載入時送出）；agent（`caloud-runner::ips`）在對外介面加位址，以 `CALOUD-IP-DNAT`／`CALOUD-IP-FWD` 把轉發表的 TCP／UDP port 轉進環境、`CALOUD-IP-IN` 丟棄其餘 port、`CALOUD-IP-SNAT` 處理出站，並回報 `ip_status`。與控制面失聯超過自動搬移門檻時 agent 自行移除位址與規則。有直連 IP 的環境搬移時只選同群組的節點。
 - 每個專屬 IP 另記一個**主要網域**（清單的第一個：環境的平臺子網域、單一網域本身、系統服務最早綁定的網域）。連到專屬 IP 的 TLS 連線沒有 SNI 時當作連到主要網域：直通就整條轉發，否則以主要網域的憑證終結 TLS。共用 IP 上沒有 SNI 的連線維持關閉。
 - 系統服務取得專屬 IP 後，下一次部署的 override 把沒有指定位址的主機 port 改綁到該 IP（每個 IP 各一筆），並注入 `CALOUD_BIND_IP`／`CALOUD_BIND_IPS` 給 host 網路的服務。部署成功後把套用的位址寫入 `apps.bind_ips`；與目前的分配不同時，後台標示「重新部署後生效」。分配與收回不會自動重新部署。
 - 環境取得專屬 IP、IP 檢查通過、而且平臺子網域所屬的網域池有 Cloudflare 權杖時，`service::ips` 建立 `<子網域>.<池>` 的 A／AAAA 記錄（不經代理），收回或改派時先刪除記錄再變更分配。狀態在 `ip_assignments.dns_status`。
@@ -226,9 +227,9 @@ MCP 用戶端 ──POST /mcp (Bearer cld_…)──► mcp.rs ──► service
 | `login_relays` | `id`、`nonce`、`secret_hash`、`link`、`response`、`expires_at` | 跨裝置 QR 登入：綁定發起的瀏覽器，暫存錢包回傳的結果（10 分鐘，ADR 0030） | FR-AUTH-09 |
 | `apps` | `id`（UUID） | compose 原文、狀態、最後錯誤；來源（上傳／Git：網址、ref、目錄、檔名）、環境變數、指定 service、特權；`bind_ips`：最近一次成功部署套用的專屬 IP（ADR 0037 §5） | FR-APP-*、FR-OPS-17 |
 | `domains` | `hostname` | 驗證 token、是否已驗證、綁定的 app/service/port、轉發目標主機、TLS 模式（一般／直通）與直通 port、TLS 狀態；用途 `scope`（system／user）；用戶網域另有所屬托管網域 `parent`、指向的專案與環境（`project`、`env_subdomain`，刪除時設為 NULL）、TXT 失效起始時間與上次檢查時間、DNS 是否已指向與檢查時間（ADR 0038） | FR-DOM-* |
-| `ip_addresses` | `address` | 固定 IP：所在位置（`edge` 或網段群組）、實際綁定位址（一對一 NAT 時）、用途（shared／dedicated）、狀態（pending／ready／unreachable）、備註、檢查時間（ADR 0037） | FR-OPS-16 |
-| `ip_assignments` | `address` | 專屬 IP 的分配：對象種類（app／environment／domain）與對象、分配者與時間；一個 IP 一個對象；Cloudflare 記錄的狀態 `dns_status`（none／pending／ok／error）與 `dns_error` | FR-OPS-17 |
-| `ip_forwards` | `address`＋`port` | 專屬 IP 的 TCP port 轉發：對象的 service 與 port、是否對服務送出 PROXY protocol；每個 IP 最多 32 筆；隨 IP 刪除、收回或改派而清除（ADR 0041） | FR-OPS-18 |
+| `ip_addresses` | `address` | 固定 IP：所在位置（`edge` 或網段群組）、實際綁定位址（一對一 NAT 時）、用途（shared／dedicated）、狀態（pending／ready／unreachable）、直連 IP 由節點回報的錯誤 `error`、備註、檢查時間（ADR 0037、ADR 0042） | FR-OPS-16 |
+| `ip_assignments` | `address` | 專屬 IP 的分配：對象種類（app／environment／domain）與對象、分配者與時間；一個 IP 一個對象；`egress`：直連 IP 是否也作為環境的出站 IP（ADR 0042）；Cloudflare 記錄的狀態 `dns_status`（none／pending／ok／error）與 `dns_error` | FR-OPS-17 |
+| `ip_forwards` | `address`＋`port` | 專屬 IP 的 port 轉發：協定（tcp／udp，udp 只限直連 IP）、對象的 service 與 port、是否對服務送出 PROXY protocol；每個 IP 最多 32 筆；隨 IP 刪除、收回或改派而清除（ADR 0041） | FR-OPS-18 |
 | `failover_settings` | `id`（固定 1） | 自動搬移：是否啟用、門檻秒數（預設 300）、暫停原因（ADR 0039） | FR-OPS-20、FR-OPS-21 |
 | `node_orphans` | `(node, env)` | 節點重新連線時被停下的殘留環境與停止時間；節點刪除時一併刪除 | FR-OPS-21 |
 | `domain_settings` | `id`（固定 1） | 用戶托管網域的全站上限：每位用戶的托管網域數（預設 5）、每個托管網域的主機名稱數（預設 20） | FR-DOM-13 |
@@ -239,7 +240,7 @@ MCP 用戶端 ──POST /mcp (Bearer cld_…)──► mcp.rs ──► service
 | `certificates` | `name` | 憑證：類型（dns01／http01）、名稱清單、狀態（pending／issued／failed）、到期、錯誤、下次重試 | FR-OPS-10、FR-DOM-05 |
 | `reserved_names` | `name` | 子網域保留字 | FR-OPS-03、FR-ENV-07 |
 | `blocked_hosts` | `hostname` | 封鎖的主機名稱、理由、操作者 | FR-OPS-03 |
-| `nodes` | `id`（UUID） | 名稱、擁有者（空值＝平臺節點）、偵測規格、可配置量、已配置量、狀態（active／draining／offline）、節點權杖雜湊、最後心跳；自動搬移開關 `failover`（ADR 0039） | FR-OPS-04、FR-OPS-06 |
+| `nodes` | `id`（UUID） | 名稱、擁有者（空值＝平臺節點）、偵測規格、可配置量、已配置量、狀態（active／draining／offline）、節點權杖雜湊、最後心跳；自動搬移開關 `failover`（ADR 0039）；網段群組 `segment`（ADR 0042） | FR-OPS-04、FR-OPS-06、FR-OPS-19 |
 | `node_join_tokens` | `token_hash` | 一次性加入權杖、擁有者、到期、使用時間 | FR-OPS-04 |
 | `projects` | `id`（UUID） | 平臺專案：擁有者、名稱、儲存庫網址、ref、預設分支、根目錄、狀態（analyzing／needs_review／confirmed／error）、錯誤、已確認的解析、GitHub 安裝與儲存庫全名（私有儲存庫）、記憶體與 CPU 合計上限（NULL＝每個服務 1 GB、1 核，ADR 0025）、部署策略（auto／recreate，ADR 0031）；節點離線時的搬移方式 `failover`（auto／restore／manual，NULL＝依有無 volume，ADR 0039） | FR-GH-01、FR-GH-04、FR-AN-06、FR-AN-10 |
 | `github_app` | `id`（固定 1） | GitHub App：App ID、slug、Client ID；client secret、私鑰、webhook secret 的密文與提示 | FR-GH-05 |

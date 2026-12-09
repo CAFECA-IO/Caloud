@@ -1886,7 +1886,7 @@ async function renderIps() {
     `<section class="c-card"><div class="c-card__body c-card__body--flush"><div class="c-table-wrap"><table class="c-table">
       <thead><tr><th>位址</th><th>用途</th><th>狀態</th><th>分配給</th><th><span class="u-sr-only">操作</span></th></tr></thead><tbody id="ips">${skeletonRows(5)}</tbody></table></div></div></section>
     <p class="c-msg c-msg--danger" id="ips-msg" role="alert"></p>
-    <p class="u-small u-muted">「檢查」會從平臺連到該 IP 的 80 port，確認連線經轉接容器送達。轉接容器還沒接手 80／443 之前，檢查結果會是「連不到」。只有「可用」的 IP 會拿來請用戶設定 DNS。</p>`;
+    <p class="u-small u-muted">Edge 的 IP：「檢查」會從平臺連到該 IP 的 80 port，確認連線經轉接容器送達。轉接容器還沒接手 80／443 之前，檢查結果會是「連不到」。只有「可用」的 IP 會拿來請用戶設定 DNS。Runner 直連的 IP：分配後由環境所在的節點綁定並回報狀態，「檢查」會請節點重新套用。</p>`;
   $("#ip-new").addEventListener("click", () => openIp());
   await drawIps();
 }
@@ -1899,7 +1899,7 @@ async function drawIps() {
     const target = i.usage === "shared" ? '<span class="u-muted">所有網域</span>'
       : !i.target ? '<span class="u-muted">尚未分配（不服務任何網域）</span>'
       : `${esc(i.target_label || "對象已不存在")}<div class="c-table__secondary">${esc(IP_KIND[i.target_kind] || i.target_kind)}</div>${ipNotes(i)}`;
-    return `<tr data-ip="${esc(i.address)}"><td><div class="c-table__primary u-mono">${esc(i.address)}</div>${i.note ? `<div class="c-table__secondary">${esc(i.note)}</div>` : ""}</td>
+    return `<tr data-ip="${esc(i.address)}"><td><div class="c-table__primary u-mono">${esc(i.address)}</div><div class="c-table__secondary">${i.location === "edge" ? "Edge" : `Runner 直連 · ${esc(i.location)}${i.node_name ? `（${esc(i.node_name)}）` : ""}`}</div>${i.note ? `<div class="c-table__secondary">${esc(i.note)}</div>` : ""}</td>
       <td>${i.usage === "shared" ? "共用" : "專屬"}</td><td>${statusPill("ip", i.status)}</td><td>${target}</td>
       <td><div class="c-table__actions"><button class="c-btn c-btn--sm" data-ip-act="check">${icon("refresh")}<span>檢查</span></button>
         ${i.usage === "dedicated" ? `<button class="c-btn c-btn--sm" data-ip-act="assign">${icon("link")}<span>${i.target ? "改派" : "分配"}</span></button>` : ""}
@@ -1914,7 +1914,8 @@ document.addEventListener("click", async (e) => {
   const address = btn.closest("tr").dataset.ip, ip = state.ips.find((x) => x.address === address), base = `/api/admin/ips/${encodeURIComponent(address)}`;
   const act = btn.dataset.ipAct;
   try {
-    if (act === "check") { const r = await busy(btn, api(`${base}/check`, { method: "POST" })); toast(r.status === "ready" ? `${address} 可用` : `${address} 連不到，或連線沒有經過轉接容器`, r.status === "ready" ? "success" : "danger"); }
+    if (act === "check" && ip.location !== "edge") { await busy(btn, api(`${base}/check`, { method: "POST" })); toast("已請節點重新套用，狀態稍後更新"); }
+    else if (act === "check") { const r = await busy(btn, api(`${base}/check`, { method: "POST" })); toast(r.status === "ready" ? `${address} 可用` : `${address} 連不到，或連線沒有經過轉接容器`, r.status === "ready" ? "success" : "danger"); }
     else if (act === "assign") return openIpAssign(ip);
     else if (act === "forwards") return openIpForwards(ip);
     else if (act === "edit") return openIp(ip);
@@ -1931,7 +1932,9 @@ document.addEventListener("click", async (e) => {
 /** 分配的附註：系統服務是否已套用、Cloudflare 記錄的狀態（ADR 0037 §5） */
 function ipNotes(i) {
   const notes = [];
-  if (i.forwards) notes.push(`TCP port 轉發 ${i.forwards} 筆`);
+  if (i.forwards) notes.push(`port 轉發 ${i.forwards} 筆`);
+  if (i.egress) notes.push("出站也用這個 IP");
+  if (i.error) notes.push(`節點回報：${i.error}`);
   if (i.redeploy_needed) notes.push("重新部署這個系統服務後，主機 port 才會綁到這個 IP");
   if (i.dns_status === "ok") notes.push("平臺子網域的 DNS 記錄已建立");
   else if (i.dns_status === "pending") notes.push("DNS 記錄等待建立：IP 檢查通過後自動建立");
@@ -1939,11 +1942,15 @@ function ipNotes(i) {
   return notes.map((n) => `<div class="c-table__secondary">${esc(n)}</div>`).join("");
 }
 /** 登記或編輯固定 IP */
-function openIp(ip) {
-  const dr = drawer({ title: ip ? ip.address : "登記固定 IP", subtitle: "只登記 Edge 主機（主控台所在的主機）網卡上的 IP。Runner 節點的 IP 不在這裡登記。", onClose: () => currentPage() === "ips" && drawIps() });
+async function openIp(ip) {
+  const dr = drawer({ title: ip ? ip.address : "登記固定 IP", subtitle: "Edge：主控台所在主機網卡上的 IP。Runner 直連：節點網段群組裡的 IP，分配後由節點自己綁定，不要先手動加到網卡上。", onClose: () => currentPage() === "ips" && drawIps() });
   const usage = ip?.usage || "shared";
+  // Runner 直連的位置：有節點的網段群組（ADR 0042）
+  let segments = [];
+  if (!ip) { try { segments = [...new Set((await api("/api/admin/nodes")).map((n) => n.segment).filter(Boolean))].sort(); } catch { /* 沒有群組時只顯示 Edge */ } }
   dr.body.innerHTML = `<div class="l-stack">
-    ${ip ? "" : `<label class="c-field"><span class="c-field__label">IP 位址</span><input class="c-input u-mono" id="ip-addr" placeholder="203.0.113.10" autocomplete="off" spellcheck="false"></label>`}
+    ${ip ? "" : `<label class="c-field"><span class="c-field__label">IP 位址</span><input class="c-input u-mono" id="ip-addr" placeholder="203.0.113.10" autocomplete="off" spellcheck="false"></label>
+    <label class="c-field"><span class="c-field__label">位置</span><select class="c-select" id="ip-loc"><option value="edge">Edge（經平臺轉發）</option>${segments.map((g) => `<option value="${esc(g)}">Runner 直連 · ${esc(g)}</option>`).join("")}</select><span class="c-field__hint">Runner 直連只能是專屬 IP、只支援 IPv4；群組在「Runner 節點」頁設定。</span></label>`}
     <div class="c-field"><span class="c-field__label">用途</span>
       <label class="c-check"><input type="radio" name="ip-usage" value="shared" ${usage === "shared" ? "checked" : ""}><span>共用：沒有專屬 IP 的網域都指到這裡</span></label>
       <label class="c-check"><input type="radio" name="ip-usage" value="dedicated" ${usage === "dedicated" ? "checked" : ""}><span>專屬：分配給一個對象，只服務它的網域</span></label></div>
@@ -1956,14 +1963,15 @@ function openIp(ip) {
     const body = { usage: $("[name='ip-usage']:checked", dr.el).value, note: $("#ip-note", dr.el).value };
     try {
       if (ip) await busy(e.currentTarget, api(`/api/admin/ips/${encodeURIComponent(ip.address)}`, { method: "PUT", body }));
-      else await busy(e.currentTarget, api("/api/admin/ips", { method: "POST", body: { address: $("#ip-addr", dr.el).value, ...body } }));
+      else await busy(e.currentTarget, api("/api/admin/ips", { method: "POST", body: { address: $("#ip-addr", dr.el).value, location: $("#ip-loc", dr.el).value, ...body } }));
       toast(ip ? "已儲存" : "已登記"); dr.close();
     } catch (err) { showMsg($("#ip-err", dr.el), err); }
   });
 }
 /** 分配或改派專屬 IP（FR-OPS-17） */
 async function openIpAssign(ip) {
-  const dr = drawer({ title: `分配 ${ip.address}`, subtitle: "這個 IP 的 80／443 只會服務分配對象的網域，其他網域回 404。", onClose: () => currentPage() === "ips" && drawIps() });
+  const direct = ip.location !== "edge";
+  const dr = drawer({ title: `分配 ${ip.address}`, subtitle: direct ? "這個 IP 會掛在環境所在的節點上。要開哪些 port 由「轉發」決定，其餘 port 一律不通；網域與 HTTPS 仍經 Edge，不受影響。" : "這個 IP 的 80／443 只會服務分配對象的網域，其他網域回 404。", onClose: () => currentPage() === "ips" && drawIps() });
   dr.body.innerHTML = `<p class="u-muted">載入中…</p>`;
   let opts;
   try {
@@ -1977,8 +1985,9 @@ async function openIpAssign(ip) {
   const kind0 = ip.target_kind || "environment";
   dr.body.innerHTML = `<div class="l-stack">
     ${ip.forwards ? `<div class="c-banner c-banner--warning">${icon("alert")}<div class="c-banner__body"><span class="u-small">改派到另一個對象時，這個 IP 的 ${ip.forwards} 筆 TCP port 轉發會清除。</span></div></div>` : ""}
-    <label class="c-field"><span class="c-field__label">對象種類</span><select class="c-select" id="ia-kind">${Object.entries(IP_KIND).map(([k, v]) => `<option value="${k}" ${k === kind0 ? "selected" : ""}>${v}</option>`).join("")}</select></label>
+    <label class="c-field"><span class="c-field__label">對象種類</span><select class="c-select" id="ia-kind">${Object.entries(IP_KIND).filter(([k]) => !direct || k === "environment").map(([k, v]) => `<option value="${k}" ${k === kind0 ? "selected" : ""}>${v}</option>`).join("")}</select></label>
     <label class="c-field"><span class="c-field__label">對象</span><select class="c-select" id="ia-target"></select><span class="c-field__hint" id="ia-hint"></span></label>
+    ${direct ? UI.switchHtml({ id: "ia-egress", label: "出站也用這個 IP", hint: "環境往外連線時，對方看到的來源是這個 IP。關閉時是節點自己的 IP。", checked: !!ip.egress }) : ""}
     <span class="c-field__error" id="ia-err" role="alert"></span>
     <div><button class="c-btn c-btn--primary" id="ia-save">${icon("link")}<span>${ip.target ? "改派" : "分配"}</span></button></div></div>`;
   const kind = $("#ia-kind", dr.el), target = $("#ia-target", dr.el);
@@ -1986,34 +1995,36 @@ async function openIpAssign(ip) {
   const fill = () => {
     target.innerHTML = opts[kind.value].map(([v, label]) => `<option value="${esc(v)}" ${v === ip.target ? "selected" : ""}>${esc(label)}</option>`).join("");
     $("#ia-save", dr.el).disabled = !opts[kind.value].length;
-    $("#ia-hint", dr.el).textContent = opts[kind.value].length ? `在這個 IP 上服務：${HINT[kind.value]}` : "沒有可以選的對象。";
+    $("#ia-hint", dr.el).textContent = !opts[kind.value].length ? "沒有可以選的對象。" : direct ? `環境必須在網段群組「${ip.location}」的節點上。` : `在這個 IP 上服務：${HINT[kind.value]}`;
   };
   kind.addEventListener("change", fill);
   fill();
   $("#ia-save", dr.el).addEventListener("click", async (e) => {
     showMsg($("#ia-err", dr.el), null);
-    try { await busy(e.currentTarget, api(`/api/admin/ips/${encodeURIComponent(ip.address)}/assignment`, { method: "PUT", body: { kind: kind.value, target: target.value } })); toast(kind.value === "app" ? `${ip.address} 已分配，重新部署系統服務後 port 才會改綁` : `${ip.address} 已分配`); dr.close(); }
+    try { await busy(e.currentTarget, api(`/api/admin/ips/${encodeURIComponent(ip.address)}/assignment`, { method: "PUT", body: { kind: kind.value, target: target.value, egress: !!$("#ia-egress", dr.el)?.checked } })); toast(kind.value === "app" ? `${ip.address} 已分配，重新部署系統服務後 port 才會改綁` : `${ip.address} 已分配`); dr.close(); }
     catch (err) { showMsg($("#ia-err", dr.el), err); }
   });
 }
 /** 專屬 IP 的 TCP port 轉發（FR-OPS-18，ADR 0041） */
 async function openIpForwards(ip) {
   const base = `/api/admin/ips/${encodeURIComponent(ip.address)}/forwards`;
-  const dr = drawer({ title: `${ip.address} 的 port 轉發`, subtitle: `把這個 IP 的 TCP port 原封轉給 ${ip.target_label || "分配對象"} 的服務。80 與 443 由網域處理，不在這裡設定。`, onClose: () => currentPage() === "ips" && drawIps() });
+  const direct = ip.location !== "edge";
+  const dr = drawer({ title: `${ip.address} 的 port 轉發`, subtitle: direct ? `把這個 IP 的 TCP／UDP port 直接轉給 ${ip.target_label || "分配對象"} 的服務，不經 Edge。沒有列出的 port 一律不通。` : `把這個 IP 的 TCP port 原封轉給 ${ip.target_label || "分配對象"} 的服務。80 與 443 由網域處理，不在這裡設定。`, onClose: () => currentPage() === "ips" && drawIps() });
   dr.body.innerHTML = `<p class="u-muted">載入中…</p>`;
   const draw = (v) => {
-    const rows = v.forwards.map((f) => `<tr data-port="${f.port}"><td class="u-mono">${f.port}</td><td><span class="u-mono">${esc(f.service)}:${f.target_port}</span>${f.proxy_protocol ? '<div class="c-table__secondary">送出 PROXY protocol 標頭</div>' : ""}</td>
-      <td>${statusPill("forward", String(f.listening))}</td>
+    const rows = v.forwards.map((f) => `<tr data-port="${f.port}" data-protocol="${esc(f.protocol)}"><td class="u-mono">${f.port}${direct ? `／${esc(f.protocol)}` : ""}</td><td><span class="u-mono">${esc(f.service)}:${f.target_port}</span>${f.proxy_protocol ? '<div class="c-table__secondary">送出 PROXY protocol 標頭</div>' : ""}</td>
+      <td>${direct ? statusPill("ip", ip.status) : statusPill("forward", String(f.listening))}</td>
       <td><div class="c-table__actions"><button class="c-btn c-btn--ghost c-btn--icon c-btn--sm" data-fw-del aria-label="移除 ${f.port} 的轉發" title="移除">${icon("trash")}</button></div></td></tr>`).join("")
       || `<tr><td colspan="4" class="u-muted">還沒有轉發。</td></tr>`;
     dr.body.innerHTML = `<div class="l-stack">
       <div class="c-table-wrap"><table class="c-table"><thead><tr><th>對外 port</th><th>轉給</th><th>狀態</th><th><span class="u-sr-only">操作</span></th></tr></thead><tbody>${rows}</tbody></table></div>
-      <p class="u-small u-muted">「監聽失敗」表示這個 IP 沒有掛在主機網卡上，或 port 已被主機上其他程式使用。「未知」表示轉接容器沒有回報：還沒啟動，或剛變更還沒同步（約 3 秒）。</p>
+      <p class="u-small u-muted">${direct ? "狀態是這個 IP 在節點上的狀態；變更後幾秒內由節點套用。" : "「監聽失敗」表示這個 IP 沒有掛在主機網卡上，或 port 已被主機上其他程式使用。「未知」表示轉接容器沒有回報：還沒啟動，或剛變更還沒同步（約 3 秒）。"}</p>
       <h3 class="c-card__title">新增轉發</h3>
-      <label class="c-field"><span class="c-field__label">對外 port</span><input class="c-input u-mono" id="fw-port" inputmode="numeric" placeholder="5432" autocomplete="off"><span class="c-field__hint">1–65535。不可使用 25、80、443 與 Caloud 自己的 port；填已有的 port 會更新那一筆。</span></label>
+      <label class="c-field"><span class="c-field__label">對外 port</span><input class="c-input u-mono" id="fw-port" inputmode="numeric" placeholder="5432" autocomplete="off"><span class="c-field__hint">${direct ? "1–65535，不可使用 25" : "1–65535。不可使用 25、80、443 與 Caloud 自己的 port"}；填已有的 port 會更新那一筆。</span></label>
+      ${direct ? `<label class="c-field"><span class="c-field__label">協定</span><select class="c-select" id="fw-proto"><option value="tcp">TCP</option><option value="udp">UDP</option></select></label>` : ""}
       <label class="c-field"><span class="c-field__label">服務</span><select class="c-select" id="fw-service">${v.services.map((x) => `<option>${esc(x)}</option>`).join("")}</select></label>
       <label class="c-field"><span class="c-field__label">服務的 port</span><input class="c-input u-mono" id="fw-target" inputmode="numeric" placeholder="5432" autocomplete="off"></label>
-      ${UI.switchHtml({ id: "fw-proxy", label: "送出 PROXY protocol 標頭", hint: "讓服務看得到訪客的 IP。服務必須支援 PROXY protocol v2，否則連線會失敗。" })}
+      ${direct ? "" : UI.switchHtml({ id: "fw-proxy", label: "送出 PROXY protocol 標頭", hint: "讓服務看得到訪客的 IP。服務必須支援 PROXY protocol v2，否則連線會失敗。" })}
       <div class="c-banner c-banner--warning">${icon("alert")}<div class="c-banner__body"><span class="u-small">轉發後這個 port 對整個網際網路開放，存取控制（密碼、來源限制）由服務自己負責。</span></div></div>
       <span class="c-field__error" id="fw-err" role="alert"></span>
       <div><button class="c-btn c-btn--primary" id="fw-save" ${v.services.length ? "" : "disabled"}>${icon("plus")}<span>新增轉發</span></button></div></div>`;
@@ -2021,13 +2032,13 @@ async function openIpForwards(ip) {
       showMsg($("#fw-err", dr.el), null);
       const port = Number($("#fw-port", dr.el).value), target = Number($("#fw-target", dr.el).value || port);
       if (!Number.isInteger(port) || !Number.isInteger(target) || port < 1 || target < 1) return showMsg($("#fw-err", dr.el), new Error("請輸入 1–65535 之間的 port。"));
-      try { draw(await busy(e.currentTarget, api(`${base}/${port}`, { method: "PUT", body: { service: $("#fw-service", dr.el).value, target_port: target, proxy_protocol: $("#fw-proxy", dr.el).checked } }))); toast(`已轉發 ${port}`); }
+      try { draw(await busy(e.currentTarget, api(`${base}/${port}`, { method: "PUT", body: { service: $("#fw-service", dr.el).value, target_port: target, protocol: $("#fw-proto", dr.el)?.value || "tcp", proxy_protocol: !!$("#fw-proxy", dr.el)?.checked } }))); toast(`已轉發 ${port}`); }
       catch (err) { showMsg($("#fw-err", dr.el), err); }
     });
     $$("[data-fw-del]", dr.el).forEach((b) => b.addEventListener("click", async () => {
-      const port = b.closest("tr").dataset.port;
-      if (!(await confirmDialog({ title: `移除 ${port} 的轉發？`, body: "轉接容器會在幾秒內停止監聽這個 port，進行中的連線不受影響。", confirmText: "移除" }))) return;
-      try { draw(await api(`${base}/${port}`, { method: "DELETE" })); toast(`已移除 ${port}`); } catch (err) { toast(err.message, "danger"); }
+      const { port, protocol } = b.closest("tr").dataset;
+      if (!(await confirmDialog({ title: `移除 ${port} 的轉發？`, body: direct ? "節點會在幾秒內關閉這個 port。" : "轉接容器會在幾秒內停止監聽這個 port，進行中的連線不受影響。", confirmText: "移除" }))) return;
+      try { draw(await api(`${base}/${port}?protocol=${protocol}`, { method: "DELETE" })); toast(`已移除 ${port}`); } catch (err) { toast(err.message, "danger"); }
     }));
   };
   try { draw(await api(base)); } catch (err) { dr.body.innerHTML = `<p class="c-msg c-msg--danger" role="alert">${esc(err.message)}</p>`; }
@@ -2091,20 +2102,35 @@ async function renderNodes() {
         ? ` ${tag("cpu", "success", `GPU 就緒：驅動 ${sp.gpu_driver || ""}，以 gVisor nvproxy 執行`)}<div class="c-table__secondary">${gpus.map((g) => `${esc(g.name)} · ${Math.round(g.memory_mb / 1024)} GB`).join("、")}</div>`
         : ` ${tag("cpu", "warning", "GPU 未就緒")}<div class="c-table__secondary">${esc(gpus.map((g) => g.name).join("、"))}：${esc(sp.gpu_check || "")}</div>`;
     return `<tr data-node="${esc(n.id)}">
-      <td><div class="c-table__primary">${esc(n.name)}</div><div class="c-table__secondary u-mono">${esc(n.id)} · ${sp.cpu_cores} 核 · ${(sp.memory_bytes / GB).toFixed(0)} GB · 磁碟剩 ${(sp.disk_free_bytes / GB).toFixed(0)} GB · agent ${esc(sp.agent_version)}${sp.agent_commit ? ` ${esc(sp.agent_commit)}` : ""}${sp.agent_commit && sp.agent_commit !== "dev" && BUILD !== "dev" && sp.agent_commit !== BUILD ? ` ${tag("refresh", "warning", `需要更新：控制面為 ${BUILD}`)}` : ""}</div></td>
+      <td><div class="c-table__primary">${esc(n.name)}</div><div class="c-table__secondary u-mono">${esc(n.id)} · ${sp.cpu_cores} 核 · ${(sp.memory_bytes / GB).toFixed(0)} GB · 磁碟剩 ${(sp.disk_free_bytes / GB).toFixed(0)} GB · agent ${esc(sp.agent_version)}${sp.agent_commit ? ` ${esc(sp.agent_commit)}` : ""}${sp.agent_commit && sp.agent_commit !== "dev" && BUILD !== "dev" && sp.agent_commit !== BUILD ? ` ${tag("refresh", "warning", `需要更新：控制面為 ${BUILD}`)}` : ""}</div>${n.segment ? `<div class="c-table__secondary">網段群組：${esc(n.segment)}</div>` : ""}</td>
       <td>${statusPill("node", n.status)}</td>
       <td class="u-small">${check}${gpu}</td>
       <td class="u-small u-nowrap u-mono">${n.allocated.cpu_millis}m / ${n.allocatable.cpu_millis}m<br>${(n.allocated.memory_bytes / GB).toFixed(1)} / ${(n.allocatable.memory_bytes / GB).toFixed(1)} GB</td>
       <td class="u-small u-nowrap">${relTime(n.last_seen)}</td>
-      <td><div class="c-table__actions">${n.status === "draining" ? `<button class="c-btn c-btn--sm" data-node-act="activate">${icon("play")}<span>啟用</span></button>` : `<button class="c-btn c-btn--sm" data-node-act="drain">${icon("stop")}<span>排空</span></button>`}</div></td></tr>`;
+      <td><div class="c-table__actions">${n.owner ? "" : `<button class="c-btn c-btn--sm" data-node-act="segment" data-segment="${esc(n.segment || "")}" data-name="${esc(n.name)}">群組</button>`}${n.status === "draining" ? `<button class="c-btn c-btn--sm" data-node-act="activate">${icon("play")}<span>啟用</span></button>` : `<button class="c-btn c-btn--sm" data-node-act="drain">${icon("stop")}<span>排空</span></button>`}</div></td></tr>`;
   }).join("") || `<tr><td colspan="6">${empty({ iconName: "box", title: "還沒有 Runner 節點", body: "按「加入節點」產生一次性加入權杖，在 Runner 主機上執行安裝指令。" })}</td></tr>`;
 }
 document.addEventListener("click", async (e) => {
   const b = e.target.closest("#nodes [data-node-act]"); if (!b) return;
   const id = b.closest("tr").dataset.node;
+  if (b.dataset.nodeAct === "segment") return openNodeSegment(id, b.dataset.name, b.dataset.segment);
   try { await busy(b, api(`/api/admin/nodes/${encodeURIComponent(id)}/${b.dataset.nodeAct}`, { method: "POST" })); toast(b.dataset.nodeAct === "drain" ? "已排空，不再接新環境" : "已啟用"); renderNodes(); }
   catch (err) { toast(err.message, "danger"); }
 });
+/** 節點的網段群組（FR-OPS-19，ADR 0042） */
+function openNodeSegment(id, name, segment) {
+  const dr = drawer({ title: `${name} 的網段群組`, subtitle: "同一個群組的節點必須在同一個網段。群組內的專屬 IP 會掛在環境所在的節點上，流量不經 Edge。", onClose: () => currentPage() === "nodes" && renderNodes() });
+  dr.body.innerHTML = `<div class="l-stack">
+    <label class="c-field"><span class="c-field__label">群組名稱</span><input class="c-input u-mono" id="seg-name" maxlength="32" placeholder="office-hinet" value="${esc(segment)}" autocomplete="off" spellcheck="false"><span class="c-field__hint">小寫英數與「-」。留空表示這個節點不使用直連的專屬 IP。</span></label>
+    <span class="c-field__error" id="seg-err" role="alert"></span>
+    <div><button class="c-btn c-btn--primary" id="seg-save">${icon("check")}<span>儲存</span></button></div></div>`;
+  $("#seg-name", dr.el).focus();
+  $("#seg-save", dr.el).addEventListener("click", async (e) => {
+    showMsg($("#seg-err", dr.el), null);
+    try { await busy(e.currentTarget, api(`/api/admin/nodes/${encodeURIComponent(id)}/segment`, { method: "PUT", body: { segment: $("#seg-name", dr.el).value.trim() || null } })); toast("已儲存"); dr.close(); }
+    catch (err) { showMsg($("#seg-err", dr.el), err); }
+  });
+}
 async function openJoin() {
   const dr = drawer({ title: "加入 Runner 節點", subtitle: "加入權杖只顯示這一次，60 分鐘內有效、只能使用一次。", onClose: () => currentPage() === "nodes" && renderNodes() });
   dr.body.innerHTML = `<span class="c-skeleton"></span>`;

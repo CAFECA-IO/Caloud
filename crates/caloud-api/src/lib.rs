@@ -167,6 +167,7 @@ pub fn router(state: AppState) -> Router {
         // 自動搬移（ADR 0039）
         .route("/api/admin/failover", get(admin::failover).put(admin::set_failover))
         .route("/api/admin/nodes/{id}/failover", put(admin::set_node_failover))
+        .route("/api/admin/nodes/{id}/segment", put(admin::set_node_segment))
         .route("/api/admin/nodes/{id}/orphans/{env}", delete(admin::delete_orphan))
         .route("/api/admin/nodes/{id}/activate", post(admin::activate_node))
         .route("/api/admin/environments", get(admin::list_envs).post(admin::create_env))

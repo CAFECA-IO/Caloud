@@ -2076,6 +2076,31 @@ async fn raw_agent(env: &Env, first: Value) -> Value {
     }
 }
 
+// ADR 0042 §5：agent 以 WebSocket Ping 確認控制面還活著（直連 IP 的失聯判斷），控制面必須回 Pong
+#[tokio::test]
+async fn control_plane_answers_agent_pings() {
+    use futures_util::{SinkExt, StreamExt};
+    use tokio_tungstenite::tungstenite::Message;
+    let env = Env::new().await;
+    let (admin, _) = admin_and_member(&env).await;
+    let (_, jt) = env.call("POST", "/api/admin/nodes/join-tokens", &admin, Some(json!({}))).await;
+    let url = format!("{}/agent/v1/connect", env.base.replacen("http://", "ws://", 1));
+    let (mut ws, _) = tokio_tungstenite::connect_async(url).await.unwrap();
+    let register = json!({ "type": "register", "join_token": jt["token"], "name": "ping-node", "specs": test_specs() });
+    ws.send(Message::Text(register.to_string().into())).await.unwrap();
+    ws.send(Message::Ping(b"hi".to_vec().into())).await.unwrap();
+    let pong = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let Message::Pong(p) = ws.next().await.unwrap().unwrap() {
+                return p;
+            }
+        }
+    })
+    .await
+    .expect("控制面沒有回 Pong");
+    assert_eq!(&pong[..], b"hi");
+}
+
 fn test_specs() -> Value {
     json!({ "cpu_cores": 8, "arch": "x86_64", "memory_bytes": 34359738368u64, "disk_free_bytes": 1, "os": "test",
             "gvisor": true, "buildkit": true, "agent_version": "0.1.0" })
@@ -2800,6 +2825,7 @@ async fn admin_opens_environment_on_isolated_runner() {
                 state_dir: env_ref.dir.join(name),
                 envs: EnvRunner::new(docker, env_ref.dir.join(name), vec!["1.1.1.1".into()]),
                 check,
+                ips: Default::default(),
             };
             let agent = tokio::spawn(async move { run_once(&opts).await });
             let node = wait_node(env_ref, &admin, name, "active").await;
@@ -3004,6 +3030,7 @@ async fn project_deploys_to_production_through_runner() {
                     reason: None,
                     ..Default::default()
                 },
+                ips: Default::default(),
             };
             let agent = tokio::spawn(async move { run_once(&opts).await });
             wait_node(env_ref, &admin, name, "active").await;
@@ -3244,6 +3271,7 @@ async fn project_vars_are_encrypted_and_injected() {
             reason: None,
             ..Default::default()
         },
+        ips: Default::default(),
     };
     let agent = tokio::spawn(async move { run_once(&opts).await });
     wait_node(&env, &admin, "runner-vars", "active").await;
@@ -3437,6 +3465,7 @@ async fn verification_reports_gate_and_compare() {
             reason: None,
             ..Default::default()
         },
+        ips: Default::default(),
     };
     let agent = tokio::spawn(async move { run_once(&opts).await });
     wait_node(&env, &admin, "runner-v", "active").await;
@@ -3822,6 +3851,7 @@ async fn settings_carry_over_rollback_vars_and_volume() {
             reason: None,
             ..Default::default()
         },
+        ips: Default::default(),
     };
     let agent = tokio::spawn(async move { run_once(&opts).await });
     wait_node(&env, &admin, "runner-s", "active").await;
@@ -4056,6 +4086,7 @@ async fn project_resource_limits() {
             reason: None,
             ..Default::default()
         },
+        ips: Default::default(),
     };
     let agent = tokio::spawn(async move { run_once(&opts).await });
     wait_node(&env, &admin, "runner-l", "active").await;
@@ -4151,6 +4182,7 @@ async fn project_pause_and_resume() {
             reason: None,
             ..Default::default()
         },
+        ips: Default::default(),
     };
     let agent = tokio::spawn(async move { run_once(&opts).await });
     wait_node(&env, &admin, "runner-p", "active").await;
@@ -4293,6 +4325,7 @@ async fn staging_deploys_sleeps_and_wakes() {
             reason: None,
             ..Default::default()
         },
+        ips: Default::default(),
     };
     let agent = tokio::spawn(async move { run_once(&opts).await });
     wait_node(&env, &admin, "runner-s", "active").await;
@@ -5202,6 +5235,7 @@ async fn checks_pr_quota_and_release_tasks() {
             reason: None,
             ..Default::default()
         },
+        ips: Default::default(),
     };
     let agent = tokio::spawn(async move { run_once(&opts).await });
     wait_node(&env, &admin, "runner-c", "active").await;
@@ -5549,6 +5583,7 @@ async fn gpu_projects_only_go_to_gpu_ready_nodes() {
                     gpu_ready,
                     gpu_check: (!gpu_ready).then(|| "Docker 沒有 runsc-gpu runtime".into()),
                 },
+                ips: Default::default(),
             };
             let agent = tokio::spawn(async move { run_once(&opts).await });
             wait_node(env_ref, &admin, name, "active").await;
@@ -5723,6 +5758,7 @@ async fn offline_node_envs_are_rebuilt_elsewhere() {
                     reason: None,
                     ..Default::default()
                 },
+                ips: Default::default(),
             };
             let agent = tokio::spawn(async move { run_once(&opts).await });
             let node = wait_node(env, &admin, name, "active").await;
@@ -5850,6 +5886,7 @@ async fn offline_node_production_fails_over_automatically() {
                     reason: None,
                     ..Default::default()
                 },
+                ips: Default::default(),
             };
             let agent = tokio::spawn(async move { run_once(&opts).await });
             let node = wait_node(env, &admin, name, "active").await;
@@ -6578,7 +6615,7 @@ async fn admin_manages_ip_port_forwards() {
     assert_eq!(st, StatusCode::OK, "{v}");
     assert_eq!(
         v["forwards"],
-        json!([{ "port": 5432, "service": "db", "target_port": 5432, "proxy_protocol": false, "listening": null }])
+        json!([{ "protocol": "tcp", "port": 5432, "service": "db", "target_port": 5432, "proxy_protocol": false, "listening": null }])
     );
     // 路由立即生效：目標是服務在環境網段的固定 IP，經環境所在節點的通道
     let dst = "203.0.113.9:5432".parse().unwrap();
@@ -6657,6 +6694,247 @@ async fn admin_manages_ip_port_forwards() {
         .await
         .unwrap();
     assert_eq!(actions, ["ip_forward_delete", "ip_forward_set"]);
+}
+
+// FR-OPS-19（ADR 0042）：Runner 直連的專屬 IP：網段群組、只給群組內節點上的 production 環境、
+// TCP／UDP 轉發與出站、真正的 agent 套用清單並回報狀態、收回後移除
+#[tokio::test]
+async fn runner_direct_ip_is_bound_by_the_agent() {
+    use caloud_runner::client::{run_once, Options};
+    use std::os::unix::fs::PermissionsExt;
+    let env = Env::new().await;
+    let (admin, member) = admin_and_member(&env).await;
+    let owner = format!("{:#x}", acct(0xb2));
+
+    // 替身 ip／iptables：記錄指令；`ip addr` 會反映加減過的位址
+    let bin = env.dir.join("ipbin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let script = |name: &str, body: String| {
+        let path = bin.join(name);
+        std::fs::write(
+            &path,
+            format!("#!/bin/sh\necho \"$*\" >> '{}'\n{body}\n", bin.join("cmd.log").display()),
+        )
+        .unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        path.display().to_string()
+    };
+    let addrs = bin.join("addrs");
+    std::fs::write(&addrs, "2: eno1    inet 211.22.118.146/29 scope global eno1\n").unwrap();
+    let ip_bin = script(
+        "ip",
+        format!(
+            "case \"$*\" in *'route show default') echo 'default via 211.22.118.145 dev eno1';; *'addr show dev eno1') cat '{a}';; \
+             'addr add '*) echo \"2: eno1    inet $3 scope global eno1\" >> '{a}';; 'addr del '*) grep -v \" $3 \" '{a}' > '{a}.n'; mv '{a}.n' '{a}';; esac; exit 0",
+            a = addrs.display()
+        ),
+    );
+    let iptables = script("iptables", "exit 0".into());
+    let cmds = || std::fs::read_to_string(bin.join("cmd.log")).unwrap_or_default();
+
+    let (_, jt) = env.call("POST", "/api/admin/nodes/join-tokens", &admin, Some(json!({}))).await;
+    let mut ips = caloud_runner::ips::IpManager::new(env.dir.join("agent-ip"), ip_bin, iptables);
+    ips.arping_bin = "/nonexistent/arping".into();
+    let opts = Options {
+        server: env.base.clone(),
+        join_token: Some(jt["token"].as_str().unwrap().to_string()),
+        name: "runner-ip".into(),
+        state_dir: env.dir.join("agent-ip"),
+        ips,
+        ..Default::default()
+    };
+    let agent = tokio::spawn(async move { run_once(&opts).await });
+    let node = wait_node(&env, &admin, "runner-ip", "active").await;
+    let node_id = node["id"].as_str().unwrap().to_string();
+    assert_eq!(node["segment"], Value::Null);
+
+    // 群組還沒有節點：不能登記；設定群組（名稱檢查、權限）
+    let direct = json!({ "address": "211.22.118.147", "usage": "dedicated", "location": "office" });
+    assert_eq!(
+        env.call("POST", "/api/admin/ips", &admin, Some(direct.clone())).await.0,
+        StatusCode::BAD_REQUEST
+    );
+    let seg = format!("/api/admin/nodes/{node_id}/segment");
+    assert_eq!(
+        env.call("PUT", &seg, &member, Some(json!({ "segment": "office" }))).await.0,
+        StatusCode::FORBIDDEN
+    );
+    for bad in ["Edge", "a b", "-x", &"x".repeat(33)] {
+        assert_eq!(
+            env.call("PUT", &seg, &admin, Some(json!({ "segment": bad }))).await.0,
+            StatusCode::BAD_REQUEST,
+            "{bad}"
+        );
+    }
+    let (st, n) = env.call("PUT", &seg, &admin, Some(json!({ "segment": "Office" }))).await;
+    assert_eq!((st, &n["segment"]), (StatusCode::OK, &json!("office")), "{n}");
+    // 直連 IP：只能是專屬、IPv4
+    for (body, why) in [
+        (json!({ "address": "211.22.118.147", "location": "office" }), "共用"),
+        (
+            json!({ "address": "2001:db8::9", "usage": "dedicated", "location": "office" }),
+            "IPv6",
+        ),
+    ] {
+        assert_eq!(
+            env.call("POST", "/api/admin/ips", &admin, Some(body)).await.0,
+            StatusCode::BAD_REQUEST,
+            "{why}"
+        );
+    }
+    let (st, ip) = env.call("POST", "/api/admin/ips", &admin, Some(direct)).await;
+    assert_eq!((st, &ip["location"]), (StatusCode::CREATED, &json!("office")), "{ip}");
+
+    // 只能分配給這個群組節點上的 production 環境
+    seed_project_env(&env, &owner, "p-dr", "drenv001", &node_id, 13).await;
+    seed_project_env(&env, &owner, "p-dr2", "drenv002", "n-elsewhere", 14).await;
+    let assign = "/api/admin/ips/211.22.118.147/assignment";
+    let (st, _) = env
+        .call("PUT", assign, &admin, Some(json!({ "kind": "domain", "target": "x.dev" })))
+        .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    let (st, e) = env
+        .call("PUT", assign, &admin, Some(json!({ "kind": "environment", "target": "drenv002" })))
+        .await;
+    assert_eq!(st, StatusCode::CONFLICT, "{e}");
+    assert!(e["error"].as_str().unwrap().contains("office"), "{e}");
+    let (st, ip) = env
+        .call(
+            "PUT",
+            assign,
+            &admin,
+            Some(json!({ "kind": "environment", "target": "drenv001", "egress": true })),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK, "{ip}");
+    assert_eq!(
+        (&ip["egress"], &ip["node_name"], &ip["dns_status"]),
+        (&json!(true), &json!("runner-ip"), &json!("none"))
+    );
+
+    // 轉發表：UDP 可以、80 可以（直連不經平臺的 HTTP）、25 與 PROXY protocol 不行
+    let fw = "/api/admin/ips/211.22.118.147/forwards";
+    for (port, body, want) in [
+        (
+            7842,
+            json!({ "service": "web", "target_port": 3000, "protocol": "udp" }),
+            StatusCode::OK,
+        ),
+        (7842, json!({ "service": "api", "target_port": 8080 }), StatusCode::OK),
+        (80, json!({ "service": "web", "target_port": 3000 }), StatusCode::OK),
+        (25, json!({ "service": "web", "target_port": 25 }), StatusCode::BAD_REQUEST),
+        (
+            9000,
+            json!({ "service": "web", "target_port": 1, "proxy_protocol": true }),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            9000,
+            json!({ "service": "web", "target_port": 1, "protocol": "sctp" }),
+            StatusCode::BAD_REQUEST,
+        ),
+    ] {
+        let (st, v) = env.call("PUT", &format!("{fw}/{port}"), &admin, Some(body.clone())).await;
+        assert_eq!(st, want, "{port} {body}: {v}");
+    }
+    let (_, v) = env.call("GET", fw, &admin, None).await;
+    assert_eq!(v["forwards"].as_array().unwrap().len(), 3, "同一個 port 的 tcp 與 udp 是兩筆：{v}");
+    assert_eq!(v["forwards"][0]["listening"], Value::Null);
+    assert!(env.routes.forward_listeners().is_empty(), "直連的轉發不經 Edge");
+
+    // agent 套用：加位址、DNAT（TCP 與 UDP）、其餘丟棄、出站 SNAT；回報後狀態為可用
+    let mut ready = false;
+    for _ in 0..100 {
+        let (_, list) = env.call("GET", "/api/admin/ips", &admin, None).await;
+        if list[0]["status"] == "ready" && cmds().contains("--dport 80 ") {
+            ready = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(30)).await;
+    }
+    let log = cmds();
+    assert!(ready, "{log}");
+    assert!(log.contains("addr add 211.22.118.147/32 dev eno1"), "{log}");
+    assert!(
+        log.contains("-d 211.22.118.147 -p udp --dport 7842 -j DNAT --to-destination 10.240.13.10:3000"),
+        "{log}"
+    );
+    assert!(
+        log.contains("-d 211.22.118.147 -p tcp --dport 7842 -j DNAT --to-destination 10.240.13.11:8080"),
+        "{log}"
+    );
+    assert!(log.contains("-A CALOUD-IP-IN -d 211.22.118.147 -j DROP"), "{log}");
+    assert!(
+        log.contains("-A CALOUD-IP-SNAT -s 10.240.0.0/24 ! -o cld+ -j SNAT --to-source 211.22.118.147"),
+        "{log}"
+    );
+    // 使用中不能改群組；Edge 的 IP 不能轉 UDP、不能設出站
+    assert_eq!(
+        env.call("PUT", &seg, &admin, Some(json!({ "segment": null }))).await.0,
+        StatusCode::CONFLICT
+    );
+    env.call("POST", "/api/admin/ips", &admin, Some(json!({ "address": "203.0.113.1" })))
+        .await;
+    env.call(
+        "POST",
+        "/api/admin/ips",
+        &admin,
+        Some(json!({ "address": "203.0.113.9", "usage": "dedicated" })),
+    )
+    .await;
+    let edge = "/api/admin/ips/203.0.113.9";
+    let (st, _) = env
+        .call(
+            "PUT",
+            &format!("{edge}/assignment"),
+            &admin,
+            Some(json!({ "kind": "environment", "target": "drenv001", "egress": true })),
+        )
+        .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    env.call(
+        "PUT",
+        &format!("{edge}/assignment"),
+        &admin,
+        Some(json!({ "kind": "environment", "target": "drenv001" })),
+    )
+    .await;
+    let (st, _) = env
+        .call(
+            "PUT",
+            &format!("{edge}/forwards/7000"),
+            &admin,
+            Some(json!({ "service": "web", "target_port": 3000, "protocol": "udp" })),
+        )
+        .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+
+    // 刪除一筆轉發（指定協定）；收回後 agent 移除位址，狀態回到尚未檢查，群組可以清除
+    let (st, v) = env.call("DELETE", &format!("{fw}/7842?protocol=udp"), &admin, None).await;
+    assert_eq!((st, v["forwards"].as_array().unwrap().len()), (StatusCode::OK, 2));
+    let (st, ip) = env.call("DELETE", assign, &admin, None).await;
+    assert_eq!(
+        (st, &ip["status"], &ip["forwards"]),
+        (StatusCode::OK, &json!("pending"), &json!(0)),
+        "{ip}"
+    );
+    let mut gone = false;
+    for _ in 0..100 {
+        if cmds().contains("addr del 211.22.118.147/32 dev eno1") {
+            gone = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(30)).await;
+    }
+    assert!(gone, "{}", cmds());
+    assert_eq!(
+        std::fs::read_to_string(&addrs).unwrap(),
+        "2: eno1    inet 211.22.118.146/29 scope global eno1\n",
+        "主機原本的位址不動"
+    );
+    let (st, n) = env.call("PUT", &seg, &admin, Some(json!({ "segment": null }))).await;
+    assert_eq!((st, &n["segment"]), (StatusCode::OK, &Value::Null));
+    agent.abort();
 }
 
 // ───────────────────────── 用戶托管網域（ADR 0038） ─────────────────────────

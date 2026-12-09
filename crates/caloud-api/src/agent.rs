@@ -133,6 +133,10 @@ async fn session(s: AppState, mut sock: WebSocket) {
 
     let (tx, mut rx) = mpsc::unbounded_channel();
     s.agents.insert(&node.id, tx.clone());
+    // FR-OPS-19：這個節點應該有的直連 IP（ADR 0042）
+    if let Err(e) = crate::service::ips::push_node(&s, &node.id).await {
+        tracing::warn!(error = ?e, "dedicated IP push failed");
+    }
     loop {
         tokio::select! {
             out = rx.recv() => match out {
@@ -179,6 +183,11 @@ async fn session(s: AppState, mut sock: WebSocket) {
                     Ok(AgentMsg::VerifyDone { id, error, kept }) => {
                         if let Err(e) = crate::service::verify::on_done(&s, &node.id, &id, error, kept).await {
                             tracing::warn!(error = %e, "verify done failed");
+                        }
+                    }
+                    Ok(AgentMsg::IpStatus { ips }) => {
+                        if let Err(e) = crate::service::ips::on_status(&s, &node.id, ips).await {
+                            tracing::warn!(error = ?e, "dedicated IP status failed");
                         }
                     }
                     Ok(AgentMsg::Orphans { envs }) => {

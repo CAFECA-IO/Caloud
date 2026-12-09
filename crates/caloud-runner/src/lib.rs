@@ -3,6 +3,7 @@
 pub mod build;
 pub mod client;
 pub mod envs;
+pub mod ips;
 pub mod secrets;
 pub mod selfcheck;
 pub mod specs;
