@@ -2438,6 +2438,26 @@ async fn edge_forwards_through_runner_tunnel_and_upgrades() {
     assert_eq!(r.status(), StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(r.headers()["retry-after"], "3600");
     assert!(r.text().await.unwrap().contains("暫停中"));
+    // 瀏覽器拿到狀態頁（HTML，狀態碼與 Retry-After 不變）；Host 經跳脫
+    let page = |host: &'static str| {
+        env.http
+            .get(format!("http://{edge}/"))
+            .header("host", host)
+            .header("accept", "text/html,application/xhtml+xml,*/*;q=0.8")
+            .send()
+    };
+    let r = page("paused.test").await.unwrap();
+    assert_eq!(r.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(r.headers()["retry-after"], "3600");
+    assert!(r.headers()["content-type"].to_str().unwrap().starts_with("text/html"));
+    let body = r.text().await.unwrap();
+    assert!(body.contains("這個服務暫停中") && body.contains("paused.test"));
+    // FR-DOM-07：找不到服務
+    let r = page("nobody.test").await.unwrap();
+    assert_eq!(r.status(), StatusCode::NOT_FOUND);
+    assert!(r.text().await.unwrap().contains("找不到這個服務"));
+    let r = get("nobody.test", "/").await.unwrap();
+    assert!(r.text().await.unwrap().contains("尚未綁定"), "非瀏覽器維持純文字");
 
     let r = get("sleepy.test", "/hello").await.unwrap();
     assert_eq!(r.status(), StatusCode::OK, "喚醒後轉發");

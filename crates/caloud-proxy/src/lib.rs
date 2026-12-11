@@ -8,6 +8,7 @@
 //! - `:443` 依 SNI 分流：直通（[`passthrough`]，ADR 0009）或以 [`tls::CertStore`] 終結 TLS（ADR 0016）；有憑證的網域 `:80` 回 308
 #![forbid(unsafe_code)]
 pub mod forward;
+pub mod pages;
 pub mod passthrough;
 pub mod relay;
 pub mod routes;

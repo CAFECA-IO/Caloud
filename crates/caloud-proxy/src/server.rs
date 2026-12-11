@@ -1,7 +1,8 @@
+use crate::pages::{self, Page};
 use crate::{CertStore, RouteTable, TunnelRegistry, Upstream};
 use http_body_util::{combinators::BoxBody, BodyExt, Empty, Full};
 use hyper::body::{Bytes, Incoming};
-use hyper::header::{HeaderValue, CONNECTION, HOST, LOCATION, UPGRADE};
+use hyper::header::{HeaderValue, ACCEPT, CONNECTION, CONTENT_TYPE, HOST, LOCATION, RETRY_AFTER, UPGRADE};
 use hyper::{Request, Response, StatusCode, Uri, Version};
 use hyper_util::client::legacy::{connect::HttpConnector, Client};
 use hyper_util::rt::{TokioExecutor, TokioIo};
@@ -113,10 +114,13 @@ async fn handle(
         .or_else(|| req.uri().authority().map(|a| a.as_str()))
         .unwrap_or_default()
         .to_string();
+    // 瀏覽器拿到狀態頁，API 與 curl 維持純文字（pages.rs）
+    let html = pages::wants_html(req.headers().get(ACCEPT).and_then(|v| v.to_str().ok()));
 
     // FR-OPS-18：專屬 IP 只服務分配對象的網域
     if !p.routes.ip_allows(dst, &host) {
-        return Ok(text(StatusCode::NOT_FOUND, format!("這個 IP 不提供此網域：{host}")));
+        let plain = text(StatusCode::NOT_FOUND, format!("這個 IP 不提供此網域：{host}"));
+        return Ok(page_or(html, Page::NotFound, &host, plain));
     }
     // FR-DOM-05：有 Edge 憑證的網域一律走 HTTPS
     if !https && p.certs.has_cert(&host) {
@@ -125,7 +129,8 @@ async fn handle(
 
     let Some(mut up) = p.routes.lookup_route(&host) else {
         // FR-DOM-07
-        return Ok(text(StatusCode::NOT_FOUND, format!("此網域尚未綁定運作中的 App：{host}")));
+        let plain = text(StatusCode::NOT_FOUND, format!("此網域尚未綁定運作中的 App：{host}"));
+        return Ok(page_or(html, Page::NotFound, &host, plain));
     };
     // ADR 0039：節點離線、正在其他節點重建
     if up.moving {
@@ -162,9 +167,8 @@ async fn handle(
     // ADR 0026：專案暫停中
     if up.paused {
         let mut r = text(StatusCode::SERVICE_UNAVAILABLE, "此服務暫停中，請稍後再試。".into());
-        r.headers_mut()
-            .insert(hyper::header::RETRY_AFTER, hyper::header::HeaderValue::from_static("3600"));
-        return Ok(r);
+        r.headers_mut().insert(RETRY_AFTER, HeaderValue::from_static("3600"));
+        return Ok(page_or(html, Page::Paused, &host, r));
     }
 
     // h2 進來的請求一律以 HTTP/1.1 轉給上游（:authority → Host）
@@ -184,19 +188,20 @@ async fn handle(
     h.insert("x-forwarded-proto", HeaderValue::from_static(if https { "https" } else { "http" }));
 
     if up.node.is_some() || is_upgrade(&req) {
-        return Ok(with_commit(forward_conn(req, &up, &p.tunnels).await, &up));
+        let res = forward_conn(req, &up, &p.tunnels).await;
+        return Ok(with_commit(edge_failure_page(res, html, &host), &up));
     }
 
     let path = req.uri().path_and_query().map(|p| p.as_str()).unwrap_or("/");
     let Ok(uri) = format!("{}{path}", up.target).parse::<Uri>() else {
-        return Ok(text(StatusCode::BAD_GATEWAY, "bad upstream".into()));
+        return Ok(edge_failure_page(bad_gateway(), html, &host));
     };
     *req.uri_mut() = uri;
     match p.client.request(req).await {
         Ok(res) => Ok(with_commit(res.map(|b| b.boxed()), &up)),
         Err(e) => {
             tracing::warn!(error = %e, upstream = %up.target, "upstream error");
-            Ok(bad_gateway())
+            Ok(edge_failure_page(bad_gateway(), html, &host))
         }
     }
 }
@@ -302,8 +307,43 @@ async fn forward_conn(mut req: Request<Incoming>, up: &Upstream, tunnels: &Tunne
     res.map(|b| b.boxed())
 }
 
+/// Edge 自己產生的 502（連不到 App）；App 自己回的 502 不帶這個標記，原樣轉給訪客
+#[derive(Clone, Copy)]
+struct EdgeFailure;
+
 fn bad_gateway() -> Response<Body> {
-    text(StatusCode::BAD_GATEWAY, "App 沒有回應，請稍後再試。".into())
+    let mut r = text(StatusCode::BAD_GATEWAY, "App 沒有回應，請稍後再試。".into());
+    r.headers_mut().insert(RETRY_AFTER, HeaderValue::from_static("30"));
+    r.extensions_mut().insert(EdgeFailure);
+    r
+}
+
+/// Edge 產生的 502 換成服務異常頁（FR-DOM-07）
+fn edge_failure_page(res: Response<Body>, html: bool, host: &str) -> Response<Body> {
+    if res.extensions().get::<EdgeFailure>().is_some() {
+        page_or(html, Page::BadGateway, host, res)
+    } else {
+        res
+    }
+}
+
+/// 瀏覽器回狀態頁（沿用純文字回應的狀態碼與標頭），其他回 `plain`
+fn page_or(html: bool, page: Page, host: &str, plain: Response<Body>) -> Response<Body> {
+    if !html {
+        return plain;
+    }
+    let (parts, _) = plain.into_parts();
+    let mut r = Response::from_parts(
+        parts,
+        Full::new(Bytes::from(pages::render(page, host)))
+            .map_err(|never| match never {})
+            .boxed(),
+    );
+    r.headers_mut()
+        .insert(CONTENT_TYPE, HeaderValue::from_static("text/html; charset=utf-8"));
+    r.headers_mut()
+        .insert(hyper::header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    r
 }
 
 /// 休眠中的 staging 最多等多久（ADR 0032）

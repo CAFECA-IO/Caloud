@@ -151,7 +151,7 @@ MCP 用戶端 ──POST /mcp (Bearer cld_…)──► mcp.rs ──► service
 3. `POST /api/domains/{hostname}/verify` → 以 DNS-over-HTTPS 查 TXT，成功則 `verified=1`。
 4. `PUT /api/domains/{hostname}/bind {app_id, service, port}` → 檢查 service 存在於 compose。
 5. 路由表 = `verified=1 AND app.status='running'` 的網域；任何變動後 `RouteTable::reload()`，以 `ArcSwap` 原子替換，進行中的請求不受影響。
-6. 代理加上 `X-Forwarded-For/Host/Proto`；找不到路由回 404，upstream 無回應回 502。
+6. 代理加上 `X-Forwarded-For/Host/Proto`；找不到路由回 404，upstream 無回應回 502（`Retry-After: 30`）。瀏覽器（`Accept` 含 `text/html`）收到 `caloud-proxy::pages` 的狀態頁（404 找不到服務、502 服務異常、503 服務暫停），其他用戶端維持純文字；App 自己回的 502 不替換（M7-52）。
 
 ### TLS（M4-08，[ADR 0016](adr/0016-edge-tls.md)）
 
