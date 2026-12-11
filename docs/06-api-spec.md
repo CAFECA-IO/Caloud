@@ -529,6 +529,7 @@ GET 的回應另有 `tiers: [ { "id", "name", "min_len", "max_len", "quota" } ]`
 | GET | `/api/verifications/{id}/report` | 專案擁有者 | FR-RPT-03 |
 | GET | `/api/projects/{id}/vars` | 擁有者 | FR-ENV-05 |
 | PUT | `/api/projects/{id}/vars` | 擁有者 | FR-ENV-05 |
+| POST | `/api/projects/{id}/vars/generate` | 擁有者 | FR-ENV-20 |
 | PUT | `/api/projects/{id}/analysis` | 擁有者 | FR-AN-03、FR-AN-04 |
 | GET | `/api/projects/{id}/volume-fix` | 擁有者 | FR-ENV-15 |
 | PUT | `/api/projects/{id}/limits` | admin+ | FR-ENV-16 |
@@ -694,9 +695,12 @@ GET 的回應另有 `tiers: [ { "id", "name", "min_len", "max_len", "quota" } ]`
 ```
 
 - 列出確認的解析中需要用戶提供的變數（未設定時 `set: false`）、已設定的變數與平臺產生的變數；`hint` 只在值長度 ≥ 12 時為末 4 碼。
+- 平臺產生的變數（`CALOUD_DB_PASSWORD`、compose 引用的 `CALOUD_GEN_*`，ADR 0044）在第一次部署前也會列出，`source: generated`、`set: false`。
 - ADR 0024（FR-AN-12）：`optional` 為程式中有預設值（選填）；確認的 compose 任一服務 `environment` 已提供值（不是 `${NAME}` 引用）且未設定秘密值時，`source` 為 `compose` 並附 `value`；compose 沒有提供、但 build 服務的 Dockerfile 最終階段 `ENV` 已設定時，`source` 為 `image` 並附 `value`；`ignored` 為用戶標為「不需要」。
 
 **PUT /api/projects/{id}/vars** `{ "env": "production", "set": { "NAME": "value" }, "unset": ["NAME"] }` → `200`（同 GET）。名稱須為 `[A-Za-z_][A-Za-z0-9_]*`，`CALOUD_` 開頭保留給平臺（`400`）；值最長 32 KB、每個環境最多 200 個（`400`）；未設定主金鑰回 `409`。值不出現在回應、稽核與 log。另可帶 `"ignore": ["NAME"]`、`"unignore": ["NAME"]` 標記或取消「不需要」（不影響 `rev` 與部署注入）。
+
+**POST /api/projects/{id}/vars/generate** `{ "env": "production", "name": "JWT_SECRET", "length": 32 }` → `200`（同 GET）（FR-ENV-20，ADR 0044）：以 CSPRNG 產生 `length`（16～128，預設 32）字元的 `A-Za-z0-9` 值並保存，值不出現在回應。一般名稱存為用戶變數（之後可更新、清除）；`CALOUD_GEN_*` 重新產生平臺值；其他 `CALOUD_` 名稱（含 `CALOUD_DB_PASSWORD`）回 `400`。名稱規則、數量上限與主金鑰同 PUT。
 
 **專案唯讀金鑰**（FR-MCP-13，[ADR 0028](adr/0028-agent-read-keys.md)）：給 AI Agent 經 MCP 讀取驗證結果。
 

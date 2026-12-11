@@ -110,6 +110,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/projects/{id}/analysis", post(projects::reanalyze).put(projects::confirm))
         .route("/api/projects/{id}/deploy", post(projects::deploy))
         .route("/api/projects/{id}/vars", get(projects::vars).put(projects::set_vars))
+        .route("/api/projects/{id}/vars/generate", post(projects::generate_var))
         .route("/api/projects/{id}/verify", post(projects::verify))
         .route("/api/projects/{id}/verifications", get(projects::verifications))
         .route("/api/projects/{id}/deployments", get(projects::deployments))

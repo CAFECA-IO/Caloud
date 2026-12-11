@@ -12,6 +12,7 @@ mod links;
 mod runtime;
 mod templates;
 pub mod verifyplan;
+pub use deps::{generated_names, GEN_PREFIX};
 pub use verifyplan::{ReleaseTask, VerifyCmd, VerifyPlan};
 
 use fs::RepoFs;
@@ -293,8 +294,8 @@ pub fn analyze(repo: &Path, opts: &Options) -> Analysis {
             e.image_value = image.get(&e.name).cloned();
         }
     }
-    if let Some(g) = compose_out.as_deref().and_then(deps::generated) {
-        env.push(g);
+    if let Some(c) = compose_out.as_deref() {
+        env.extend(deps::generated(c));
     }
     note_build_env(&mut cx, &env, matches!(source, Source::Template { .. }));
     let mut verify = verifyplan::plan(&mut cx);

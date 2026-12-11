@@ -1,12 +1,13 @@
 //! 秘密變數（FR-ENV-05、FR-APP-11，[ADR 0019](../../../../docs/adr/0019-project-vars.md)）。
 //!
 //! - 依環境分開，以主金鑰加密保存（AAD `project_var:<專案>:<環境>:<名稱>`），只寫不讀；
-//! - 平臺產生的變數（`CALOUD_DB_PASSWORD`）第一次部署時產生，不可修改；
+//! - 平臺產生的變數（`CALOUD_DB_PASSWORD`、compose 引用的 `CALOUD_GEN_*`）第一次部署時產生，用戶不可修改；
+//!   `CALOUD_GEN_*` 可明確重新產生，任何變數都可「產生隨機值」（FR-ENV-20，ADR 0044）；
 //! - 每次變更 `projects.vars_rev` 加 1，部署時記錄到環境，用來提示「重新部署後生效」。
 use super::projects::owned;
 use crate::error::{ApiError, ApiResult};
 use crate::{AppState, CurrentUser};
-use caloud_analyzer::{Analysis, Evidence, Provider};
+use caloud_analyzer::{generated_names, Analysis, Evidence, Provider, GEN_PREFIX};
 use caloud_core::agent::EnvValue;
 use caloud_core::db::audit;
 use caloud_core::now;
@@ -22,6 +23,10 @@ pub const MAX_VARS: i64 = 200;
 /// 平臺產生的資料庫密碼（解析器在 compose 中以 `${CALOUD_DB_PASSWORD}` 引用）
 pub const DB_PASSWORD: &str = "CALOUD_DB_PASSWORD";
 const PURPOSE: &str = "project_var";
+/// 平臺產生的值的長度（ADR 0044）
+const GEN_LEN: usize = 32;
+/// 「產生隨機值」的長度範圍
+pub const GEN_RANGE: std::ops::RangeInclusive<usize> = 16..=128;
 
 fn bad(m: impl Into<String>) -> ApiError {
     ApiError::BadRequest(m.into())
@@ -205,6 +210,12 @@ async fn items(s: &AppState, project: &str, env: &str) -> ApiResult<Vec<VarItem>
     let mut from_image: BTreeMap<String, String> = BTreeMap::new();
     if let Some((a, compose)) = confirmed(s, project).await? {
         from_compose = compose.as_deref().map(compose_env).unwrap_or_default();
+        // ADR 0044：平臺產生的變數在第一次部署前也列出（首次部署時產生）
+        for name in compose.as_deref().map(generated_names).unwrap_or_default() {
+            let mut it = blank(&name);
+            it.source = "generated";
+            out.insert(name, it);
+        }
         for e in a.env.into_iter().filter(|e| e.provider == Provider::User) {
             if let Some(v) = &e.image_value {
                 from_image.insert(e.name.clone(), v.clone());
@@ -435,38 +446,40 @@ async fn mark_ignored(s: &AppState, me: &CurrentUser, id: &str, ignore: &[String
 /// 部署用：解密這個環境的變數；compose 用到資料庫密碼且尚未產生時產生一個
 pub(crate) async fn for_deploy(s: &AppState, project: &str, env: &str, compose: &str) -> ApiResult<Vec<EnvValue>> {
     let mut list = rows(s, project, env).await?;
-    let needs_db = compose.contains(&format!("${{{DB_PASSWORD}}}")) || compose.contains(&format!("${DB_PASSWORD}"));
+    // FR-ENV-20：compose 引用、這個環境還沒有值的平臺產生變數
+    let to_generate: Vec<String> = generated_names(compose)
+        .into_iter()
+        .filter(|n| !list.iter().any(|r| &r.name == n))
+        .collect();
     let inherit: Vec<Row> = if env == "staging" {
         rows(s, project, "production").await?.into_iter().filter(|r| !r.generated).collect()
     } else {
         vec![]
     };
-    if list.is_empty() && inherit.is_empty() && !needs_db {
+    if list.is_empty() && inherit.is_empty() && to_generate.is_empty() {
         return Ok(vec![]);
     }
     let key = s
         .master_key
         .as_ref()
         .ok_or_else(|| ApiError::Conflict("伺服器未設定主金鑰 CALOUD_MASTER_KEY，無法使用秘密變數。".into()))?;
-    if needs_db && !list.iter().any(|r| r.name == DB_PASSWORD) {
-        let pw: String = caloud_auth::new_token()
-            .chars()
-            .filter(char::is_ascii_alphanumeric)
-            .take(32)
-            .collect();
-        let enc = key
-            .seal(PURPOSE, &aad_id(project, env, DB_PASSWORD), pw.as_bytes())
-            .map_err(ApiError::Internal)?;
-        sqlx::query(
-            "INSERT OR IGNORE INTO project_vars (project, env, name, value_enc, hint, generated, updated_by, updated_at) VALUES (?, ?, ?, ?, NULL, 1, NULL, ?)",
-        )
-        .bind(project)
-        .bind(env)
-        .bind(DB_PASSWORD)
-        .bind(enc)
-        .bind(now())
-        .execute(&s.db)
-        .await?;
+    if !to_generate.is_empty() {
+        for name in &to_generate {
+            let value = caloud_auth::new_secret(GEN_LEN);
+            let enc = key
+                .seal(PURPOSE, &aad_id(project, env, name), value.as_bytes())
+                .map_err(ApiError::Internal)?;
+            sqlx::query(
+                "INSERT OR IGNORE INTO project_vars (project, env, name, value_enc, hint, generated, updated_by, updated_at) VALUES (?, ?, ?, ?, NULL, 1, NULL, ?)",
+            )
+            .bind(project)
+            .bind(env)
+            .bind(name)
+            .bind(enc)
+            .bind(now())
+            .execute(&s.db)
+            .await?;
+        }
         list = rows(s, project, env).await?;
     }
     // ADR 0032：staging 沿用 production 的用戶變數，同名以 staging 覆寫
@@ -516,18 +529,88 @@ pub(crate) async fn for_verify(s: &AppState, project: &str, compose: &str, user:
             });
         }
     }
-    if compose.contains(&format!("${{{DB_PASSWORD}}}")) || compose.contains(&format!("${DB_PASSWORD}")) {
+    // 平臺產生的變數每次驗證重新產生，不寫入資料庫（ADR 0044）
+    for name in generated_names(compose) {
         out.push(EnvValue {
-            name: DB_PASSWORD.into(),
-            value: caloud_auth::new_token()
-                .chars()
-                .filter(char::is_ascii_alphanumeric)
-                .take(32)
-                .collect(),
+            name,
+            value: caloud_auth::new_secret(GEN_LEN),
             user: false,
         });
     }
     Ok(out)
+}
+
+#[derive(Debug, Deserialize)]
+pub struct GenerateInput {
+    #[serde(default = "default_env")]
+    pub env: String,
+    pub name: String,
+    #[serde(default)]
+    pub length: Option<usize>,
+}
+
+/// `POST /api/projects/{id}/vars/generate`（FR-ENV-20，ADR 0044）：產生隨機值並保存，值不回傳
+pub async fn generate(s: &AppState, me: &CurrentUser, id: &str, input: GenerateInput) -> ApiResult<VarList> {
+    owned(s, me, id).await?;
+    check_env(&input.env)?;
+    let (env, name) = (input.env.as_str(), input.name.trim());
+    if !valid_name(name) {
+        return Err(bad(format!("變數名稱 `{name}` 只能用英數與底線，且不可以數字開頭。")));
+    }
+    let platform = name.starts_with(GEN_PREFIX) && name.len() > GEN_PREFIX.len();
+    if name.starts_with("CALOUD_") && !platform {
+        return Err(bad(if name == DB_PASSWORD {
+            "資料庫密碼不能重新產生：資料庫以它初始化，改了會無法登入。".to_string()
+        } else {
+            format!("`{name}`：CALOUD_ 開頭的名稱保留給平臺；要由平臺產生請用 CALOUD_GEN_ 開頭。")
+        }));
+    }
+    let len = input.length.unwrap_or(GEN_LEN);
+    if !GEN_RANGE.contains(&len) {
+        return Err(bad(format!("長度需介於 {} 到 {} 字元。", GEN_RANGE.start(), GEN_RANGE.end())));
+    }
+    let key = s
+        .master_key
+        .as_ref()
+        .ok_or_else(|| ApiError::Conflict("伺服器未設定主金鑰 CALOUD_MASTER_KEY，無法保存秘密變數。".into()))?;
+    let existing = rows(s, id, env).await?;
+    if !existing.iter().any(|r| r.name == name) && existing.len() as i64 >= MAX_VARS {
+        return Err(bad(format!("每個環境最多 {MAX_VARS} 個變數。")));
+    }
+    let value = caloud_auth::new_secret(len);
+    let enc = key
+        .seal(PURPOSE, &aad_id(id, env, name), value.as_bytes())
+        .map_err(ApiError::Internal)?;
+    let mut tx = s.db.begin().await?;
+    sqlx::query(
+        "INSERT INTO project_vars (project, env, name, value_enc, hint, generated, updated_by, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(project, env, name) DO UPDATE SET value_enc = excluded.value_enc, hint = excluded.hint, generated = excluded.generated,
+         updated_by = excluded.updated_by, updated_at = excluded.updated_at",
+    )
+    .bind(id)
+    .bind(env)
+    .bind(name)
+    .bind(enc)
+    .bind(if platform { None } else { hint_for(&value) })
+    .bind(platform)
+    .bind(&me.0.account)
+    .bind(now())
+    .execute(&mut *tx)
+    .await?;
+    sqlx::query("UPDATE projects SET vars_rev = vars_rev + 1 WHERE id = ?")
+        .bind(id)
+        .execute(&mut *tx)
+        .await?;
+    tx.commit().await?;
+    audit(
+        &s.db,
+        Some(&me.0.account),
+        "project_vars",
+        Some(id),
+        me.audit_detail(Some(&format!("{env}: generate {name}"))).as_deref(),
+    )
+    .await;
+    list(s, me, id, env).await
 }
 
 /// 部署卡片：必填、未設定、不是 compose 提供、沒有標為不需要的變數（ADR 0024）

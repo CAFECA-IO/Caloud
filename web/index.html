@@ -1394,18 +1394,19 @@ async function drawVarsTab(id, box) {
   const pendingRows = (list) => list.map((it) => `<tr><td><span class="c-table__primary u-mono">${esc(it.name)}</span>${badges(meta[it.name] || it)}</td><td>${evid(it)}</td>
       <td><div class="c-table__actions">${setBtn(it)}<button class="c-btn c-btn--ghost c-btn--sm" data-var-ignore="${esc(it.name)}">標為不需要</button></div></td></tr>`);
   const providedRows = provided.map((it) => {
-    const state = it.source === "generated" ? tag("check", "success", "平臺產生")
+    const state = it.source === "generated" ? (it.set ? tag("check", "success", "平臺產生") : `${tag("clock", "", "平臺產生")} <span class="u-small u-muted">首次部署時產生</span>`)
       : it.inherited ? `${tag("link", "", "沿用 production")} <span class="u-small u-muted">沿用 production</span>${it.hint ? ` <span class="u-mono u-small">${esc(it.hint)}</span>` : ""}`
       : it.set ? `${tag("key", "success", "秘密變數")}${it.hint ? ` <span class="u-mono u-small">${esc(it.hint)}</span>` : ""}`
       : it.source === "image" ? `${tag("box", "", "映像的值（Dockerfile ENV）")} <span class="u-mono u-small">${esc(it.value || "")}</span>`
       : `${tag("tag", "", "compose 的值")} <span class="u-mono u-small">${esc(it.value || "")}</span>`;
-    const actions = it.source === "generated" ? '<span class="u-muted u-small">不可修改</span>'
+    // ADR 0044：CALOUD_GEN_* 可重新產生；資料庫密碼不可修改
+    const actions = it.source === "generated" ? (it.name.startsWith("CALOUD_GEN_") && it.set ? `<button class="c-btn c-btn--sm" data-var-regen="${esc(it.name)}">${icon("refresh")}<span>重新產生</span></button>` : '<span class="u-muted u-small">不可修改</span>')
       : `${setBtn(it)}${it.set && !it.inherited ? `<button class="c-btn c-btn--ghost c-btn--sm" data-var-unset="${esc(it.name)}">${icon("trash")}<span>${staging ? "清除覆寫" : "清除"}</span></button>` : ""}`;
     return `<tr><td><span class="c-table__primary u-mono">${esc(it.name)}</span>${badges(meta[it.name] || it)}</td><td>${state}</td><td><div class="c-table__actions">${actions}</div></td></tr>`;
   }).concat(platform.map((e) => `<tr><td><span class="c-table__primary u-mono">${esc(e.name)}</span>${badges(e)}</td><td>${tag("shield", "", "平臺提供")}</td><td></td></tr>`));
   const ignoredRows = ignored.map((it) => `<tr><td><span class="c-table__primary u-mono">${esc(it.name)}</span></td><td>${evid(it)}</td><td><div class="c-table__actions"><button class="c-btn c-btn--ghost c-btn--sm" data-var-unignore="${esc(it.name)}">還原</button></div></td></tr>`);
   const envSwitch = `<div class="c-segmented" role="group" aria-label="環境" id="pv-env">${[["production", "Production"], ["staging", "Staging"]].map(([k, l]) => `<button class="c-segmented__item ${env === k ? "is-active" : ""}" data-v="${k}" aria-pressed="${env === k}">${l}</button>`).join("")}</div>`;
-  box.innerHTML = `<div class="l-row">${envSwitch}<span class="u-small u-muted l-spacer">${staging ? "staging · 沒有覆寫的變數沿用 production 的值；資料庫密碼各自產生。變更後重新部署 staging 生效。" : "production · 值加密保存、只寫不讀；變更後重新部署生效。「需要／選填」依程式中是否有預設值判斷。"}</span>
+  box.innerHTML = `<div class="l-row">${envSwitch}<span class="u-small u-muted l-spacer">${staging ? "staging · 沒有覆寫的變數沿用 production 的值；平臺產生的變數（資料庫密碼、CALOUD_GEN_*）各自產生。變更後重新部署 staging 生效。" : "production · 值加密保存、只寫不讀；變更後重新部署生效。「需要／選填」依程式中是否有預設值判斷。"}</span>
       <button class="c-btn" id="pj-var-new">${icon("plus")}<span>新增變數</span></button></div>
     ${required.length ? "" : banner("", "check", "必填的變數都已提供", "")}
     ${sec("需要你提供", "程式中讀取、沒有預設值。未設定也能部署，但 App 可能無法正常運作。", pendingRows(required), ["名稱", "依據", '<span class="u-sr-only">操作</span>'])}
@@ -1413,23 +1414,32 @@ async function drawVarsTab(id, box) {
     ${sec("已提供", "", providedRows, ["名稱", "來源", '<span class="u-sr-only">操作</span>'])}
     ${sec("已標為不需要", "不再提醒；不影響部署時注入的變數。", ignoredRows, ["名稱", "依據", '<span class="u-sr-only">操作</span>'])}`;
   const save = async (body, msg) => { const r = await api(`/api/projects/${encodeURIComponent(id)}/vars`, { method: "PUT", body: { env, ...body } }); if (!staging) pj.vars = r; toast(msg); renderProject(id); };
+  // FR-ENV-20（ADR 0044）：產生隨機值，值不回傳
+  const generate = async (name, length, msg) => { const r = await api(`/api/projects/${encodeURIComponent(id)}/vars/generate`, { method: "POST", body: { env, name, length } }); if (!staging) pj.vars = r; toast(msg); renderProject(id); };
   $("#pv-env", box).addEventListener("click", (e) => { const b = e.target.closest("[data-v]"); if (!b || b.dataset.v === varsEnv) return; varsEnv = b.dataset.v; drawVarsTab(id, box); });
   const open = (name) => {
     const m = meta[name];
     const dr = drawer({ title: `${name ? `設定 ${name}` : "新增變數"}${staging ? "（staging）" : ""}`, subtitle: staging ? "只用於 staging，覆寫 production 的同名變數；值加密保存，之後不會再顯示。" : "值以主金鑰加密保存，之後不會再顯示；重新部署後生效。" });
     dr.body.innerHTML = `
-      ${name ? "" : `<label class="c-field"><span class="c-field__label">名稱</span><input class="c-input u-mono" id="pv-name" placeholder="例如 SESSION_SECRET" autocomplete="off" spellcheck="false"><span class="c-field__hint">英數與底線，不可以數字開頭；CALOUD_ 開頭保留給平臺。</span></label>`}
-      <label class="c-field"><span class="c-field__label">值</span><input class="c-input u-mono" type="password" id="pv-value" autocomplete="new-password" spellcheck="false"></label>
+      ${name ? "" : `<label class="c-field"><span class="c-field__label">名稱</span><input class="c-input u-mono" id="pv-name" placeholder="例如 SESSION_SECRET" autocomplete="off" spellcheck="false"><span class="c-field__hint">英數與底線，不可以數字開頭；CALOUD_ 開頭保留給平臺。想在每個環境自動產生，可在 compose 寫 <code class="c-code">${CALOUD_GEN_名稱}</code>。</span></label>`}
+      ${UI.switchHtml({ id: "pv-gen", label: "產生隨機值", hint: "由 Caloud 產生英數隨機值，適合 JWT_SECRET 這類隨機就好的秘密；值不會顯示。外部服務給的金鑰請自己貼上。" })}
+      <label class="c-field" id="pv-value-field"><span class="c-field__label">值</span><input class="c-input u-mono" type="password" id="pv-value" autocomplete="new-password" spellcheck="false"></label>
+      <label class="c-field u-hidden" id="pv-len-field"><span class="c-field__label">長度</span><input class="c-input u-mono" type="number" id="pv-len" min="16" max="128" value="32"><span class="c-field__hint">16～128 字元，預設 32。</span></label>
       ${m?.build_time ? banner("warning", "alert", "建置時變數", "值會寫進映像與前端程式，任何人都看得到，不要放秘密。") : ""}
       <span class="c-field__error" id="pv-err" role="alert"></span>`;
     dr.footer.classList.remove("u-hidden");
     dr.footer.innerHTML = `<button class="c-btn" data-close>取消</button><button class="c-btn c-btn--primary" id="pv-save">${icon("check")}<span>儲存</span></button>`;
+    const gen = $("#pv-gen", dr.el);
+    gen.addEventListener("change", () => { $("#pv-value-field", dr.el).classList.toggle("u-hidden", gen.checked); $("#pv-len-field", dr.el).classList.toggle("u-hidden", !gen.checked); });
     $("#pv-save", dr.el).addEventListener("click", async (e) => {
       const n = name || $("#pv-name", dr.el).value.trim();
       showMsg($("#pv-err", dr.el), null);
       if (!n) return showMsg($("#pv-err", dr.el), new Error("請輸入名稱。"));
-      try { await busy(e.currentTarget, save({ set: { [n]: $("#pv-value", dr.el).value } }, `已儲存 ${n}，重新部署後生效`)); dr.close(); }
-      catch (err) { showMsg($("#pv-err", dr.el), err); }
+      try {
+        if (gen.checked) await busy(e.currentTarget, generate(n, Number($("#pv-len", dr.el).value) || 32, `已為 ${n} 產生隨機值，重新部署後生效`));
+        else await busy(e.currentTarget, save({ set: { [n]: $("#pv-value", dr.el).value } }, `已儲存 ${n}，重新部署後生效`));
+        dr.close();
+      } catch (err) { showMsg($("#pv-err", dr.el), err); }
     });
   };
   $("#pj-var-new", box).addEventListener("click", () => open(null));
@@ -1439,6 +1449,11 @@ async function drawVarsTab(id, box) {
   }));
   $$("[data-var-unignore]", box).forEach((b) => b.addEventListener("click", async () => {
     try { await busy(b, save({ unignore: [b.dataset.varUnignore] }, `已還原 ${b.dataset.varUnignore}`)); } catch (err) { toast(err.message, "danger"); }
+  }));
+  $$("[data-var-regen]", box).forEach((b) => b.addEventListener("click", async () => {
+    const n = b.dataset.varRegen;
+    if (!(await confirmDialog({ title: `重新產生 ${n}？`, body: "舊的值會被取代，無法復原；重新部署後生效。用舊值簽發的資料（例如登入 session、加密內容）可能會失效。", confirmText: "重新產生" }))) return;
+    try { await busy(b, generate(n, 32, `已重新產生 ${n}，重新部署後生效`)); } catch (err) { toast(err.message, "danger"); }
   }));
   $$("[data-var-unset]", box).forEach((b) => b.addEventListener("click", async () => {
     const n = b.dataset.varUnset;

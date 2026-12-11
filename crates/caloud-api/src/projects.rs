@@ -261,6 +261,16 @@ pub async fn set_vars(
     Ok(Json(crate::service::vars::update(&s, &me, &id, b).await?))
 }
 
+/// FR-ENV-20（ADR 0044）：產生隨機值
+pub async fn generate_var(
+    State(s): State<AppState>,
+    me: CurrentUser,
+    Path(id): Path<String>,
+    Json(b): Json<crate::service::vars::GenerateInput>,
+) -> ApiResult<Json<crate::service::vars::VarList>> {
+    Ok(Json(crate::service::vars::generate(&s, &me, &id, b).await?))
+}
+
 /// ADR 0028：專案唯讀金鑰
 pub async fn keys(
     State(s): State<AppState>,

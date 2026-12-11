@@ -3,7 +3,7 @@
 **自架的容器托管平台。** 用 CAFECA 身分登入網頁，有兩種上線方式：
 
 - **專案**：匯入 GitHub 儲存庫。Caloud 會自動解析要怎麼建置與執行，在隔離的環境中驗證；通過後建置並部署到 Runner 節點，開出 HTTPS 網址。之後 push 就會自動驗證與更新，PR 也會收到驗證結果。
-- **App**：上傳一份 docker compose 檔，立即在 Caloud 主機上啟動，再把自己的網域轉發過去。
+- **系統服務（App，Admin 專用）**：上傳一份 docker compose 檔，立即在 Caloud 主機上啟動，再把網域轉發過去。適合平臺自己的元件與內部工具。
 
 也可以讓 Claude 等 AI 助手透過 MCP 代為操作。
 
@@ -41,8 +41,11 @@
 | 自動解析 | 依序採用 `.caloud/compose.yml`、compose、Dockerfile、語言範本（Node、Python、Go、Rust）、靜態網站；每項判斷附信心度與依據（檔案與行號），可編輯 | ✅ |
 | 驗證與報告 | 在隔離環境中建置、秘密外洩掃描、相依套件漏洞、lint、專案測試、煙霧測試、log 檢查；與前次比較；報告可下載 | ✅ |
 | 部署到 Runner | gVisor 隔離的 BuildKit 建置、gVisor 執行；健康檢查通過後開出 `https://<8 碼>.<網域池>`；未通過驗證不部署 | ✅ |
+| 藍綠發布與回滾 | 新版健康檢查通過才切換流量，失敗保留舊版；可部署指定版本或回滾 | ✅ |
+| Staging | 隨選部署的測試環境（12 碼網址），變數沿用 production、可覆寫；閒置休眠、有人開啟時自動喚醒 | ✅ |
+| 暫停與恢復 | 暫停時容器停止、資料與網址保留；恢復不需重新建置 | ✅ |
 | GitHub 整合 | push 自動驗證並更新部署；PR 驗證、Checks 與 PR 留言 | ✅ |
-| 秘密變數 | 依環境加密保存、只寫不讀、log 遮蔽；資料庫密碼自動產生 | ✅ |
+| 秘密變數 | 依環境加密保存、只寫不讀、log 遮蔽；資料庫密碼與 `${CALOUD_GEN_*}` 自動產生，任何變數都能一鍵產生隨機值（見[自動產生秘密值](#自動產生秘密值)） | ✅ |
 | 發布前任務 | migration、seed 在切換前執行，失敗保留舊版 | ✅ |
 | 建置資源與配額 | 後台設定建置 CPU、記憶體與每月建置分鐘 | ✅ |
 | GPU 服務 | 從 GitHub 匯入的專案可使用 NVIDIA GPU，在 gVisor 中以 nvproxy 執行，多個環境分時共用（見 [GPU 支援](#gpu-支援)） | ✅ |
@@ -50,16 +53,19 @@
 | CAFECA 登入 | Passkey 簽署，後端以公開 RPC 驗證；不需 API key、不需向 CAFECA 註冊 | ✅ |
 | 第一位登入者即 Super Admin | 部署後第一個登入的人自動取得最高權限；之後的人預設「待核准」 | ✅ |
 | 切換帳號與 QR 登入 | 側欄「切換帳號」；用手機上的其他 CAFECA 身分掃 QR code 登入這台電腦 | ✅ |
-| 上傳 compose 即時啟動（App） | 安全檢查 → 加入隔離網路 → `docker compose up`，狀態即時更新 | ✅ |
-| 網域托管與轉發 | DNS TXT 驗證擁有權後，把網域轉發到 App 的 service:port，不需重啟 | ✅ |
-| 管理介面 | 總覽、Apps、網域、使用者、API 權杖；淺色／深色 | ✅ |
-| MCP 介面 | AI 助手以個人 API 權杖經 `POST /mcp` 操作 16 個工具 | ✅ |
+| 用戶網域 | 「我的網域」托管自己的網域（TXT 驗證一次，子網域免驗證），把網域或子網域指到專案的環境與服務；DNS 指向後自動申請憑證 | ✅ |
+| 申請 caloud.tw 子網域 | 沒有網域也能申請 `<名稱>.caloud.tw`：免驗證、免設定 DNS；依名稱字數分等級，數量由後台控制 | ✅ |
+| 訪客狀態頁 | 服務暫停（503）、服務異常（502）、找不到服務（404）時，瀏覽器看到附插圖的說明頁；API 用戶端維持純文字 | ✅ |
+| 系統服務（App，Admin） | 上傳 compose：安全檢查 → 加入隔離網路 → `docker compose up`；網域 TXT 驗證後轉發到 service:port | ✅ |
+| 管理介面 | 總覽、專案、我的網域、API 權杖；Admin 另有系統服務、網域、使用者、Runner 節點、HTTPS 憑證、固定 IP；淺色／深色 | ✅ |
+| MCP 介面 | AI 助手以個人 API 權杖經 `POST /mcp` 操作：專案驗證結果、staging 部署、我的網域；Admin 另有系統服務、網域與使用者，共 32 個工具 | ✅ |
 | AI Agent 修正迴圈 | 專案唯讀金鑰讓 Claude Code 等讀取驗證問題、程式碼片段與 log，修正後 push 自動重新驗證 | ✅ |
 | 稽核紀錄 | 登入、部署、網域、角色、權杖變更皆有紀錄，標示來源（網頁／MCP） | ✅ |
 | HTTPS 自動憑證 | Let's Encrypt：網域池 wildcard（Cloudflare DNS-01）與已驗證網域（HTTP-01），`:80` 轉 HTTPS | ✅ |
 | WebSocket 轉發 | WebSocket 與 HTTP Upgrade；回應以串流轉發（SSE 可用） | ✅ |
-| Staging、藍綠發布與回滾、專案自訂網域、專案的 MCP 工具 | | M7 規劃中 |
-| 即時 log 串流、使用者配額、方案與計費 | | M3、M8 規劃中 |
+| 固定 IP、port 轉發、節點離線自動搬移 | 已實作，尚未在正式環境啟用（M7-43～46） | 🚧 |
+| 專案匯入與 production 部署的 MCP 工具、範圍化權杖、用戶自有設備、遷移 | | M7 規劃中 |
+| 即時 log 串流、使用者配額、volume 異地備份、方案與計費 | | M3、M8 規劃中 |
 
 ## 運作原理
 
@@ -75,7 +81,9 @@ CAFECA 身分是一個鏈上的智能合約帳戶，由使用者裝置上的 Pas
 - **使用者 ID** 就是身分合約地址，換裝置或恢復帳戶後都不變。
 - **第一位登入者**：建立使用者時以單一 SQL 陳述式判斷「資料庫是否還沒有任何使用者」，兩人同時登入也只會有一位成為 Super Admin（[ADR 0004](docs/adr/0004-first-login-super-admin.md)）。
 
-### 2. App 部署與流量轉發
+### 2. 系統服務（App）部署與流量轉發
+
+系統服務只給 Admin 使用（[ADR 0033](docs/adr/0033-system-services.md)）；一般使用者部署的是下一節的「專案」。
 
 ![App 部署與流量轉發](docs/images/deploy-flow.svg)
 
@@ -119,7 +127,7 @@ CAFECA 身分是一個鏈上的智能合約帳戶，由使用者裝置上的 Pas
 
 ![網域設定四步驟](docs/images/domain-flow.svg)
 
-必須先證明你擁有網域（TXT 紀錄）才能讓它轉發流量，避免有人綁定別人的網域。
+必須先證明你擁有網域（TXT 紀錄）才能讓它轉發流量，避免有人綁定別人的網域。用戶托管的網域驗證一次即涵蓋所有子網域；從平臺網域申請的子網域（例如 `<名稱>.caloud.tw`）由平臺的萬用字元 DNS 與憑證涵蓋，不需要驗證。
 
 ### 5. MCP：讓 AI 助手操作 Caloud
 
@@ -202,7 +210,8 @@ ssh -L 8080:localhost:8080 <主機>
 | 1. 主金鑰 | `deploy/.env` 的 `CALOUD_MASTER_KEY` | 加密秘密變數、Cloudflare 權杖與 GitHub App 機密；用 `openssl rand -base64 32` 產生並離線備份 |
 | 2. 網域池 | 「HTTPS 憑證」→「新增網域池」 | 環境網址的根網域（例如 `caloud.example.com`），用途選 production、staging、verify。<br>DNS 加一筆 `*.<根網域>` 的 A 紀錄指向主機。<br>設定 Cloudflare 權杖後以 DNS-01 申請 wildcard 憑證 |
 | 3. Runner 節點 | 「Runner 節點」→「加入節點」 | 在 Runner 主機執行畫面上的指令：`sudo scripts/runner-setup.sh install --server <管理介面網址> --join <權杖>`。<br>權杖只顯示一次，60 分鐘內有效。<br>腳本會安裝 gVisor、環境防火牆、建置環境與 agent 服務；以 reload 生效，不重啟主機上既有的容器。<br>根磁碟較小時，加上 `--work-dir <較大磁碟上的目錄>`，建置目錄與建置快取會放在那裡。<br>節點通過自我檢查後才會接工作 |
-| 4. GitHub App（私有儲存庫才需要） | 「GitHub App」 | 在 GitHub 建立 App，把畫面上的 Callback URL 與 Webhook URL 填入；再把 App ID、Client ID、Client secret、Webhook secret、私鑰填回 Caloud，見下方說明 |
+| 4. 開放申請子網域（選填） | 「網域」→「開放申請平臺子網域」 | 打開網域池的開關後，用戶可在「我的網域」申請 `<名稱>.<網域池>`；同頁設定依字數的等級、預設配額與個別用戶的上限 |
+| 5. GitHub App（私有儲存庫才需要） | 「GitHub App」 | 在 GitHub 建立 App，把畫面上的 Callback URL 與 Webhook URL 填入；再把 App ID、Client ID、Client secret、Webhook secret、私鑰填回 Caloud，見下方說明 |
 
 GitHub App 的設定：
 
@@ -233,6 +242,9 @@ cargo run -p caloud
 
 ## 操作
 
+> [!TIP]
+> 給一般使用者看的操作說明也發布在 **[caloud.tw/guide](https://caloud.tw/guide)**（原始檔 `deploy/site/guide.html`，以 `sh deploy/site/compose.sh` 產生 `caloud-tw-site` 的 compose 後更新）。
+
 ### 核准使用者
 
 「使用者」頁會列出所有登入過的人，待核准者排在最前面，側欄也會顯示人數。把角色改為 **Member** 即可讓對方部署。
@@ -240,8 +252,8 @@ cargo run -p caloud
 | 角色 | 可以做什麼 |
 | --- | --- |
 | Super Admin | 全部，包括授予／撤銷 Admin。全站唯一，不可變更 |
-| Admin | 管理所有人的專案、App 與網域，核准或停用使用者；管理 Runner 節點、網域池、GitHub App 與建置資源；可強制部署未通過驗證的版本（留稽核） |
-| Member | 管理自己的專案、App、網域與 API 權杖 |
+| Admin | 管理所有人的專案與網域，核准或停用使用者；管理系統服務（App）、Runner 節點、網域池、固定 IP、GitHub App 與建置資源；設定子網域等級與配額；可強制部署未通過驗證的版本（留稽核） |
+| Member | 管理自己的專案、我的網域（托管網域、申請的 caloud.tw 子網域）與 API 權杖 |
 | 待核准 | 只能看到「等待核准」畫面 |
 | 已停用 | 立即登出，API 權杖失效 |
 
@@ -285,6 +297,38 @@ cargo run -p caloud
 - **資料庫密碼**：第一次部署時自動產生，不可修改。
 - **生效時機**：修改後專案頁會提示，**重新部署**才生效。
 - **PR 驗證不注入任何變數**：PR 的程式碼可能來自 fork。
+
+#### 自動產生秘密值
+
+`JWT_SECRET`、`SESSION_SECRET`、`ENCRYPTION_KEY` 這類「隨機就好」的秘密，不必自己產生再貼上，有兩種做法（[ADR 0044](docs/adr/0044-generated-secrets.md)）：
+
+**1. 在 compose 寫 `${CALOUD_GEN_<名稱>}`：每個環境自動產生**
+
+```yaml
+# .caloud/compose.yml（或儲存庫的 compose）
+services:
+  web:
+    environment:
+      JWT_SECRET: ${CALOUD_GEN_JWT_SECRET}
+      SESSION_SECRET: ${CALOUD_GEN_SESSION_SECRET}
+```
+
+- 第一次部署時，Caloud 為每個引用到的 `CALOUD_GEN_*` 產生 32 字元的英數亂數，加密保存。之後每次部署都沿用同一個值。
+- production 與 staging 各自產生不同的值；驗證環境每次都產生新的值，不保存。
+- 部署前，「環境變數」分頁會先列出這些變數，標示「首次部署時產生」。
+- 一般的「更新」與「清除」改不到這些值。要換新值，按「重新產生」：舊值會被取代，用舊值簽發的 session 或加密內容可能失效，重新部署後生效。
+- `CALOUD_DB_PASSWORD` 是同一套機制，但**不能**重新產生：資料庫以它初始化，改了就登不進去。
+
+**2. 在專案頁按「產生隨機值」：不必改 compose**
+
+- 在「環境變數」分頁設定或新增變數時，打開「產生隨機值」，可以選長度（16～128 字元，預設 32）。
+- 產生的值和手動輸入的一樣，存成你的秘密變數：只顯示末 4 碼，之後可以更新或清除，staging 會沿用 production 的值。
+- API：`POST /api/projects/{id}/vars/generate`，body 為 `{ "env", "name", "length" }`。
+
+**注意**
+
+- 值只寫不讀，產生後**不會顯示**。外部系統也需要同一個值時（例如另一個服務要驗證同一把 JWT），請自己產生後用一般方式設定。
+- 第三方給的金鑰（例如 `STRIPE_SECRET_KEY`）不能用隨機值。Caloud 不會依名稱自動產生。
 
 ### 驗證與報告
 
@@ -358,6 +402,18 @@ release:
     command: npx prisma migrate deploy
 ```
 
+### 訪客看到的狀態頁
+
+服務無法提供時，Edge 回應附插圖的說明頁（[M7-52](docs/03-development-plan.md)），整頁自含、跟隨系統深淺色，不顯示專案或擁有者的資訊：
+
+| 狀態頁 | 狀態碼 | 何時出現 |
+| --- | --- | --- |
+| 這個服務暫停中 | 503（`Retry-After: 3600`） | 專案暫停中 |
+| 服務暫時無法回應 | 502（`Retry-After: 30`，頁面 30 秒自動重試） | Edge 連不到服務，例如正在重啟或已當機。服務自己回的 502 會原樣轉給訪客 |
+| 找不到這個服務 | 404 | 網址沒有指到運作中的服務 |
+
+只有瀏覽器（`Accept` 含 `text/html`）會看到說明頁；API 與 curl 收到相同狀態碼的純文字。
+
 ### GitHub 自動化
 
 以 GitHub App 匯入的專案（[ADR 0021](docs/adr/0021-checks-quota-release.md)）：
@@ -368,9 +424,26 @@ release:
 | 開啟 PR，或 PR 有新的 commit（base 為專案分支） | 以已確認的設定驗證 PR 的 head：不部署、不注入秘密變數；在 PR 留一則摘要留言，之後的結果更新同一則 |
 | 任何驗證 | 在該 commit 建立「Caloud 驗證」Check（✓／✗），Details 連到報告 |
 
-### 部署 App（上傳 compose）
+### 我的網域（專案的網址）
 
-App 直接在 Caloud 主機上以 Docker 執行，適合現成映像的內部工具。需要從原始碼建置、驗證或 GPU 時，請改用專案。
+專案部署後有 `https://<8 碼>.<網域池>` 網址。想用好記的網址時，在側欄「我的網域」二擇一（[ADR 0038](docs/adr/0038-user-domains.md)、[ADR 0043](docs/adr/0043-platform-subdomain-claims.md)）：
+
+- **托管自己的網域**：按「托管網域」輸入 `example.com`，到 DNS 服務商新增畫面上的 TXT 紀錄後按「驗證」。驗證一次，底下的子網域都不必再驗證。
+- **申請 caloud.tw 子網域**：按「申請 caloud.tw 子網域」輸入名稱，畫面即時顯示能否申請、屬於哪個等級與剩餘配額。申請後不需要驗證，也不需要設定 DNS 或憑證。
+
+接著在網域下「新增主機名稱」（網域本身或 `api.example.com`、`api.<名稱>.caloud.tw` 等），選擇要指到的專案、環境（production／staging）、服務與 port：
+
+- 自己的網域依畫面設定 DNS：子網域用 CNAME 指向環境的平臺網址，根網域用 A／AAAA。DNS 指到 Caloud 後自動申請 HTTPS 憑證，HTTP 轉 HTTPS。
+- 改指向不必重新驗證或重新部署，約 1 秒內生效。
+- 數量上限：每位用戶的托管網域數、每個網域的主機名稱數，以及子網域各等級的配額，由 Admin 在「網域」頁設定（預設托管 5 個、每個 20 個主機名稱、子網域只開放 5 字以上 1 個）。
+- 子網域名稱為一層的小寫英數與 `-`；等於保留字、以 `-` 分隔的某一段等於保留字，或包含 6 字元以上保留字的名稱不能申請。
+- 托管的網域每天重新檢查 TXT：連續 7 天找不到就停止轉發，再 30 天後釋出。
+
+Admin 在「網域」頁打開網域池的「開放申請子網域」開關後，用戶才看得到申請按鈕。
+
+### 部署系統服務（App，Admin）
+
+系統服務直接在 Caloud 主機上以 Docker 執行，適合平臺元件與現成映像的內部工具。一般使用者需要從原始碼建置、驗證或 GPU 時，請用專案。
 
 1. 「Apps」→「新增 App」，選擇或貼上 compose 檔，按「建立並部署」。
 2. 列表上的狀態會從「部署中」變為「運作中」或「失敗」。點一下列可開啟詳細：容器狀態、compose 編輯、Logs。
@@ -392,7 +465,9 @@ volumes:
 > [!NOTE]
 > 不要寫 `ports`：對外流量一律經由網域轉發。需要設定檔時請用 `environment` 或建置好的映像，不可掛載主機路徑。
 
-### 綁定網域
+### 系統服務的網域（Admin）
+
+專案的網址請用上方的「我的網域」。以下是把網域轉發到系統服務：
 
 1. 「網域」→「新增網域」，輸入 `blog.example.com`。
 2. 依畫面到你的 DNS 服務商新增兩筆紀錄（可一鍵複製）：
@@ -412,19 +487,21 @@ volumes:
    ```
 
    其他支援 HTTP 傳輸的用戶端可使用畫面上提供的 `.mcp.json` 設定。
-3. 直接對 AI 助手下指令，例如「把這份 compose 部署成 blog，並綁定 blog.example.com 的 2368 port」。
+3. 直接對 AI 助手下指令，例如「查看這個專案最新的驗證問題」「申請 aquamind.caloud.tw 並指到我的專案」。
 
-| 工具 | 用途 |
-| --- | --- |
-| `whoami` | 目前身分與角色 |
-| `list_apps`、`get_app`、`get_app_logs` | 查詢 App、容器狀態與 log |
-| `create_app`、`create_git_app`、`update_app`、`deploy_app`、`stop_app` | 建立（上傳 compose 或 Git 來源）、更新、部署、停止 |
-| `delete_app` | 刪除 App（需 `confirm: true`） |
-| `list_domains`、`create_domain`、`verify_domain`、`bind_domain` | 網域設定流程 |
-| `delete_domain` | 刪除網域（需 `confirm: true`） |
-| `list_users`、`set_user_role` | 僅 Admin 以上 |
+權杖代表你本人，工具依你**目前**的角色列出：
 
-目前 MCP 只涵蓋 App、網域與使用者；專案的匯入、驗證與部署工具在 M7-07 規劃中。完整規格見 [API 規格 §5](docs/06-api-spec.md#5-mcp-介面)。不再使用的權杖請在「API 權杖」頁撤銷。
+| 範圍 | 工具 | 誰可以用 |
+| --- | --- | --- |
+| 身分 | `whoami` | 所有人 |
+| 專案驗證結果 | `get_project_status`、`list_verifications`、`get_verification`、`get_issues`、`get_logs`、`get_report`、`wait_for_verification` | 專案擁有者；也可用專案唯讀金鑰（[ADR 0028](docs/adr/0028-agent-read-keys.md)） |
+| Staging | `deploy_staging` | 專案擁有者 |
+| 我的網域 | `list_my_domains`、`host_domain`、`verify_my_domain`、`claim_domain`、`set_domain_host`、`remove_domain_host`、`release_domain` | Member 以上 |
+| 系統服務 | `list_apps`、`get_app`、`get_app_logs`、`create_app`、`create_git_app`、`update_app`、`deploy_app`、`stop_app`、`delete_app` | Admin 以上 |
+| 系統服務的網域 | `list_domains`、`create_domain`、`verify_domain`、`bind_domain`、`delete_domain` | Admin 以上 |
+| 使用者 | `list_users`、`set_user_role` | Admin 以上 |
+
+刪除類工具需要 `confirm: true`。**專案唯讀金鑰**在專案頁建立，只能讀取該專案的驗證結果，適合交給 Claude Code 等 AI Agent 讀問題、修正、push 後等待重新驗證。專案匯入與 production 部署的工具在 M7-07 規劃中。完整規格見 [API 規格 §5](docs/06-api-spec.md#5-mcp-介面)。不再使用的權杖請在「API 權杖」頁撤銷。
 
 ## GPU 支援
 
@@ -540,8 +617,10 @@ services:
 | 建立 App 回「不允許使用 `ports`」等 | compose 含被禁止的設定，依訊息移除；對外流量改用網域綁定 |
 | App 狀態為「失敗」 | 在 App 詳細的 Logs 或錯誤訊息查看原因，常見為映像名稱錯誤或拉取失敗 |
 | 網域驗證找不到 TXT | DNS 尚未生效，或紀錄名稱少了 `_caloud-challenge.` 前綴；用 `dig TXT _caloud-challenge.<網域>` 確認 |
-| 網域開啟顯示 404「尚未綁定運作中的 App」 | 網域未驗證、未綁定，或 App 不是運作中 |
-| 網域開啟顯示 502 | 綁定的 port 不是容器實際監聽的 port，或容器尚未就緒 |
+| 網址顯示「找不到這個服務」（404） | 網域未驗證、沒有指到環境或系統服務，或服務不是運作中；剛設定的網域可能要幾分鐘生效 |
+| 網址顯示「服務暫時無法回應」（502） | 指定的 port 不是容器實際監聽的 port，或服務尚未就緒、已當機；看專案頁的服務狀態與 log |
+| 主機名稱一直「等待 DNS」 | DNS 尚未生效，按「重新檢查」；使用 Cloudflare 時請設為「僅 DNS」（灰色雲），經代理的紀錄不會申請憑證 |
+| 申請 caloud.tw 子網域時不能申請 | 名稱已被使用、含保留字、該字數的等級沒有開放或配額已用完；請 Admin 在「網域」頁調整等級或你的配額 |
 | 匯入私有儲存庫解析失敗「Repository not found」 | GitHub App 缺 **Contents（Read-only）** 權限、儲存庫不在安裝的授權範圍，或變更權限後組織尚未接受；修正後按「重新解析」 |
 | push 或 PR 沒有觸發驗證 | GitHub App 的「Subscribe to events」沒有勾選 Push 或 Pull request；在 App 設定的 Advanced → Recent Deliveries 可看到事件與回應。PR 的 base 必須是專案分支 |
 | commit 上沒有出現「Caloud 驗證」Check | 只有以 GitHub App 匯入的專案會回寫；App 需要 Checks（Read & write）權限，且安裝已接受 |
@@ -550,6 +629,7 @@ services:
 | 驗證未通過 | 打開報告看 Blocker 與 High 問題的檔案與行號；建置失敗看「建置」階段的 log |
 | 部署停在「發布前任務」失敗 | migration 或 seed 執行失敗，舊版仍在執行；看部署 log 修正後重新部署 |
 | 改了環境變數但服務沒變 | 秘密變數要重新部署才生效 |
+| `${CALOUD_GEN_…}` 在容器裡是空的 | 名稱要全大寫英數與底線（`CALOUD_GEN_` 之後至少 1 字元）；確認的 compose 有引用它才會在部署時產生。驗證環境每次產生新的值 |
 | MCP 回 401 | 權杖錯誤、已撤銷、已過期，或使用者被改為待核准／停用 |
 | 部署 GPU 專案回「沒有可用 GPU 的 Runner 節點」 | 沒有 GPU 自我檢查通過的節點：到「Runner 節點」頁看「GPU 未就緒」的原因，常見為驅動更新後未重新執行 `runner-setup.sh install` |
 | GPU 服務出現 `CUDA out of memory` | 顯示記憶體由同一張卡上的環境共用；限制自己的用量，並在 OOM 時重試 |
@@ -563,12 +643,12 @@ crates/
   caloud-core/          設定、SQLite、資料模型、migrations
   caloud-auth/          Sign in with CAFECA 驗證
   caloud-orchestrator/  compose 安全政策、環境沙箱 override、docker compose 與 git 執行
-  caloud-proxy/         Edge：反向代理、TLS 終結與 SNI 直通、Runner 通道
+  caloud-proxy/         Edge：反向代理、TLS 終結與 SNI 直通、Runner 通道、訪客狀態頁
   caloud-analyzer/      儲存庫解析器（只讀不執行）
   caloud-runner/        caloud-agent：Runner 節點的自我檢查、建置、部署、驗證
   caloud-api/           服務層、REST API、MCP、GitHub App、內嵌網頁
 web/                    管理介面（index.html）、元件總覽（styleguide.html）、Design System（ds/）
-deploy/                 Caloud 本體的 docker compose 與 .env 範例
+deploy/                 Caloud 本體的 docker compose 與 .env 範例；site/ 是 caloud.tw 形象頁與使用手冊
 docs/                   規格文件（唯一規格來源）與圖示原始碼（docs/images/src/）
 scripts/check-docs.sh   文件遵循檢查
 scripts/runner-setup.sh Runner 主機設定（gVisor、環境防火牆、建置環境、GPU、agent 服務）
@@ -598,26 +678,20 @@ docs/images/src/build.sh      # 重新產生 README 圖示
 
 ## 目前限制與路線圖
 
-**專案目前只有 production 環境**：
-- staging、藍綠發布與回滾、部署關卡（M7-01、M7-02）尚未完成；
-- 專案的網址為網域池的 8 碼子網域，自訂網域（M7-04）尚未支援；
-- 專案環境的 volume 備份與還原在 M8 規劃中。
+**專案**：
+- 專案環境的 volume 尚無異地備份與還原（M8-04）；有 volume 的專案在節點離線時不會自動搬移。
+- 固定 IP、專屬 IP 的 port 轉發與節點離線自動搬移已實作，尚未在正式環境啟用（M7-43～46）。
+- 用戶網域尚不支援萬用字元主機名稱（`*.example.com`），停止轉發時也還沒有主動通知（M7-50）。
+- 常駐 worker 與排程任務（M7-09）、即時 log 串流（M3-02）尚未支援。
 
-**App 與控制面**：
-- App 在控制面主機上以 Docker 執行（不經 gVisor）。docker.sock 等同主機 root，compose 安全檢查是第一道防線。正式環境建議再搭配 rootless Docker 或 userns-remap，並只核准受信任的使用者為 Member。
-- 每個 App 的服務記憶體固定 1 GB、512 pids，尚不能依 App 調整。
-- App 的 compose 與 `.env` 以明文保存在控制面；密碼請改用專案的秘密變數。
-- 同一 App 同時部署沒有互斥鎖（M2-05）；尚無即時 log 串流（M3-02）。
+**系統服務（App）與控制面**：
+- 系統服務在控制面主機上以 Docker 執行（不經 gVisor）。docker.sock 等同主機 root，compose 安全檢查是第一道防線；系統服務只給 Admin，正式環境建議再搭配 rootless Docker 或 userns-remap。
+- 每個系統服務的服務記憶體固定 1 GB、512 pids，尚不能個別調整。
+- 系統服務的 compose 與 `.env` 以明文保存在控制面；密碼請改用專案的秘密變數。
 
 **其他**：
 - 不支援私有映像庫的憑證：映像需公開，或改用專案從原始碼建置。
-- MCP 尚未涵蓋專案（M7-07）。
-
-已完成的項目：
-- HTTPS 自動憑證與 HTTP 轉 HTTPS；
-- 管理介面以網域對外；
-- WebSocket 與串流轉發；
-- GitHub 匯入、驗證與部署；
-- GPU。
+- MCP 尚未涵蓋專案匯入與 production 部署，也還沒有範圍化權杖（M7-07）。
+- 方案、計費與使用者配額在 M8 規劃中。
 
 完整計劃見[開發計劃](docs/03-development-plan.md)。

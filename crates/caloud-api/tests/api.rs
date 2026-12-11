@@ -3269,6 +3269,19 @@ async fn project_vars_are_encrypted_and_injected() {
         .unwrap();
     assert!(stored.iter().all(|v| v.starts_with("v1:") && !v.contains("supersecret")));
 
+    // FR-ENV-20（ADR 0044）：確認的 compose 引用 CALOUD_GEN_*：部署前列為「平臺產生」、未設定
+    sqlx::query(
+        "UPDATE analyses SET compose = COALESCE(compose, json_extract(result, '$.compose')) || char(10) || '# JWT: ${CALOUD_GEN_JWT_SECRET}' || char(10) \
+         WHERE id = (SELECT confirmed_analysis FROM projects WHERE id = ?)",
+    )
+    .bind(&id)
+    .execute(&env.db)
+    .await
+    .unwrap();
+    let (_, l) = env.call("GET", &vars, &member, None).await;
+    let g = item(&l, "CALOUD_GEN_JWT_SECRET").expect("listed before first deploy");
+    assert_eq!((g["source"].as_str(), g["set"].as_bool()), (Some("generated"), Some(false)));
+
     // Runner 與部署
     let (_, jt) = env.call("POST", "/api/admin/nodes/join-tokens", &admin, Some(json!({}))).await;
     let mut runner = EnvRunner::new(
@@ -3371,6 +3384,53 @@ async fn project_vars_are_encrypted_and_injected() {
             "via=web; production: set SESSION_SECRET; unset SHORT"
         ]
     );
+    // FR-ENV-20：第一次部署時產生 CALOUD_GEN_*（平臺產生、加密、不給提示）
+    let gen_enc = |name: &'static str| {
+        sqlx::query_scalar::<_, String>("SELECT value_enc FROM project_vars WHERE env = 'production' AND name = ? AND generated = 1")
+            .bind(name)
+            .fetch_one(&env.db)
+    };
+    let before = gen_enc("CALOUD_GEN_JWT_SECRET").await.unwrap();
+    let (_, l) = env.call("GET", &vars, &member, None).await;
+    let g = item(&l, "CALOUD_GEN_JWT_SECRET").unwrap();
+    assert_eq!((g["source"].as_str(), g["set"].as_bool()), (Some("generated"), Some(true)));
+    assert!(g["hint"].is_null());
+
+    // 產生隨機值：一般名稱存為用戶變數；CALOUD_GEN_* 重新產生；值不回傳
+    let generate = format!("/api/projects/{id}/vars/generate");
+    let rev = l["rev"].as_i64().unwrap();
+    let (st, l) = env
+        .call("POST", &generate, &member, Some(json!({ "name": "JWT_SECRET", "length": 48 })))
+        .await;
+    assert_eq!(st, StatusCode::OK, "{l}");
+    let j = item(&l, "JWT_SECRET").unwrap();
+    assert_eq!((j["source"].as_str(), j["set"].as_bool()), (Some("user"), Some(true)));
+    assert_eq!(j["hint"].as_str().map(|h| h.chars().count()), Some(5), "末 4 碼提示");
+    assert_eq!(l["rev"].as_i64(), Some(rev + 1));
+    let (st, _) = env
+        .call("POST", &generate, &member, Some(json!({ "name": "CALOUD_GEN_JWT_SECRET" })))
+        .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_ne!(gen_enc("CALOUD_GEN_JWT_SECRET").await.unwrap(), before, "重新產生");
+    for (body, why) in [
+        (json!({ "name": "CALOUD_DB_PASSWORD" }), "資料庫密碼不可重新產生"),
+        (json!({ "name": "CALOUD_OTHER" }), "其他 CALOUD_ 保留"),
+        (json!({ "name": "1BAD" }), "名稱格式"),
+        (json!({ "name": "A", "length": 8 }), "太短"),
+        (json!({ "name": "A", "length": 200 }), "太長"),
+        (json!({ "name": "A", "env": "dev" }), "環境"),
+    ] {
+        let (st, b) = env.call("POST", &generate, &member, Some(body)).await;
+        assert_eq!(st, StatusCode::BAD_REQUEST, "{why}: {b}");
+    }
+    let (st, _) = env.call("POST", &generate, &other, Some(json!({ "name": "A" }))).await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+    let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM audit_log WHERE action = 'project_vars' AND detail LIKE '%generate JWT_SECRET%'")
+        .fetch_one(&env.db)
+        .await
+        .unwrap();
+    assert_eq!(n, 1, "稽核只記名稱");
+
     // 刪除專案時一併刪除變數
     env.call("DELETE", &format!("/api/projects/{id}"), &member, None).await;
     let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM project_vars")

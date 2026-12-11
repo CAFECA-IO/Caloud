@@ -238,15 +238,43 @@ pub(crate) fn scan_env(cx: &mut Ctx, platform: &[String]) -> Vec<EnvVar> {
     out
 }
 
-/// compose 中使用 `${CALOUD_DB_PASSWORD}` 時加入「平臺產生」的變數
-pub(crate) fn generated(compose: &str) -> Option<EnvVar> {
-    compose.contains(DB_PASSWORD).then(|| EnvVar {
-        name: DB_PASSWORD.into(),
-        provider: Provider::Generated,
-        evidence: vec![],
-        build_time: false,
-        varies_by_env: false,
-        optional: false,
-        image_value: None,
-    })
+/// 平臺產生的變數名稱前綴（ADR 0044）
+pub const GEN_PREFIX: &str = "CALOUD_GEN_";
+
+/// FR-ENV-05、FR-ENV-20：compose 引用、由平臺產生值的變數：`CALOUD_DB_PASSWORD` 與 `CALOUD_GEN_<名稱>`
+/// （`${NAME}`、`${NAME:-…}` 或 `$NAME`；`<名稱>` 為 `[A-Z0-9_]+`），依名稱排序、不重複
+pub fn generated_names(compose: &str) -> Vec<String> {
+    let mut out = std::collections::BTreeSet::new();
+    let b = compose.as_bytes();
+    let mut i = 0;
+    while let Some(pos) = compose[i..].find('$') {
+        let start = i + pos + 1;
+        let start = if b.get(start) == Some(&b'{') { start + 1 } else { start };
+        let end = b[start..]
+            .iter()
+            .position(|c| !(c.is_ascii_uppercase() || c.is_ascii_digit() || *c == b'_'))
+            .map_or(b.len(), |n| start + n);
+        let name = &compose[start..end];
+        if name == DB_PASSWORD || (name.len() > GEN_PREFIX.len() && name.starts_with(GEN_PREFIX)) {
+            out.insert(name.to_string());
+        }
+        i = end.max(start);
+    }
+    out.into_iter().collect()
+}
+
+/// compose 中引用平臺產生的變數時，加入「平臺產生」的項目
+pub(crate) fn generated(compose: &str) -> Vec<EnvVar> {
+    generated_names(compose)
+        .into_iter()
+        .map(|name| EnvVar {
+            name,
+            provider: Provider::Generated,
+            evidence: vec![],
+            build_time: false,
+            varies_by_env: false,
+            optional: false,
+            image_value: None,
+        })
+        .collect()
 }

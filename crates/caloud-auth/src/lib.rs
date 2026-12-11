@@ -322,9 +322,27 @@ pub fn new_subdomain_id(len: usize) -> String {
     id
 }
 
+/// FR-ENV-05、FR-ENV-20：秘密變數的隨機值，`A-Za-z0-9`、長度 `len`（OsRng，均勻分布；ADR 0044）
+pub fn new_secret(len: usize) -> String {
+    use rand::Rng;
+    const ALNUM: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+    let mut rng = rand::rngs::OsRng;
+    (0..len).map(|_| ALNUM[rng.gen_range(0..ALNUM.len())] as char).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // FR-ENV-20
+    #[test]
+    fn secrets_are_alphanumeric_and_distinct() {
+        let a = new_secret(32);
+        assert_eq!(a.len(), 32);
+        assert!(a.bytes().all(|b| b.is_ascii_alphanumeric()));
+        assert_ne!(a, new_secret(32));
+        assert_eq!(new_secret(128).len(), 128);
+    }
 
     // FR-ENV-07
     #[test]

@@ -1039,3 +1039,14 @@ fn keys() -> anyhow::Result<()> {\n    let public = var(\"UNIMATRIX_PUB\")\n    
         ("production", "x y", "z")
     );
 }
+
+// FR-ENV-20（ADR 0044）：compose 引用的 CALOUD_GEN_* 與資料庫密碼由平臺產生
+#[test]
+fn generated_names_in_compose() {
+    let c = "services:\n  web:\n    environment:\n      JWT_SECRET: ${CALOUD_GEN_JWT_SECRET}\n      A: $CALOUD_GEN_A\n      B: ${CALOUD_GEN_B:-x}\n      DB: postgres://app:${CALOUD_DB_PASSWORD}@db/app\n      NO: ${CALOUD_GEN_}\n      OTHER: ${CALOUD_GENX}\n      DUP: ${CALOUD_GEN_A}\n";
+    assert_eq!(
+        crate::generated_names(c),
+        ["CALOUD_DB_PASSWORD", "CALOUD_GEN_A", "CALOUD_GEN_B", "CALOUD_GEN_JWT_SECRET"]
+    );
+    assert!(crate::generated_names("services: {}\n").is_empty());
+}
