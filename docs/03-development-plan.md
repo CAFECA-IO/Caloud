@@ -182,6 +182,7 @@
 | M7-51 | 申請平臺子網域：網域池用途 `claim`、名稱規則與保留字、申請即成為免驗證的托管網域（萬用字元 DNS 與憑證）、依字數的等級與配額、個別用戶配額、我的網域的申請介面、後台等級表、MCP `claim_domain`（[ADR 0043](adr/0043-platform-subdomain-claims.md)）。已完成：後端、介面、MCP、整合測試、本機介面檢查（桌面與 390px）；未完成：正式環境部署後在網域池 caloud.tw 勾選「開放申請子網域」並實測 | FR-DOM-16、FR-DOM-17 | 🚧 |
 | M7-52 | Edge 給訪客的狀態頁：服務暫停（503）、服務異常（Edge 連不到 App 的 502，App 自己回的 502 原樣轉發）、找不到服務（404）。整頁自含（內嵌 SVG、系統字體、深淺色），只對 `Accept: text/html` 的請求回 HTML，其他維持純文字；不含專案與擁有者資訊，Host 經跳脫。設計稿：Design 畫布「Caloud 服務暫停畫面」（2026-12-11） | FR-ENV-17、FR-DOM-07 | 🚧 |
 | M7-53 | 自動產生秘密變數：`${CALOUD_GEN_<名稱>}` 第一次部署時產生、可重新產生；專案頁與 API 的「產生隨機值」；解析器標示平臺產生；README 與 caloud.tw 使用手冊（[ADR 0044](adr/0044-generated-secrets.md)） | FR-ENV-20 | 🚧 |
+| M7-54 | 品牌標誌改為「節點雲」：由點陣標誌描圖向量化（圖形、橫式標誌淺／深色）；重繪 favicon（16px 專用版與 32 格線簡化版）；`logo-small.svg` 用於側欄；Edge 狀態頁、caloud.tw 形象頁與手冊改用新標誌；`docs/images/brand/build.sh`（docs/04 §4.1） | FR-UI-04 | 🚧 |
 
 ### M8 訂閱與上線
 

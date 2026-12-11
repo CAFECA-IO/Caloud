@@ -161,18 +161,23 @@ Member 看不到任何 Admin 區域。Admin 區域內的卡片、表格維持一
 
 ### 4.1 品牌標誌
 
-2026-11-19 採用「六角雲」：方塊（隔離的執行環境）的六角形輪廓為底，內含雲朵構成的字母 C，右側圓點代表上線後的網址。
+2026-12-11 改用「節點雲」（取代 2026-11-19 的「六角雲」）：雲朵輪廓中，一串以線相連的節點從左上延伸到右下，代表 Caloud 把服務連成網路、部署到雲端。左側與下緣為深藍，右側為淺藍；左下方的弧帶由淺藍漸層到深藍。
 
 | 檔案 | 用途 |
 | --- | --- |
-| `web/ds/logo.svg` | 標誌圖形（64×64）；管理介面的分頁圖示、側欄與登入畫面，經 `/assets/ds/logo.svg` 提供 |
-| `docs/images/brand/caloud-mark.svg` | 標誌圖形原始檔（同上） |
-| `docs/images/brand/caloud-logo-light.svg`、`caloud-logo-dark.svg` | 橫式標誌（圖形＋字樣），分別用於淺色、深色背景；字樣為 Inter SemiBold 轉外框，不依賴字型 |
+| `docs/images/brand/caloud-mark.svg` | 標誌圖形原始檔（完整細節，正方形 560 單位），由提供的點陣標誌描圖向量化 |
+| `docs/images/brand/caloud-logo-light.svg`、`caloud-logo-dark.svg` | 橫式標誌（圖形＋字樣），分別用於淺色、深色背景；字樣已轉外框，不依賴字型 |
+| `docs/images/brand/caloud-favicon-32.svg` | 小尺寸簡化版（32 格線）：加粗白色間隙、節點放大，用於 24～48px |
+| `docs/images/brand/caloud-favicon-16.svg` | 16px 專用版（16 格線、對齊像素），只用於 favicon 的 16px |
+| `docs/images/brand/build.sh` | 由上列原始檔產生 `web/ds/logo.svg`、`logo-512.png`、`favicon.ico` |
+| `web/ds/logo.svg` | 完整標誌（同 `caloud-mark.svg`）；登入畫面（48px）與 MCP 圖示，經 `/assets/ds/logo.svg` 提供 |
+| `web/ds/logo-small.svg` | 簡化標誌（同 `caloud-favicon-32.svg`）；側欄（24px） |
+| `web/ds/favicon.ico` | 瀏覽器分頁圖示：16px 用 16 格線版，32／48px 用 32 格線版 |
 
-- 顏色：六角形為 `#3b82f6` → `#1e40af` 的 135° 漸層，雲朵與圓點為白色；不另做單色以外的配色變體。
-- 最小尺寸：圖形 16px；橫式標誌高度 24px。周圍留白至少為圖形高度的 1/4。
-- 不可拉伸、旋轉、改色、加陰影，或把雲朵取出單獨使用。
-- 形象頁（`deploy/site/`）以內嵌 SVG 使用同一圖形。
+- 顏色：深藍 `#2555D5`、淺藍 `#99BBFB`；左下弧帶為 `#99BBFB` 透明度 60% → 0% 疊在深藍上；字樣淺色背景用 `#141C2F`，深色背景用白色。標誌本身不隨深淺色主題改色。
+- 尺寸：32px 以上用完整標誌；32px 以下改用簡化版，16px 用 16px 專用版。橫式標誌高度至少 24px；周圍留白至少為圖形高度的 1/4。
+- 不可拉伸、旋轉、改色、加陰影，或把節點從雲朵中取出單獨使用。
+- 形象頁（`deploy/site/`）以內嵌 SVG 使用完整標誌，分頁圖示用簡化版；Edge 狀態頁的頁尾用簡化版。
 
 ## 5. 狀態與回饋
 

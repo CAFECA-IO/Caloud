@@ -767,7 +767,7 @@ GET 的回應另有 `tiers: [ { "id", "name", "min_len", "max_len", "quota" } ]`
 | `POST /mcp` | MCP 端點（§5） |
 | `GET /agent/v1/connect` | Runner agent 的 WebSocket 連線（§6，[ADR 0011](adr/0011-runner-websocket.md)） |
 | `GET /agent/v1/tunnel` | Runner 通道：Edge 經此轉發到節點上的環境（§6.1） |
-| `GET /assets/{*path}` | Design System 靜態檔，只提供 `caloud-api::assets::FILES` 白名單：`ds/tokens.css`、`ds/components.css`、`ds/theme.css`、`ds/ui.js`、`ds/qrcode.js`（QR 登入，ADR 0030）、`ds/logo.svg`（品牌標誌，04 §4.1）、`ds/logo-512.png`（PNG 標誌，給 MCP 用戶端）、`ds/favicon.ico`；其餘回 404 |
+| `GET /assets/{*path}` | Design System 靜態檔，只提供 `caloud-api::assets::FILES` 白名單：`ds/tokens.css`、`ds/components.css`、`ds/theme.css`、`ds/ui.js`、`ds/qrcode.js`（QR 登入，ADR 0030）、`ds/logo.svg`（品牌標誌，04 §4.1）、`ds/logo-small.svg`（小尺寸簡化標誌）、`ds/logo-512.png`（PNG 標誌，給 MCP 用戶端）、`ds/favicon.ico`；其餘回 404 |
 | `GET /favicon.ico` | 同 `ds/favicon.ico`（瀏覽器與 MCP 用戶端以網域圖示顯示 Caloud 標誌） |
 | 代理 `:80` `/.well-known/acme-challenge/{token}` | ACME HTTP-01 回應（M2） |
 | 代理 `:80` `/.well-known/caloud-ip` | 回應訪客連到的 IP（經轉接容器進來時；否則 `unknown`），供後台檢查固定 IP（FR-OPS-16，ADR 0040） |

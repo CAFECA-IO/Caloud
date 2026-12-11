@@ -36,6 +36,12 @@ const FILES: &[(&str, &str, &[u8])] = &[
     ),
     // 品牌標誌（docs/04 §4.1）
     ("ds/logo.svg", "image/svg+xml", include_bytes!("../../../web/ds/logo.svg")),
+    // 小尺寸（≤ 32px）用的簡化標誌：側欄
+    (
+        "ds/logo-small.svg",
+        "image/svg+xml",
+        include_bytes!("../../../web/ds/logo-small.svg"),
+    ),
     // MCP 用戶端與瀏覽器分頁的標誌（由 logo.svg 產生）
     ("ds/logo-512.png", "image/png", include_bytes!("../../../web/ds/logo-512.png")),
     ("ds/favicon.ico", "image/x-icon", include_bytes!("../../../web/ds/favicon.ico")),
