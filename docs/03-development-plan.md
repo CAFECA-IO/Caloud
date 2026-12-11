@@ -183,6 +183,7 @@
 | M7-52 | Edge 給訪客的狀態頁：服務暫停（503）、服務異常（Edge 連不到 App 的 502，App 自己回的 502 原樣轉發）、找不到服務（404）。整頁自含（內嵌 SVG、系統字體、深淺色），只對 `Accept: text/html` 的請求回 HTML，其他維持純文字；不含專案與擁有者資訊，Host 經跳脫。設計稿：Design 畫布「Caloud 服務暫停畫面」（2026-12-11） | FR-ENV-17、FR-DOM-07 | 🚧 |
 | M7-53 | 自動產生秘密變數：`${CALOUD_GEN_<名稱>}` 第一次部署時產生、可重新產生；專案頁與 API 的「產生隨機值」；解析器標示平臺產生；README 與 caloud.tw 使用手冊（[ADR 0044](adr/0044-generated-secrets.md)） | FR-ENV-20 | 🚧 |
 | M7-54 | 品牌標誌改為「節點雲」：由點陣標誌描圖向量化（圖形、橫式標誌淺／深色）；重繪 favicon（16px 專用版與 32 格線簡化版）；`logo-small.svg` 用於側欄；Edge 狀態頁、caloud.tw 形象頁與手冊改用新標誌；`docs/images/brand/build.sh`（docs/04 §4.1） | FR-UI-04 | 🚧 |
+| M7-55 | 自訂網域成為主要網址：主要主機名稱（自動與指定）、介面與 MCP 改用主要網址、`CALOUD_HOST`／`CALOUD_ORIGIN`、主要網址改變時改寫用戶變數（[ADR 0045](adr/0045-primary-host.md)） | FR-DOM-18 | 🚧 |
 
 ### M8 訂閱與上線
 

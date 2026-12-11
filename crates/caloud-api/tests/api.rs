@@ -7924,3 +7924,157 @@ async fn user_claims_platform_subdomain_by_tier() {
     .unwrap();
     assert_eq!(actions, vec!["claim_limits", "claim_tiers", "domain_claim"]);
 }
+
+// FR-DOM-18（ADR 0045）：可用的自訂網域成為主要網址，並改寫用戶變數中的舊網址
+#[tokio::test]
+async fn custom_domain_becomes_primary_and_rewrites_origin_vars() {
+    let env = Env::new().await;
+    let (admin, member) = admin_and_member(&env).await;
+    let owner = format!("{:#x}", acct(0xb2));
+    env.call(
+        "POST",
+        "/api/admin/domain-pools",
+        &admin,
+        Some(json!({ "root": "caloud.tw", "purposes": ["production", "staging", "verify", "claim"] })),
+    )
+    .await;
+    let (_, set) = env.call("GET", "/api/admin/domain-settings", &admin, None).await;
+    let general = set["tiers"].as_array().unwrap().iter().find(|t| t["name"] == "一般").unwrap()["id"]
+        .as_i64()
+        .unwrap();
+    env.call(
+        "PUT",
+        &format!("/api/admin/domain-settings/users/{owner}/claims"),
+        &admin,
+        Some(json!({ "quotas": { (general.to_string()): 3 } })),
+    )
+    .await;
+    seed_project_env(&env, &owner, "p-prim", "pm1x2y3z", "n-prim", 3).await;
+    let sys = "pm1x2y3z.caloud.tw";
+    let vars = "/api/projects/p-prim/vars";
+    let (st, b) = env
+        .call(
+            "PUT",
+            vars,
+            &member,
+            Some(json!({ "set": { "SITE_URL": format!("https://{sys}/app"), "CALLBACK": format!("http://{sys}/cb"), "PLAIN": "hello-world-value" } })),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK, "{b}");
+    let value = |name: &'static str| {
+        let db = env.db.clone();
+        let key = env.state.master_key.clone().unwrap();
+        async move {
+            let enc: String =
+                sqlx::query_scalar("SELECT value_enc FROM project_vars WHERE project = 'p-prim' AND env = 'production' AND name = ?")
+                    .bind(name)
+                    .fetch_one(&db)
+                    .await
+                    .unwrap();
+            String::from_utf8(key.open("project_var", &format!("p-prim:production:{name}"), &enc).unwrap()).unwrap()
+        }
+    };
+    let rev = |env: &Env| {
+        let db = env.db.clone();
+        async move {
+            sqlx::query_scalar::<_, i64>("SELECT vars_rev FROM projects WHERE id = 'p-prim'")
+                .fetch_one(&db)
+                .await
+                .unwrap()
+        }
+    };
+    let host_of = |p: &Value, h: &str| p["hosts"].as_array().unwrap().iter().find(|x| x["hostname"] == h).cloned().unwrap();
+
+    // 指向後（平臺子網域，DNS 立即可用）成為主要網址；變數改寫
+    for name in ["aquamind", "shopfront"] {
+        let (st, b) = env.call("POST", "/api/my/claims", &member, Some(json!({ "name": name }))).await;
+        assert_eq!(st, StatusCode::CREATED, "{b}");
+    }
+    let r0 = rev(&env).await;
+    let (st, h) = env
+        .call(
+            "PUT",
+            "/api/my/hosts/aquamind.caloud.tw",
+            &member,
+            Some(json!({ "project_id": "p-prim" })),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK, "{h}");
+    assert_eq!(value("SITE_URL").await, "https://aquamind.caloud.tw/app");
+    assert_eq!(value("CALLBACK").await, "https://aquamind.caloud.tw/cb", "http 一併改為 https");
+    assert_eq!(value("PLAIN").await, "hello-world-value");
+    assert_eq!(rev(&env).await, r0 + 1, "提示重新部署");
+    let (_, p) = env.call("GET", "/api/projects/p-prim", &member, None).await;
+    let a = host_of(&p, "aquamind.caloud.tw");
+    assert_eq!(
+        (a["primary"].as_bool(), a["eligible"].as_bool(), a["preferred"].as_bool()),
+        (Some(true), Some(true), Some(false))
+    );
+    if p["deployment"].is_object() {
+        assert_eq!(p["deployment"]["url"], "https://aquamind.caloud.tw");
+        assert_eq!(p["deployment"]["system_url"], format!("https://{sys}"));
+    }
+
+    // 第二個指向的不會取代最早的；設為主要後改寫；指定沒有指到這個環境的主機名稱 → 400
+    env.call(
+        "PUT",
+        "/api/my/hosts/shopfront.caloud.tw",
+        &member,
+        Some(json!({ "project_id": "p-prim" })),
+    )
+    .await;
+    assert_eq!(value("SITE_URL").await, "https://aquamind.caloud.tw/app");
+    let primary = "/api/projects/p-prim/primary-host";
+    let (st, r) = env
+        .call("PUT", primary, &member, Some(json!({ "hostname": "shopfront.caloud.tw" })))
+        .await;
+    assert_eq!(st, StatusCode::OK, "{r}");
+    assert_eq!(r["url"], "https://shopfront.caloud.tw");
+    assert_eq!(r["rewritten"], json!(["CALLBACK", "SITE_URL"]));
+    assert_eq!(value("SITE_URL").await, "https://shopfront.caloud.tw/app");
+    let (st, _) = env
+        .call("PUT", primary, &member, Some(json!({ "hostname": "nope.example.com" })))
+        .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+    let (st, _) = env.call("PUT", primary, &admin, Some(json!({ "env": "staging" }))).await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "沒有 staging 環境");
+
+    // 解除指定的主機名稱：退回最早指向的
+    env.call(
+        "PUT",
+        "/api/my/hosts/shopfront.caloud.tw",
+        &member,
+        Some(json!({ "project_id": null })),
+    )
+    .await;
+    assert_eq!(value("SITE_URL").await, "https://aquamind.caloud.tw/app");
+
+    // DNS 不再指向（背景任務）：退回平臺子網域
+    sqlx::query("UPDATE domains SET dns_ok = 0, dns_checked_at = ? WHERE hostname = 'aquamind.caloud.tw'")
+        .bind(caloud_core::now())
+        .execute(&env.db)
+        .await
+        .unwrap();
+    caloud_api::service::user_domains::sweep(&env.state, caloud_core::now())
+        .await
+        .unwrap();
+    assert_eq!(value("SITE_URL").await, format!("https://{sys}/app"));
+    let (_, p) = env.call("GET", "/api/projects/p-prim", &member, None).await;
+    assert_eq!(host_of(&p, "aquamind.caloud.tw")["primary"], false);
+
+    // 稽核：系統改寫只記名稱與主機名稱；設定主要網址
+    let details: Vec<String> =
+        sqlx::query_scalar("SELECT detail FROM audit_log WHERE action = 'project_vars' AND detail LIKE '%rewrite%' ORDER BY id")
+            .fetch_all(&env.db)
+            .await
+            .unwrap();
+    assert_eq!(details.len(), 4, "{details:?}");
+    assert!(details
+        .iter()
+        .all(|d| d.starts_with("via=system; production: rewrite") && !d.contains("/app")));
+    let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM audit_log WHERE action = 'project_primary_host'")
+        .fetch_one(&env.db)
+        .await
+        .unwrap();
+    assert_eq!(n, 1);
+}

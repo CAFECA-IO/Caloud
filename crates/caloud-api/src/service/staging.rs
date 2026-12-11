@@ -93,10 +93,14 @@ pub(crate) async fn info(s: &AppState, p: &Project) -> ApiResult<Option<Value>> 
         .bind(&e.subdomain)
         .fetch_one(&s.db)
         .await?;
+    let urls = super::primary::url_fields(s, &e.subdomain, &e.hostname).await?;
     Ok(Some(json!({
         "subdomain": e.subdomain,
         "hostname": e.hostname,
-        "url": format!("https://{}", e.hostname),
+        "url": urls["url"],
+        "public_host": urls["public_host"],
+        "primary_host": urls["primary_host"],
+        "system_url": urls["system_url"],
         "status": e.status,
         "stage": e.stage,
         "in_progress": in_progress(&e),

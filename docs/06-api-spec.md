@@ -194,7 +194,7 @@
 ```
 
 - `state`：`unverified`（托管網域未驗證或已停止，一律不轉發）｜`unbound`（未指向）｜`waiting_dns`（DNS 尚未指到 Caloud；HTTP 仍會轉發，但不申請憑證）｜`idle`（環境不在運作）｜`live`（轉發中）。
-- `GET /api/projects/{id}` 的回應另有 `hosts`：指向該專案的主機名稱 `[{ hostname, env, service, port, tls_mode, tls_status, state }]`（FR-DOM-15）。
+- `GET /api/projects/{id}` 的回應另有 `hosts`：指向該專案的主機名稱 `[{ hostname, env, service, port, tls_mode, tls_status, state, primary, eligible, preferred }]`（FR-DOM-15）。`primary`：目前是該環境的主要網址；`eligible`：可以成為主要網址（已驗證、DNS 已指向）；`preferred`：用戶指定的主要主機名稱（ADR 0045）。
 - `service`、`port` 為 null 表示用環境的對外服務與 port。
 - `dns_records`：已指向環境時才有。`apex: true`（可註冊網域本身）用 `A`／`AAAA`，值為環境平臺子網域目前解析到的位址；其餘用 `CNAME` 指向環境的平臺子網域。
 
@@ -529,6 +529,7 @@ GET 的回應另有 `tiers: [ { "id", "name", "min_len", "max_len", "quota" } ]`
 | GET | `/api/verifications/{id}/report` | 專案擁有者 | FR-RPT-03 |
 | GET | `/api/projects/{id}/vars` | 擁有者 | FR-ENV-05 |
 | PUT | `/api/projects/{id}/vars` | 擁有者 | FR-ENV-05 |
+| PUT | `/api/projects/{id}/primary-host` | 擁有者 | FR-DOM-18 |
 | POST | `/api/projects/{id}/vars/generate` | 擁有者 | FR-ENV-20 |
 | PUT | `/api/projects/{id}/analysis` | 擁有者 | FR-AN-03、FR-AN-04 |
 | GET | `/api/projects/{id}/volume-fix` | 擁有者 | FR-ENV-15 |
@@ -593,7 +594,8 @@ GET 的回應另有 `tiers: [ { "id", "name", "min_len", "max_len", "quota" } ]`
 **POST /api/projects/{id}/deploy** → `202 Deployment`（FR-ENV-12，ADR 0018）：專案必須已確認（否則 `409`）；第一次部署時配置 production 環境（8 字元子網域，之後固定）；部署中再呼叫回 `409`；沒有可用節點回 `409`。環境所在的節點已離線（`offline`）或已移除時，改在其他可用節點重建，子網域不變，volume 資料不搬移（ADR 0035，staging 同理）；節點仍為 active 但暫時斷線時回 `409`。`GET /api/projects/{id}` 另回 `deployment`（未部署為 null）：
 
 ```json
-{ "subdomain": "q7v2m4kx", "hostname": "q7v2m4kx.caloud.tw", "url": "https://q7v2m4kx.caloud.tw",
+{ "subdomain": "q7v2m4kx", "hostname": "q7v2m4kx.caloud.tw", "url": "https://shop.example.com",
+  "public_host": "shop.example.com", "primary_host": "shop.example.com", "system_url": "https://q7v2m4kx.caloud.tw",
   "status": "deploying", "stage": "build", "in_progress": true, "pending_changes": false,
   "commit": "98b705d…", "target_commit": "98b705d…", "running_commit": "4c1e2f0…", "deployed_at": 0,
   "services": [ { "name": "web", "image": "caloud-env/q7v2m4kx/web:98b705d01234", "commit": "98b705d01234" } ],
@@ -614,6 +616,7 @@ GET 的回應另有 `tiers: [ { "id", "name", "min_len", "max_len", "quota" } ]`
 - `strategy`：`{ "mode": "blue_green" | "recreate", "reasons": ["…"] }`，下次部署會採用的策略與改用先停後啟的原因（ADR 0031）。
 - `pending_changes`：最新解析的設定與確認版本不同（未自動沿用確認，ADR 0024）；確認前部署仍使用確認時的 commit。設定相同時部署最新解析的 commit。
 - 需要有通過自我檢查且具備建置環境（`specs.buildkit`）的平臺節點；compose 宣告 GPU 時另需 `specs.gpu_ready`，沒有時回 `409`「沒有可用 GPU 的 Runner 節點」（ADR 0022）。
+- 主要網址（FR-DOM-18，ADR 0045）：`url` 為主要網址；`public_host` 為主要主機名稱；`primary_host` 為生效中的自訂主要主機名稱（沒有時為 null，`url` 即平臺子網域）；`hostname`、`system_url` 為平臺子網域（有自訂網域時介面不顯示，但仍可連線）。staging 同理。
 - `vars_pending`：秘密變數在上次部署後有變更，重新部署後生效；`missing_vars`：必填（provider `user`、非 `optional`）、未設定、不是 compose 或映像提供、沒有標為「不需要」的變數名稱，不阻擋部署（ADR 0024）。
 
 **部署關卡**（ADR 0020）：`POST /api/projects/{id}/deploy` 可帶 `{ "force": true }`（admin+，略過驗證，稽核記錄 `forced`；member 帶 `force` 回 `403`）。目標 commit 尚未在相同設定（設定指紋，ADR 0024）下通過驗證時不部署，改為啟動驗證並在通過後部署，回 `202 { "verification": Verification }`；已通過時回 `202 Deployment`。`deployment` 另有 `verified`（目標 commit 是否已通過驗證）。
@@ -632,6 +635,7 @@ GET 的回應另有 `tiers: [ { "id", "name", "min_len", "max_len", "quota" } ]`
 
 ```json
 { "subdomain": "k2m9xq7a4tz1", "hostname": "k2m9xq7a4tz1.caloud.tw", "url": "https://k2m9xq7a4tz1.caloud.tw",
+  "public_host": "k2m9xq7a4tz1.caloud.tw", "primary_host": null, "system_url": "https://k2m9xq7a4tz1.caloud.tw",
   "status": "running", "stage": "done", "in_progress": false, "error": null,
   "commit": "98b705d…", "running_commit": "98b705d…", "deployed_at": 0, "last_request_at": 0,
   "logs": [ { "stage": "build", "line": "…", "at": 0 } ] }
@@ -699,6 +703,8 @@ GET 的回應另有 `tiers: [ { "id", "name", "min_len", "max_len", "quota" } ]`
 - ADR 0024（FR-AN-12）：`optional` 為程式中有預設值（選填）；確認的 compose 任一服務 `environment` 已提供值（不是 `${NAME}` 引用）且未設定秘密值時，`source` 為 `compose` 並附 `value`；compose 沒有提供、但 build 服務的 Dockerfile 最終階段 `ENV` 已設定時，`source` 為 `image` 並附 `value`；`ignored` 為用戶標為「不需要」。
 
 **PUT /api/projects/{id}/vars** `{ "env": "production", "set": { "NAME": "value" }, "unset": ["NAME"] }` → `200`（同 GET）。名稱須為 `[A-Za-z_][A-Za-z0-9_]*`，`CALOUD_` 開頭保留給平臺（`400`）；值最長 32 KB、每個環境最多 200 個（`400`）；未設定主金鑰回 `409`。值不出現在回應、稽核與 log。另可帶 `"ignore": ["NAME"]`、`"unignore": ["NAME"]` 標記或取消「不需要」（不影響 `rev` 與部署注入）。
+
+**PUT /api/projects/{id}/primary-host** `{ "env": "production", "hostname": "shop.example.com" | null }` → `200 { "env", "primary_host", "url", "rewritten": ["NEXT_PUBLIC_SITE_URL"] }`（FR-DOM-18，ADR 0045）：指定環境的主要主機名稱，null 恢復自動（最早指向的可用主機名稱）。主機名稱必須指到這個環境（`400`）；還不能用時先記下，可用後才生效。主要網址改變時，把這個環境用戶變數值中的舊主機名稱改為新的，`rewritten` 列出改寫的變數名稱（值不回傳），重新部署後生效。稽核 `project_primary_host`。
 
 **POST /api/projects/{id}/vars/generate** `{ "env": "production", "name": "JWT_SECRET", "length": 32 }` → `200`（同 GET）（FR-ENV-20，ADR 0044）：以 CSPRNG 產生 `length`（16～128，預設 32）字元的 `A-Za-z0-9` 值並保存，值不出現在回應。一般名稱存為用戶變數（之後可更新、清除）；`CALOUD_GEN_*` 重新產生平臺值；其他 `CALOUD_` 名稱（含 `CALOUD_DB_PASSWORD`）回 `400`。名稱規則、數量上限與主金鑰同 PUT。
 
@@ -840,7 +846,7 @@ GET 的回應另有 `tiers: [ { "id", "name", "min_len", "max_len", "quota" } ]`
 
 | 工具 | 參數 | 回傳 | 標記 | 對應 REST | 權限 |
 | --- | --- | --- | --- | --- | --- |
-| `get_project_status` | `project_id`¹ | `{ project, branch, running_commit, deployed_at, branch_commit, latest_verification, verify_plan, staging }`（`staging`：`{ url, status, commit }` 或 null） | R | `GET /api/projects/{id}` | 擁有者／金鑰 |
+| `get_project_status` | `project_id`¹ | `{ project, url, branch, running_commit, deployed_at, branch_commit, latest_verification, verify_plan, staging }`（`url`、`staging.url` 為主要網址，ADR 0045；`staging`：`{ url, status, commit }` 或 null） | R | `GET /api/projects/{id}` | 擁有者／金鑰 |
 | `list_verifications` | `project_id`¹、`commit?`（前綴）、`branch?`、`limit?`（預設 10，上限 50） | `{ verifications: [Verification] }` | R | `GET /api/projects/{id}/verifications` | 擁有者／金鑰 |
 | `get_verification` | `project_id`¹、`verification_id?`、`commit?`（都沒有時為最新一次） | `{ verification, failed_stages, stage_times, compare: { new, existing, fixed } }` | R | `GET /api/verifications/{id}` | 擁有者／金鑰 |
 | `get_issues` | `project_id`¹、`verification_id`、`min_severity?`、`stage?`、`change?`（`new`／`existing`） | `{ issues: [Issue＋snippet＋hint], fixed: [Issue] }` | R | `GET /api/verifications/{id}` | 擁有者／金鑰 |
@@ -884,7 +890,7 @@ GET 的回應另有 `tiers: [ { "id", "name", "min_len", "max_len", "quota" } ]`
 | `ack` | `node_id`、`node_token`（只在以加入權杖註冊時出現）、`status`、`heartbeat_secs`、`envs`?（這個節點應該有的環境 ID） | 註冊成功。帶 `envs` 時，agent 先停止清單以外的環境（進行中的驗證除外；保留 volume 並記下時間），再開始心跳與接收工作（FR-OPS-21） |
 | `ips` | `release_after_secs`、`ips`：`[{ address, env_id, egress_subnet?, ports: [{ protocol, port, target_ip, target_port }] }]` | 這個節點應該有的直連 IP 完整清單（FR-OPS-19，ADR 0042）。agent 把對外介面的位址與 `CALOUD-IP-*` 規則調整成與清單一致並回報 `ip_status`；與控制面失聯超過 `release_after_secs` 時自行移除。在註冊後、分配或轉發表變更後、路由重新載入時送出；只送給有網段群組的節點 |
 | `status` | `status` | 維運者排空或恢復節點時通知 |
-| `deploy` | `env`（`id`、`kind`、`compose`、`subnet_index`、`public_service`、`source`?、`vars`?、`build`?、`release`?、`platform_vars`?） | 部署或重新部署環境（FR-OPS-13）；agent 以平臺政策再檢查 compose。`source`（ADR 0018）：`repo_url`、`commit`、`git_ref`?、`compose_dir`、`auth_header`?；有 source 時 compose 可含 `build`（只限儲存庫內路徑與 `dockerfile_inline`），agent 先取得原始碼、在 gVisor BuildKit 建置後改寫為 image。`vars`（ADR 0019）：`[{name, value, user}]`，`docker compose up` 時放進行程環境變數；`user: true` 的名稱列入建置服務的 `environment`；build args 的 `${NAME}` 以此內插；log 與錯誤中的值遮蔽為 `***`。`build`（ADR 0021）：`{cpus, memory_mb}` 建置與沙箱資源；`release`：`[{service, command?}]` 發布前任務，以新設定 `docker compose run` 成功後才 `up`，失敗時回報 `stage: release` 並保留舊版。`platform_vars`（ADR 0023）：`[{name, value}]` 平臺提供的非秘密變數（`CALOUD_COMMIT` 等），對建置的服務同時作為執行期環境變數與 build arg，不遮蔽 |
+| `deploy` | `env`（`id`、`kind`、`compose`、`subnet_index`、`public_service`、`source`?、`vars`?、`build`?、`release`?、`platform_vars`?） | 部署或重新部署環境（FR-OPS-13）；agent 以平臺政策再檢查 compose。`source`（ADR 0018）：`repo_url`、`commit`、`git_ref`?、`compose_dir`、`auth_header`?；有 source 時 compose 可含 `build`（只限儲存庫內路徑與 `dockerfile_inline`），agent 先取得原始碼、在 gVisor BuildKit 建置後改寫為 image。`vars`（ADR 0019）：`[{name, value, user}]`，`docker compose up` 時放進行程環境變數；`user: true` 的名稱列入建置服務的 `environment`；build args 的 `${NAME}` 以此內插；log 與錯誤中的值遮蔽為 `***`。`build`（ADR 0021）：`{cpus, memory_mb}` 建置與沙箱資源；`release`：`[{service, command?}]` 發布前任務，以新設定 `docker compose run` 成功後才 `up`，失敗時回報 `stage: release` 並保留舊版。`platform_vars`（ADR 0023）：`[{name, value}]` 平臺提供的非秘密變數（`CALOUD_COMMIT` 等；`CALOUD_HOST`、`CALOUD_ORIGIN` 為主要網址，ADR 0045），對建置的服務同時作為執行期環境變數與 build arg，不遮蔽 |
 | `destroy` | `env_id` | 停止並刪除環境與其 volume |
 | `stop` | `env_id` | 暫停：`docker compose stop`，保留容器與 volume；成功回報 `paused`，失敗回報 `failed`、`stage: pause`（ADR 0026） |
 | `start` | `env_id` | 恢復：`docker compose start`（不重建容器）；成功回報 `resumed`（附 `services`），失敗回報 `failed`、`stage: resume` |

@@ -185,6 +185,7 @@ MCP 用戶端 ──POST /mcp (Bearer cld_…)──► mcp.rs ──► service
    - 等級：`claim_tiers` 依字數範圍決定；已用數量以目前的定義重新計算，跨網域池合計。配額＝`claim_limits` 的個別設定，否則為等級的預設配額。
    - DNS 與憑證：萬用字元 DNS 已指到 Edge，名稱本身 `dns_ok` 恆為 1、`dns_records` 為空，憑證由網域池的 `*.<網域池>` 涵蓋；底下的主機名稱照常檢查 DNS（也接受名稱本身解析到的位址）並以 HTTP-01 申請。
    - 不參與 `sweep` 的 TXT 重驗與未驗證釋出；不計入 `domain_settings.max_domains`。
+10. **主要網址**（M7-55，[ADR 0045](adr/0045-primary-host.md)）：`service::primary` 決定環境的主要主機名稱（指定且可用 → 最早指向且可用 → 平臺子網域；可用＝托管網域已驗證、`dns_ok`、擁有者未停用、未封鎖）。主要網址改變時（`sync`），把這個環境用戶變數值中的舊主機名稱改為新的、`vars_rev` 加 1，並記在 `environments.origin_host`；部署時注入 `CALOUD_HOST`、`CALOUD_ORIGIN`。指向、解除、刪除、DNS 結果改變、驗證、設定主要網址、部署前與背景任務都會呼叫 `sync`。
 
 ### 固定 IP 池與轉接容器（M7-43，[ADR 0037](adr/0037-ip-pool.md)、[ADR 0040](adr/0040-edge-ip-relay.md)）
 
@@ -231,7 +232,7 @@ MCP 用戶端 ──POST /mcp (Bearer cld_…)──► mcp.rs ──► service
 | `login_nonces` | `nonce` | 一次性登入 nonce | FR-AUTH-02 |
 | `login_relays` | `id`、`nonce`、`secret_hash`、`link`、`response`、`expires_at` | 跨裝置 QR 登入：綁定發起的瀏覽器，暫存錢包回傳的結果（10 分鐘，ADR 0030） | FR-AUTH-09 |
 | `apps` | `id`（UUID） | compose 原文、狀態、最後錯誤；來源（上傳／Git：網址、ref、目錄、檔名）、環境變數、指定 service、特權；`bind_ips`：最近一次成功部署套用的專屬 IP（ADR 0037 §5） | FR-APP-*、FR-OPS-17 |
-| `domains` | `hostname` | 驗證 token、是否已驗證、綁定的 app/service/port、轉發目標主機、TLS 模式（一般／直通）與直通 port、TLS 狀態；用途 `scope`（system／user）；用戶網域另有所屬托管網域 `parent`、指向的專案與環境（`project`、`env_subdomain`，刪除時設為 NULL）、TXT 失效起始時間與上次檢查時間、DNS 是否已指向與檢查時間（ADR 0038）；申請的平臺子網域另記來源網域池 `pool`（ADR 0043） | FR-DOM-* |
+| `domains` | `hostname` | 驗證 token、是否已驗證、綁定的 app/service/port、轉發目標主機、TLS 模式（一般／直通）與直通 port、TLS 狀態；用途 `scope`（system／user）；用戶網域另有所屬托管網域 `parent`、指向的專案與環境（`project`、`env_subdomain`，刪除時設為 NULL）、TXT 失效起始時間與上次檢查時間、DNS 是否已指向與檢查時間（ADR 0038）；指到目前環境的時間 `bound_at`（ADR 0045）；申請的平臺子網域另記來源網域池 `pool`（ADR 0043） | FR-DOM-* |
 | `ip_addresses` | `address` | 固定 IP：所在位置（`edge` 或網段群組）、實際綁定位址（一對一 NAT 時）、用途（shared／dedicated）、狀態（pending／ready／unreachable）、直連 IP 由節點回報的錯誤 `error`、備註、檢查時間（ADR 0037、ADR 0042） | FR-OPS-16 |
 | `ip_assignments` | `address` | 專屬 IP 的分配：對象種類（app／environment／domain）與對象、分配者與時間；一個 IP 一個對象；`egress`：直連 IP 是否也作為環境的出站 IP（ADR 0042）；Cloudflare 記錄的狀態 `dns_status`（none／pending／ok／error）與 `dns_error` | FR-OPS-17 |
 | `ip_forwards` | `address`＋`port` | 專屬 IP 的 port 轉發：協定（tcp／udp，udp 只限直連 IP）、對象的 service 與 port、是否對服務送出 PROXY protocol；每個 IP 最多 32 筆；隨 IP 刪除、收回或改派而清除（ADR 0041） | FR-OPS-18 |
@@ -255,7 +256,7 @@ MCP 用戶端 ──POST /mcp (Bearer cld_…)──► mcp.rs ──► service
 | `github_installation_members` | `(installation, account)` | 安裝的成員：GitHub 帳號、可匯入的儲存庫（JSON；NULL＝安裝內全部）、連結時間（ADR 0027） | FR-GH-01 |
 | `github_deliveries` | `delivery_id` | webhook 去重：事件類型、收到時間（保留 7 天） | FR-GH-02 |
 | `analyses` | `id`（UUID） | 專案、ref、commit、解析結果（`caloud_analyzer::Analysis` JSON）、用戶編輯的 compose、對外服務、已確認的低信心項目、確認者與時間、確認方式（user／auto，ADR 0024） | FR-AN-03、FR-AN-04、FR-AN-10 |
-| `environments` | `subdomain` | 環境：所屬專案、本次部署的目標 commit 與階段（fetch／build／release／start／health／done）、執行中的 commit 與上線時間（健康檢查通過才更新，ADR 0023）、主機名稱、用途（production／staging／verify）、所在節點、節點內網段索引、compose、對外服務與 port、狀態（deploying／running／failed／destroying；專案環境另有 paused／resuming，ADR 0026；staging 另有 sleeping／waking 與最後請求時間 `last_request_at`，ADR 0032）、錯誤、服務 IP、建立者；自動搬移紀錄 `failover_at`、`failover_from`、`failover_note` 與搬移中標記 `moving`（ADR 0039） | FR-OPS-13 |
+| `environments` | `subdomain` | 環境：所屬專案、本次部署的目標 commit 與階段（fetch／build／release／start／health／done）、執行中的 commit 與上線時間（健康檢查通過才更新，ADR 0023）、主機名稱、用途（production／staging／verify）、所在節點、節點內網段索引、compose、對外服務與 port、狀態（deploying／running／failed／destroying；專案環境另有 paused／resuming，ADR 0026；staging 另有 sleeping／waking 與最後請求時間 `last_request_at`，ADR 0032）、錯誤、服務 IP、建立者；自動搬移紀錄 `failover_at`、`failover_from`、`failover_note` 與搬移中標記 `moving`（ADR 0039）；用戶指定的主要主機名稱 `primary_host` 與上次改寫變數所用的 `origin_host`（ADR 0045） | FR-OPS-13 |
 | `deployments` | `id`（UUID） | 部署紀錄：專案、環境、commit、使用的解析（回滾依據，ADR 0024）、觸發（manual／forced／push）、狀態（in_progress／success／failure）、失敗階段、錯誤、GitHub deployment ID、建立者、開始與結束時間（ADR 0023）、策略（blue_green／recreate）與改用先停後啟的原因（ADR 0031） | FR-ENV-14、FR-ENV-15、FR-GH-06 |
 | `deploy_logs` | 自增 `id` | 部署 log：環境、階段、內容、時間；每個環境保留最近 2000 行（ADR 0018） | FR-ENV-12 |
 | `project_vars` | `(project, env, name)` | 秘密變數：值以主金鑰加密、提示（末 4 碼）、是否平臺產生（`CALOUD_DB_PASSWORD` 與 compose 引用的 `CALOUD_GEN_*`，ADR 0044）、更新者與時間；`projects.vars_rev` 每次變更加 1，`environments.vars_rev` 記錄部署時的版本（ADR 0019） | FR-ENV-05、FR-APP-11 |

@@ -23,6 +23,7 @@ pub mod failover;
 pub mod ips;
 pub mod keys;
 pub mod limits;
+pub mod primary;
 pub mod projects;
 pub mod staging;
 pub mod strategy;

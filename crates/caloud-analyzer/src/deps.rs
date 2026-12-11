@@ -199,7 +199,7 @@ pub(crate) fn add_databases(cx: &mut Ctx, doc: &mut Value, app: &str, needs: &[D
 }
 
 /// 一律由平臺提供的變數
-const PLATFORM_VARS: &[&str] = &["PORT", "PUBLIC_URL", "NODE_ENV", "HOSTNAME"];
+const PLATFORM_VARS: &[&str] = &["PORT", "PUBLIC_URL", "NODE_ENV", "HOSTNAME", "CALOUD_HOST", "CALOUD_ORIGIN"];
 
 /// 收集環境變數（.env 範例檔＋程式碼，見 [`crate::runtime::scan_code`]）並分類提供者
 pub(crate) fn scan_env(cx: &mut Ctx, platform: &[String]) -> Vec<EnvVar> {

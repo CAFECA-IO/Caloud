@@ -101,16 +101,28 @@ pub async fn status(s: &AppState, pid: &str) -> ApiResult<Value> {
             .map(|r| r["verify"].clone()),
         None => None,
     };
-    let staging = super::staging::staging(s, pid)
-        .await?
-        .map(|e| json!({ "url": format!("https://{}", e.hostname), "status": e.status, "commit": e.running_commit.or(e.commit_sha) }));
+    // ADR 0045：網址為主要網址
+    let staging = match super::staging::staging(s, pid).await? {
+        Some(e) => {
+            let host = super::primary::public_host(s, &e.subdomain, &e.hostname).await?;
+            Some(json!({ "url": format!("https://{host}"), "status": e.status, "commit": e.running_commit.or(e.commit_sha) }))
+        }
+        None => None,
+    };
+    let url = match env.as_ref() {
+        Some(e) => Some(format!(
+            "https://{}",
+            super::primary::public_host(s, &e.subdomain, &e.hostname).await?
+        )),
+        None => None,
+    };
     Ok(json!({
         "project": { "name": p.name, "repo": p.repo_full_name.clone().unwrap_or(p.repo_url.clone()), "root": p.root },
         "branch": p.git_ref.clone().or(p.branch.clone()),
         "running_commit": env.as_ref().and_then(|e| e.running_commit.clone()),
         "deployed_at": env.as_ref().and_then(|e| e.deployed_at),
         "environment_status": env.as_ref().map(|e| e.status.clone()),
-        "url": env.as_ref().map(|e| format!("https://{}", e.hostname)),
+        "url": url,
         "branch_commit": latest.map(|(c, _)| c),
         "latest_verification": last_run.as_ref().map(summary),
         "verify_plan": plan,

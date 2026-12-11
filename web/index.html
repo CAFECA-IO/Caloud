@@ -749,7 +749,7 @@ function drawHead(id) {
   const noConfig = !c ? "確認設定後才能使用" : "";
   const deployOff = noConfig || (s.deploying ? "部署中…" : s.paused ? "已暫停，請先恢復" : s.running?.deploy_after ? `${short(s.running.commit)} 通過驗證後會自動部署` : "");
   const tools = [
-    btn({ act: "open", ic: "globe", label: "開啟網站", tip: `開啟 ${d?.hostname || "網站"}`, href: d?.url, off: s.live && d?.url ? "" : s.paused ? "已暫停，網址回 503" : "尚未上線" }),
+    btn({ act: "open", ic: "globe", label: "開啟網站", tip: `開啟 ${d?.public_host || d?.hostname || "網站"}`, href: d?.url, off: s.live && d?.url ? "" : s.paused ? "已暫停，網址回 503" : "尚未上線" }),
     btn({ act: "verify", ic: "verify", label: "立即驗證", tip: "立即驗證分支最新版本", off: noConfig || (s.deploying ? "部署中，完成後可驗證" : s.running ? "驗證進行中" : p.status === "analyzing" ? "解析中" : "") }),
     s.waiting && !deployOff
       ? btn({ act: "deploy-commit", ic: "upload", label: `部署 ${short(s.waiting.commit)}`, tip: `部署 ${short(s.waiting.commit)}（已通過驗證）`, tone: "primary" })
@@ -957,11 +957,12 @@ function drawOverview(id, box) {
   const fmtGb = (mb) => `${+(mb / 1024).toFixed(1)} GB`;
   const res = lim ? `${lim.memory_mb ? `記憶體合計 ${fmtGb(lim.memory_mb)}` : "每個服務 1 GB"}、${lim.cpus ? `CPU 合計 ${+lim.cpus} 核` : "1 核"}${lim.memory_mb || lim.cpus ? "" : "（預設）"}` : "—";
   const kv = [
-    ["網址", d?.url ? `<a class="u-mono" href="${esc(d.url)}" target="_blank" rel="noopener">${esc(d.hostname)}</a>${s.paused ? ' <span class="u-small u-muted">（暫停中，回 503）</span>' : ""}` : '<span class="u-muted">部署後產生</span>'],
+    // ADR 0045：有可用的自訂網域時顯示主要網址，不顯示平臺子網域
+    ["網址", d?.url ? `<a class="u-mono" href="${esc(d.url)}" target="_blank" rel="noopener">${esc(d.public_host || d.hostname)}</a>${s.paused ? ' <span class="u-small u-muted">（暫停中，回 503）</span>' : ""}` : '<span class="u-muted">部署後產生</span>'],
     ["資源", `${esc(res)}${gpu ? ` ${tag("cpu", "accent", "使用 GPU")}` : ""}`],
     ...((pj.data.ips || []).length ? [["專屬 IP", pj.data.ips.map((x) => `<span class="u-mono">${esc(x)}</span>`).join("、")]] : []),
     // FR-DOM-15：指向這個專案的主機名稱
-    ["自訂網域", `${(pj.data.hosts || []).map((x) => `<span class="l-row"><span class="u-mono">${esc(x.hostname)}</span><span class="u-small u-muted">${esc(x.env || "")}</span>${statusPill("host", x.state)}</span>`).join("")}<a href="#mydomains">${(pj.data.hosts || []).length ? "管理" : "指到我的網域"}</a>`],
+    ["自訂網域", `${(pj.data.hosts || []).map(hostRow).join("")}<a href="#mydomains">${(pj.data.hosts || []).length ? "管理" : "指到我的網域"}</a>`],
     ["紀錄", [liveRun ? `<a href="#projects/${esc(id)}/verifications/${esc(liveRun.id)}">驗證報告</a>` : "", `<a href="#projects/${esc(id)}/history">全部紀錄</a>`].filter(Boolean).join(" · ")],
   ];
   out.push(`<section class="c-version" aria-label="線上版本"><div class="c-version__main">
@@ -1009,7 +1010,7 @@ function stagingSection(id) {
   const note = st.error ? `<p class="c-msg c-msg--danger" role="alert">${esc(st.error)}</p>`
     : st.status === "sleeping" ? `<div class="c-version__note u-muted">${icon("moon")}<span>閒置休眠中；打開網址就會喚醒，約需幾十秒。</span></div>` : "";
   const kv = [
-    ["網址", `<a class="u-mono" href="${esc(st.url)}" target="_blank" rel="noopener">${esc(st.hostname)}</a>`],
+    ["網址", `<a class="u-mono" href="${esc(st.url)}" target="_blank" rel="noopener">${esc(st.public_host || st.hostname)}</a>`],
     ["上次請求", st.last_request_at ? relTime(st.last_request_at) : '<span class="u-muted">—</span>'],
     ["操作", `<div class="l-row">${deployBtn}<button class="c-btn c-btn--sm c-btn--danger" id="pj-staging-delete" ${st.in_progress ? "disabled" : ""}>${icon("trash")}<span>刪除</span></button></div>`],
   ];
@@ -1854,6 +1855,26 @@ async function loadMyDomains() {
 const hostTarget = (h) => h.project
   ? `${esc(h.project_name || h.project)} · ${esc(h.env || "")}<div class="c-table__secondary u-mono">${esc(h.service || "對外服務")}${h.port ? ":" + esc(h.port) : ""}</div>`
   : '<span class="u-muted">—</span>';
+/** 專案概況的自訂網域列：主要網址標示、設為主要、恢復自動（FR-DOM-18，ADR 0045） */
+const hostRow = (x) => {
+  const env = x.env || "production";
+  const mark = x.primary ? `<span class="c-badge c-badge--accent">主要網址${x.preferred ? "" : "（自動）"}</span>`
+    : x.preferred ? '<span class="u-small u-muted">已指定為主要，DNS 生效後啟用</span>' : "";
+  const act = x.eligible && !x.primary ? `<button class="c-btn c-btn--sm c-btn--ghost" data-primary-host="${esc(x.hostname)}" data-env="${esc(env)}">設為主要</button>`
+    : x.preferred ? `<button class="c-btn c-btn--sm c-btn--ghost" data-primary-auto data-env="${esc(env)}">恢復自動</button>` : "";
+  return `<span class="l-row"><span class="u-mono">${esc(x.hostname)}</span><span class="u-small u-muted">${esc(env)}</span>${statusPill("host", x.state)}${mark}${act}</span>`;
+};
+document.addEventListener("click", async (e) => {
+  const b = e.target.closest("[data-primary-host], [data-primary-auto]"); if (!b || !pj.id) return;
+  const id = pj.id, hostname = b.dataset.primaryHost || null;
+  try {
+    const r = await busy(b, api(`/api/projects/${encodeURIComponent(id)}/primary-host`, { method: "PUT", body: { env: b.dataset.env, hostname } }));
+    const rw = r.rewritten?.length ? `；已改寫 ${r.rewritten.join("、")}，重新部署後生效` : "";
+    toast(`主要網址：${r.url.replace("https://", "")}${rw}`);
+    renderProject(id);
+  } catch (err) { toast(err.message, "danger"); }
+});
+
 const HOSTED_NOTICE = {
   pending: "到 DNS 服務商新增以下 TXT 紀錄，再按「驗證」。7 天內沒有通過驗證，這個網域會自動釋出。",
   failing: "找不到驗證用的 TXT 紀錄，請補回這筆紀錄。連續 7 天找不到會停止轉發。",

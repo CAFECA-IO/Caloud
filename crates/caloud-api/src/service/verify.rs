@@ -371,7 +371,7 @@ pub(crate) async fn start(
                             command: r.command.clone(),
                         })
                         .collect(),
-                    platform_vars: deploy::platform_vars(&t.commit, &branch, "verify"),
+                    platform_vars: deploy::platform_vars(&t.commit, &branch, "verify", &hostname),
                     vars,
                     limits: t.limits.clone(),
                     strategy: String::new(),

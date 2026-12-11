@@ -613,6 +613,61 @@ pub async fn generate(s: &AppState, me: &CurrentUser, id: &str, input: GenerateI
     list(s, me, id, env).await
 }
 
+/// FR-DOM-18（ADR 0045）：主要網址改變時，把這個環境用戶變數值中的舊主機名稱改為新的；
+/// 回傳改寫的變數名稱。平臺產生的變數與 staging 沿用自 production 的值不改。
+pub(crate) async fn rewrite_host(s: &AppState, project: &str, env: &str, old: &str, new: &str) -> ApiResult<Vec<String>> {
+    if old == new || !ENVS.contains(&env) {
+        return Ok(vec![]);
+    }
+    let list: Vec<Row> = rows(s, project, env).await?.into_iter().filter(|r| !r.generated).collect();
+    let Some(key) = s.master_key.as_ref() else {
+        return Ok(vec![]);
+    };
+    let mut changed = Vec::new();
+    let t = now();
+    for r in list {
+        let Ok(plain) = key.open(PURPOSE, &aad_id(project, env, &r.name), &r.value_enc) else {
+            continue;
+        };
+        let Ok(value) = String::from_utf8(plain) else { continue };
+        if !value.contains(old) {
+            continue;
+        }
+        let next = value.replace(&format!("http://{old}"), &format!("https://{new}")).replace(old, new);
+        let enc = key
+            .seal(PURPOSE, &aad_id(project, env, &r.name), next.as_bytes())
+            .map_err(ApiError::Internal)?;
+        sqlx::query(
+            "UPDATE project_vars SET value_enc = ?, hint = ?, updated_by = NULL, updated_at = ? WHERE project = ? AND env = ? AND name = ?",
+        )
+        .bind(enc)
+        .bind(hint_for(&next))
+        .bind(t)
+        .bind(project)
+        .bind(env)
+        .bind(&r.name)
+        .execute(&s.db)
+        .await?;
+        changed.push(r.name);
+    }
+    if !changed.is_empty() {
+        sqlx::query("UPDATE projects SET vars_rev = vars_rev + 1 WHERE id = ?")
+            .bind(project)
+            .execute(&s.db)
+            .await?;
+        // 稽核只記名稱與主機名稱（ADR 0019）
+        audit(
+            &s.db,
+            None,
+            "project_vars",
+            Some(project),
+            Some(&format!("via=system; {env}: rewrite {} ({old} → {new})", changed.join(","))),
+        )
+        .await;
+    }
+    Ok(changed)
+}
+
 /// 部署卡片：必填、未設定、不是 compose 提供、沒有標為不需要的變數（ADR 0024）
 pub(crate) async fn missing(s: &AppState, project: &str, env: &str) -> ApiResult<Vec<String>> {
     Ok(items(s, project, env)

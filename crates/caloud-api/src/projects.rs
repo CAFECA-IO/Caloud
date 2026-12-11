@@ -261,6 +261,16 @@ pub async fn set_vars(
     Ok(Json(crate::service::vars::update(&s, &me, &id, b).await?))
 }
 
+/// FR-DOM-18（ADR 0045）：指定主要網址
+pub async fn set_primary_host(
+    State(s): State<AppState>,
+    me: CurrentUser,
+    Path(id): Path<String>,
+    Json(b): Json<crate::service::primary::PrimaryInput>,
+) -> ApiResult<Json<serde_json::Value>> {
+    Ok(Json(crate::service::primary::set(&s, &me, &id, b).await?))
+}
+
 /// FR-ENV-20（ADR 0044）：產生隨機值
 pub async fn generate_var(
     State(s): State<AppState>,

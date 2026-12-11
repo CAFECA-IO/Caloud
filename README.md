@@ -385,7 +385,7 @@ services:
   - 網站回應帶 `X-Caloud-Commit`（前 7 碼），用 `curl -sI https://<網址>` 就能確認；不想公開時可在專案頁關閉。
   - 以 GitHub App 匯入的專案，部署狀態會同步到 GitHub 的 Deployments（environment `production`）。
 - **App 可讀的版本資訊**：
-  - 從儲存庫建置的服務會拿到 `CALOUD_COMMIT`、`CALOUD_COMMIT_SHORT`、`CALOUD_BRANCH`、`CALOUD_ENV`、`CALOUD_DEPLOYED_AT`，同時作為執行期環境變數與 build arg；
+  - 從儲存庫建置的服務會拿到 `CALOUD_COMMIT`、`CALOUD_COMMIT_SHORT`、`CALOUD_BRANCH`、`CALOUD_ENV`、`CALOUD_DEPLOYED_AT`，以及主要網址 `CALOUD_HOST`、`CALOUD_ORIGIN`（例：`https://shop.example.com`），同時作為執行期環境變數與 build arg；
   - 前端要把版本寫進建置結果時，在 Dockerfile 宣告 `ARG CALOUD_COMMIT`。
 
 ```yaml
@@ -435,6 +435,7 @@ release:
 
 - 自己的網域依畫面設定 DNS：子網域用 CNAME 指向環境的平臺網址，根網域用 A／AAAA。DNS 指到 Caloud 後自動申請 HTTPS 憑證，HTTP 轉 HTTPS。
 - 改指向不必重新驗證或重新部署，約 1 秒內生效。
+- **自訂網域成為主要網址**（[ADR 0045](docs/adr/0045-primary-host.md)）：主機名稱驗證通過、DNS 指到 Caloud 後，專案頁、MCP 與 GitHub Deployments 改顯示它，不再顯示平臺分配的網址（平臺網址仍可連線，CNAME 指向它）。同一個環境有多個時，最早指向的為主，可在專案頁「設為主要」。主要網址改變時，Caloud 會把這個環境的秘密變數中含有舊網址的值（例如 `NEXT_PUBLIC_SITE_URL`）改成新網址，並提示重新部署；程式也可以直接讀 `CALOUD_ORIGIN`。
 - 數量上限：每位用戶的托管網域數、每個網域的主機名稱數，以及子網域各等級的配額，由 Admin 在「網域」頁設定（預設托管 5 個、每個 20 個主機名稱、子網域只開放 5 字以上 1 個）。
 - 子網域名稱為一層的小寫英數與 `-`；等於保留字、以 `-` 分隔的某一段等於保留字，或包含 6 字元以上保留字的名稱不能申請。
 - 托管的網域每天重新檢查 TXT：連續 7 天找不到就停止轉發，再 30 天後釋出。

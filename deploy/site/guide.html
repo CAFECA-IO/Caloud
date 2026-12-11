@@ -210,6 +210,13 @@ services:
       <li>依畫面設定 DNS：子網域用 CNAME，根網域用 A／AAAA。DNS 指到 Caloud 後會自動申請 HTTPS 憑證，HTTP 自動轉 HTTPS。</li>
     </ol>
     <p>改指向不需要重新驗證，也不需要重新部署，約 1 秒內生效。</p>
+    <h3 id="primary">自訂網域成為主要網址</h3>
+    <ul>
+      <li>主機名稱驗證通過、DNS 指到 Caloud 之後，專案頁會改以它為網址，不再顯示系統分配的網址（系統網址仍然可以連線）。</li>
+      <li>同一個環境有多個自訂網域時，最早指向的為主要網址；可以在專案頁的「自訂網域」按「設為主要」。</li>
+      <li>主要網址改變時，Caloud 會把這個環境的環境變數中含有舊網址的值（例如 <code>NEXT_PUBLIC_SITE_URL=https://舊網址</code>）改成新網址，專案頁會提示重新部署。</li>
+      <li>程式也可以直接讀平臺提供的 <code>CALOUD_ORIGIN</code>（例如 <code>https://shop.example.com</code>）與 <code>CALOUD_HOST</code>，每次部署都是當下的主要網址。</li>
+    </ul>
 
     <h2 id="pause">暫停與狀態頁</h2>
     <p>在專案頁「更多」選擇「暫停專案」：容器停止，資料、網址與資源都保留；暫停期間不部署，push 只驗證。「恢復專案」以原本的容器重新啟動，不需要重新建置。</p>

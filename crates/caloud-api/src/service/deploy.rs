@@ -288,7 +288,8 @@ pub async fn resume(s: &AppState, me: &CurrentUser, id: &str) -> ApiResult<Value
 }
 
 /// 平臺變數（ADR 0023）：App 可讀的版本資訊
-pub(crate) fn platform_vars(commit: &str, branch: &str, kind: &str) -> Vec<PlatformVar> {
+/// `host`：環境的主要主機名稱（ADR 0045）
+pub(crate) fn platform_vars(commit: &str, branch: &str, kind: &str, host: &str) -> Vec<PlatformVar> {
     let at = time::OffsetDateTime::now_utc()
         .format(&time::format_description::well_known::Rfc3339)
         .unwrap_or_default();
@@ -298,6 +299,8 @@ pub(crate) fn platform_vars(commit: &str, branch: &str, kind: &str) -> Vec<Platf
         ("CALOUD_BRANCH", branch.to_string()),
         ("CALOUD_ENV", kind.to_string()),
         ("CALOUD_DEPLOYED_AT", at),
+        ("CALOUD_HOST", host.to_string()),
+        ("CALOUD_ORIGIN", format!("https://{host}")),
     ]
     .into_iter()
     .map(|(n, v)| PlatformVar { name: n.into(), value: v })
@@ -487,6 +490,10 @@ pub(crate) async fn start_target_kind(
     // ADR 0021：建置分鐘上限與建置資源
     super::build::check_quota(s, &p.owner).await?;
     let build = super::build::limits(s).await?;
+    // ADR 0045：部署前先依主要網址改寫用戶變數（改寫算在這次部署的版本內）
+    if let Some(e) = env_of(s, &p.id, kind).await? {
+        super::primary::sync(s, &e.subdomain).await?;
+    }
     // ADR 0019：秘密變數（先讀版本，產生資料庫密碼不算變更）
     let vars_rev = super::vars::rev(s, &p.id).await?;
     let vars = super::vars::for_deploy(s, &p.id, kind.as_str(), &t.compose).await?;
@@ -618,12 +625,13 @@ pub(crate) async fn start_target_kind(
     .bind(strat.reason_text())
     .execute(&s.db)
     .await?;
-    let env_url = format!("https://{}", env.hostname);
+    let public = super::primary::public_host(s, &env.subdomain, &env.hostname).await?;
+    let env_url = format!("https://{public}");
     if !staging {
         crate::github::deployments::spawn_create(s.clone(), p.clone(), dep_id, t.commit.clone(), env_url);
     }
     let branch = p.git_ref.clone().or_else(|| p.branch.clone()).unwrap_or_default();
-    let platform_vars = platform_vars(&t.commit, &branch, kind.as_str());
+    let platform_vars = platform_vars(&t.commit, &branch, kind.as_str(), &public);
 
     // ADR 0018 §3：installation token 只在 Deploy 訊息中
     let auth_header = match p.installation_id {
@@ -812,10 +820,14 @@ pub(crate) async fn deployment(s: &AppState, p: &Project) -> ApiResult<Option<Va
         .await?,
         None => None,
     };
+    let urls = super::primary::url_fields(s, &e.subdomain, &e.hostname).await?;
     Ok(Some(json!({
         "subdomain": e.subdomain,
         "hostname": e.hostname,
-        "url": format!("https://{}", e.hostname),
+        "url": urls["url"],
+        "public_host": urls["public_host"],
+        "primary_host": urls["primary_host"],
+        "system_url": urls["system_url"],
         "status": e.status,
         "stage": e.stage,
         "error": e.error,
@@ -1000,7 +1012,7 @@ mod tests {
         assert_eq!(image_commit("postgres:16"), None);
         assert_eq!(image_commit("caloud-env/k2m9/web:latest"), None);
         assert_eq!(image_commit("caloud-env/k2m9/web"), None);
-        let v = platform_vars("98b705d0123456789abcdef0123456789abcdef0", "main", "production");
+        let v = platform_vars("98b705d0123456789abcdef0123456789abcdef0", "main", "production", "shop.example.com");
         let get = |n: &str| v.iter().find(|x| x.name == n).map(|x| x.value.clone()).unwrap();
         assert_eq!(get("CALOUD_COMMIT_SHORT"), "98b705d");
         assert_eq!((get("CALOUD_BRANCH").as_str(), get("CALOUD_ENV").as_str()), ("main", "production"));

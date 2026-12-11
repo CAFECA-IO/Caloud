@@ -272,6 +272,10 @@ async fn refresh_dns(s: &AppState, r: &Row) -> ApiResult<bool> {
         // 已指向：請憑證管理立即檢查（FR-DOM-12）
         crate::certs::kick(s);
     }
+    if ok != r.dns_ok {
+        // ADR 0045：可用的主機名稱改變，主要網址可能跟著改變
+        super::primary::sync_all(s, r.env_subdomain.clone()).await;
+    }
     Ok(ok)
 }
 
@@ -639,6 +643,7 @@ pub async fn verify(s: &AppState, me: &CurrentUser, domain: &str) -> ApiResult<H
         .execute(&s.db)
         .await?;
     s.routes.reload(&s.db).await?;
+    super::primary::sync_all(s, envs_under(s, &r.hostname).await?).await;
     audit(
         &s.db,
         Some(&me.0.account),
@@ -654,8 +659,10 @@ pub async fn verify(s: &AppState, me: &CurrentUser, domain: &str) -> ApiResult<H
 /// `DELETE /api/my/domains/{domain}`：其下主機名稱一併刪除
 pub async fn release(s: &AppState, me: &CurrentUser, domain: &str) -> ApiResult<()> {
     let r = owned_root(s, me, domain).await?;
+    let envs = envs_under(s, &r.hostname).await?;
     delete_root(s, &r.hostname).await?;
     s.routes.reload(&s.db).await?;
+    super::primary::sync_all(s, envs).await;
     audit(
         &s.db,
         Some(&me.0.account),
@@ -665,6 +672,16 @@ pub async fn release(s: &AppState, me: &CurrentUser, domain: &str) -> ApiResult<
     )
     .await;
     Ok(())
+}
+
+/// 托管網域本身與其下主機名稱指向的環境（ADR 0045）
+async fn envs_under(s: &AppState, root: &str) -> ApiResult<Vec<String>> {
+    Ok(sqlx::query_scalar(
+        "SELECT DISTINCT env_subdomain FROM domains WHERE scope = 'user' AND env_subdomain IS NOT NULL AND (hostname = ?1 OR parent = ?1)",
+    )
+    .bind(root)
+    .fetch_all(&s.db)
+    .await?)
 }
 
 async fn delete_root(s: &AppState, hostname: &str) -> ApiResult<()> {
@@ -801,7 +818,7 @@ async fn apply_target(s: &AppState, r: &Row, t: &HostTarget) -> ApiResult<String
     let Some(pid) = t.project_id.as_deref() else {
         sqlx::query(
             "UPDATE domains SET project = NULL, env_subdomain = NULL, service = NULL, port = NULL, tls_mode = 'none', tls_port = NULL, \
-             tls_status = 'none', dns_ok = 0, dns_checked_at = NULL WHERE hostname = ?",
+             tls_status = 'none', dns_ok = 0, dns_checked_at = NULL, bound_at = NULL WHERE hostname = ?",
         )
         .bind(&r.hostname)
         .execute(&s.db)
@@ -850,7 +867,8 @@ async fn apply_target(s: &AppState, r: &Row, t: &HostTarget) -> ApiResult<String
     let same_env = r.env_subdomain.as_deref() == Some(env.subdomain.as_str());
     sqlx::query(
         "UPDATE domains SET project = ?, env_subdomain = ?, service = ?, port = ?, tls_mode = ?, tls_port = ?, \
-         tls_status = CASE WHEN ?7 THEN 'none' ELSE tls_status END, dns_ok = CASE WHEN ?8 THEN dns_ok ELSE 0 END WHERE hostname = ?9",
+         tls_status = CASE WHEN ?7 THEN 'none' ELSE tls_status END, dns_ok = CASE WHEN ?8 THEN dns_ok ELSE 0 END, \
+         bound_at = CASE WHEN ?8 THEN bound_at ELSE ?10 END WHERE hostname = ?9",
     )
     .bind(pid)
     .bind(&env.subdomain)
@@ -861,6 +879,7 @@ async fn apply_target(s: &AppState, r: &Row, t: &HostTarget) -> ApiResult<String
     .bind(passthrough)
     .bind(same_env)
     .bind(&r.hostname)
+    .bind(now())
     .execute(&s.db)
     .await?;
     let mut detail = format!("{pid}/{kind}");
@@ -876,7 +895,7 @@ async fn apply_target(s: &AppState, r: &Row, t: &HostTarget) -> ApiResult<String
     Ok(detail)
 }
 
-async fn finish_target(s: &AppState, me: &CurrentUser, hostname: &str, detail: &str) -> ApiResult<Host> {
+async fn finish_target(s: &AppState, me: &CurrentUser, hostname: &str, detail: &str, old_env: Option<String>) -> ApiResult<Host> {
     s.routes.reload(&s.db).await?;
     let action = if detail == "unbind" { "domain_unbind" } else { "domain_bind" };
     audit(
@@ -888,11 +907,16 @@ async fn finish_target(s: &AppState, me: &CurrentUser, hostname: &str, detail: &
     )
     .await;
     // 指向後立即檢查一次 DNS（FR-DOM-12）
+    let mut envs: Vec<String> = old_env.into_iter().collect();
     if let Some(r) = row(s, hostname).await? {
         if r.env_subdomain.is_some() {
             refresh_dns(s, &r).await?;
         }
+        envs.extend(r.env_subdomain);
     }
+    // ADR 0045：原本與現在指向的環境，主要網址可能改變
+    envs.dedup();
+    super::primary::sync_all(s, envs).await;
     one_host(s, hostname).await
 }
 
@@ -941,14 +965,14 @@ pub async fn create_host(s: &AppState, me: &CurrentUser, domain: &str, hostname:
     } else {
         "created".into()
     };
-    finish_target(s, me, &hostname, &detail).await
+    finish_target(s, me, &hostname, &detail, None).await
 }
 
 /// `PUT /api/my/hosts/{hostname}`（FR-DOM-14、FR-DOM-12）
 pub async fn set_host(s: &AppState, me: &CurrentUser, hostname: &str, target: HostTarget) -> ApiResult<Host> {
     let r = owned(s, me, hostname).await?;
     let detail = apply_target(s, &r, &target).await?;
-    finish_target(s, me, &r.hostname, &detail).await
+    finish_target(s, me, &r.hostname, &detail, r.env_subdomain.clone()).await
 }
 
 /// MCP `set_domain_host`：主機名稱不存在時，在所屬的托管網域下建立
@@ -991,6 +1015,7 @@ pub async fn delete_host(s: &AppState, me: &CurrentUser, hostname: &str) -> ApiR
         .execute(&s.db)
         .await?;
     s.routes.reload(&s.db).await?;
+    super::primary::sync_all(s, r.env_subdomain.clone()).await;
     audit(
         &s.db,
         Some(&me.0.account),
@@ -1002,6 +1027,9 @@ pub async fn delete_host(s: &AppState, me: &CurrentUser, hostname: &str) -> ApiR
     Ok(())
 }
 
+/// （生效中的自訂主要主機名稱, 可用的主機名稱, 用戶指定的主機名稱）（ADR 0045）
+type PrimaryInfo = (Option<String>, Vec<String>, Option<String>);
+
 /// 指向某個專案的主機名稱（專案頁顯示，FR-DOM-15）
 pub async fn hosts_of_project(s: &AppState, project: &str) -> ApiResult<Vec<Value>> {
     let rows: Vec<Row> = sqlx::query_as(&format!("{SELECT} WHERE d.scope = 'user' AND d.project = ? ORDER BY d.hostname"))
@@ -1009,9 +1037,32 @@ pub async fn hosts_of_project(s: &AppState, project: &str) -> ApiResult<Vec<Valu
         .fetch_all(&s.db)
         .await?;
     let mut out = Vec::with_capacity(rows.len());
+    let mut primary: HashMap<String, PrimaryInfo> = HashMap::new();
     for r in &rows {
         let root = root_of(s, r).await?;
+        let (current, eligible, preferred) = match r.env_subdomain.as_deref() {
+            Some(env) => {
+                if !primary.contains_key(env) {
+                    let preferred: Option<String> = sqlx::query_scalar("SELECT primary_host FROM environments WHERE subdomain = ?")
+                        .bind(env)
+                        .fetch_optional(&s.db)
+                        .await?
+                        .flatten();
+                    let v = (
+                        super::primary::custom(s, env).await?,
+                        super::primary::eligible(s, env).await?,
+                        preferred,
+                    );
+                    primary.insert(env.to_string(), v);
+                }
+                primary[env].clone()
+            }
+            None => (None, vec![], None),
+        };
         out.push(json!({
+            "primary": current.as_deref() == Some(r.hostname.as_str()),
+            "eligible": eligible.contains(&r.hostname),
+            "preferred": preferred.as_deref() == Some(r.hostname.as_str()),
             "hostname": r.hostname,
             "env": r.env_kind,
             "service": r.service,
@@ -1106,6 +1157,8 @@ pub async fn sweep(s: &AppState, t: i64) -> ApiResult<()> {
     for r in &pending {
         refresh_dns(s, r).await?;
     }
+    // ADR 0045：失效、停用、封鎖後主要網址可能改變
+    super::primary::sweep(s).await?;
     Ok(())
 }
 
