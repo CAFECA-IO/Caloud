@@ -1555,7 +1555,7 @@ async function renderDomains() {
     <div class="c-card__body c-card__body--flush"><div class="c-table-wrap"><table class="c-table">
       <thead><tr><th>網域</th><th>驗證</th><th>轉發</th><th>TLS</th></tr></thead><tbody id="domains">${skeletonRows(4)}</tbody></table></div></div></section>
     <p class="c-msg c-msg--danger" id="domains-msg" role="alert"></p>
-    ${isAdmin() ? `<section class="c-card"><div class="c-card__header"><h2 class="c-card__title">用戶托管網域</h2></div><div class="c-card__body l-stack" id="ud-admin"><span class="c-skeleton"></span></div></section>` : ""}`;
+    ${isAdmin() ? `<h2 class="c-section-title">用戶網域</h2><div class="l-stack" id="ud-admin"><section class="c-card"><div class="c-card__body"><span class="c-skeleton"></span></div></section></div>` : ""}`;
   drawUserDomainAdmin();
   $("#new-dom")?.addEventListener("click", () => openDomain(null));
   $("#dom-q").addEventListener("input", (e) => { state.domainQuery = e.target.value; drawDomains(); });
@@ -1580,58 +1580,69 @@ document.addEventListener("click", (e) => {
   const tr = e.target.closest("tr[data-host]"); if (tr) openDomain(tr.dataset.host);
 });
 
-/** Admin：用戶托管網域的上限與全部托管網域（FR-DOM-13，ADR 0038） */
+/** Admin：用戶網域的設定（FR-DOM-13、FR-DOM-16、FR-DOM-17，ADR 0038、ADR 0043）。
+ *  每張卡片各自儲存：儲存按鈕固定在卡片底部右側、寫出範圍、沒有修改時停用；Switch 立即生效（ADR 0029 §4） */
 async function drawUserDomainAdmin() {
   const box = $("#ud-admin"); if (!box) return;
-  let set, all;
-  try { [set, all] = await Promise.all([api("/api/admin/domain-settings"), api("/api/my/domains?all=true")]); } catch (err) { return showMsg(box, err); }
-  const own = Object.fromEntries(set.users.map((u) => [u.account, u.max_domains]));
-  box.innerHTML = `<p class="u-small u-muted">用戶在「我的網域」托管自己的網域並指到專案。這裡設定數量上限；Admin 以上不受限。</p>
+  let set, all, pools;
+  try { [set, all, pools] = await Promise.all([api("/api/admin/domain-settings"), api("/api/my/domains?all=true"), api("/api/admin/domain-pools")]); } catch (err) { return showMsg(box, err); }
+  set.pools = pools;
+  box.innerHTML = [udLimitsCard(set), udPoolsCard(set), udTiersCard(set), udUserCard(set), udListCard(set, all)].join("");
+  wireUdLimits(box, set); wireUdPools(box, set); wireUdTiers(box, set); wireUdUser(box, set);
+}
+/** 卡片底部：左側錯誤訊息，右側唯一的儲存按鈕 */
+const saveRow = (id, label) => `<div class="l-row"><span class="c-field__error" id="${id}-err" role="alert"></span><span class="l-spacer"></span><button class="c-btn c-btn--primary" id="${id}-save" disabled>${icon("check")}<span>${esc(label)}</span></button></div>`;
+const cardHead = (title, extra = "") => `<div class="c-card__header"><h2 class="c-card__title">${esc(title)}</h2>${extra ? `<span class="l-spacer"></span>${extra}` : ""}</div>`;
+/** 卡片內任何輸入變動就啟用該卡片的儲存按鈕 */
+const trackDirty = (card, btn) => card.addEventListener("input", () => { btn.disabled = false; });
+
+function udLimitsCard(set) {
+  return `<section class="c-card" id="ud-limits">${cardHead("托管網域上限")}<div class="c-card__body l-stack">
+    <p class="u-small u-muted">用戶在「我的網域」托管自己的網域並指到專案。這裡是全站預設；個別用戶可在下方「個別用戶的上限」調整。Admin 以上不受限。</p>
     <div class="l-grid">
-      <label class="c-field"><span class="c-field__label">每位用戶的托管網域數</span><input class="c-input u-mono" id="ud-max-d" type="number" min="1" max="1000" value="${esc(set.max_domains)}"></label>
-      <label class="c-field"><span class="c-field__label">每個托管網域的主機名稱數</span><input class="c-input u-mono" id="ud-max-h" type="number" min="1" max="1000" value="${esc(set.max_hosts)}"></label>
-    </div>
-    <span class="c-field__error" id="ud-err" role="alert"></span>
-    <div><button class="c-btn c-btn--primary" id="ud-save">${icon("check")}<span>儲存</span></button></div>
-    <div class="c-table-wrap"><table class="c-table"><thead><tr><th>托管網域</th><th>擁有者</th><th>狀態</th><th>主機名稱</th><th>擁有者的上限</th></tr></thead><tbody>${all.domains.map((d) => `<tr>
-      <td class="c-table__primary u-mono">${esc(d.hostname)}</td><td class="u-mono u-small">${esc(d.owner.slice(0, 6) + "…" + d.owner.slice(-4))}</td><td>${statusPill("hosted", d.pool ? "claimed" : d.state)}</td><td class="u-mono">${d.hosts.length}</td>
-      <td>${d.pool ? `<span class="u-small u-muted">${esc(d.tier?.name || "")}等級，配額見下方</span>` : `<div class="l-row"><input class="c-input u-mono" type="number" min="1" max="1000" placeholder="${esc(set.max_domains)}" value="${esc(own[d.owner] ?? "")}" aria-label="${esc(d.owner)} 的托管網域數上限" data-ud-limit="${esc(d.owner)}"><button class="c-btn c-btn--sm" data-ud-apply="${esc(d.owner)}">套用</button></div>`}</td></tr>`).join("") || `<tr><td colspan="5" class="u-small u-muted">還沒有用戶托管網域</td></tr>`}</tbody></table></div>`;
-  box.insertAdjacentHTML("beforeend", claimAdminHtml(set));
-  wireClaimAdmin(box, set);
-  $("#ud-save").addEventListener("click", async (e) => {
-    showMsg($("#ud-err"), null);
-    try { await busy(e.currentTarget, api("/api/admin/domain-settings", { method: "PUT", body: { max_domains: Number($("#ud-max-d").value), max_hosts: Number($("#ud-max-h").value) } })); toast("已儲存托管網域上限"); drawUserDomainAdmin(); }
-    catch (err) { showMsg($("#ud-err"), err); }
-  });
-  box.addEventListener("click", async (e) => {
-    const btn = e.target.closest("[data-ud-apply]"); if (!btn) return;
-    const input = btn.parentElement.querySelector("[data-ud-limit]");
-    showMsg($("#ud-err"), null);
-    try { await busy(btn, api(`/api/admin/domain-settings/users/${encodeURIComponent(btn.dataset.udApply)}`, { method: "PUT", body: { max_domains: input.value ? Number(input.value) : null } })); toast(input.value ? "已設定這位用戶的上限" : "已回到全站預設"); drawUserDomainAdmin(); }
-    catch (err) { showMsg($("#ud-err"), err); }
+      <label class="c-field"><span class="c-field__label">每位用戶的托管網域數</span><input class="c-input u-mono" id="ud-max-d" type="number" min="1" max="1000" value="${esc(set.max_domains)}"><span class="c-field__hint">不含申請的平臺子網域（另依等級配額）。</span></label>
+      <label class="c-field"><span class="c-field__label">每個網域的主機名稱數</span><input class="c-input u-mono" id="ud-max-h" type="number" min="1" max="1000" value="${esc(set.max_hosts)}"><span class="c-field__hint">托管網域與平臺子網域都適用。</span></label>
+    </div>${saveRow("ud", "儲存托管網域上限")}</div></section>`;
+}
+function wireUdLimits(box, set) {
+  const card = $("#ud-limits", box), btn = $("#ud-save", card);
+  trackDirty(card, btn);
+  btn.addEventListener("click", async (e) => {
+    showMsg($("#ud-err", card), null);
+    try { await busy(e.currentTarget, api("/api/admin/domain-settings", { method: "PUT", body: { max_domains: Number($("#ud-max-d", card).value), max_hosts: Number($("#ud-max-h", card).value) } })); toast("已儲存托管網域上限"); drawUserDomainAdmin(); }
+    catch (err) { showMsg($("#ud-err", card), err); }
   });
 }
 
-/** Admin：平臺子網域的等級與個別用戶配額（FR-DOM-17，ADR 0043） */
-function claimAdminHtml(set) {
-  const tierName = (id) => set.tiers.find((t) => String(t.id) === String(id))?.name || id;
-  const overrides = set.claim_users.flatMap((u) => Object.entries(u.quotas).map(([tier, n]) => ({ account: u.account, tier, n })));
-  return `<h3 class="c-section-title">平臺子網域的等級</h3>
-    <p class="u-small u-muted">用途含「開放申請子網域」的網域池（在「網域資源」設定）開放用戶申請一層子網域，例如 aquamind.caloud.tw。名稱依字數分等級，預設配額是每位用戶在該等級可申請的數量，0 表示不開放；不屬於任何等級的字數不能申請。修改不影響已申請的名稱。Admin 以上不受配額與保留字限制。</p>
+function udPoolsCard(set) {
+  return `<section class="c-card" id="ud-pools">${cardHead("開放申請平臺子網域")}<div class="c-card__body l-stack">
+    <p class="u-small u-muted">開啟後，用戶可在「我的網域」申請該網域的一層子網域（例如 aquamind.${esc(set.pools[0]?.root || "caloud.tw")}）。切換後立即生效，不需要儲存；關閉只停止新的申請，已申請的名稱照常運作。</p>
+    <div class="l-stack" id="cl-pools">${set.pools.map((p) => UI.switchHtml({ id: `cl-pool-${p.root}`, label: p.root, hint: p.purposes.includes("claim") ? "開放申請中" : "未開放", checked: p.purposes.includes("claim") })).join("") || '<p class="u-small u-muted">還沒有網域池，請先到「HTTPS 憑證」頁新增。</p>'}</div>
+    <span class="c-field__error" id="cl-pool-err" role="alert"></span></div></section>`;
+}
+function wireUdPools(box, set) {
+  // 只切換 claim 用途，其他設定（zone、ID 長度）帶回原值
+  $("#cl-pools", box).addEventListener("change", async (e) => {
+    const sw = e.target.closest("input[role=switch]"); if (!sw) return;
+    const p = set.pools.find((x) => `cl-pool-${x.root}` === sw.id); if (!p) return;
+    const on = sw.checked;
+    const purposes = on ? [...p.purposes.filter((x) => x !== "claim"), "claim"] : p.purposes.filter((x) => x !== "claim");
+    showMsg($("#cl-pool-err", box), null);
+    sw.disabled = true;
+    try {
+      Object.assign(p, await api(`/api/admin/domain-pools/${encodeURIComponent(p.root)}`, { method: "PUT", body: { purposes, cloudflare_zone: p.cloudflare_zone, id_lengths: p.id_lengths } }));
+      sw.closest(".c-switch").querySelector(".u-small").textContent = on ? "開放申請中" : "未開放";
+      toast(on ? `已開放申請 ${p.root} 子網域` : `已停止開放申請 ${p.root} 子網域`);
+    } catch (err) { sw.checked = !on; showMsg($("#cl-pool-err", box), err); }
+    finally { sw.disabled = false; }
+  });
+}
+
+function udTiersCard(set) {
+  return `<section class="c-card" id="ud-tiers">${cardHead("平臺子網域的等級", `<button class="c-btn c-btn--sm" id="ct-add">${icon("plus")}<span>新增等級</span></button>`)}<div class="c-card__body l-stack">
+    <p class="u-small u-muted">名稱依字數分等級。預設配額是每位用戶在該等級可申請的數量，0 表示不開放；不屬於任何等級的字數不能申請。修改不影響已申請的名稱。Admin 以上不受配額與保留字限制。</p>
     <div class="c-table-wrap"><table class="c-table"><thead><tr><th>等級名稱</th><th>最少字數</th><th>最多字數</th><th>預設配額</th><th><span class="u-sr-only">操作</span></th></tr></thead><tbody id="ct-rows">${set.tiers.map(tierRow).join("")}</tbody></table></div>
-    <span class="c-field__error" id="ct-err" role="alert"></span>
-    <div class="l-row"><button class="c-btn c-btn--sm" id="ct-add">${icon("plus")}<span>新增等級</span></button><span class="l-spacer"></span><button class="c-btn c-btn--primary" id="ct-save" disabled>${icon("check")}<span>儲存等級</span></button></div>
-    <h3 class="c-section-title">個別用戶的配額</h3>
-    <p class="u-small u-muted">覆蓋等級的預設配額；設為 0 可禁止這位用戶申請該等級。留空套用表示回到預設。</p>
-    <div class="l-grid">
-      <label class="c-field"><span class="c-field__label">用戶</span><select class="c-select" id="cq-user">${state.users.filter((u) => u.role === "member").map((u) => `<option value="${esc(u.account)}">${esc(userName(u.account))}</option>`).join("")}</select></label>
-      <label class="c-field"><span class="c-field__label">等級</span><select class="c-select" id="cq-tier">${set.tiers.map((t) => `<option value="${esc(t.id)}">${esc(t.name)}（預設 ${esc(t.quota)}）</option>`).join("")}</select></label>
-      <label class="c-field"><span class="c-field__label">配額</span><input class="c-input u-mono" id="cq-n" type="number" min="0" max="1000" placeholder="預設"></label></div>
-    <span class="c-field__error" id="cq-err" role="alert"></span>
-    <div><button class="c-btn" id="cq-apply">套用</button></div>
-    <div class="c-table-wrap"><table class="c-table"><thead><tr><th>用戶</th><th>等級</th><th>配額</th><th><span class="u-sr-only">操作</span></th></tr></thead><tbody>${overrides.map((o) => `<tr>
-      <td>${esc(userName(o.account))}</td><td>${esc(tierName(o.tier))}</td><td class="u-mono">${esc(o.n)}</td>
-      <td><div class="c-table__actions"><button class="c-btn c-btn--sm c-btn--ghost" data-cq-clear="${esc(o.account)}" data-tier="${esc(o.tier)}">回到預設</button></div></td></tr>`).join("") || `<tr><td colspan="4" class="u-small u-muted">還沒有個別設定</td></tr>`}</tbody></table></div>`;
+    ${saveRow("ct", "儲存等級")}</div></section>`;
 }
 function tierRow(t = { id: null, name: "", min_len: "", max_len: "", quota: 0 }) {
   const label = esc(t.name || "新等級");
@@ -1642,14 +1653,13 @@ function tierRow(t = { id: null, name: "", min_len: "", max_len: "", quota: 0 })
     <td><input class="c-input u-mono" data-k="quota" type="number" min="0" max="1000" value="${esc(t.quota)}" aria-label="${label} 的預設配額"></td>
     <td><div class="c-table__actions"><button class="c-btn c-btn--ghost c-btn--icon c-btn--sm" data-ct-del aria-label="刪除 ${label}" title="刪除等級">${icon("trash")}</button></div></td></tr>`;
 }
-function wireClaimAdmin(box, set) {
-  const rows = $("#ct-rows", box), save = $("#ct-save", box);
-  const dirty = () => { save.disabled = false; };
-  rows.addEventListener("input", dirty);
-  rows.addEventListener("click", (e) => { const b = e.target.closest("[data-ct-del]"); if (b) { b.closest("tr").remove(); dirty(); } });
-  $("#ct-add", box).addEventListener("click", () => { rows.insertAdjacentHTML("beforeend", tierRow()); rows.lastElementChild.querySelector("input").focus(); dirty(); });
+function wireUdTiers(box, set) {
+  const card = $("#ud-tiers", box), rows = $("#ct-rows", card), save = $("#ct-save", card);
+  trackDirty(card, save);
+  rows.addEventListener("click", (e) => { const b = e.target.closest("[data-ct-del]"); if (b) { b.closest("tr").remove(); save.disabled = false; } });
+  $("#ct-add", card).addEventListener("click", () => { rows.insertAdjacentHTML("beforeend", tierRow()); rows.lastElementChild.querySelector("input").focus(); save.disabled = false; });
   save.addEventListener("click", async (e) => {
-    showMsg($("#ct-err", box), null);
+    showMsg($("#ct-err", card), null);
     const tiers = $$("tr", rows).map((tr) => {
       const v = (k) => tr.querySelector(`[data-k="${k}"]`).value;
       return { id: tr.dataset.tierId ? Number(tr.dataset.tierId) : null, name: v("name").trim(), min_len: Number(v("min_len")), max_len: Number(v("max_len")), quota: Number(v("quota")) };
@@ -1657,18 +1667,74 @@ function wireClaimAdmin(box, set) {
     const removed = set.tiers.filter((t) => !tiers.some((x) => x.id === t.id));
     if (removed.length && !(await confirmDialog({ title: `刪除 ${removed.map((t) => t.name).join("、")}？`, body: "這些等級的個別用戶配額會一併刪除。已申請的名稱不受影響。", confirmText: "儲存等級" }))) return;
     try { await busy(e.currentTarget, api("/api/admin/domain-settings/tiers", { method: "PUT", body: { tiers } })); toast("已儲存平臺子網域的等級"); drawUserDomainAdmin(); }
-    catch (err) { showMsg($("#ct-err", box), err); }
+    catch (err) { showMsg($("#ct-err", card), err); }
   });
-  const putQuota = async (btn, account, tier, n) => {
-    showMsg($("#cq-err", box), null);
-    try { await busy(btn, api(`/api/admin/domain-settings/users/${encodeURIComponent(account)}/claims`, { method: "PUT", body: { quotas: { [tier]: n } } })); toast(n === null ? "已回到預設配額" : "已設定這位用戶的配額"); drawUserDomainAdmin(); }
-    catch (err) { showMsg($("#cq-err", box), err); }
+}
+
+/** 個別用戶：托管網域數與各等級配額一起編輯，留空＝全站預設 */
+function udUserCard(set) {
+  const members = state.users.filter((u) => u.role === "member");
+  const domainOwn = Object.fromEntries(set.users.map((u) => [u.account, u.max_domains]));
+  const quotaOwn = Object.fromEntries(set.claim_users.map((u) => [u.account, u.quotas]));
+  const accounts = [...new Set([...Object.keys(domainOwn), ...Object.keys(quotaOwn)])];
+  const cell = (v) => v === undefined ? '<span class="u-muted">預設</span>' : `<span class="u-mono">${esc(v)}</span>`;
+  const form = members.length ? `<label class="c-field"><span class="c-field__label">用戶</span><select class="c-select" id="uq-user">${members.map((u) => `<option value="${esc(u.account)}">${esc(userName(u.account))}</option>`).join("")}</select></label>
+    <div class="l-grid" id="uq-fields">
+      <label class="c-field"><span class="c-field__label">托管網域數</span><input class="c-input u-mono" data-uq="domains" type="number" min="1" max="1000" placeholder="預設 ${esc(set.max_domains)}"></label>
+      ${set.tiers.map((t) => `<label class="c-field"><span class="c-field__label">${esc(t.name)}配額（${t.min_len === t.max_len ? t.min_len : `${t.min_len}–${t.max_len}`} 字）</span><input class="c-input u-mono" data-uq="tier" data-tier="${esc(t.id)}" type="number" min="0" max="1000" placeholder="預設 ${esc(t.quota)}"></label>`).join("")}
+    </div>${saveRow("uq", "儲存這位用戶的上限")}`
+    : '<p class="u-small u-muted">目前沒有 Member。Admin 以上不受上限與配額限制，不需要設定。</p>';
+  return `<section class="c-card" id="ud-user">${cardHead("個別用戶的上限")}<div class="c-card__body l-stack">
+    <p class="u-small u-muted">覆蓋上方的全站預設，只有 Member 需要設定。留空表示回到預設；配額設為 0 可禁止這位用戶申請該等級。</p>${form}</div>
+    ${accounts.length ? `<div class="c-card__body c-card__body--flush"><div class="c-table-wrap"><table class="c-table"><thead><tr><th>已調整的用戶</th><th>托管網域數</th>${set.tiers.map((t) => `<th>${esc(t.name)}</th>`).join("")}<th><span class="u-sr-only">操作</span></th></tr></thead><tbody>${accounts.map((a) => `<tr>
+      <td>${esc(userName(a))}</td><td>${cell(domainOwn[a])}</td>${set.tiers.map((t) => `<td>${cell(quotaOwn[a]?.[t.id])}</td>`).join("")}
+      <td><div class="c-table__actions"><button class="c-btn c-btn--sm c-btn--ghost" data-uq-edit="${esc(a)}">編輯</button></div></td></tr>`).join("")}</tbody></table></div></div>` : ""}</section>`;
+}
+function wireUdUser(box, set) {
+  const card = $("#ud-user", box), sel = $("#uq-user", card); if (!sel) return;
+  const save = $("#uq-save", card);
+  const domainOwn = Object.fromEntries(set.users.map((u) => [u.account, u.max_domains]));
+  const quotaOwn = Object.fromEntries(set.claim_users.map((u) => [u.account, u.quotas]));
+  const fill = () => {
+    const a = sel.value;
+    $("[data-uq=domains]", card).value = domainOwn[a] ?? "";
+    $$("[data-uq=tier]", card).forEach((i) => { i.value = quotaOwn[a]?.[i.dataset.tier] ?? ""; });
+    save.disabled = true; showMsg($("#uq-err", card), null);
   };
-  $("#cq-apply", box).addEventListener("click", (e) => {
-    const v = $("#cq-n", box).value;
-    putQuota(e.currentTarget, $("#cq-user", box).value, $("#cq-tier", box).value, v === "" ? null : Number(v));
+  fill();
+  sel.addEventListener("change", fill);
+  $("#uq-fields", card).addEventListener("input", () => { save.disabled = false; });
+  card.addEventListener("click", (e) => {
+    const b = e.target.closest("[data-uq-edit]"); if (!b) return;
+    if (![...sel.options].some((o) => o.value === b.dataset.uqEdit)) return toast("這位用戶已不是 Member，不受上限限制", "danger");
+    sel.value = b.dataset.uqEdit; fill(); sel.focus();
   });
-  box.addEventListener("click", (e) => { const b = e.target.closest("[data-cq-clear]"); if (b) putQuota(b, b.dataset.cqClear, b.dataset.tier, null); });
+  save.addEventListener("click", async (e) => {
+    const a = sel.value, num = (v) => v === "" ? null : Number(v);
+    const d = $("[data-uq=domains]", card).value;
+    const quotas = Object.fromEntries($$("[data-uq=tier]", card)
+      .filter((i) => String(quotaOwn[a]?.[i.dataset.tier] ?? "") !== i.value)
+      .map((i) => [i.dataset.tier, num(i.value)]));
+    showMsg($("#uq-err", card), null);
+    try {
+      await busy(e.currentTarget, (async () => {
+        if (String(domainOwn[a] ?? "") !== d) await api(`/api/admin/domain-settings/users/${encodeURIComponent(a)}`, { method: "PUT", body: { max_domains: num(d) } });
+        if (Object.keys(quotas).length) await api(`/api/admin/domain-settings/users/${encodeURIComponent(a)}/claims`, { method: "PUT", body: { quotas } });
+      })());
+      toast(`已儲存 ${userName(a)} 的上限`);
+      await drawUserDomainAdmin();
+      if ($("#uq-user")) { $("#uq-user").value = a; $("#uq-user").dispatchEvent(new Event("change")); }
+    } catch (err) { showMsg($("#uq-err", card), err); }
+  });
+}
+
+/** 唯讀：所有用戶的網域 */
+function udListCard(set, all) {
+  return `<section class="c-card">${cardHead("所有用戶網域")}<div class="c-card__body c-card__body--flush"><div class="c-table-wrap"><table class="c-table">
+    <thead><tr><th>網域</th><th>擁有者</th><th>狀態</th><th>主機名稱</th></tr></thead><tbody>${all.domains.map((d) => `<tr>
+      <td class="c-table__primary u-mono">${esc(d.hostname)}</td><td>${esc(userName(d.owner))}</td>
+      <td><div class="l-row">${statusPill("hosted", d.pool ? "claimed" : d.state)}${d.tier ? `<span class="c-badge">${esc(d.tier.name)}</span>` : ""}</div></td><td class="u-mono">${d.hosts.length}</td></tr>`).join("")
+      || `<tr><td colspan="4">${empty({ iconName: "globe", title: "還沒有用戶網域" })}</td></tr>`}</tbody></table></div></div></section>`;
 }
 
 /** 網域設定精靈：1 輸入 → 2 DNS → 3 驗證 → 4 綁定（FR-UI-07） */
@@ -1699,7 +1765,7 @@ function openDomain(hostname) {
             <label class="c-field"><span class="c-field__label">App</span><select class="c-select" id="dm-app">${appOpts}</select></label>
             <label class="c-field"><span class="c-field__label">Service</span><select class="c-select" id="dm-svc"></select></label>
             <label class="c-field"><span class="c-field__label">容器 port（HTTP）</span><input class="c-input" id="dm-port" inputmode="numeric" placeholder="80" value="${esc(d.port ?? "")}"></label></div>
-          <label class="c-check"><input type="checkbox" id="dm-pass" ${d.tls_mode === "passthrough" ? "checked" : ""}><span>TLS 直通：443 的連線原封不動轉給 App，由 App 自己處理 HTTPS 與憑證</span></label>
+          ${UI.switchHtml({ id: "dm-pass", label: "TLS 直通", hint: "443 的連線原封不動轉給 App，由 App 自己處理 HTTPS 與憑證。", checked: d.tls_mode === "passthrough" })}
           <label class="c-field ${d.tls_mode === "passthrough" ? "" : "u-hidden"}" id="dm-tls-field"><span class="c-field__label">App 的 TLS port</span><input class="c-input" id="dm-tls" inputmode="numeric" placeholder="443" value="${esc(d.tls_port ?? "")}"><span class="c-field__hint">HTTP port 仍會轉發，供 App 申請憑證（HTTP-01）。</span></label>
           <span class="c-field__error" id="dm-berr" role="alert"></span><div><button class="c-btn c-btn--primary" id="dm-bind">${icon("link")}<span>套用</span></button></div>` : ""}</div></li></ol>`;
     dr.footer.classList.toggle("u-hidden", !d);
@@ -2297,7 +2363,8 @@ function openPool(p) {
   const purposes = p ? p.purposes : ["production", "staging", "verify"];
   dr.body.innerHTML = `
     ${p ? "" : `<label class="c-field"><span class="c-field__label">根網域</span><input class="c-input u-mono" id="pl-root" placeholder="caloud.tw" autocomplete="off" spellcheck="false"></label>`}
-    <div class="c-field"><span class="c-field__label">用途</span>${Object.keys(PURPOSE_LABEL).map((k) => `<label class="c-check"><input type="checkbox" data-purpose="${k}" ${purposes.includes(k) ? "checked" : ""}><span>${PURPOSE_LABEL[k]}</span></label>`).join("")}</div>
+    <div class="c-field"><span class="c-field__label">用途</span>${Object.keys(PURPOSE_LABEL).filter((k) => k !== "claim").map((k) => `<label class="c-check"><input type="checkbox" data-purpose="${k}" ${purposes.includes(k) ? "checked" : ""}><span>${PURPOSE_LABEL[k]}</span></label>`).join("")}</div>
+    ${UI.switchHtml({ id: "pl-claim", label: "開放申請子網域", hint: "用戶可在「我的網域」申請這個網域的一層子網域，數量依等級配額。", checked: purposes.includes("claim") })}
     <label class="c-field"><span class="c-field__label">Cloudflare zone</span><input class="c-input u-mono" id="pl-zone" value="${esc(p?.cloudflare_zone || "")}" placeholder="caloud.tw" autocomplete="off" spellcheck="false"></label>
     <label class="c-field"><span class="c-field__label">Cloudflare API 權杖${p?.cloudflare_token_hint ? `（目前 ${esc(p.cloudflare_token_hint)}）` : ""}</span><input class="c-input u-mono" type="password" id="pl-token" autocomplete="off" spellcheck="false" placeholder="${p?.cloudflare_token_hint ? "留空表示不變" : "選填"}"><span class="c-field__hint">需要該 zone 的「DNS 編輯」權限。儲存前 Caloud 會先向 Cloudflare 驗證。</span></label>
     ${p?.cloudflare_token_hint ? `<label class="c-check"><input type="checkbox" id="pl-clear"><span>清除權杖（停止申請 wildcard 憑證）</span></label>` : ""}
@@ -2306,7 +2373,10 @@ function openPool(p) {
   dr.footer.innerHTML = `<button class="c-btn" data-close>取消</button><button class="c-btn c-btn--primary" id="pl-submit">${icon("check")}<span>儲存</span></button>`;
   $("#pl-submit", dr.el).addEventListener("click", async (e) => {
     showMsg($("#pl-err", dr.el), null);
-    const body = { purposes: $$("[data-purpose]", dr.el).filter((c) => c.checked).map((c) => c.dataset.purpose), cloudflare_zone: $("#pl-zone", dr.el).value.trim() || null };
+    const purposes = $$("[data-purpose]", dr.el).filter((c) => c.checked).map((c) => c.dataset.purpose);
+    if ($("#pl-claim", dr.el).checked) purposes.push("claim");
+    // id_lengths 省略時後端會改回預設，編輯時帶回原值
+    const body = { purposes, cloudflare_zone: $("#pl-zone", dr.el).value.trim() || null, ...(p ? { id_lengths: p.id_lengths } : {}) };
     const token = $("#pl-token", dr.el).value.trim();
     if ($("#pl-clear", dr.el)?.checked) body.cloudflare_token = "";
     else if (token) body.cloudflare_token = token;
