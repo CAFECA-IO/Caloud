@@ -16,6 +16,7 @@ use std::time::Duration;
 pub mod admin;
 pub mod agent;
 pub mod build;
+pub mod claims;
 pub mod deploy;
 pub mod environments;
 pub mod failover;

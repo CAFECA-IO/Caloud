@@ -124,15 +124,53 @@ pub fn validate_id(id: &str, kind: EnvKind, rules: &IdRules) -> Result<(), IdErr
     if !(has_digit && has_alpha) {
         return Err(IdError::NotMixed);
     }
-    for word in &rules.reserved {
-        let hit = if word.len() >= RESERVED_SUBSTRING_MIN {
-            id.contains(word.as_str())
-        } else {
-            id == word
-        };
-        if hit {
-            return Err(IdError::Reserved(word.clone()));
-        }
+    if let Some(word) = reserved_hit(id, &rules.reserved) {
+        return Err(IdError::Reserved(word.to_string()));
+    }
+    Ok(())
+}
+
+/// FR-ENV-07、FR-DOM-16：名稱撞到的保留字。長度至少 `RESERVED_SUBSTRING_MIN` 的保留字「包含」即算，更短的只算完全相同
+pub fn reserved_hit<'a>(name: &str, reserved: &'a [String]) -> Option<&'a str> {
+    reserved
+        .iter()
+        .find(|word| {
+            if word.len() >= RESERVED_SUBSTRING_MIN {
+                name.contains(word.as_str())
+            } else {
+                name == word.as_str()
+            }
+        })
+        .map(String::as_str)
+}
+
+/// 平臺子網域的名稱包含這麼長的保留字就排除；更短的保留字只比對以 `-` 分隔的各段
+pub const CLAIM_SUBSTRING_MIN: usize = 6;
+
+/// FR-DOM-16：平臺子網域名稱撞到的保留字：等於保留字、以 `-` 分隔的任一段等於保留字，
+/// 或包含長度至少 `CLAIM_SUBSTRING_MIN` 的保留字（`app` 不擋 `happy`，`caloud` 擋 `mycaloud`）
+pub fn claim_reserved_hit<'a>(name: &str, reserved: &'a [String]) -> Option<&'a str> {
+    reserved
+        .iter()
+        .find(|word| {
+            name.split('-').any(|part| part == word.as_str()) || (word.len() >= CLAIM_SUBSTRING_MIN && name.contains(word.as_str()))
+        })
+        .map(String::as_str)
+}
+
+/// FR-DOM-16：平臺子網域的名稱（一層）。1–63 字元的 `a-z0-9-`，不以 `-` 開頭或結尾，第 3、4 字元不是 `--`
+pub fn check_claim_label(name: &str) -> Result<(), &'static str> {
+    if name.is_empty() || name.len() > 63 {
+        return Err("名稱需為 1–63 個字元。");
+    }
+    if !name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-') {
+        return Err("名稱只能使用小寫英文字母、數字與 -。");
+    }
+    if name.starts_with('-') || name.ends_with('-') {
+        return Err("名稱不能以 - 開頭或結尾。");
+    }
+    if name.get(2..4) == Some("--") {
+        return Err("名稱的第 3、4 個字元不能是 --（保留給國際化網域）。");
     }
     Ok(())
 }
@@ -174,6 +212,32 @@ mod tests {
         );
         // 短保留字只排除完全相同，不排除包含
         assert_eq!(validate_id("ww12ab34", EnvKind::Production, &r), Ok(()));
+    }
+
+    // FR-DOM-16：平臺子網域名稱與保留字
+    #[test]
+    fn claim_labels_and_reserved_words() {
+        assert_eq!(check_claim_label("a"), Ok(()));
+        assert_eq!(check_claim_label("aqua-mind2"), Ok(()));
+        assert!(check_claim_label("").is_err());
+        assert!(check_claim_label(&"a".repeat(64)).is_err());
+        assert!(check_claim_label("Aqua").is_err());
+        assert!(check_claim_label("a.b").is_err());
+        assert!(check_claim_label("-ab").is_err());
+        assert!(check_claim_label("ab-").is_err());
+        assert!(check_claim_label("xn--abc").is_err());
+        assert_eq!(check_claim_label("a--b"), Ok(()));
+        let r: Vec<String> = vec!["admin".into(), "ww".into()];
+        assert_eq!(reserved_hit("myadmin", &r), Some("admin"));
+        assert_eq!(reserved_hit("ww", &r), Some("ww"));
+        assert_eq!(reserved_hit("www", &r), None);
+        let r: Vec<String> = vec!["app".into(), "login".into(), "caloud".into()];
+        assert_eq!(claim_reserved_hit("app", &r), Some("app"));
+        assert_eq!(claim_reserved_hit("my-app", &r), Some("app"));
+        assert_eq!(claim_reserved_hit("login-help", &r), Some("login"));
+        assert_eq!(claim_reserved_hit("mycaloud", &r), Some("caloud"));
+        assert_eq!(claim_reserved_hit("happy", &r), None);
+        assert_eq!(claim_reserved_hit("mylogin", &r), None);
     }
 
     // FR-ENV-07、FR-OPS-03

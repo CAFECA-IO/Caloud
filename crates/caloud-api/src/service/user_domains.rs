@@ -26,7 +26,7 @@ const DNS_MANUAL_EVERY: i64 = 10;
 const SWEEP_EVERY: Duration = Duration::from_secs(300);
 
 #[derive(Debug, Clone, sqlx::FromRow)]
-struct Row {
+pub(super) struct Row {
     hostname: String,
     owner: String,
     verify_token: String,
@@ -43,7 +43,11 @@ struct Row {
     verify_failed_since: Option<i64>,
     dns_ok: bool,
     dns_checked_at: Option<i64>,
+    /// 申請的平臺子網域：來源網域池（ADR 0043）
+    pool: Option<String>,
     // 以下來自 JOIN
+    /// 所屬托管網域（或本身）的來源網域池
+    root_pool: Option<String>,
     project_name: Option<String>,
     env_kind: Option<String>,
     env_hostname: Option<String>,
@@ -52,7 +56,8 @@ struct Row {
 
 const SELECT: &str =
     "SELECT d.hostname, d.owner, d.verify_token, d.verified, d.service, d.port, d.tls_status, d.tls_mode, d.tls_port, d.created_at, \
-     d.parent, d.project, d.env_subdomain, d.verify_failed_since, d.dns_ok, d.dns_checked_at, \
+     d.parent, d.project, d.env_subdomain, d.verify_failed_since, d.dns_ok, d.dns_checked_at, d.pool, \
+     (SELECT r2.pool FROM domains r2 WHERE r2.hostname = COALESCE(d.parent, d.hostname)) AS root_pool, \
      p.name AS project_name, e.kind AS env_kind, e.hostname AS env_hostname, e.status AS env_status \
      FROM domains d LEFT JOIN projects p ON p.id = d.project LEFT JOIN environments e ON e.subdomain = d.env_subdomain";
 
@@ -98,6 +103,10 @@ pub struct HostedDomain {
     pub created_at: i64,
     pub dns_records: Vec<DnsRecord>,
     pub hosts: Vec<Host>,
+    /// 申請的平臺子網域：來源網域池；自己的網域為 None（ADR 0043）
+    pub pool: Option<String>,
+    /// 申請的平臺子網域依目前定義的等級
+    pub tier: Option<Value>,
 }
 
 /// 主機名稱的指向（REST 與 MCP 共用）
@@ -129,7 +138,7 @@ fn conflict(msg: impl Into<String>) -> ApiError {
 }
 
 /// `sub` 是否為 `root` 的子網域（不含相等）
-fn is_under(sub: &str, root: &str) -> bool {
+pub(super) fn is_under(sub: &str, root: &str) -> bool {
     sub.len() > root.len() + 1 && sub.ends_with(root) && sub.as_bytes()[sub.len() - root.len() - 1] == b'.'
 }
 
@@ -230,9 +239,26 @@ async fn points_to(s: &AppState, hostname: &str, env_subdomain: &str, env_hostna
     !mine.is_empty() && mine.is_subset(&edge_addresses(s, env_subdomain, env_hostname).await)
 }
 
+/// 申請的平臺子網域底下的主機名稱，是否解析到與名稱本身相同的位址
+async fn same_as_root(s: &AppState, r: &Row) -> bool {
+    let Some(root) = r.parent.as_deref() else {
+        return false;
+    };
+    match (addresses(s, &r.hostname).await, addresses(s, root).await) {
+        (Ok(mine), Ok(theirs)) => !mine.is_empty() && mine.is_subset(&theirs),
+        _ => false,
+    }
+}
+
 /// 重新檢查一個主機名稱的 DNS 並寫回；回傳是否已指向
 async fn refresh_dns(s: &AppState, r: &Row) -> ApiResult<bool> {
     let ok = match (r.env_subdomain.as_deref(), r.env_hostname.as_deref()) {
+        // FR-DOM-16：申請的平臺子網域由萬用字元 DNS 指到 Edge（ADR 0043）
+        (Some(_), Some(_)) if r.pool.is_some() => true,
+        (Some(sub), Some(env_host)) if r.root_pool.is_some() => {
+            // 底下的主機名稱：也接受與名稱本身相同的位址（同一筆萬用字元記錄）
+            points_to(s, &r.hostname, sub, env_host).await || same_as_root(s, r).await
+        }
         (Some(sub), Some(env_host)) => points_to(s, &r.hostname, sub, env_host).await,
         _ => false,
     };
@@ -251,14 +277,14 @@ async fn refresh_dns(s: &AppState, r: &Row) -> ApiResult<bool> {
 
 // ───────────────────────── 查詢 ─────────────────────────
 
-async fn row(s: &AppState, hostname: &str) -> ApiResult<Option<Row>> {
+pub(super) async fn row(s: &AppState, hostname: &str) -> ApiResult<Option<Row>> {
     Ok(sqlx::query_as(&format!("{SELECT} WHERE d.scope = 'user' AND d.hostname = ?"))
         .bind(hostname)
         .fetch_optional(&s.db)
         .await?)
 }
 
-fn clean(hostname: &str) -> String {
+pub(super) fn clean(hostname: &str) -> String {
     hostname.trim().trim_end_matches('.').to_ascii_lowercase()
 }
 
@@ -289,7 +315,9 @@ async fn root_of(s: &AppState, r: &Row) -> ApiResult<Row> {
 async fn host_view(s: &AppState, r: &Row, root: &Row, edge: &mut HashMap<String, Vec<String>>) -> Host {
     let apex = is_apex(&r.hostname);
     let mut dns_records = Vec::new();
-    if let Some(env_host) = r.env_hostname.as_deref() {
+    // FR-DOM-16：申請的平臺子網域由平臺的萬用字元 DNS 指向，不需要用戶設定
+    let platform_dns = root.pool.is_some();
+    if let Some(env_host) = r.env_hostname.as_deref().filter(|_| !platform_dns) {
         if apex {
             if !edge.contains_key(env_host) {
                 let sub = r.env_subdomain.as_deref().unwrap_or_default();
@@ -332,7 +360,7 @@ async fn host_view(s: &AppState, r: &Row, root: &Row, edge: &mut HashMap<String,
     }
 }
 
-async fn domain_view(s: &AppState, root: &Row) -> ApiResult<HostedDomain> {
+pub(super) async fn domain_view(s: &AppState, root: &Row) -> ApiResult<HostedDomain> {
     let children: Vec<Row> = sqlx::query_as(&format!("{SELECT} WHERE d.scope = 'user' AND d.parent = ? ORDER BY d.hostname"))
         .bind(&root.hostname)
         .fetch_all(&s.db)
@@ -349,8 +377,13 @@ async fn domain_view(s: &AppState, root: &Row) -> ApiResult<HostedDomain> {
         state: domain_state(root),
         verify_failed_since: root.verify_failed_since,
         created_at: root.created_at,
-        dns_records: vec![txt_record(root)],
+        dns_records: if root.pool.is_some() { Vec::new() } else { vec![txt_record(root)] },
         hosts,
+        pool: root.pool.clone(),
+        tier: match root.pool.as_deref() {
+            Some(pool) => super::claims::tier_json(s, &root.hostname, pool).await?,
+            None => None,
+        },
     })
 }
 
@@ -387,6 +420,9 @@ pub async fn settings(s: &AppState, me: &CurrentUser) -> ApiResult<Value> {
         "max_domains": max_domains,
         "max_hosts": max_hosts,
         "users": users.into_iter().map(|(account, n)| json!({ "account": account, "max_domains": n })).collect::<Vec<_>>(),
+        // FR-DOM-17（ADR 0043）
+        "tiers": super::claims::tiers(s).await?,
+        "claim_users": super::claims::user_quotas(s).await?,
     }))
 }
 
@@ -489,17 +525,20 @@ pub async fn list(s: &AppState, me: &CurrentUser, all: bool) -> ApiResult<Value>
         let (d, h) = limits_of(s, &me.0.account).await?;
         json!({ "max_domains": d, "max_hosts": h })
     };
-    Ok(json!({ "limits": limits, "domains": domains }))
+    let claim = super::claims::summary(s, me).await?;
+    Ok(json!({ "limits": limits, "claim": claim, "domains": domains }))
 }
 
-/// 這個主機名稱能不能由 `owner` 登記；`as_root` 為托管網域（另檢查上下層）
-async fn check_available(s: &AppState, hostname: &str, as_root: bool) -> ApiResult<()> {
+/// 這個主機名稱能不能由 `owner` 登記；`as_root` 為托管網域（另檢查上下層）；
+/// `claimed` 為申請的平臺子網域底下的主機名稱（ADR 0043），不受「平臺網域」限制
+async fn check_available(s: &AppState, hostname: &str, as_root: bool, claimed: bool) -> ApiResult<()> {
     // 平臺網域池與主控台網域（含上下層）
     let mut platform: Vec<String> = sqlx::query_scalar("SELECT root FROM domain_pools").fetch_all(&s.db).await?;
     platform.extend(s.cfg.public_host());
-    if platform
-        .iter()
-        .any(|p| p == hostname || is_under(hostname, p) || is_under(p, hostname))
+    if !claimed
+        && platform
+            .iter()
+            .any(|p| p == hostname || is_under(hostname, p) || is_under(p, hostname))
     {
         return Err(bad("這是平臺使用的網域，不能托管。"));
     }
@@ -541,13 +580,15 @@ pub async fn host_domain(s: &AppState, me: &CurrentUser, hostname: &str) -> ApiR
     if psl::suffix_str(&hostname) == Some(hostname.as_str()) || psl::domain_str(&hostname).is_none() {
         return Err(bad("這是公共後綴（例如 com.tw、github.io），不能托管，請輸入你自己註冊的網域。"));
     }
-    check_available(s, &hostname, true).await?;
+    check_available(s, &hostname, true, false).await?;
     if !me.role().is_admin() {
         let (max, _) = limits_of(s, &me.0.account).await?;
-        let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM domains WHERE scope = 'user' AND parent IS NULL AND owner = ?")
-            .bind(&me.0.account)
-            .fetch_one(&s.db)
-            .await?;
+        // 申請的平臺子網域另有等級配額，不計入（ADR 0043）
+        let n: i64 =
+            sqlx::query_scalar("SELECT COUNT(*) FROM domains WHERE scope = 'user' AND parent IS NULL AND pool IS NULL AND owner = ?")
+                .bind(&me.0.account)
+                .fetch_one(&s.db)
+                .await?;
         if n >= max {
             return Err(conflict(format!(
                 "托管網域已達上限（{max} 個），請先移除不用的網域，或聯絡管理者提高上限。"
@@ -578,6 +619,10 @@ pub async fn host_domain(s: &AppState, me: &CurrentUser, hostname: &str) -> ApiR
 /// `POST /api/my/domains/{domain}/verify`（FR-DOM-11）
 pub async fn verify(s: &AppState, me: &CurrentUser, domain: &str) -> ApiResult<HostedDomain> {
     let r = owned_root(s, me, domain).await?;
+    if r.pool.is_some() {
+        // FR-DOM-16：申請的平臺子網域不需要驗證
+        return domain_view(s, &r).await;
+    }
     let found = txt_present(s, &r.hostname, &r.verify_token)
         .await
         .map_err(|_| bad("目前無法查詢 DNS，請稍後再試。"))?;
@@ -858,7 +903,7 @@ pub async fn create_host(s: &AppState, me: &CurrentUser, domain: &str, hostname:
     if !is_under(&hostname, &root.hostname) {
         return Err(bad(format!("主機名稱必須是 {0} 的子網域，例如 app.{0}。", root.hostname)));
     }
-    check_available(s, &hostname, false).await?;
+    check_available(s, &hostname, false, root.pool.is_some()).await?;
     if !me.role().is_admin() {
         let (_, max) = limits_of(s, &root.owner).await?;
         let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM domains WHERE scope = 'user' AND parent = ?")
@@ -986,7 +1031,8 @@ pub async fn sweep(s: &AppState, t: i64) -> ApiResult<()> {
     let mut changed = false;
     // 新增後一直沒有通過驗證的托管網域：釋出，避免占住名稱
     let stale: Vec<String> = sqlx::query_scalar(
-        "SELECT hostname FROM domains WHERE scope = 'user' AND parent IS NULL AND verified = 0 AND verify_failed_since IS NULL AND created_at < ?",
+        "SELECT hostname FROM domains WHERE scope = 'user' AND parent IS NULL AND pool IS NULL AND verified = 0 AND verify_failed_since IS NULL \
+         AND created_at < ?",
     )
     .bind(t - PENDING_TTL)
     .fetch_all(&s.db)
@@ -999,7 +1045,8 @@ pub async fn sweep(s: &AppState, t: i64) -> ApiResult<()> {
     // 每個托管網域每 24 小時重新檢查一次 TXT
     let due: Vec<(String, String, bool, Option<i64>)> = sqlx::query_as(
         "SELECT hostname, verify_token, verified, verify_failed_since FROM domains \
-         WHERE scope = 'user' AND parent IS NULL AND (verified = 1 OR verify_failed_since IS NOT NULL) AND COALESCE(verify_checked_at, 0) <= ?",
+         WHERE scope = 'user' AND parent IS NULL AND pool IS NULL AND (verified = 1 OR verify_failed_since IS NOT NULL) \
+           AND COALESCE(verify_checked_at, 0) <= ?",
     )
     .bind(t - DAY)
     .fetch_all(&s.db)

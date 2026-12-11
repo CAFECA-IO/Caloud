@@ -219,7 +219,7 @@ Member 看不到任何 Admin 區域。Admin 區域內的卡片、表格維持一
 
 - 等待類（verify queued、domain false、tls pending、role pending、hosted pending、host unverified／waiting_dns、ip pending）→ `clock`；
 - 暫停類（deploy paused、route idle、host idle、node draining）→ `pause`；deploy sleeping → `moon`；app stopped → `stop`；
-- role super_admin／admin → `shield`、member → `user`；tls issued → `shield`、passthrough → `link`；
+- role super_admin／admin → `shield`、member → `user`；tls issued／platform → `shield`、passthrough → `link`；hosted claimed → `globe`；
 - severity low → `info`。
 
 | kind | 值 → 顯示（色調） |
@@ -227,9 +227,9 @@ Member 看不到任何 Admin 區域。Admin 區域內的卡片、表格維持一
 | `app` | running → 運作中（success）· deploying → 部署中（warning，脈動）· failed → 失敗（danger）· stopped → 已停止（neutral） |
 | `domain` | true → 已驗證（success）· false → 待驗證（warning） |
 | `route` | live → 轉發中（success）· idle → App 未運作（warning）· none → 未綁定（neutral） |
-| `hosted` | 托管網域（ADR 0038）：pending → 待驗證（warning）· verified → 已驗證（success）· failing → 驗證失效（warning）· suspended → 已停止轉發（danger） |
+| `hosted` | 托管網域（ADR 0038）：pending → 待驗證（warning）· verified → 已驗證（success）· failing → 驗證失效（warning）· suspended → 已停止轉發（danger）· claimed → 平臺子網域（accent，申請的平臺子網域，ADR 0043） |
 | `host` | 用戶主機名稱：unverified → 網域未驗證（warning）· unbound → 未指向（neutral）· waiting_dns → 等待 DNS（warning）· idle → 環境未運作（warning）· live → 轉發中（success） |
-| `tls` | issued → 已簽發 · pending → 申請中 · failed → 失敗 · none → 未啟用 · passthrough → TLS 直通（accent） |
+| `tls` | issued → 已簽發 · pending → 申請中 · failed → 失敗 · none → 未啟用 · passthrough → TLS 直通（accent）· platform → 平臺憑證（success，由網域池的萬用字元憑證涵蓋，ADR 0043） |
 | `role` | super_admin → Super Admin · admin → Admin（accent）· member → Member · pending → 待核准（warning）· disabled → 已停用（danger） |
 | `project` | analyzing → 解析中（warning，脈動）· needs_review → 待確認（warning）· confirmed → 已確認（success）· error → 失敗（danger） |
 | `confidence` | high → 高（success）· medium → 中（warning）· low → 低（danger） |

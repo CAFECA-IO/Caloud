@@ -1594,8 +1594,10 @@ async function drawUserDomainAdmin() {
     <span class="c-field__error" id="ud-err" role="alert"></span>
     <div><button class="c-btn c-btn--primary" id="ud-save">${icon("check")}<span>儲存</span></button></div>
     <div class="c-table-wrap"><table class="c-table"><thead><tr><th>托管網域</th><th>擁有者</th><th>狀態</th><th>主機名稱</th><th>擁有者的上限</th></tr></thead><tbody>${all.domains.map((d) => `<tr>
-      <td class="c-table__primary u-mono">${esc(d.hostname)}</td><td class="u-mono u-small">${esc(d.owner.slice(0, 6) + "…" + d.owner.slice(-4))}</td><td>${statusPill("hosted", d.state)}</td><td class="u-mono">${d.hosts.length}</td>
-      <td><div class="l-row"><input class="c-input u-mono" type="number" min="1" max="1000" placeholder="${esc(set.max_domains)}" value="${esc(own[d.owner] ?? "")}" aria-label="${esc(d.owner)} 的托管網域數上限" data-ud-limit="${esc(d.owner)}"><button class="c-btn c-btn--sm" data-ud-apply="${esc(d.owner)}">套用</button></div></td></tr>`).join("") || `<tr><td colspan="5" class="u-small u-muted">還沒有用戶托管網域</td></tr>`}</tbody></table></div>`;
+      <td class="c-table__primary u-mono">${esc(d.hostname)}</td><td class="u-mono u-small">${esc(d.owner.slice(0, 6) + "…" + d.owner.slice(-4))}</td><td>${statusPill("hosted", d.pool ? "claimed" : d.state)}</td><td class="u-mono">${d.hosts.length}</td>
+      <td>${d.pool ? `<span class="u-small u-muted">${esc(d.tier?.name || "")}等級，配額見下方</span>` : `<div class="l-row"><input class="c-input u-mono" type="number" min="1" max="1000" placeholder="${esc(set.max_domains)}" value="${esc(own[d.owner] ?? "")}" aria-label="${esc(d.owner)} 的托管網域數上限" data-ud-limit="${esc(d.owner)}"><button class="c-btn c-btn--sm" data-ud-apply="${esc(d.owner)}">套用</button></div>`}</td></tr>`).join("") || `<tr><td colspan="5" class="u-small u-muted">還沒有用戶托管網域</td></tr>`}</tbody></table></div>`;
+  box.insertAdjacentHTML("beforeend", claimAdminHtml(set));
+  wireClaimAdmin(box, set);
   $("#ud-save").addEventListener("click", async (e) => {
     showMsg($("#ud-err"), null);
     try { await busy(e.currentTarget, api("/api/admin/domain-settings", { method: "PUT", body: { max_domains: Number($("#ud-max-d").value), max_hosts: Number($("#ud-max-h").value) } })); toast("已儲存托管網域上限"); drawUserDomainAdmin(); }
@@ -1608,6 +1610,65 @@ async function drawUserDomainAdmin() {
     try { await busy(btn, api(`/api/admin/domain-settings/users/${encodeURIComponent(btn.dataset.udApply)}`, { method: "PUT", body: { max_domains: input.value ? Number(input.value) : null } })); toast(input.value ? "已設定這位用戶的上限" : "已回到全站預設"); drawUserDomainAdmin(); }
     catch (err) { showMsg($("#ud-err"), err); }
   });
+}
+
+/** Admin：平臺子網域的等級與個別用戶配額（FR-DOM-17，ADR 0043） */
+function claimAdminHtml(set) {
+  const tierName = (id) => set.tiers.find((t) => String(t.id) === String(id))?.name || id;
+  const overrides = set.claim_users.flatMap((u) => Object.entries(u.quotas).map(([tier, n]) => ({ account: u.account, tier, n })));
+  return `<h3 class="c-section-title">平臺子網域的等級</h3>
+    <p class="u-small u-muted">用途含「開放申請子網域」的網域池（在「網域資源」設定）開放用戶申請一層子網域，例如 aquamind.caloud.tw。名稱依字數分等級，預設配額是每位用戶在該等級可申請的數量，0 表示不開放；不屬於任何等級的字數不能申請。修改不影響已申請的名稱。Admin 以上不受配額與保留字限制。</p>
+    <div class="c-table-wrap"><table class="c-table"><thead><tr><th>等級名稱</th><th>最少字數</th><th>最多字數</th><th>預設配額</th><th><span class="u-sr-only">操作</span></th></tr></thead><tbody id="ct-rows">${set.tiers.map(tierRow).join("")}</tbody></table></div>
+    <span class="c-field__error" id="ct-err" role="alert"></span>
+    <div class="l-row"><button class="c-btn c-btn--sm" id="ct-add">${icon("plus")}<span>新增等級</span></button><span class="l-spacer"></span><button class="c-btn c-btn--primary" id="ct-save" disabled>${icon("check")}<span>儲存等級</span></button></div>
+    <h3 class="c-section-title">個別用戶的配額</h3>
+    <p class="u-small u-muted">覆蓋等級的預設配額；設為 0 可禁止這位用戶申請該等級。留空套用表示回到預設。</p>
+    <div class="l-grid">
+      <label class="c-field"><span class="c-field__label">用戶</span><select class="c-select" id="cq-user">${state.users.filter((u) => u.role === "member").map((u) => `<option value="${esc(u.account)}">${esc(userName(u.account))}</option>`).join("")}</select></label>
+      <label class="c-field"><span class="c-field__label">等級</span><select class="c-select" id="cq-tier">${set.tiers.map((t) => `<option value="${esc(t.id)}">${esc(t.name)}（預設 ${esc(t.quota)}）</option>`).join("")}</select></label>
+      <label class="c-field"><span class="c-field__label">配額</span><input class="c-input u-mono" id="cq-n" type="number" min="0" max="1000" placeholder="預設"></label></div>
+    <span class="c-field__error" id="cq-err" role="alert"></span>
+    <div><button class="c-btn" id="cq-apply">套用</button></div>
+    <div class="c-table-wrap"><table class="c-table"><thead><tr><th>用戶</th><th>等級</th><th>配額</th><th><span class="u-sr-only">操作</span></th></tr></thead><tbody>${overrides.map((o) => `<tr>
+      <td>${esc(userName(o.account))}</td><td>${esc(tierName(o.tier))}</td><td class="u-mono">${esc(o.n)}</td>
+      <td><div class="c-table__actions"><button class="c-btn c-btn--sm c-btn--ghost" data-cq-clear="${esc(o.account)}" data-tier="${esc(o.tier)}">回到預設</button></div></td></tr>`).join("") || `<tr><td colspan="4" class="u-small u-muted">還沒有個別設定</td></tr>`}</tbody></table></div>`;
+}
+function tierRow(t = { id: null, name: "", min_len: "", max_len: "", quota: 0 }) {
+  const label = esc(t.name || "新等級");
+  return `<tr data-tier-id="${esc(t.id ?? "")}">
+    <td><input class="c-input" data-k="name" maxlength="20" value="${esc(t.name)}" aria-label="等級名稱"></td>
+    <td><input class="c-input u-mono" data-k="min_len" type="number" min="1" max="63" value="${esc(t.min_len)}" aria-label="${label} 的最少字數"></td>
+    <td><input class="c-input u-mono" data-k="max_len" type="number" min="1" max="63" value="${esc(t.max_len)}" aria-label="${label} 的最多字數"></td>
+    <td><input class="c-input u-mono" data-k="quota" type="number" min="0" max="1000" value="${esc(t.quota)}" aria-label="${label} 的預設配額"></td>
+    <td><div class="c-table__actions"><button class="c-btn c-btn--ghost c-btn--icon c-btn--sm" data-ct-del aria-label="刪除 ${label}" title="刪除等級">${icon("trash")}</button></div></td></tr>`;
+}
+function wireClaimAdmin(box, set) {
+  const rows = $("#ct-rows", box), save = $("#ct-save", box);
+  const dirty = () => { save.disabled = false; };
+  rows.addEventListener("input", dirty);
+  rows.addEventListener("click", (e) => { const b = e.target.closest("[data-ct-del]"); if (b) { b.closest("tr").remove(); dirty(); } });
+  $("#ct-add", box).addEventListener("click", () => { rows.insertAdjacentHTML("beforeend", tierRow()); rows.lastElementChild.querySelector("input").focus(); dirty(); });
+  save.addEventListener("click", async (e) => {
+    showMsg($("#ct-err", box), null);
+    const tiers = $$("tr", rows).map((tr) => {
+      const v = (k) => tr.querySelector(`[data-k="${k}"]`).value;
+      return { id: tr.dataset.tierId ? Number(tr.dataset.tierId) : null, name: v("name").trim(), min_len: Number(v("min_len")), max_len: Number(v("max_len")), quota: Number(v("quota")) };
+    });
+    const removed = set.tiers.filter((t) => !tiers.some((x) => x.id === t.id));
+    if (removed.length && !(await confirmDialog({ title: `刪除 ${removed.map((t) => t.name).join("、")}？`, body: "這些等級的個別用戶配額會一併刪除。已申請的名稱不受影響。", confirmText: "儲存等級" }))) return;
+    try { await busy(e.currentTarget, api("/api/admin/domain-settings/tiers", { method: "PUT", body: { tiers } })); toast("已儲存平臺子網域的等級"); drawUserDomainAdmin(); }
+    catch (err) { showMsg($("#ct-err", box), err); }
+  });
+  const putQuota = async (btn, account, tier, n) => {
+    showMsg($("#cq-err", box), null);
+    try { await busy(btn, api(`/api/admin/domain-settings/users/${encodeURIComponent(account)}/claims`, { method: "PUT", body: { quotas: { [tier]: n } } })); toast(n === null ? "已回到預設配額" : "已設定這位用戶的配額"); drawUserDomainAdmin(); }
+    catch (err) { showMsg($("#cq-err", box), err); }
+  };
+  $("#cq-apply", box).addEventListener("click", (e) => {
+    const v = $("#cq-n", box).value;
+    putQuota(e.currentTarget, $("#cq-user", box).value, $("#cq-tier", box).value, v === "" ? null : Number(v));
+  });
+  box.addEventListener("click", (e) => { const b = e.target.closest("[data-cq-clear]"); if (b) putQuota(b, b.dataset.cqClear, b.dataset.tier, null); });
 }
 
 /** 網域設定精靈：1 輸入 → 2 DNS → 3 驗證 → 4 綁定（FR-UI-07） */
@@ -1696,11 +1757,12 @@ function openDomain(hostname) {
 
 // ─────────────── 我的網域 FR-DOM-11～15（ADR 0038） ───────────────
 async function renderMyDomains() {
-  $("#page").innerHTML = pageHeader("我的網域", "托管自己的網域，再把網域或子網域指到專案的環境。驗證一次，底下的子網域都不必再驗證。",
-    `<button class="c-btn c-btn--primary" id="md-new">${icon("plus")}<span>托管網域</span></button>`) +
+  $("#page").innerHTML = pageHeader("我的網域", "托管自己的網域，或申請平臺子網域，再把網域或子網域指到專案的環境。驗證一次，底下的子網域都不必再驗證。",
+    `<button class="c-btn u-hidden" id="md-claim">${icon("plus")}<span id="md-claim-label">申請子網域</span></button><button class="c-btn c-btn--primary" id="md-new">${icon("plus")}<span>托管網域</span></button>`) +
     `<div class="l-stack" id="md-list"><section class="c-card"><div class="c-card__body c-card__body--flush"><div class="c-table-wrap"><table class="c-table"><tbody>${skeletonRows(4)}</tbody></table></div></div></section></div>
     <p class="c-msg c-msg--danger" id="md-msg" role="alert"></p>`;
   $("#md-new").addEventListener("click", openHostDomain);
+  $("#md-claim").addEventListener("click", openClaim);
   await loadMyDomains();
 }
 async function loadMyDomains() {
@@ -1718,30 +1780,39 @@ const HOSTED_NOTICE = {
 };
 function domainCard(d) {
   const txt = d.dns_records[0];
-  const verifyBox = d.state === "verified" ? "" : `<div class="c-card__body l-stack">
+  const verifyBox = d.state === "verified" || d.pool ? "" : `<div class="c-card__body l-stack">
       <div class="c-banner ${d.state === "suspended" ? "c-banner--danger" : "c-banner--warning"}">${icon("alert")}<div class="c-banner__body"><span class="u-small">${esc(HOSTED_NOTICE[d.state])}</span></div><button class="c-btn c-btn--sm c-btn--primary" data-md-verify>${icon("shield")}<span>驗證</span></button></div>
       <div class="l-grid"><div class="c-field"><span class="c-label">TXT 紀錄 · 名稱</span>${copyField(txt.name, "紀錄名稱")}</div><div class="c-field"><span class="c-label">TXT 紀錄 · 值</span>${copyField(txt.value, "驗證值")}</div></div>
       <span class="c-field__error" data-md-err role="alert"></span></div>`;
   return `<section class="c-card" data-domain="${esc(d.hostname)}">
-    <div class="c-card__header"><h2 class="c-card__title u-mono">${esc(d.hostname)}</h2>${statusPill("hosted", d.state)}<span class="l-spacer"></span>
+    <div class="c-card__header"><h2 class="c-card__title u-mono">${esc(d.hostname)}</h2>${d.pool ? `${statusPill("hosted", "claimed")}${d.tier ? `<span class="c-badge">${esc(d.tier.name)}</span>` : ""}` : statusPill("hosted", d.state)}<span class="l-spacer"></span>
       ${d.verified ? `<button class="c-btn c-btn--sm" data-md-add>${icon("plus")}<span>新增主機名稱</span></button>` : ""}
-      <button class="c-btn c-btn--ghost c-btn--icon c-btn--sm" data-md-release aria-label="移除托管網域" title="移除托管網域">${icon("trash")}</button></div>
+      <button class="c-btn c-btn--ghost c-btn--icon c-btn--sm" data-md-release aria-label="${d.pool ? "釋放名稱" : "移除托管網域"}" title="${d.pool ? "釋放名稱" : "移除托管網域"}">${icon("trash")}</button></div>
     ${verifyBox}
     <div class="c-card__body c-card__body--flush"><div class="c-table-wrap"><table class="c-table">
       <thead><tr><th>主機名稱</th><th>指到</th><th>狀態</th><th>HTTPS</th></tr></thead><tbody>${d.hosts.map((h) => `<tr class="is-clickable" data-host="${esc(h.hostname)}" tabindex="0">
         <td class="c-table__primary u-mono">${esc(h.hostname)}</td><td>${hostTarget(h)}</td>
-        <td>${statusPill("host", h.state)}</td><td>${statusPill("tls", h.tls_mode === "passthrough" ? "passthrough" : h.tls_status)}</td></tr>`).join("")}</tbody></table></div></div></section>`;
+        <td>${statusPill("host", h.state)}</td><td>${statusPill("tls", hostTls(d, h))}</td></tr>`).join("")}</tbody></table></div></div></section>`;
 }
+/** 主機名稱的 HTTPS 狀態：申請的平臺子網域本身由平臺的萬用字元憑證涵蓋（ADR 0043） */
+const hostTls = (d, h) => h.tls_mode === "passthrough" ? "passthrough" : d.pool && h.hostname === d.hostname ? "platform" : h.tls_status;
 function drawMyDomains() {
   const box = $("#md-list"); if (!box) return;
-  const { domains, limits } = state.my;
-  if (!domains.length) return (box.innerHTML = `<section class="c-card"><div class="c-card__body">${empty({ iconName: "globe", title: "還沒有托管的網域", body: "托管網域後設定一筆 TXT 紀錄驗證擁有權，就能把它和底下的子網域指到你的專案。", action: `<button class="c-btn c-btn--primary" data-md-new>${icon("plus")}<span>托管網域</span></button>` })}</div></section>`);
+  const { domains, limits, claim } = state.my;
+  const pool = claim?.pools[0];
+  $("#md-claim")?.classList.toggle("u-hidden", !pool);
+  if ($("#md-claim-label") && pool) $("#md-claim-label").textContent = `申請 ${pool} 子網域`;
+  if (!domains.length) return (box.innerHTML = `<section class="c-card"><div class="c-card__body">${empty({ iconName: "globe", title: "還沒有網域", body: `托管自己的網域後設定一筆 TXT 紀錄驗證擁有權，就能把它和底下的子網域指到你的專案。${pool ? `沒有網域的話，可以直接申請 ${esc(pool)} 的子網域。` : ""}`, action: `<div class="l-row">${pool ? `<button class="c-btn" data-md-claim>${icon("plus")}<span>申請 ${esc(pool)} 子網域</span></button>` : ""}<button class="c-btn c-btn--primary" data-md-new>${icon("plus")}<span>托管網域</span></button></div>` })}</div></section>`);
+  const own = domains.filter((d) => !d.pool).length;
+  const quota = pool && claim.tiers.some((t) => t.quota === null || t.quota > 0 || t.used)
+    ? `平臺子網域：${claim.tiers.filter((t) => t.quota === null || t.quota > 0 || t.used).map((t) => `${esc(t.name)} ${t.used} / ${t.quota ?? "不限"}`).join("、")}。` : "";
   box.innerHTML = domains.map(domainCard).join("") +
-    (limits ? `<p class="u-muted u-small">已托管 ${domains.length} / ${esc(limits.max_domains)} 個網域，每個網域最多 ${esc(limits.max_hosts)} 個主機名稱。</p>` : "");
+    (limits ? `<p class="u-muted u-small">已托管 ${own} / ${esc(limits.max_domains)} 個網域，每個網域最多 ${esc(limits.max_hosts)} 個主機名稱。${quota}</p>` : "");
 }
 document.addEventListener("click", async (e) => {
   if (!e.target.closest("#md-list")) return;
   if (e.target.closest("[data-md-new]")) return openHostDomain();
+  if (e.target.closest("[data-md-claim]")) return openClaim();
   const card = e.target.closest("[data-domain]"); if (!card) return;
   const name = card.dataset.domain, d = state.my.domains.find((x) => x.hostname === name);
   const btn = e.target.closest("button");
@@ -1754,8 +1825,9 @@ document.addEventListener("click", async (e) => {
   }
   if (btn?.matches("[data-md-release]")) {
     const n = d.hosts.length - 1;
-    if (!(await confirmDialog({ title: `移除 ${name}？`, body: `${n ? `底下 ${n} 個主機名稱會一併移除。` : ""}這個網域會立即停止轉發，之後其他人可以托管它。`, confirmText: "移除托管網域" }))) return;
-    try { await api(`/api/my/domains/${encodeURIComponent(name)}`, { method: "DELETE" }); toast(`已移除 ${name}`); loadMyDomains(); }
+    const what = d.pool ? ["釋放", "這個名稱會立即停止轉發，之後其他人可以申請它。", "釋放名稱"] : ["移除", "這個網域會立即停止轉發，之後其他人可以托管它。", "移除托管網域"];
+    if (!(await confirmDialog({ title: `${what[0]} ${name}？`, body: `${n ? `底下 ${n} 個主機名稱會一併移除。` : ""}${what[1]}`, confirmText: what[2] }))) return;
+    try { await api(`/api/my/domains/${encodeURIComponent(name)}`, { method: "DELETE" }); toast(`已${what[0]} ${name}`); loadMyDomains(); }
     catch (err) { toast(err.message, "danger"); }
     return;
   }
@@ -1779,6 +1851,49 @@ function openHostDomain() {
   });
 }
 
+/** 申請平臺子網域：輸入名稱即時檢查，顯示等級與配額（FR-DOM-16、FR-DOM-17，ADR 0043） */
+function openClaim() {
+  const claim = state.my.claim, first = claim.pools[0];
+  const dr = drawer({ title: `申請 ${first} 子網域`, subtitle: "不需要驗證，也不需要設定 DNS 與憑證，申請後就能指到專案。", onClose: () => currentPage() === "mydomains" && loadMyDomains() });
+  const range = (t) => t.min_len === t.max_len ? `${t.min_len} 字` : `${t.min_len}–${t.max_len} 字`;
+  const hintText = (p) => `小寫英文字母、數字與 -，例如 aquamind.${p}。`;
+  dr.body.innerHTML = `<div class="l-stack">
+    ${claim.pools.length > 1 ? `<label class="c-field"><span class="c-field__label">網域</span><select class="c-select" id="cl-pool">${claim.pools.map((p) => `<option>${esc(p)}</option>`).join("")}</select></label>` : ""}
+    <label class="c-field"><span class="c-field__label">名稱</span><input class="c-input u-mono" id="cl-name" placeholder="aquamind" maxlength="80" autocomplete="off" autocapitalize="off" spellcheck="false"><span class="c-field__hint" id="cl-hint" aria-live="polite">${esc(hintText(first))}</span><span class="c-field__error" id="cl-err" role="alert"></span></label>
+    <div><button class="c-btn c-btn--primary" id="cl-go" disabled>${icon("plus")}<span>申請</span></button></div>
+    <h3 class="c-section-title">等級與配額</h3>
+    <p class="u-small u-muted">名稱依字數分等級，越短越稀有。各等級可申請的數量由管理者設定，需要更多請聯絡管理者。</p>
+    <div class="c-table-wrap"><table class="c-table"><thead><tr><th>等級</th><th>字數</th><th>已申請 / 可申請</th></tr></thead><tbody>${claim.tiers.map((t) => `<tr><td>${esc(t.name)}</td><td class="u-mono">${esc(range(t))}</td><td class="u-mono">${t.used} / ${t.quota ?? "不限"}</td></tr>`).join("") || `<tr><td colspan="3" class="u-small u-muted">管理者尚未設定等級</td></tr>`}</tbody></table></div></div>`;
+  const name = $("#cl-name", dr.el), hint = $("#cl-hint", dr.el), err = $("#cl-err", dr.el), go = $("#cl-go", dr.el);
+  const pool = () => $("#cl-pool", dr.el)?.value || first;
+  let seq = 0, timer = 0;
+  const check = async () => {
+    const v = name.value.trim(), n = ++seq;
+    go.disabled = true; name.removeAttribute("aria-invalid"); showMsg(err, null);
+    if (!v) { hint.textContent = hintText(pool()); return; }
+    try {
+      const r = await api(`/api/my/claims/check?name=${encodeURIComponent(v)}&pool=${encodeURIComponent(pool())}`);
+      if (n !== seq) return;
+      hint.textContent = r.hostname ? `${r.hostname}${r.tier ? `（${r.tier.name}等級）` : ""}` : hintText(pool());
+      if (r.available) go.disabled = false;
+      else { name.setAttribute("aria-invalid", "true"); showMsg(err, { message: r.reason }); }
+    } catch (e) { if (n === seq) showMsg(err, e); }
+  };
+  const later = () => { clearTimeout(timer); go.disabled = true; timer = setTimeout(check, 300); };
+  name.addEventListener("input", later);
+  $("#cl-pool", dr.el)?.addEventListener("change", later);
+  name.addEventListener("keydown", (e) => { if (e.key === "Enter" && !go.disabled) go.click(); });
+  name.focus();
+  go.addEventListener("click", async (e) => {
+    showMsg(err, null);
+    try {
+      const d = await busy(e.currentTarget, api("/api/my/claims", { method: "POST", body: { name: name.value.trim(), pool: pool() } }));
+      toast(`已申請 ${d.hostname}，現在可以指到專案`);
+      dr.close();
+    } catch (e2) { name.setAttribute("aria-invalid", "true"); showMsg(err, e2); }
+  });
+}
+
 const HOST_STATE_HELP = {
   unverified: "托管網域通過驗證後才會開始轉發。",
   unbound: "還沒有指到任何環境。",
@@ -1796,11 +1911,14 @@ async function openHost(d, hostname) {
   catch (err) { dr.body.innerHTML = `<p class="c-msg c-msg--danger" role="alert">${esc(err.message)}</p>`; return; }
   const dnsBox = () => {
     if (!h?.project) return "";
+    // ADR 0043：申請的平臺子網域由平臺設定 DNS；名稱本身由萬用字元憑證涵蓋
+    if (d.pool && h.hostname === d.hostname) return `<div class="l-stack"><div class="c-field"><span class="c-label">狀態</span><div class="l-row">${statusPill("host", h.state)}<span class="u-small u-muted">${esc(HOST_STATE_HELP[h.state] || "")}</span></div></div>
+      <div class="c-field"><span class="c-label">HTTPS 憑證</span><div class="l-row">${statusPill("tls", hostTls(d, h))}<span class="u-small u-muted">DNS 與 HTTPS 由平臺設定，不需要任何操作。</span></div></div></div>`;
     const recs = h.dns_records.map((r) => `<div class="c-field"><span class="c-label">${esc(r.type)} 紀錄 · ${esc(r.name)}</span>${copyField(r.value, "紀錄值")}</div>`).join("");
     const none = h.apex && !h.dns_records.length ? '<p class="u-muted u-small">目前查不到平臺的位址，請稍後再試。</p>' : "";
     return `<div class="l-stack"><div class="c-field"><span class="c-label">狀態</span><div class="l-row">${statusPill("host", h.state)}<span class="u-small u-muted">${esc(HOST_STATE_HELP[h.state] || "")}</span></div></div>
       ${h.tls_mode === "passthrough" ? "" : `<div class="c-field"><span class="c-label">HTTPS 憑證</span><div class="l-row">${statusPill("tls", h.tls_status)}<span class="u-small u-muted">${h.tls_status === "issued" ? "已簽發，到期前自動續簽。" : h.tls_status === "failed" ? "申請失敗，系統會自動重試。" : h.dns_ok ? "DNS 已指向，憑證申請中，通常幾分鐘內完成；稍後按「重新檢查」更新狀態。" : "DNS 指到 Caloud 後自動申請，通常幾分鐘內完成。"}</span></div></div>`}
-      <p class="u-muted u-small">到你的 DNS 服務商設定${h.apex ? "（根網域只能用 A／AAAA 紀錄）" : ""}：</p>${recs}${none}
+      ${d.pool ? '<p class="u-muted u-small">DNS 由平臺設定，不需要任何操作；憑證會在檢查通過後自動申請。</p>' : `<p class="u-muted u-small">到你的 DNS 服務商設定${h.apex ? "（根網域只能用 A／AAAA 紀錄）" : ""}：</p>${recs}${none}`}
       <div><button class="c-btn c-btn--sm" id="mh-check">${icon("refresh")}<span>重新檢查</span></button></div></div>`;
   };
   const draw = () => {
@@ -2072,7 +2190,7 @@ document.addEventListener("change", async (e) => {
 });
 
 // ─────────────── HTTPS 憑證 FR-OPS-03、FR-OPS-10、FR-DOM-05（ADR 0016） ───────────────
-const PURPOSE_LABEL = { production: "Production", staging: "Staging", verify: "驗證", system: "系統" };
+const PURPOSE_LABEL = { production: "Production", staging: "Staging", verify: "驗證", system: "系統", claim: "開放申請子網域" };
 // ─────────────── Runner 節點 FR-OPS-04 / FR-OPS-06 / FR-OPS-12（M4-11） ───────────────
 const GB = 1024 * 1024 * 1024;
 async function renderNodes() {

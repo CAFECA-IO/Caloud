@@ -24,7 +24,8 @@ const MEMBER_INSTRUCTIONS: &str =
 2. get_verification → get_issues：每個問題有位置、程式碼片段與修正方向；需要時用 get_logs、get_report。\n\
 3. 修正後 commit、push 到專案追蹤的分支；wait_for_verification 帶新的 commit 等待結果。\n\
 4. 通過驗證後可用 deploy_staging 部署到 staging 測試；production 由專案設定自動或在網頁部署。\n\
-自己的網域：host_domain 托管 → 請使用者設定回傳的 TXT → verify_my_domain → set_domain_host 把網域或子網域指到專案的環境（list_my_domains 的 targets 列出可指向的專案、環境與服務），再請使用者設定回傳的 CNAME 或 A 記錄。";
+自己的網域：host_domain 托管 → 請使用者設定回傳的 TXT → verify_my_domain → set_domain_host 把網域或子網域指到專案的環境（list_my_domains 的 targets 列出可指向的專案、環境與服務），再請使用者設定回傳的 CNAME 或 A 記錄。\n\
+沒有自己的網域：claim_domain 申請平臺子網域（例如 aquamind.caloud.tw，免驗證、免設定 DNS）→ set_domain_host 指到專案。";
 
 /// Admin 以上的個人權杖：系統服務（App）、網域與專案
 const INSTRUCTIONS: &str = "這是 Caloud MCP。Caloud 是自架容器托管平台：上傳 docker compose 檔建立 App 並立即部署，再把網域轉發到 App 的 service:port。\n\
@@ -32,7 +33,7 @@ const INSTRUCTIONS: &str = "這是 Caloud MCP。Caloud 是自架容器托管平�
 1. 部署：create_app（compose 不可使用 ports、privileged、主機路徑掛載、build）→ list_apps／get_app 查看狀態（deploying → running／failed）→ get_app_logs 排查（部署失敗或卡住時帶 source: \"deploy\" 看部署輸出）；部署中的 App 不能再部署或更新，先 stop_app 會中止部署。\n\
 2. 網域：create_domain → 請使用者依回傳的 dns_records 設定 DNS → verify_domain → bind_domain 指定 app_id、service、port。\n\
 刪除類工具需要 confirm: true，執行前請先向使用者確認。\n\
-用戶托管網域（指到專案環境）：host_domain → verify_my_domain → set_domain_host；list_my_domains 查看狀態與可指向的目標。\n\
+用戶托管網域（指到專案環境）：host_domain → verify_my_domain → set_domain_host，或 claim_domain 申請平臺子網域後直接 set_domain_host；list_my_domains 查看狀態與可指向的目標。\n\
 專案驗證工具（get_project_status 等）需帶 project_id，用法見下方唯讀金鑰的流程。";
 
 /// `initialize` 的 serverInfo：顯示名稱「Caloud MCP」與 Caloud 標誌
@@ -474,6 +475,17 @@ fn tools() -> Vec<Tool> {
             W,
         ),
         tool(
+            "claim_domain",
+            "申請平臺子網域",
+            "申請平臺網域下的一層子網域（例如 aquamind.caloud.tw）。申請到的名稱不需要驗證、也不需要設定 DNS，可直接用 set_domain_host 指到專案，或在底下建立主機名稱。名稱依字數分等級，各等級可申請的數量見 list_my_domains 的 claim。",
+            json!({
+                "name": { "type": "string", "description": "名稱（例如 aquamind）或完整主機名稱（aquamind.caloud.tw）" },
+                "pool": { "type": "string", "description": "平臺網域；省略時用 list_my_domains 的 claim.pools 第一個" },
+            }),
+            &["name"],
+            W,
+        ),
+        tool(
             "verify_my_domain",
             "驗證我的網域",
             "查詢 TXT 紀錄 _caloud-challenge.<domain> 驗證擁有權。DNS 生效可能需要數分鐘。",
@@ -865,6 +877,7 @@ async fn call(s: &AppState, me: &CurrentUser, name: &str, a: Args<'_>) -> CallRe
             }))
         }
         "host_domain" => biz(service::user_domains::host_domain(s, me, a.str("domain")?).await),
+        "claim_domain" => biz(service::claims::claim(s, me, a.str("name")?, a.opt_str("pool")?).await),
         "verify_my_domain" => biz(service::user_domains::verify(s, me, a.str("domain")?).await),
         "set_domain_host" => {
             let tls_port = a.opt_u64("tls_passthrough_port", 65535)?.map(|n| n as u16);

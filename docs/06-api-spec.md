@@ -162,7 +162,11 @@
 | DELETE | `/api/my/hosts/{hostname}` | 擁有者 | FR-DOM-14 |
 | GET | `/api/admin/domain-settings` | admin+ | FR-DOM-13 |
 | PUT | `/api/admin/domain-settings` | admin+ | FR-DOM-13 |
+| GET | `/api/my/claims/check` | member+ | FR-DOM-16、FR-DOM-17 |
+| POST | `/api/my/claims` | member+ | FR-DOM-16、FR-DOM-17 |
 | PUT | `/api/admin/domain-settings/users/{account}` | admin+ | FR-DOM-13 |
+| PUT | `/api/admin/domain-settings/tiers` | admin+ | FR-DOM-17 |
+| PUT | `/api/admin/domain-settings/users/{account}/claims` | admin+ | FR-DOM-17 |
 
 「擁有者」含 admin+。`{domain}` 是托管網域；`{hostname}` 是托管網域本身或其下的主機名稱。
 
@@ -177,6 +181,7 @@
 
 - `state`：`pending`（尚未驗證）｜`verified`｜`failing`（TXT 失效未滿 7 天，仍在轉發）｜`suspended`（失效滿 7 天，停止轉發）。
 - `hosts` 的第一筆固定是托管網域本身（可以指向，也可以不指向），其餘依主機名稱排序。
+- `pool`：申請的平臺子網域（ADR 0043）為來源網域池（例：`"caloud.tw"`），`tier` 為依目前定義的等級 `{ "id": 4, "name": "一般" }`（不屬於任何等級時為 null）；自己的網域兩者皆為 null。申請的名稱 `state` 恆為 `verified`、`dns_records` 為空。
 
 **Host**
 
@@ -193,7 +198,20 @@
 - `service`、`port` 為 null 表示用環境的對外服務與 port。
 - `dns_records`：已指向環境時才有。`apex: true`（可註冊網域本身）用 `A`／`AAAA`，值為環境平臺子網域目前解析到的位址；其餘用 `CNAME` 指向環境的平臺子網域。
 
-**GET /api/my/domains** → `200 { "limits": { "max_domains": 5, "max_hosts": 20 }, "domains": [ HostedDomain ] }`。admin+ 的 `limits` 為 null（不受限）。
+**GET /api/my/domains** → `200 { "limits": { "max_domains": 5, "max_hosts": 20 }, "claim": Claim, "domains": [ HostedDomain ] }`。admin+ 的 `limits` 為 null（不受限）。
+
+**Claim**（FR-DOM-16、FR-DOM-17）
+
+```json
+{ "pools": ["caloud.tw"],
+  "tiers": [ { "id": 1, "name": "頂級", "min_len": 1, "max_len": 2, "quota": 0, "used": 0 } ] }
+```
+
+- `pools`：開放申請的網域池；空陣列表示目前不開放。`quota` 為這位用戶在該等級的配額（個別設定優先），admin+ 為 null（不受限）。`used` 依目前的字數範圍計算。
+
+**GET /api/my/claims/check?name=foo&pool=caloud.tw** → `200 { "hostname": "foo.caloud.tw", "available": true, "tier": { "id": 4, "name": "一般" } | null, "reason": null | "說明" }`：`pool` 省略時用第一個開放申請的網域池。不可申請（格式、已被使用、保留字、封鎖、沒有對應等級、配額已滿）時 `available: false` 並附 `reason`；格式錯誤也回 200。
+
+**POST /api/my/claims** `{ "name": "foo", "pool": "caloud.tw" }` → `201 HostedDomain`（`pool` 可省略，同上）；`400` 格式錯誤、保留字、封鎖、沒有對應等級、網域池不開放申請；`409` 已被使用或配額已滿。名稱也可以帶完整主機名稱（`foo.caloud.tw`）。釋放用 `DELETE /api/my/domains/{domain}`。
 
 **POST /api/my/domains** `{ "hostname": "Example.com." }` → `201 HostedDomain`；`400` 格式錯誤、公共後綴、平臺網域或封鎖清單；`409` 已被托管（含上層、下層網域）或超過上限。
 
@@ -226,6 +244,12 @@
 **PUT /api/admin/domain-settings** `{ "max_domains": 5, "max_hosts": 20 }` → `200`（同 GET）；範圍 1～1000。
 
 **PUT /api/admin/domain-settings/users/{account}** `{ "max_domains": 10 | null }` → `200`（同 GET）；null 表示回到全站預設。
+
+GET 的回應另有 `tiers: [ { "id", "name", "min_len", "max_len", "quota" } ]`（依 `min_len` 排序）與 `claim_users: [ { "account", "quotas": { "<tier id>": 2 } } ]`（ADR 0043）。
+
+**PUT /api/admin/domain-settings/tiers** `{ "tiers": [ { "id": 1 | null, "name": "頂級", "min_len": 1, "max_len": 2, "quota": 0 } ] }` → `200`（同 GET）：整份取代；`id` 為 null 表示新增，清單中沒有的等級會刪除（連同個別用戶的配額）。名稱 1–20 字、字數 1–63 且 `min_len ≤ max_len`、範圍不可重疊、配額 0～1000、最多 10 個。
+
+**PUT /api/admin/domain-settings/users/{account}/claims** `{ "quotas": { "<tier id>": 3 | null } }` → `200`（同 GET）：只改列出的等級；null 表示回到該等級的預設配額。
 
 稽核動作：`domain_host`（托管）、`domain_verify`、`domain_bind`（主機名稱建立或改指）、`domain_unbind`（解除指向或刪除主機名稱）、`domain_release`（刪除托管網域，含自動釋出）、`domain_suspend`（TXT 失效滿 7 天）、`domain_settings`。
 
@@ -340,7 +364,7 @@
   "id_lengths": { "production": 8, "staging": 12, "verify": 16 }, "created_at": 0, "updated_at": 0 }
 ```
 
-- `root`：主機名稱格式，正規化為小寫。`purposes` 為 `production`、`staging`、`verify`、`system` 的子集，至少一個；`production`、`staging`、`verify` 各自只能屬於一個網域池（重複回 `409`）。
+- `root`：主機名稱格式，正規化為小寫。`purposes` 為 `production`、`staging`、`verify`、`system`、`claim`（開放用戶申請子網域，ADR 0043）的子集，至少一個；`production`、`staging`、`verify` 各自只能屬於一個網域池（重複回 `409`）。
 - `id_lengths` 每項 6–32，省略時為 8／12／16。`cloudflare_zone` 可為 null。
 - `cloudflare_token`（只寫，FR-OPS-03、FR-OPS-14）：POST／PUT 可帶。省略表示不變；空字串表示清除。
   - 有值時必須同時有 `cloudflare_zone`。Caloud 會以該權杖呼叫 Cloudflare `GET /zones?name=<zone>`，查無 zone 或權杖無效回 `400`。
@@ -795,12 +819,13 @@
 | `verify_domain` | `hostname` | Domain | I | `POST /api/domains/{hostname}/verify` | admin+ |
 | `bind_domain` | `hostname`、`app_id?`（null 解除）、`service?`、`port?`、`tls_passthrough_port?` | Domain | I | `PUT /api/domains/{hostname}/bind` | admin+ |
 | `delete_domain` | `hostname`、`confirm: true` | `{ deleted: hostname }` | D | `DELETE /api/domains/{hostname}` | admin+ |
-| `list_my_domains` | — | `{ limits, domains: [HostedDomain], targets }`（`targets` 同 `GET /api/my/hosts/{hostname}/targets` 的 `projects`） | R | `GET /api/my/domains` | member+ |
+| `list_my_domains` | — | `{ limits, claim, domains: [HostedDomain], targets }`（`targets` 同 `GET /api/my/hosts/{hostname}/targets` 的 `projects`） | R | `GET /api/my/domains` | member+ |
 | `host_domain` | `domain` | HostedDomain（含要設定的 TXT） | — | `POST /api/my/domains` | member+ |
 | `verify_my_domain` | `domain` | HostedDomain | I | `POST /api/my/domains/{domain}/verify` | 擁有者 |
 | `set_domain_host` | `hostname`、`project_id?`（null 解除指向）、`env?`（`production`｜`staging`，預設 production）、`service?`、`port?`、`tls_passthrough_port?` | Host（含要設定的 DNS 記錄）；主機名稱不存在時在所屬托管網域下建立 | I | `POST /api/my/domains/{domain}/hosts`、`PUT /api/my/hosts/{hostname}` | 擁有者 |
 | `remove_domain_host` | `hostname`、`confirm: true` | `{ deleted: hostname }` | D | `DELETE /api/my/hosts/{hostname}` | 擁有者 |
 | `release_domain` | `domain`、`confirm: true` | `{ deleted: domain }` | D | `DELETE /api/my/domains/{domain}` | 擁有者 |
+| `claim_domain` | `name`（名稱或完整主機名稱）、`pool?` | HostedDomain（已可指向，不需要驗證與 DNS） | — | `POST /api/my/claims` | member+ |
 | `list_users` | — | `{ users: [User] }` | R | `GET /api/users` | admin+ |
 | `set_user_role` | `account`、`role` | User | I | `PUT /api/users/{account}` | admin+ |
 

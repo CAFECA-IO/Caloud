@@ -7548,6 +7548,7 @@ async fn mcp_tools_manage_user_domains() {
         "set_domain_host",
         "remove_domain_host",
         "release_domain",
+        "claim_domain",
     ] {
         assert!(tools.contains(&t.to_string()), "{t}");
     }
@@ -7644,4 +7645,202 @@ async fn mcp_tools_manage_user_domains() {
         .await
         .unwrap();
     assert!(via[0].contains("via=mcp:Claude Code"), "{via:?}");
+}
+
+// FR-DOM-16、FR-DOM-17：申請平臺子網域、等級與配額（ADR 0043）
+#[tokio::test]
+async fn user_claims_platform_subdomain_by_tier() {
+    let env = Env::new().await;
+    let (admin, member) = admin_and_member(&env).await;
+    let owner = format!("{:#x}", acct(0xb2));
+
+    // 沒有開放申請的網域池
+    let (st, b) = env
+        .call("POST", "/api/my/claims", &member, Some(json!({ "name": "aquamind" })))
+        .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{b}");
+    let (st, _) = env
+        .call(
+            "POST",
+            "/api/admin/domain-pools",
+            &admin,
+            Some(json!({ "root": "caloud.tw", "purposes": ["production", "staging", "verify", "claim"] })),
+        )
+        .await;
+    assert_eq!(st, StatusCode::CREATED);
+
+    // 預設等級：只有一般（5 字以上）1 個
+    let (_, list) = env.call("GET", "/api/my/domains", &member, None).await;
+    assert_eq!(list["claim"]["pools"], json!(["caloud.tw"]));
+    let tiers = list["claim"]["tiers"].as_array().unwrap();
+    assert_eq!(tiers.len(), 4);
+    assert_eq!(tiers[3]["name"], "一般");
+    assert_eq!(tiers[3]["quota"], 1);
+    assert_eq!(tiers[0]["quota"], 0);
+
+    // 檢查：可申請、等級、不可申請的原因
+    let check = |name: &str| format!("/api/my/claims/check?name={name}");
+    let (st, c) = env.call("GET", &check("AquaMind"), &member, None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(c["available"], true, "{c}");
+    assert_eq!(c["hostname"], "aquamind.caloud.tw");
+    assert_eq!(c["tier"]["name"], "一般");
+    for (name, why) in [
+        ("ab", "頂級預設不開放"),
+        ("my-app", "保留字分段"),
+        ("mycaloud", "包含長保留字"),
+        ("a.b", "只能一層"),
+        ("-bad", "格式"),
+    ] {
+        let (st, c) = env.call("GET", &check(name), &member, None).await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(c["available"], false, "{why}: {c}");
+        assert!(c["reason"].as_str().is_some(), "{why}");
+    }
+    let (_, c) = env.call("GET", &check("happy"), &member, None).await;
+    assert_eq!(c["available"], true, "app 只擋分段，不擋包含：{c}");
+
+    // 環境正在使用的子網域不能申請
+    seed_project_env(&env, &owner, "p-claim", "zb0s9r4b", "n-cl", 1).await;
+    let (st, _) = env
+        .call("POST", "/api/my/claims", &member, Some(json!({ "name": "zb0s9r4b" })))
+        .await;
+    assert_eq!(st, StatusCode::CONFLICT);
+
+    // 申請：免驗證、免 DNS，計入一般等級
+    let (st, d) = env
+        .call("POST", "/api/my/claims", &member, Some(json!({ "name": "aquamind.caloud.tw" })))
+        .await;
+    assert_eq!(st, StatusCode::CREATED, "{d}");
+    assert_eq!(d["hostname"], "aquamind.caloud.tw");
+    assert_eq!(d["pool"], "caloud.tw");
+    assert_eq!(d["tier"]["name"], "一般");
+    assert_eq!(d["state"], "verified");
+    assert_eq!(d["dns_records"], json!([]));
+    let (st, _) = env
+        .call("POST", "/api/my/claims", &member, Some(json!({ "name": "aquamind" })))
+        .await;
+    assert_eq!(st, StatusCode::CONFLICT, "已被使用");
+    let (st, b) = env
+        .call("POST", "/api/my/claims", &member, Some(json!({ "name": "secondname" })))
+        .await;
+    assert_eq!(st, StatusCode::CONFLICT, "一般配額已滿：{b}");
+    // 不計入托管網域數，也不參與 TXT 重驗
+    let (_, list) = env.call("GET", "/api/my/domains", &member, None).await;
+    assert_eq!(list["claim"]["tiers"][3]["used"], 1);
+
+    // 指向：DNS 由平臺設定，立即「已指向」，不需要用戶設定記錄
+    let (st, h) = env
+        .call(
+            "PUT",
+            "/api/my/hosts/aquamind.caloud.tw",
+            &member,
+            Some(json!({ "project_id": "p-claim" })),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK, "{h}");
+    assert_eq!(h["dns_ok"], true);
+    assert_eq!(h["state"], "live");
+    assert_eq!(h["dns_records"], json!([]));
+    assert!(env.routes.lookup_route("aquamind.caloud.tw").is_some());
+    // 底下可以建立主機名稱（不受「平臺網域」限制）
+    let (st, h) = env
+        .call(
+            "POST",
+            "/api/my/domains/aquamind.caloud.tw/hosts",
+            &member,
+            Some(json!({ "hostname": "beta.aquamind.caloud.tw", "project_id": "p-claim" })),
+        )
+        .await;
+    assert_eq!(st, StatusCode::CREATED, "{h}");
+    assert_eq!(h["dns_records"], json!([]));
+    // 驗證端點對申請的名稱是空操作
+    let (st, d) = env.call("POST", "/api/my/domains/aquamind.caloud.tw/verify", &member, None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(d["state"], "verified");
+    // 每日重驗不會停用申請的名稱
+    caloud_api::service::user_domains::sweep(&env.state, caloud_core::now() + 40 * 86_400)
+        .await
+        .unwrap();
+    let (_, list) = env.call("GET", "/api/my/domains", &member, None).await;
+    assert_eq!(list["domains"][0]["state"], "verified");
+
+    // 後台：等級重疊被拒、整份取代；個別用戶配額
+    let (st, set) = env.call("GET", "/api/admin/domain-settings", &admin, None).await;
+    assert_eq!(st, StatusCode::OK);
+    let ids: Vec<i64> = set["tiers"].as_array().unwrap().iter().map(|t| t["id"].as_i64().unwrap()).collect();
+    let (st, _) = env
+        .call(
+            "PUT",
+            "/api/admin/domain-settings/tiers",
+            &admin,
+            Some(json!({ "tiers": [
+                { "id": ids[0], "name": "頂級", "min_len": 1, "max_len": 3, "quota": 0 },
+                { "id": ids[1], "name": "稀有", "min_len": 3, "max_len": 4, "quota": 0 },
+            ] })),
+        )
+        .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "重疊");
+    let (st, _) = env
+        .call("PUT", "/api/admin/domain-settings/tiers", &member, Some(json!({ "tiers": [] })))
+        .await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+    let (st, set) = env
+        .call(
+            "PUT",
+            "/api/admin/domain-settings/tiers",
+            &admin,
+            Some(json!({ "tiers": [
+                { "id": ids[0], "name": "頂級", "min_len": 1, "max_len": 3, "quota": 0 },
+                { "id": ids[3], "name": "一般", "min_len": 4, "max_len": 63, "quota": 2 },
+            ] })),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK, "{set}");
+    assert_eq!(set["tiers"].as_array().unwrap().len(), 2);
+    let (st, _) = env.call("POST", "/api/my/claims", &member, Some(json!({ "name": "aqua" }))).await;
+    assert_eq!(st, StatusCode::CREATED, "4 字改屬一般，配額 2");
+    let (st, _) = env.call("POST", "/api/my/claims", &member, Some(json!({ "name": "zz" }))).await;
+    assert_eq!(st, StatusCode::CONFLICT, "頂級配額 0");
+    let (st, set) = env
+        .call(
+            "PUT",
+            &format!("/api/admin/domain-settings/users/{owner}/claims"),
+            &admin,
+            Some(json!({ "quotas": { (ids[0].to_string()): 1 } })),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK, "{set}");
+    assert_eq!(set["claim_users"][0]["quotas"][ids[0].to_string()], 1);
+    let (st, d) = env.call("POST", "/api/my/claims", &member, Some(json!({ "name": "zz" }))).await;
+    assert_eq!(st, StatusCode::CREATED, "{d}");
+    assert_eq!(d["tier"]["name"], "頂級");
+    let (st, _) = env
+        .call(
+            "PUT",
+            &format!("/api/admin/domain-settings/users/{owner}/claims"),
+            &admin,
+            Some(json!({ "quotas": { "9999": 1 } })),
+        )
+        .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "不存在的等級");
+
+    // Admin 不受保留字與配額限制
+    let (st, d) = env.call("POST", "/api/my/claims", &admin, Some(json!({ "name": "www" }))).await;
+    assert_eq!(st, StatusCode::CREATED, "{d}");
+
+    // 釋放後可被他人申請；環境 ID 產生器不會用到已申請的名稱（domains 已登記）
+    let (st, _) = env.call("DELETE", "/api/my/domains/aqua.caloud.tw", &member, None).await;
+    assert_eq!(st, StatusCode::NO_CONTENT);
+    let (_, c) = env.call("GET", &check("aqua"), &admin, None).await;
+    assert_eq!(c["available"], true);
+
+    // 稽核
+    let actions: Vec<String> = sqlx::query_scalar(
+        "SELECT DISTINCT action FROM audit_log WHERE action IN ('domain_claim', 'claim_tiers', 'claim_limits') ORDER BY action",
+    )
+    .fetch_all(&env.state.db)
+    .await
+    .unwrap();
+    assert_eq!(actions, vec!["claim_limits", "claim_tiers", "domain_claim"]);
 }

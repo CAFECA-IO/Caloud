@@ -13,7 +13,7 @@ use caloud_core::subdomain::{valid_reserved_name, validate_id, EnvKind, IdLength
 use serde::{Deserialize, Serialize};
 
 /// 網域池用途
-pub const PURPOSES: [&str; 4] = ["production", "staging", "verify", "system"];
+pub const PURPOSES: [&str; 5] = ["production", "staging", "verify", "system", "claim"];
 /// 產生子網域 ID 的最大嘗試次數
 const ID_ATTEMPTS: usize = 16;
 
@@ -133,12 +133,14 @@ pub async fn list_pools(s: &AppState, me: &CurrentUser) -> ApiResult<Vec<DomainP
     pools(s).await
 }
 
-/// 檢查用途、長度、zone；環境用途（production／staging／verify）只能屬於一個網域池
+/// 檢查用途、長度、zone；環境用途（production／staging／verify）只能屬於一個網域池；`claim` 可多個（ADR 0043）
 async fn check_pool(s: &AppState, root: &str, input: &PoolInput) -> ApiResult<(Vec<String>, IdLengths, Option<String>)> {
     let mut purposes: Vec<String> = Vec::new();
     for p in &input.purposes {
         if !PURPOSES.contains(&p.as_str()) {
-            return Err(bad(format!("用途 `{p}` 不存在，可用：production、staging、verify、system。")));
+            return Err(bad(format!(
+                "用途 `{p}` 不存在，可用：production、staging、verify、system、claim。"
+            )));
         }
         if !purposes.contains(p) {
             purposes.push(p.clone());
@@ -154,7 +156,10 @@ async fn check_pool(s: &AppState, root: &str, input: &PoolInput) -> ApiResult<(V
         Some(z) => Some(normalize_hostname(z)?),
     };
     for other in pools(s).await?.into_iter().filter(|p| p.root != root) {
-        if let Some(p) = purposes.iter().find(|p| *p != "system" && other.purposes.contains(p)) {
+        if let Some(p) = purposes
+            .iter()
+            .find(|p| *p != "system" && *p != "claim" && other.purposes.contains(p))
+        {
             return Err(ApiError::Conflict(format!(
                 "用途 `{p}` 已由網域池 {} 使用，請先從該網域池移除。",
                 other.root

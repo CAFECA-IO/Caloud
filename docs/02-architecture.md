@@ -180,6 +180,11 @@ MCP 用戶端 ──POST /mcp (Bearer cld_…)──► mcp.rs ──► service
    - DoH 查詢本身失敗（網路錯誤）不算失效。
    - 新增後 7 天都沒有通過驗證的托管網域自動釋出，避免占住名稱。
 8. **上限**：`domain_settings`（全站預設：每位用戶的托管網域數、每個托管網域的主機名稱數）與 `domain_limits`（個別用戶的托管網域數）；Admin 以上不受限。
+9. **申請平臺子網域**（M7-51，[ADR 0043](adr/0043-platform-subdomain-claims.md)）：`POST /api/my/claims` 在用途含 `claim` 的網域池下建立一層名稱（`foo.caloud.tw`），寫成 `verified = 1`、`pool = <網域池>` 的托管網域。
+   - 檢查：名稱格式、已登記的主機名稱（`domains`、`environments.hostname`）、封鎖清單、保留字（相等、`-` 分段相等，或包含 6 字元以上的保留字；Admin 以上略過）、等級配額（Admin 以上略過）。
+   - 等級：`claim_tiers` 依字數範圍決定；已用數量以目前的定義重新計算，跨網域池合計。配額＝`claim_limits` 的個別設定，否則為等級的預設配額。
+   - DNS 與憑證：萬用字元 DNS 已指到 Edge，名稱本身 `dns_ok` 恆為 1、`dns_records` 為空，憑證由網域池的 `*.<網域池>` 涵蓋；底下的主機名稱照常檢查 DNS（也接受名稱本身解析到的位址）並以 HTTP-01 申請。
+   - 不參與 `sweep` 的 TXT 重驗與未驗證釋出；不計入 `domain_settings.max_domains`。
 
 ### 固定 IP 池與轉接容器（M7-43，[ADR 0037](adr/0037-ip-pool.md)、[ADR 0040](adr/0040-edge-ip-relay.md)）
 
@@ -226,7 +231,7 @@ MCP 用戶端 ──POST /mcp (Bearer cld_…)──► mcp.rs ──► service
 | `login_nonces` | `nonce` | 一次性登入 nonce | FR-AUTH-02 |
 | `login_relays` | `id`、`nonce`、`secret_hash`、`link`、`response`、`expires_at` | 跨裝置 QR 登入：綁定發起的瀏覽器，暫存錢包回傳的結果（10 分鐘，ADR 0030） | FR-AUTH-09 |
 | `apps` | `id`（UUID） | compose 原文、狀態、最後錯誤；來源（上傳／Git：網址、ref、目錄、檔名）、環境變數、指定 service、特權；`bind_ips`：最近一次成功部署套用的專屬 IP（ADR 0037 §5） | FR-APP-*、FR-OPS-17 |
-| `domains` | `hostname` | 驗證 token、是否已驗證、綁定的 app/service/port、轉發目標主機、TLS 模式（一般／直通）與直通 port、TLS 狀態；用途 `scope`（system／user）；用戶網域另有所屬托管網域 `parent`、指向的專案與環境（`project`、`env_subdomain`，刪除時設為 NULL）、TXT 失效起始時間與上次檢查時間、DNS 是否已指向與檢查時間（ADR 0038） | FR-DOM-* |
+| `domains` | `hostname` | 驗證 token、是否已驗證、綁定的 app/service/port、轉發目標主機、TLS 模式（一般／直通）與直通 port、TLS 狀態；用途 `scope`（system／user）；用戶網域另有所屬托管網域 `parent`、指向的專案與環境（`project`、`env_subdomain`，刪除時設為 NULL）、TXT 失效起始時間與上次檢查時間、DNS 是否已指向與檢查時間（ADR 0038）；申請的平臺子網域另記來源網域池 `pool`（ADR 0043） | FR-DOM-* |
 | `ip_addresses` | `address` | 固定 IP：所在位置（`edge` 或網段群組）、實際綁定位址（一對一 NAT 時）、用途（shared／dedicated）、狀態（pending／ready／unreachable）、直連 IP 由節點回報的錯誤 `error`、備註、檢查時間（ADR 0037、ADR 0042） | FR-OPS-16 |
 | `ip_assignments` | `address` | 專屬 IP 的分配：對象種類（app／environment／domain）與對象、分配者與時間；一個 IP 一個對象；`egress`：直連 IP 是否也作為環境的出站 IP（ADR 0042）；Cloudflare 記錄的狀態 `dns_status`（none／pending／ok／error）與 `dns_error` | FR-OPS-17 |
 | `ip_forwards` | `address`＋`port` | 專屬 IP 的 port 轉發：協定（tcp／udp，udp 只限直連 IP）、對象的 service 與 port、是否對服務送出 PROXY protocol；每個 IP 最多 32 筆；隨 IP 刪除、收回或改派而清除（ADR 0041） | FR-OPS-18 |
@@ -234,9 +239,11 @@ MCP 用戶端 ──POST /mcp (Bearer cld_…)──► mcp.rs ──► service
 | `node_orphans` | `(node, env)` | 節點重新連線時被停下的殘留環境與停止時間；節點刪除時一併刪除 | FR-OPS-21 |
 | `domain_settings` | `id`（固定 1） | 用戶托管網域的全站上限：每位用戶的托管網域數（預設 5）、每個托管網域的主機名稱數（預設 20） | FR-DOM-13 |
 | `domain_limits` | `account` | 個別用戶的托管網域數上限（覆蓋全站預設） | FR-DOM-13 |
+| `claim_tiers` | 自增 `id` | 平臺子網域的等級：名稱、最少與最多字數（1–63，不可重疊）、預設配額（ADR 0043） | FR-DOM-17 |
+| `claim_limits` | `(account, tier)` | 個別用戶在某等級的配額（覆蓋預設）；等級或用戶刪除時一併刪除 | FR-DOM-17 |
 | `audit_log` | 自增 `id` | 操作者、動作、對象、細節、時間 | FR-AUD-01 |
 | `api_tokens` | `id`（UUID） | 擁有者、名稱、token 雜湊、前綴、建立／到期／最後使用時間 | FR-MCP-02、FR-MCP-03 |
-| `domain_pools` | `root` | 根網域、用途（production／staging／verify／system）、Cloudflare zone 與 zone id、權杖密文與提示、ID 長度 | FR-OPS-03、FR-OPS-14 |
+| `domain_pools` | `root` | 根網域、用途（production／staging／verify／system／claim，claim＝開放用戶申請子網域，ADR 0043）、Cloudflare zone 與 zone id、權杖密文與提示、ID 長度 | FR-OPS-03、FR-OPS-14 |
 | `certificates` | `name` | 憑證：類型（dns01／http01）、名稱清單、狀態（pending／issued／failed）、到期、錯誤、下次重試 | FR-OPS-10、FR-DOM-05 |
 | `reserved_names` | `name` | 子網域保留字 | FR-OPS-03、FR-ENV-07 |
 | `blocked_hosts` | `hostname` | 封鎖的主機名稱、理由、操作者 | FR-OPS-03 |

@@ -91,6 +91,9 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/api/my/hosts/{hostname}/targets", get(my_domains::targets))
         .route("/api/my/hosts/{hostname}/check", post(my_domains::check_host))
+        // 申請平臺子網域（ADR 0043）
+        .route("/api/my/claims", post(my_domains::claim))
+        .route("/api/my/claims/check", get(my_domains::check_claim))
         // App（docker compose）
         .route("/api/apps", get(apps::list).post(apps::create))
         .route("/api/apps/{id}", get(apps::get).put(apps::update).delete(apps::remove))
@@ -143,6 +146,11 @@ pub fn router(state: AppState) -> Router {
             get(my_domains::settings).put(my_domains::set_settings),
         )
         .route("/api/admin/domain-settings/users/{account}", put(my_domains::set_user_limit))
+        .route("/api/admin/domain-settings/tiers", put(my_domains::set_tiers))
+        .route(
+            "/api/admin/domain-settings/users/{account}/claims",
+            put(my_domains::set_user_claims),
+        )
         .route("/api/admin/nodes", get(admin::list_nodes))
         .route(
             "/api/admin/build-settings",
