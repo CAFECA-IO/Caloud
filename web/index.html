@@ -176,7 +176,7 @@ const PAGES = [
   { id: "overview", label: "總覽", icon: "home", render: renderOverview },
   { id: "projects", label: "專案", icon: "branch", render: renderProjects },
   { id: "mydomains", label: "我的網域", icon: "globe", render: renderMyDomains },
-  { id: "tokens", label: "API 權杖", icon: "key", render: renderTokens },
+  { id: "tokens", label: "連接 AI 助理", icon: "link", render: renderTokens },
   // ADR 0033：系統管理（Admin 以上）；Member 只在擁有既有 App／網域時看到「舊版」項目
   { id: "apps", label: "系統服務", icon: "box", render: renderApps, admin: true, legacy: "Apps（舊版）" },
   { id: "domains", label: "網域", icon: "globe", render: renderDomains, admin: true, legacy: "網域（舊版）" },
@@ -2520,32 +2520,79 @@ async function renderGithubApp() {
   });
 }
 
-// ─────────────── API 權杖與 MCP FR-MCP-02／08 ───────────────
+// ─────────────── 連接 AI 助理 FR-MCP-02／08／09／12／15（ADR 0046） ───────────────
 const mcpUrl = () => `${location.origin}/mcp`;
+const scopeCodes = (list) => list.map((x) => `<code class="c-code">${esc(x)}</code>`).join(" ");
+let mcpScopes = null; // GET /api/oauth/scopes：角色用得到的範圍與工具
+const loadScopes = async () => (mcpScopes ??= (await api("/api/oauth/scopes")).scopes);
+const step = (n, label, body = "") => `<li class="c-stepper__step is-current"><span class="c-stepper__index">${n}</span><div class="c-stepper__content"><span class="c-stepper__label">${label}</span>${body}</div></li>`;
+const CONNECT_TABS = {
+  claude: () => `<ol class="c-stepper">
+      ${step(1, "在 Claude 打開「設定 › 連接器」，選擇「新增自訂連接器」")}
+      ${step(2, "名稱填「Caloud MCP」，網址貼上 MCP 端點", copyField(mcpUrl(), "MCP 端點"))}
+      ${step(3, "Claude 會開啟 Caloud 授權頁，確認範圍後按「允許」", '<span class="u-small u-muted">還沒登入時會先以 CAFECA 登入。只想讓助理查詢時，取消勾選「部署」與「刪除」即可。</span>')}
+      ${step(4, "回到 Claude 問一個問題試試", '<span class="u-small u-muted">例如「我在 Caloud 有哪些網域？」</span>')}</ol>`,
+  code: () => `<ol class="c-stepper">
+      ${step(1, "在終端機執行", copyField(`claude mcp add --transport http caloud ${mcpUrl()}`, "指令"))}
+      ${step(2, "在 Claude Code 輸入 /mcp，選擇 caloud 完成驗證", '<span class="u-small u-muted">瀏覽器會開啟 Caloud 授權頁；授權頁會提醒你確認是剛剛啟動的程式。</span>')}
+      ${step(3, "確認範圍後按「允許」，回到 Claude Code 即可使用")}</ol>`,
+  other: () => `<p class="u-small">不支援 OAuth 或 Client ID Metadata Document 的用戶端（例如只支援動態註冊的 Cursor），以及 CI、腳本，請改用下方「自動化用的權杖」：以 <code class="c-code">Authorization: Bearer &lt;權杖&gt;</code> 連到 MCP 端點。</p>
+    ${copyField(mcpUrl(), "MCP 端點")}
+    <div><button class="c-btn" data-new-token>${icon("key")}<span>建立權杖</span></button></div>`,
+};
 async function renderTokens() {
-  $("#page").innerHTML = pageHeader("API 權杖", "讓 AI 助手透過 MCP 以你的身分操作 Caloud。權杖權限與你的角色相同，請像密碼一樣保管。",
-    `<button class="c-btn c-btn--primary" id="new-token">${icon("plus")}<span>建立權杖</span></button>`) +
-    `<section class="c-card"><div class="c-card__header"><h2 class="c-card__title">MCP 端點</h2></div><div class="c-card__body">
-      ${copyField(mcpUrl(), "MCP 端點")}
-      <p class="u-muted u-small">傳輸方式為 Streamable HTTP，以 <code class="c-code">Authorization: Bearer &lt;權杖&gt;</code> 驗證。建立權杖後會顯示用戶端設定範例；在 claude.ai 新增自訂連接器時，名稱請填「Caloud MCP」。</p>
-    </div></section>
-    <section class="c-card"><div class="c-card__body c-card__body--flush"><div class="c-table-wrap"><table class="c-table">
-      <thead><tr><th>名稱</th><th>建立</th><th>最後使用</th><th>到期</th><th><span class="u-sr-only">操作</span></th></tr></thead>
-      <tbody id="tokens">${skeletonRows(5)}</tbody></table></div></div></section>
+  $("#page").innerHTML = pageHeader("連接 AI 助理", "讓 Claude 等 AI 助理透過 MCP 以你的身分查詢與操作 Caloud。助理能做的事不會超過你授權的範圍與你目前的角色。") +
+    `<section class="c-card"><div class="c-card__header"><h2 class="c-card__title">設定方式</h2></div><div class="c-card__body l-stack">
+      <div class="c-tabs" role="tablist" id="ct-tabs">${[["claude", "Claude"], ["code", "Claude Code"], ["other", "其他 MCP 用戶端"]].map(([v, l], i) => `<button class="c-tabs__item ${i ? "" : "is-active"}" role="tab" data-tab="${v}" aria-selected="${!i}">${l}</button>`).join("")}</div>
+      <div id="ct-panel" role="tabpanel" class="l-stack">${CONNECT_TABS.claude()}</div></div></section>
+    <section class="c-card"><div class="c-card__header"><h2 class="c-card__title">助理能做什麼</h2></div><div class="c-card__body l-stack" id="ct-scopes">${skeletonRows(1)}</div></section>
+    <section class="c-card"><div class="c-card__header"><h2 class="c-card__title">我授權的應用程式</h2></div><div class="c-card__body c-card__body--flush"><div class="c-table-wrap"><table class="c-table c-table--stack">
+      <thead><tr><th>應用程式</th><th>範圍</th><th>授權</th><th>最後使用</th><th><span class="u-sr-only">操作</span></th></tr></thead>
+      <tbody id="grants">${skeletonRows(5)}</tbody></table></div></div></section>
+    <section class="c-card"><div class="c-card__header"><h2 class="c-card__title">自動化用的權杖</h2><span class="u-small u-muted">給 CI、腳本或不支援 OAuth 的用戶端；權杖只顯示一次，請像密碼一樣保管。</span><span class="l-spacer"></span><button class="c-btn" id="new-token">${icon("plus")}<span>建立權杖</span></button></div>
+      <div class="c-card__body c-card__body--flush"><div class="c-table-wrap"><table class="c-table c-table--stack">
+      <thead><tr><th>名稱</th><th>範圍</th><th>建立</th><th>最後使用</th><th>到期</th><th><span class="u-sr-only">操作</span></th></tr></thead>
+      <tbody id="tokens">${skeletonRows(6)}</tbody></table></div></div></section>
     <p class="c-msg c-msg--danger" id="tokens-msg" role="alert"></p>`;
   $("#new-token").addEventListener("click", openNewToken);
-  let list;
-  try { list = await api("/api/tokens"); showMsg($("#tokens-msg"), null); } catch (err) { return showMsg($("#tokens-msg"), err); }
+  $("#ct-tabs").addEventListener("click", (e) => {
+    const t = e.target.closest("[data-tab]"); if (!t) return;
+    $$(".c-tabs__item", $("#ct-tabs")).forEach((b) => { b.classList.toggle("is-active", b === t); b.setAttribute("aria-selected", b === t); });
+    $("#ct-panel").innerHTML = CONNECT_TABS[t.dataset.tab]();
+  });
+  $("#ct-panel").addEventListener("click", (e) => { if (e.target.closest("[data-new-token]")) openNewToken(); });
   const now = Date.now() / 1000;
-  $("#tokens").innerHTML = list.map((t) => `<tr data-id="${esc(t.id)}">
+  const [scopes, grants, list] = await Promise.allSettled([loadScopes(), api("/api/oauth/grants"), api("/api/tokens")]);
+  const fail = [scopes, grants, list].find((r) => r.status === "rejected");
+  showMsg($("#tokens-msg"), fail ? fail.reason : null);
+  if (scopes.status === "fulfilled") $("#ct-scopes").innerHTML = scopes.value.map((x) => `<div class="c-field">
+      <div><strong>${esc(x.label.split("：")[0])}</strong> <code class="c-code">${esc(x.scope)}</code>${x.required ? ' <span class="u-small u-muted">（必選）</span>' : ""}</div>
+      <span class="u-small u-muted">${x.tools.map((t) => esc(t.title)).join("、") || "—"}</span></div>`).join("");
+  if (grants.status === "fulfilled") $("#grants").innerHTML = grants.value.map((g) => `<tr data-grant="${esc(g.id)}">
+      <td><div class="c-table__primary">${esc(g.client_name)}</div><div class="c-table__secondary u-mono">${esc(g.client_host)}</div></td>
+      <td data-label="範圍">${scopeCodes(g.scopes)}</td>
+      <td class="u-muted u-small u-nowrap" data-label="授權">${relTime(g.created_at)}</td>
+      <td class="u-muted u-small u-nowrap" data-label="最後使用">${relTime(g.last_used_at)}</td>
+      <td><div class="c-table__actions"><button class="c-btn c-btn--ghost c-btn--icon c-btn--sm c-btn--danger" data-revoke-grant aria-label="撤銷 ${esc(g.client_name)}" title="撤銷">${icon("trash")}</button></div></td></tr>`).join("")
+    || `<tr><td colspan="5">${empty({ iconName: "link", title: "目前沒有授權中的應用程式", body: "依上方「設定方式」在 Claude 或 Claude Code 連接後，會列在這裡；30 天沒有使用的授權會自動失效。" })}</td></tr>`;
+  if (list.status === "fulfilled") $("#tokens").innerHTML = list.value.map((t) => `<tr data-id="${esc(t.id)}">
       <td><div class="c-table__primary">${esc(t.name)}</div><div class="c-table__secondary u-mono">${esc(t.prefix)}…</div></td>
-      <td class="u-muted u-small u-nowrap">${relTime(t.created_at)}</td>
-      <td class="u-muted u-small u-nowrap">${t.last_used_at ? relTime(t.last_used_at) : "從未使用"}</td>
-      <td class="u-small u-nowrap">${t.expires_at < now ? tag("clock", "danger", "已過期") : relTime(t.expires_at)}</td>
+      <td data-label="範圍">${scopeCodes(t.scopes)}${t.legacy ? ` ${tag("info", "warning", "建立於範圍功能之前，擁有全部範圍；建議重新建立只含需要範圍的權杖")}` : ""}</td>
+      <td class="u-muted u-small u-nowrap" data-label="建立">${relTime(t.created_at)}</td>
+      <td class="u-muted u-small u-nowrap" data-label="最後使用">${t.last_used_at ? relTime(t.last_used_at) : "從未使用"}</td>
+      <td class="u-small u-nowrap" data-label="到期">${t.expires_at < now ? tag("clock", "danger", "已過期") : relTime(t.expires_at)}</td>
       <td><div class="c-table__actions"><button class="c-btn c-btn--ghost c-btn--icon c-btn--sm c-btn--danger" data-revoke aria-label="撤銷 ${esc(t.name)}" title="撤銷">${icon("trash")}</button></div></td></tr>`).join("")
-    || `<tr><td colspan="5">${empty({ iconName: "key", title: "還沒有 API 權杖", body: "建立權杖後，就能在 Claude 等 MCP 用戶端部署 App、查 log、設定網域。", action: `<button class="c-btn c-btn--primary" data-new-token>${icon("plus")}<span>建立權杖</span></button>` })}</td></tr>`;
+    || `<tr><td colspan="6">${empty({ iconName: "key", title: "還沒有權杖", body: "Claude 與 Claude Code 不需要權杖；CI、腳本或不支援 OAuth 的用戶端才需要。" })}</td></tr>`;
 }
 document.addEventListener("click", async (e) => {
+  const g = e.target.closest("[data-revoke-grant]");
+  if (g) {
+    const tr = g.closest("tr"), name = tr.querySelector(".c-table__primary").textContent;
+    if (!(await confirmDialog({ title: `撤銷 ${name}？`, body: "這個應用程式會立即無法連線；要再使用時需重新授權。", confirmText: "撤銷授權" }))) return;
+    try { await api(`/api/oauth/grants/${encodeURIComponent(tr.dataset.grant)}`, { method: "DELETE" }); toast(`已撤銷 ${name}`); renderTokens(); }
+    catch (err) { toast(err.message, "danger"); }
+    return;
+  }
   if (!e.target.closest("#tokens")) return;
   if (e.target.closest("[data-new-token]")) return openNewToken();
   const btn = e.target.closest("[data-revoke]"); if (!btn) return;
@@ -2554,10 +2601,15 @@ document.addEventListener("click", async (e) => {
   try { await api(`/api/tokens/${tr.dataset.id}`, { method: "DELETE" }); toast(`已撤銷 ${name}`); renderTokens(); }
   catch (err) { toast(err.message, "danger"); }
 });
-function openNewToken() {
-  const dr = drawer({ title: "建立 API 權杖", subtitle: "權杖只會顯示一次，請立即複製到 MCP 用戶端。", onClose: () => currentPage() === "tokens" && renderTokens() });
+async function openNewToken() {
+  const dr = drawer({ title: "建立權杖", subtitle: "給 CI、腳本或不支援 OAuth 的用戶端。權杖只會顯示一次，請立即複製。", onClose: () => currentPage() === "tokens" && renderTokens() });
+  let scopes = [];
+  try { scopes = await loadScopes(); } catch (err) { dr.body.innerHTML = `<p class="c-msg c-msg--danger" role="alert">${esc(err.message)}</p>`; return; }
   dr.body.innerHTML = `
-    <label class="c-field"><span class="c-field__label">名稱</span><input class="c-input" id="tk-name" placeholder="例如 Claude Desktop" maxlength="60" autocomplete="off"><span class="c-field__hint">用來辨識是哪個用戶端，稽核紀錄會標示此名稱。</span><span class="c-field__error" id="tk-err" role="alert"></span></label>
+    <label class="c-field"><span class="c-field__label">名稱</span><input class="c-input" id="tk-name" placeholder="例如 GitHub Actions" maxlength="60" autocomplete="off"><span class="c-field__hint">用來辨識是哪個用戶端，稽核紀錄會標示此名稱。</span><span class="c-field__error" id="tk-err" role="alert"></span></label>
+    <div class="c-field" role="group" aria-labelledby="tk-scope-label"><span class="c-field__label" id="tk-scope-label">範圍</span>
+      ${scopes.map((x) => `<label class="c-check"><input type="checkbox" name="tk-scope" value="${esc(x.scope)}" ${x.required ? "checked disabled" : ""}><span>${esc(x.label)} <code class="c-code">${esc(x.scope)}</code>${x.required ? "（必選）" : ""}</span></label>`).join("")}
+      <span class="c-field__hint">只勾選需要的範圍；權杖能做的事也不會超過你目前的角色。</span></div>
     <label class="c-field"><span class="c-field__label">有效期限</span><select class="c-select" id="tk-days"><option value="30">30 天</option><option value="90" selected>90 天</option><option value="180">180 天</option><option value="365">365 天</option></select></label>`;
   dr.footer.classList.remove("u-hidden");
   dr.footer.innerHTML = `<button class="c-btn" data-close>取消</button><button class="c-btn c-btn--primary" id="tk-submit">${icon("key")}<span>建立權杖</span></button>`;
@@ -2565,14 +2617,15 @@ function openNewToken() {
   $("#tk-submit", dr.el).addEventListener("click", async (e) => {
     const btn = e.currentTarget, input = $("#tk-name", dr.el);
     showMsg($("#tk-err", dr.el), null); input.removeAttribute("aria-invalid");
+    const picked = ["caloud:read", ...$$('input[name="tk-scope"]:checked:not(:disabled)', dr.el).map((c) => c.value)];
     try {
-      const res = await busy(btn, api("/api/tokens", { method: "POST", body: { name: input.value, expires_in_days: Number($("#tk-days", dr.el).value) } }));
+      const res = await busy(btn, api("/api/tokens", { method: "POST", body: { name: input.value, expires_in_days: Number($("#tk-days", dr.el).value), scopes: picked } }));
       const claudeCode = `claude mcp add --transport http caloud ${mcpUrl()} --header "Authorization: Bearer ${res.token}"`;
       const mcpJson = JSON.stringify({ mcpServers: { caloud: { type: "http", url: mcpUrl(), headers: { Authorization: `Bearer ${res.token}` } } } }, null, 2);
       dr.body.innerHTML = `
         <div class="c-banner c-banner--warning">${icon("alert")}<div class="c-banner__body"><strong>權杖只顯示這一次</strong><span class="u-small">關閉後無法再查看。遺失時請撤銷並重新建立。</span></div></div>
-        <div class="c-field"><span class="c-label">權杖 · ${esc(res.api_token.name)}</span>${copyField(res.token, "權杖")}</div>
-        <div class="c-field"><span class="c-label">Claude Code</span>${copyField(claudeCode, "指令")}</div>
+        <div class="c-field"><span class="c-label">權杖 · ${esc(res.api_token.name)} · ${scopeCodes(res.api_token.scopes)}</span>${copyField(res.token, "權杖")}</div>
+        <div class="c-field"><span class="c-label">Claude Code（以權杖連線，不經 OAuth）</span>${copyField(claudeCode, "指令")}</div>
         <div class="c-field"><div class="l-row"><span class="c-label">.mcp.json（其他支援 HTTP 傳輸的 MCP 用戶端）</span><span class="l-spacer"></span><button class="c-btn c-btn--ghost c-btn--sm" data-copy="${esc(mcpJson)}" data-copy-label="設定">${icon("copy")}<span>複製</span></button></div><pre class="c-log">${esc(mcpJson)}</pre></div>`;
       dr.footer.innerHTML = `<span class="l-spacer"></span><button class="c-btn c-btn--primary" data-close>我已複製，完成</button>`;
     } catch (err) { input.setAttribute("aria-invalid", "true"); showMsg($("#tk-err", dr.el), err); }
@@ -2626,12 +2679,20 @@ function openNewProjectKey(id) {
 }
 
 // ─────────────── 啟動 ───────────────
+/** ADR 0046：MCP 授權頁導回。session cookie 為 SameSite=Strict，從其他網站跳轉到授權頁時不會帶上，
+ *  所以授權頁先導到這裡；確認登入後再以同站導覽回去。只接受站內的 /oauth/authorize。 */
+function oauthNext() {
+  const n = new URLSearchParams(location.search).get("next") || "";
+  return n.startsWith("/oauth/authorize?") ? n : null;
+}
 async function boot() {
   try { state.me ??= await api("/api/me"); } catch {
+    if (oauthNext()) $("#login-desc").textContent = "使用 CAFECA 身分登入，登入後會回到應用程式的授權頁。";
     $("#login").classList.remove("u-hidden");
     loadSdk().then((c) => (state.cafeca = c), (err) => showMsg($("#login-msg"), err)); // 預先載入，點擊時才能同步開窗
     return;
   }
+  if (oauthNext()) return location.replace(oauthNext());
   if (state.me.role === "pending") { // FR-USER-04
     $("#login").classList.remove("u-hidden");
     $("#login").innerHTML = `<section class="c-login__panel"><img class="c-login__mark" src="/assets/ds/logo.svg" alt="" aria-hidden="true"><h1 class="c-login__title">等待核准</h1><p class="c-login__desc">你的帳戶已建立。管理員核准後，就能部署 App 與托管網域。</p><button class="c-btn" id="pending-switch">${icon("users")}<span>切換帳號</span></button><button class="c-btn" id="pending-logout">${icon("logout")}<span>登出</span></button></section>`;

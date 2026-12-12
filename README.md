@@ -57,8 +57,8 @@
 | 申請 caloud.tw 子網域 | 沒有網域也能申請 `<名稱>.caloud.tw`：免驗證、免設定 DNS；依名稱字數分等級，數量由後台控制 | ✅ |
 | 訪客狀態頁 | 服務暫停（503）、服務異常（502）、找不到服務（404）時，瀏覽器看到附插圖的說明頁；API 用戶端維持純文字 | ✅ |
 | 系統服務（App，Admin） | 上傳 compose：安全檢查 → 加入隔離網路 → `docker compose up`；網域 TXT 驗證後轉發到 service:port | ✅ |
-| 管理介面 | 總覽、專案、我的網域、API 權杖；Admin 另有系統服務、網域、使用者、Runner 節點、HTTPS 憑證、固定 IP；淺色／深色 | ✅ |
-| MCP 介面 | AI 助手以個人 API 權杖經 `POST /mcp` 操作：專案驗證結果、staging 部署、我的網域；Admin 另有系統服務、網域與使用者，共 32 個工具 | ✅ |
+| 管理介面 | 總覽、專案、我的網域、連接 AI 助理；Admin 另有系統服務、網域、使用者、Runner 節點、HTTPS 憑證、固定 IP；淺色／深色 | ✅ |
+| MCP 介面 | AI 助手經 `POST /mcp` 操作（Claude 以 OAuth 授權、其他用戶端以個人權杖，都有範圍）：專案驗證結果、staging 部署、我的網域；Admin 另有系統服務、網域與使用者，共 32 個工具 | ✅ |
 | AI Agent 修正迴圈 | 專案唯讀金鑰讓 Claude Code 等讀取驗證問題、程式碼片段與 log，修正後 push 自動重新驗證 | ✅ |
 | 稽核紀錄 | 登入、部署、網域、角色、權杖變更皆有紀錄，標示來源（網頁／MCP） | ✅ |
 | HTTPS 自動憑證 | Let's Encrypt：網域池 wildcard（Cloudflare DNS-01）與已驗證網域（HTTP-01），`:80` 轉 HTTPS | ✅ |
@@ -133,7 +133,7 @@ CAFECA 身分是一個鏈上的智能合約帳戶，由使用者裝置上的 Pas
 
 ![MCP 介面運作方式](docs/images/mcp-flow.svg)
 
-- MCP 用戶端無法完成瀏覽器中的 Passkey 簽署，所以改用在網頁建立的**個人 API 權杖**（[ADR 0008](docs/adr/0008-mcp-interface.md)）。
+- MCP 以 OAuth 2.1 授權：Claude 等用戶端開啟 Caloud 授權頁，在瀏覽器以 CAFECA 登入後按「允許」，取得有範圍的短效 token；不支援 OAuth 的用戶端改用在網頁建立的**個人權杖**（[ADR 0046](docs/adr/0046-mcp-oauth.md)，取代 [ADR 0008](docs/adr/0008-mcp-interface.md) 的身分部分）。
 - 權杖代表你本人，權限永遠等於你**目前**的角色；被改為待核准或停用時立即失效。
 - MCP 與網頁共用同一個服務層，權限、compose 安全檢查、錯誤訊息完全一致。
 
@@ -253,9 +253,9 @@ cargo run -p caloud
 | --- | --- |
 | Super Admin | 全部，包括授予／撤銷 Admin。全站唯一，不可變更 |
 | Admin | 管理所有人的專案與網域，核准或停用使用者；管理系統服務（App）、Runner 節點、網域池、固定 IP、GitHub App 與建置資源；設定子網域等級與配額；可強制部署未通過驗證的版本（留稽核） |
-| Member | 管理自己的專案、我的網域（托管網域、申請的 caloud.tw 子網域）與 API 權杖 |
+| Member | 管理自己的專案、我的網域（托管網域、申請的 caloud.tw 子網域）與 AI 助理的授權、權杖 |
 | 待核准 | 只能看到「等待核准」畫面 |
-| 已停用 | 立即登出，API 權杖失效 |
+| 已停用 | 立即登出，AI 助理的授權與權杖失效 |
 
 ### 匯入專案
 
@@ -479,18 +479,23 @@ volumes:
 
 ### 使用 MCP（AI 助手）
 
-1. 「API 權杖」→「建立權杖」，命名（例如 Claude Code）並選擇有效期限。**權杖只顯示一次**。
-2. 加入 MCP 用戶端，例如 Claude Code：
+完整步驟在介面的「連接 AI 助理」頁。
 
-   ```bash
-   claude mcp add --transport http caloud https://<管理介面網址>/mcp \
-     --header "Authorization: Bearer cld_…"
-   ```
+- **Claude（網頁、桌面、手機）**：在 Claude「設定 › 連接器」新增自訂連接器，名稱填「Caloud MCP」，網址填 `https://<管理介面網址>/mcp`。Claude 會開啟 Caloud 授權頁，以 CAFECA 登入並確認範圍後按「允許」即可（OAuth，[ADR 0046](docs/adr/0046-mcp-oauth.md)）。
+- **Claude Code**：
 
-   其他支援 HTTP 傳輸的用戶端可使用畫面上提供的 `.mcp.json` 設定。
-3. 直接對 AI 助手下指令，例如「查看這個專案最新的驗證問題」「申請 aquamind.caloud.tw 並指到我的專案」。
+  ```bash
+  claude mcp add --transport http caloud https://<管理介面網址>/mcp
+  ```
 
-權杖代表你本人，工具依你**目前**的角色列出：
+  再在 Claude Code 輸入 `/mcp` 選擇 caloud 完成驗證，瀏覽器會開啟同一個授權頁。
+- **其他用戶端、CI、腳本**：在「連接 AI 助理」頁建立權杖並勾選範圍（**權杖只顯示一次**），以 `Authorization: Bearer cld_…` 連線；畫面提供 `.mcp.json` 範例。
+
+接著直接對 AI 助手下指令，例如「查看這個專案最新的驗證問題」「申請 aquamind.caloud.tw 並指到我的專案」。
+
+授權與權杖都有範圍：`caloud:read`（讀取，必選）、`caloud:deploy`（部署與設定）、`caloud:delete`（刪除）、`caloud:admin`（使用者管理，Admin 以上）。授權 30 天沒有使用會自動失效；範圍功能之前建立的權杖擁有全部範圍。
+
+助理代表你本人，工具依你授權的範圍與**目前**的角色列出：
 
 | 範圍 | 工具 | 誰可以用 |
 | --- | --- | --- |
@@ -502,7 +507,7 @@ volumes:
 | 系統服務的網域 | `list_domains`、`create_domain`、`verify_domain`、`bind_domain`、`delete_domain` | Admin 以上 |
 | 使用者 | `list_users`、`set_user_role` | Admin 以上 |
 
-刪除類工具需要 `confirm: true`。**專案唯讀金鑰**在專案頁建立，只能讀取該專案的驗證結果，適合交給 Claude Code 等 AI Agent 讀問題、修正、push 後等待重新驗證。專案匯入與 production 部署的工具在 M7-07 規劃中。完整規格見 [API 規格 §5](docs/06-api-spec.md#5-mcp-介面)。不再使用的權杖請在「API 權杖」頁撤銷。
+刪除類工具需要 `confirm: true`。**專案唯讀金鑰**在專案頁建立，只能讀取該專案的驗證結果，適合交給 Claude Code 等 AI Agent 讀問題、修正、push 後等待重新驗證。專案匯入與 production 部署的工具在 M7-07 規劃中。完整規格見 [API 規格 §5](docs/06-api-spec.md#5-mcp-介面)。不再使用的授權與權杖請在「連接 AI 助理」頁撤銷。
 
 ## GPU 支援
 

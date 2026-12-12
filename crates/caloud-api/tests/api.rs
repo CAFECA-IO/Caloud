@@ -1330,8 +1330,16 @@ async fn verified_and_bound_domain_enters_route_table() {
 // ───────────────────────── API 權杖與 MCP（ADR 0008） ─────────────────────────
 
 impl Env {
+    /// 建立個人權杖，範圍為角色用得到的全部範圍（FR-MCP-09）
     async fn create_token(&self, cookie: &str, name: &str) -> String {
-        let (st, v) = self.call("POST", "/api/tokens", cookie, Some(json!({ "name": name }))).await;
+        let (_, me) = self.call("GET", "/api/me", cookie, None).await;
+        let mut scopes = vec!["caloud:read", "caloud:deploy", "caloud:delete"];
+        if matches!(me["role"].as_str(), Some("admin" | "super_admin")) {
+            scopes.push("caloud:admin");
+        }
+        let (st, v) = self
+            .call("POST", "/api/tokens", cookie, Some(json!({ "name": name, "scopes": scopes })))
+            .await;
         assert_eq!(st, StatusCode::CREATED, "{v}");
         v["token"].as_str().unwrap().to_string()
     }
@@ -8077,4 +8085,578 @@ async fn custom_domain_becomes_primary_and_rewrites_origin_vars() {
         .await
         .unwrap();
     assert_eq!(n, 1);
+}
+
+// ───────────────────────── MCP OAuth（FR-MCP-14、FR-MCP-09、FR-MCP-15，ADR 0046） ─────────────────────────
+
+/// 以 Client ID Metadata Document 識別的替身用戶端（開發模式允許 http 與本機位址）
+async fn spawn_cimd(name: &str) -> String {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let client_id = format!("http://{}/client.json", listener.local_addr().unwrap());
+    let doc = json!({ "client_id": client_id, "client_name": name,
+        "redirect_uris": ["http://localhost/callback", "https://claude.ai/api/mcp/auth_callback"],
+        "token_endpoint_auth_method": "none" });
+    let app = Router::new().route("/client.json", get(move || async move { Json(doc) }));
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    client_id
+}
+
+fn pkce() -> (String, String) {
+    use base64::Engine;
+    let verifier = format!("v{}", uuid::Uuid::new_v4().simple()).repeat(2);
+    let digest = ring::digest::digest(&ring::digest::SHA256, verifier.as_bytes());
+    (verifier, base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(digest.as_ref()))
+}
+
+fn hidden(html: &str, name: &str) -> String {
+    let key = format!("name=\"{name}\" value=\"");
+    let start = html.find(&key).unwrap_or_else(|| panic!("找不到 {name}")) + key.len();
+    html[start..].split('"').next().unwrap().replace("&amp;", "&")
+}
+
+fn query_param(location: &str, key: &str) -> Option<String> {
+    reqwest::Url::parse(location)
+        .unwrap()
+        .query_pairs()
+        .find(|(k, _)| k == key)
+        .map(|(_, v)| v.into_owned())
+}
+
+impl Env {
+    fn no_redirect(&self) -> reqwest::Client {
+        reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .unwrap()
+    }
+
+    /// 走完授權頁：回傳授權碼與 PKCE verifier；`keep` 為送出時勾選的範圍（caloud:read 一律送出）
+    async fn oauth_code(&self, cookie: &str, client_id: &str, scope: &str, keep: &[&str]) -> (String, String) {
+        let (verifier, challenge) = pkce();
+        let http = self.no_redirect();
+        let q = [
+            ("response_type", "code"),
+            ("client_id", client_id),
+            ("redirect_uri", "http://localhost:4567/callback"),
+            ("code_challenge", challenge.as_str()),
+            ("code_challenge_method", "S256"),
+            ("state", "st-1"),
+            ("scope", scope),
+            ("resource", &format!("{}/mcp", self.origin)),
+        ];
+        let res = http
+            .get(self.url("/oauth/authorize"))
+            .query(&q)
+            .header("cookie", cookie)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        let html = res.text().await.unwrap();
+        let mut form: Vec<(String, String)> = [
+            "client_id",
+            "redirect_uri",
+            "response_type",
+            "code_challenge",
+            "code_challenge_method",
+            "state",
+            "resource",
+            "requested_scope",
+            "csrf",
+        ]
+        .iter()
+        .map(|k| (k.to_string(), hidden(&html, k)))
+        .collect();
+        form.push(("scope".into(), "caloud:read".into()));
+        for k in keep {
+            form.push(("scope".into(), k.to_string()));
+        }
+        form.push(("decision".into(), "allow".into()));
+        let res = http
+            .post(self.url("/oauth/authorize"))
+            .header("cookie", cookie)
+            .header("origin", &self.origin)
+            .form(&form)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::FOUND);
+        let loc = res.headers()["location"].to_str().unwrap().to_string();
+        assert!(loc.starts_with("http://localhost:4567/callback?"), "{loc}");
+        assert_eq!(query_param(&loc, "state").as_deref(), Some("st-1"));
+        assert_eq!(query_param(&loc, "iss").as_deref(), Some(self.origin.as_str()));
+        (query_param(&loc, "code").unwrap(), verifier)
+    }
+
+    async fn oauth_token(&self, form: &[(&str, &str)]) -> (StatusCode, Value) {
+        let res = self.http.post(self.url("/oauth/token")).form(form).send().await.unwrap();
+        let st = res.status();
+        (st, res.json().await.unwrap())
+    }
+}
+
+#[tokio::test]
+async fn mcp_oauth_authorization_flow() {
+    let env = Env::new().await;
+    let client_id = spawn_cimd("Test Client").await;
+    let ping = r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#;
+
+    // 探索：401 指向受保護資源中繼資料
+    let (st, h, _) = env.mcp_raw(None, ping, &[]).await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED);
+    let wa = h["www-authenticate"].to_str().unwrap();
+    assert!(
+        wa.contains(&format!(
+            "resource_metadata=\"{}/.well-known/oauth-protected-resource/mcp\"",
+            env.origin
+        )),
+        "{wa}"
+    );
+    let pr: Value = env
+        .http
+        .get(env.url("/.well-known/oauth-protected-resource/mcp"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(pr["resource"], format!("{}/mcp", env.origin));
+    assert_eq!(pr["authorization_servers"], json!([env.origin]));
+    let asm: Value = env
+        .http
+        .get(env.url("/.well-known/oauth-authorization-server"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(asm["client_id_metadata_document_supported"], true);
+    assert_eq!(asm["code_challenge_methods_supported"], json!(["S256"]));
+    assert_eq!(asm["token_endpoint_auth_methods_supported"], json!(["none"]));
+    assert!(asm.get("registration_endpoint").is_none(), "不開放動態註冊");
+
+    let (admin, _) = env.login(acct(0xa1)).await;
+    let http = env.no_redirect();
+    let (_, challenge) = pkce();
+    let base_q = |redirect: &str| {
+        vec![
+            ("response_type".to_string(), "code".to_string()),
+            ("client_id".to_string(), client_id.clone()),
+            ("redirect_uri".to_string(), redirect.to_string()),
+            ("code_challenge".to_string(), challenge.clone()),
+            ("code_challenge_method".to_string(), "S256".to_string()),
+            ("state".to_string(), "s".to_string()),
+        ]
+    };
+
+    // 未登入（SameSite=Strict 的 cookie 不會跨站帶上）：導回管理介面確認登入
+    let res = http
+        .get(env.url("/oauth/authorize"))
+        .query(&base_q("http://localhost:1/callback"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::FOUND);
+    let loc = res.headers()["location"].to_str().unwrap().to_string();
+    assert!(query_param(&loc, "next").unwrap().starts_with("/oauth/authorize?"), "{loc}");
+
+    // 回呼網址不在 CIMD 清單：顯示錯誤，不轉址
+    let res = http
+        .get(env.url("/oauth/authorize"))
+        .query(&base_q("https://evil.example/cb"))
+        .header("cookie", &admin)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+    assert!(res.headers().get("location").is_none());
+    // 不是 CIMD 網址的 client_id（動態註冊的用戶端）
+    let mut q = base_q("http://localhost:1/callback");
+    q[1].1 = "abc123".into();
+    let res = http
+        .get(env.url("/oauth/authorize"))
+        .query(&q)
+        .header("cookie", &admin)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::BAD_REQUEST);
+    // 沒有 PKCE：轉址回用戶端帶錯誤
+    let mut q = base_q("http://localhost:1/callback");
+    q.retain(|(k, _)| k != "code_challenge_method");
+    let res = http
+        .get(env.url("/oauth/authorize"))
+        .query(&q)
+        .header("cookie", &admin)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::FOUND);
+    assert_eq!(
+        query_param(res.headers()["location"].to_str().unwrap(), "error").as_deref(),
+        Some("invalid_request")
+    );
+
+    // 授權頁：用戶端名稱、範圍、CSP、不含 JavaScript
+    let res = http
+        .get(env.url("/oauth/authorize"))
+        .query(&base_q("http://localhost:1/callback"))
+        .header("cookie", &admin)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let csp = res.headers()["content-security-policy"].to_str().unwrap().to_string();
+    assert!(
+        csp.contains("frame-ancestors 'none'") && csp.contains("form-action 'self' http://localhost:*"),
+        "{csp}"
+    );
+    assert!(!csp.contains("unsafe-inline"), "{csp}");
+    assert_eq!(res.headers()["cache-control"], "no-store");
+    let html = res.text().await.unwrap();
+    assert!(html.contains("Test Client") && html.contains("caloud:admin") && !html.contains("<script"));
+    // 跨站送出（沒有本站 Origin）被拒
+    let res = http
+        .post(env.url("/oauth/authorize"))
+        .header("cookie", &admin)
+        .form(&[("client_id", client_id.as_str()), ("decision", "allow")])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::FORBIDDEN);
+
+    // ── 只授權 caloud:read（取消 caloud:deploy）
+    let (code, verifier) = env.oauth_code(&admin, &client_id, "caloud:read caloud:deploy", &[]).await;
+    let redirect = "http://localhost:4567/callback";
+    let (st, v) = env
+        .oauth_token(&[
+            ("grant_type", "authorization_code"),
+            ("code", &code),
+            ("redirect_uri", redirect),
+            ("client_id", &client_id),
+            ("code_verifier", "x".repeat(50).as_str()),
+        ])
+        .await;
+    assert_eq!(
+        (st, v["error"].as_str()),
+        (StatusCode::BAD_REQUEST, Some("invalid_grant")),
+        "PKCE 不符"
+    );
+    let (st, t1) = env
+        .oauth_token(&[
+            ("grant_type", "authorization_code"),
+            ("code", &code),
+            ("redirect_uri", redirect),
+            ("client_id", &client_id),
+            ("code_verifier", &verifier),
+        ])
+        .await;
+    assert_eq!(st, StatusCode::OK, "{t1}");
+    assert_eq!(t1["scope"], "caloud:read");
+    assert_eq!(t1["expires_in"], 3600);
+    let at1 = t1["access_token"].as_str().unwrap().to_string();
+    assert!(at1.starts_with("cld_at_"));
+
+    // 範圍篩選：只有讀取工具；範圍外的工具說明缺少的範圍
+    let list = env.rpc(&at1, "tools/list", json!({})).await;
+    let names: Vec<&str> = list["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["name"].as_str().unwrap())
+        .collect();
+    assert!(names.contains(&"list_apps") && names.contains(&"get_issues"));
+    assert!(!names.contains(&"create_app") && !names.contains(&"delete_app") && !names.contains(&"set_user_role"));
+    let out = env
+        .rpc(&at1, "tools/call", json!({ "name": "deploy_app", "arguments": { "app_id": "x" } }))
+        .await;
+    assert_eq!(out["result"]["isError"], true);
+    assert!(out["result"]["content"][0]["text"].as_str().unwrap().contains("caloud:deploy"));
+    let who = env.tool(&at1, "whoami", json!({})).await;
+    assert_eq!(who["structuredContent"]["account"], format!("{:#x}", acct(0xa1)).to_lowercase());
+
+    // refresh 輪替；舊的 refresh token 重放 → 撤銷整個授權
+    let rt1 = t1["refresh_token"].as_str().unwrap().to_string();
+    let (st, t2) = env
+        .oauth_token(&[("grant_type", "refresh_token"), ("refresh_token", &rt1), ("client_id", &client_id)])
+        .await;
+    assert_eq!(st, StatusCode::OK, "{t2}");
+    let at2 = t2["access_token"].as_str().unwrap().to_string();
+    let (st, _, _) = env.mcp_raw(Some(&at2), ping, &[]).await;
+    assert_eq!(st, StatusCode::OK);
+    let (st, v) = env
+        .oauth_token(&[("grant_type", "refresh_token"), ("refresh_token", &rt1), ("client_id", &client_id)])
+        .await;
+    assert_eq!((st, v["error"].as_str()), (StatusCode::BAD_REQUEST, Some("invalid_grant")));
+    let (st, _, _) = env.mcp_raw(Some(&at2), ping, &[]).await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED, "重放後整個授權失效");
+    // 授權碼重放
+    let (st, _) = env
+        .oauth_token(&[
+            ("grant_type", "authorization_code"),
+            ("code", &code),
+            ("redirect_uri", redirect),
+            ("client_id", &client_id),
+            ("code_verifier", &verifier),
+        ])
+        .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+
+    // ── 授權 caloud:read＋caloud:deploy
+    let (code, verifier) = env
+        .oauth_code(&admin, &client_id, "caloud:read caloud:deploy", &["caloud:deploy"])
+        .await;
+    let (st, t3) = env
+        .oauth_token(&[
+            ("grant_type", "authorization_code"),
+            ("code", &code),
+            ("redirect_uri", redirect),
+            ("client_id", &client_id),
+            ("code_verifier", &verifier),
+        ])
+        .await;
+    assert_eq!(st, StatusCode::OK, "{t3}");
+    assert_eq!(t3["scope"], "caloud:read caloud:deploy");
+    let at3 = t3["access_token"].as_str().unwrap().to_string();
+    let list = env.rpc(&at3, "tools/list", json!({})).await;
+    let names: Vec<&str> = list["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["name"].as_str().unwrap())
+        .collect();
+    assert!(
+        names.contains(&"create_app") && !names.contains(&"delete_app"),
+        "沒有要求 caloud:delete"
+    );
+
+    // 我授權的應用程式
+    let (st, grants) = env.call("GET", "/api/oauth/grants", &admin, None).await;
+    assert_eq!(st, StatusCode::OK);
+    let grants = grants.as_array().unwrap();
+    assert_eq!(grants.len(), 1, "{grants:?}");
+    assert_eq!(grants[0]["client_name"], "Test Client");
+    assert_eq!(grants[0]["client_host"], "127.0.0.1");
+    assert_eq!(grants[0]["scopes"], json!(["caloud:read", "caloud:deploy"]));
+
+    // 30 天未使用 → 失效
+    sqlx::query("UPDATE oauth_grants SET last_used_at = 1")
+        .execute(&env.db)
+        .await
+        .unwrap();
+    let (st, _, _) = env.mcp_raw(Some(&at3), ping, &[]).await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED);
+    let rt3 = t3["refresh_token"].as_str().unwrap().to_string();
+    let (st, _) = env
+        .oauth_token(&[("grant_type", "refresh_token"), ("refresh_token", &rt3), ("client_id", &client_id)])
+        .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
+
+    // 用戶端撤銷與使用者撤銷
+    let (code, verifier) = env.oauth_code(&admin, &client_id, "caloud:read", &[]).await;
+    let (_, t4) = env
+        .oauth_token(&[
+            ("grant_type", "authorization_code"),
+            ("code", &code),
+            ("redirect_uri", redirect),
+            ("client_id", &client_id),
+            ("code_verifier", &verifier),
+        ])
+        .await;
+    let at4 = t4["access_token"].as_str().unwrap().to_string();
+    let res = env
+        .http
+        .post(env.url("/oauth/revoke"))
+        .form(&[("token", t4["refresh_token"].as_str().unwrap())])
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), StatusCode::OK);
+    let (st, _, _) = env.mcp_raw(Some(&at4), ping, &[]).await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED);
+    let (code, verifier) = env.oauth_code(&admin, &client_id, "caloud:read", &[]).await;
+    let (_, t5) = env
+        .oauth_token(&[
+            ("grant_type", "authorization_code"),
+            ("code", &code),
+            ("redirect_uri", redirect),
+            ("client_id", &client_id),
+            ("code_verifier", &verifier),
+        ])
+        .await;
+    let (_, grants) = env.call("GET", "/api/oauth/grants", &admin, None).await;
+    let gid = grants[0]["id"].as_str().unwrap().to_string();
+    let (st, _) = env.call("DELETE", &format!("/api/oauth/grants/{gid}"), &admin, None).await;
+    assert_eq!(st, StatusCode::NO_CONTENT);
+    let (st, _, _) = env.mcp_raw(Some(t5["access_token"].as_str().unwrap()), ping, &[]).await;
+    assert_eq!(st, StatusCode::UNAUTHORIZED);
+    let audits: Vec<String> = sqlx::query_scalar("SELECT action FROM audit_log WHERE action LIKE 'oauth_%'")
+        .fetch_all(&env.db)
+        .await
+        .unwrap();
+    assert!(
+        audits.contains(&"oauth_grant".to_string()) && audits.contains(&"oauth_revoke".to_string()),
+        "{audits:?}"
+    );
+}
+
+// FR-MCP-14：Member 看不到 caloud:admin；pending 不能授權；停用後 token 立即失效
+#[tokio::test]
+async fn mcp_oauth_follows_role() {
+    let env = Env::new().await;
+    let client_id = spawn_cimd("Role Client").await;
+    let (admin, _) = env.login(acct(0xa1)).await;
+    let (member, _) = env.login(acct(0xb2)).await;
+    let (_, challenge) = pkce();
+    let q = [
+        ("response_type", "code"),
+        ("client_id", client_id.as_str()),
+        ("redirect_uri", "http://localhost:9/callback"),
+        ("code_challenge", challenge.as_str()),
+        ("code_challenge_method", "S256"),
+    ];
+    let page = |cookie: String| {
+        let http = env.no_redirect();
+        let url = env.url("/oauth/authorize");
+        async move { http.get(url).query(&q).header("cookie", cookie).send().await.unwrap() }
+    };
+    let res = page(member.clone()).await;
+    assert_eq!(res.status(), StatusCode::FORBIDDEN, "pending 不能授權");
+    let member_acct = format!("{:#x}", acct(0xb2)).to_lowercase();
+    let (st, _) = env
+        .call(
+            "PUT",
+            &format!("/api/users/{member_acct}"),
+            &admin,
+            Some(json!({ "role": "member" })),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK);
+    let html = page(member.clone()).await.text().await.unwrap();
+    assert!(
+        html.contains("caloud:deploy") && !html.contains("caloud:admin"),
+        "Member 沒有 caloud:admin"
+    );
+
+    let redirect = "http://localhost:4567/callback";
+    let (code, verifier) = env
+        .oauth_code(&member, &client_id, "caloud:read caloud:admin", &["caloud:admin"])
+        .await;
+    let (st, t) = env
+        .oauth_token(&[
+            ("grant_type", "authorization_code"),
+            ("code", &code),
+            ("redirect_uri", redirect),
+            ("client_id", &client_id),
+            ("code_verifier", &verifier),
+        ])
+        .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(t["scope"], "caloud:read", "表單多送的範圍不會被接受");
+    let at = t["access_token"].as_str().unwrap().to_string();
+    let ping = r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#;
+    assert_eq!(env.mcp_raw(Some(&at), ping, &[]).await.0, StatusCode::OK);
+    let (st, _) = env
+        .call(
+            "PUT",
+            &format!("/api/users/{member_acct}"),
+            &admin,
+            Some(json!({ "role": "disabled" })),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(
+        env.mcp_raw(Some(&at), ping, &[]).await.0,
+        StatusCode::UNAUTHORIZED,
+        "停用後立即失效"
+    );
+}
+
+// FR-MCP-09：個人權杖的範圍；舊權杖擁有全部範圍；可用範圍與工具清單（ADR 0046 §8）
+#[tokio::test]
+async fn api_token_scopes() {
+    let env = Env::new().await;
+    let (admin, _) = env.login(acct(0xa1)).await;
+    let (member, _) = env.login(acct(0xb2)).await;
+    let member_acct = format!("{:#x}", acct(0xb2)).to_lowercase();
+    env.call(
+        "PUT",
+        &format!("/api/users/{member_acct}"),
+        &admin,
+        Some(json!({ "role": "member" })),
+    )
+    .await;
+
+    // 省略範圍＝只有 caloud:read
+    let (st, v) = env.call("POST", "/api/tokens", &admin, Some(json!({ "name": "ci" }))).await;
+    assert_eq!(st, StatusCode::CREATED, "{v}");
+    assert_eq!(v["api_token"]["scopes"], json!(["caloud:read"]));
+    assert_eq!(v["api_token"]["legacy"], false);
+    let read_only = v["token"].as_str().unwrap().to_string();
+    let list = env.rpc(&read_only, "tools/list", json!({})).await;
+    let names: Vec<&str> = list["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["name"].as_str().unwrap())
+        .collect();
+    assert!(names.contains(&"list_apps") && !names.contains(&"create_app") && !names.contains(&"set_user_role"));
+    let out = env
+        .rpc(
+            &read_only,
+            "tools/call",
+            json!({ "name": "delete_app", "arguments": { "app_id": "x", "confirm": true } }),
+        )
+        .await;
+    assert_eq!(out["result"]["isError"], true);
+    assert!(out["result"]["content"][0]["text"].as_str().unwrap().contains("caloud:delete"));
+
+    // 不合法的範圍
+    for (cookie, scopes) in [
+        (&member, json!(["caloud:read", "caloud:admin"])),
+        (&admin, json!(["caloud:deploy"])),
+        (&admin, json!(["caloud:read", "everything"])),
+    ] {
+        let (st, v) = env
+            .call("POST", "/api/tokens", cookie, Some(json!({ "name": "x", "scopes": scopes })))
+            .await;
+        assert_eq!(st, StatusCode::BAD_REQUEST, "{v}");
+    }
+
+    // 範圍功能之前建立的權杖：全部範圍
+    sqlx::query("UPDATE api_tokens SET scopes = NULL").execute(&env.db).await.unwrap();
+    let (_, list) = env.call("GET", "/api/tokens", &admin, None).await;
+    assert_eq!(list[0]["legacy"], true);
+    assert_eq!(list[0]["scopes"].as_array().unwrap().len(), 4);
+    let tools = env.rpc(&read_only, "tools/list", json!({})).await;
+    assert!(tools["result"]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|t| t["name"] == "set_user_role"));
+
+    // 可用範圍與工具：Member 沒有 caloud:admin
+    let (st, v) = env.call("GET", "/api/oauth/scopes", &member, None).await;
+    assert_eq!(st, StatusCode::OK);
+    let scopes: Vec<&str> = v["scopes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|x| x["scope"].as_str().unwrap())
+        .collect();
+    assert_eq!(scopes, ["caloud:read", "caloud:deploy", "caloud:delete"]);
+    assert_eq!(v["scopes"][0]["required"], true);
+    assert!(v["scopes"][1]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|t| t["name"] == "deploy_staging"));
+    let (_, v) = env.call("GET", "/api/oauth/scopes", &admin, None).await;
+    assert!(v["scopes"][3]["tools"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|t| t["name"] == "set_user_role"));
 }

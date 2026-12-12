@@ -299,16 +299,17 @@ GET 的回應另有 `tiers: [ { "id", "name", "min_len", "max_len", "quota" } ]`
 | GET | `/api/tokens` | member+ | FR-MCP-02（只列自己的） |
 | POST | `/api/tokens` | member+ | FR-MCP-02 |
 | DELETE | `/api/tokens/{id}` | 擁有者 | FR-MCP-02 |
+| GET | `/api/oauth/scopes` | member+ | FR-MCP-15（依自己的角色） |
 | GET | `/api/oauth/grants` | member+ | FR-MCP-15（只列自己的） |
 | DELETE | `/api/oauth/grants/{id}` | 擁有者 | FR-MCP-15 |
 
 **ApiToken**
 
 ```json
-{ "id": "uuid", "name": "Claude Desktop", "prefix": "cld_AbCd", "scopes": ["caloud:read"], "created_at": 0, "expires_at": 0, "last_used_at": null }
+{ "id": "uuid", "name": "Claude Desktop", "prefix": "cld_AbCd", "scopes": ["caloud:read"], "legacy": false, "created_at": 0, "expires_at": 0, "last_used_at": null }
 ```
 
-**POST /api/tokens** `{ "name": "Claude Desktop", "expires_in_days": 90, "scopes": ["caloud:read", "caloud:deploy"] }` → `201 { "token": "cld_…", "api_token": ApiToken }`。`token` 只在此回應出現一次。`name` 1–60 字；`expires_in_days` 1–365，預設 90；`scopes` 省略時為 `["caloud:read"]`，必須含 `caloud:read`，不可含角色用不到的範圍（Member 不可選 `caloud:admin`）→ 否則 `400`。範圍功能之前建立的權杖為全部四個範圍（ADR 0046）。`403`：pending。
+**POST /api/tokens** `{ "name": "Claude Desktop", "expires_in_days": 90, "scopes": ["caloud:read", "caloud:deploy"] }` → `201 { "token": "cld_…", "api_token": ApiToken }`。`token` 只在此回應出現一次。`name` 1–60 字；`expires_in_days` 1–365，預設 90；`scopes` 省略時為 `["caloud:read"]`，必須含 `caloud:read`，不可含角色用不到的範圍（Member 不可選 `caloud:admin`）→ 否則 `400`。範圍功能之前建立的權杖為全部四個範圍，`legacy: true`（ADR 0046）。稽核 `token_create` 的細節附上範圍。`403`：pending。
 
 **DELETE /api/tokens/{id}** → `204`；非自己的權杖回 `404`。
 
@@ -317,6 +318,8 @@ GET 的回應另有 `tiers: [ { "id", "name", "min_len", "max_len", "quota" } ]`
 ```json
 { "id": "uuid", "client_id": "https://claude.ai/oauth/mcp-oauth-client-metadata", "client_name": "Claude", "client_host": "claude.ai", "scopes": ["caloud:read"], "created_at": 0, "last_used_at": 0 }
 ```
+
+**GET /api/oauth/scopes** → `200 { "scopes": [{ "scope": "caloud:read", "label": "讀取：…", "required": true, "tools": [{ "name": "whoami", "title": "目前身分" }] }] }`：自己的角色用得到的範圍（Member 沒有 `caloud:admin`），每個範圍附上角色允許的工具；工具歸屬與 §5.3「範圍」欄相同。「連接 AI 助理」頁與建立權杖時使用。
 
 **GET /api/oauth/grants** → `200 [OAuthGrant]`：自己仍有效的授權。**DELETE /api/oauth/grants/{id}** → `204`，作廢該授權的所有 token 並寫入稽核 `oauth_revoke`；非自己的授權回 `404`。
 
@@ -340,14 +343,14 @@ Caloud 是 `/mcp` 的 OAuth 2.1 授權伺服器（FR-MCP-14）。`<origin>` 為 
 
 **GET /oauth/authorize** `?response_type=code&client_id=<CIMD 網址>&redirect_uri=…&code_challenge=…&code_challenge_method=S256&state=…[&scope=…][&resource=<origin>/mcp]` → 伺服器輸出的授權頁（`text/html`，不含 JavaScript）。
 
-- 抓取 `client_id` 的 CIMD：只接受 `https`、拒絕私有／迴路／鏈路本機位址、逾時 3 秒、上限 16 KB、不跟隨轉址、文件的 `client_id` 必須相同；快取 24 小時。
+- 抓取 `client_id` 的 CIMD：只接受 `https`、拒絕私有／迴路／鏈路本機位址（先解析再固定連到檢查過的位址）、逾時 3 秒、上限 16 KB、不跟隨轉址、文件的 `client_id` 必須相同、`token_endpoint_auth_method` 若有必須為 `none`、必須有 `redirect_uris`；`client_name` 缺少時以主機名稱顯示；快取 24 小時。開發模式（`CALOUD_PUBLIC_ORIGIN` 不是 `https://`）另接受 `http` 與本機位址，方便本機測試。
 - `redirect_uri` 必須完全符合 CIMD 的 `redirect_uris`；loopback（`http://localhost`、`http://127.0.0.1`）比對時忽略埠號；其他只接受 `https`。
 - `client_id`、`redirect_uri` 無效時頁面顯示錯誤，不轉址；其他參數錯誤轉址回 `redirect_uri` 帶 `error=invalid_request`。
-- 未登入 → `302 /?next=<本頁網址>`；pending／disabled → 頁面說明原因，沒有「允許」。
+- 未登入 → `302 /?next=<本頁網址>`：session cookie 為 `SameSite=Strict`，從其他網站跳轉過來時不會帶上，由管理介面確認登入後以同站導覽回到授權頁（只接受 `/oauth/authorize?` 開頭的 `next`）；pending／disabled → `403` 頁面說明原因，沒有「允許」。
 - 頁面顯示用戶端名稱（標示未經 Caloud 驗證）、回呼主機名稱、範圍核取方塊與各範圍的工具；`caloud:read` 必選；只列角色用得到的範圍。
 - 回應標頭：`Content-Security-Policy: default-src 'none'; style-src 'self'; img-src 'self'; frame-ancestors 'none'; form-action 'self' <回呼 origin>`、`Cache-Control: no-store`、`Referrer-Policy: no-referrer`。
 
-**POST /oauth/authorize**（`application/x-www-form-urlencoded`）：原授權參數、`csrf`、`scope`（勾選的範圍，可多值）、`decision`（`allow`｜`deny`）。需 session、`csrf` 與 session 相符且只能用一次、`Origin` 等於 `<origin>`，否則 `403`。`allow` → `302 <redirect_uri>?code=…&state=…`，寫入稽核 `oauth_grant`；`deny` → `302 <redirect_uri>?error=access_denied&state=…`。授權碼 10 分鐘內有效、只能用一次。
+**POST /oauth/authorize**（`application/x-www-form-urlencoded`）：原授權參數、`requested_scope`（用戶端原本要求的 `scope`）、`csrf`、`scope`（勾選的範圍，可多值）、`decision`（`allow`｜`deny`）。需 session、`Origin` 等於 `<origin>`、`csrf` 符合（由 session 雜湊與 `client_id`、`redirect_uri`、`code_challenge`、`state`、要求的範圍算出）且同一份表單只能送出一次，否則 `403` 頁面。只接受授權頁列出的範圍，`caloud:read` 一律包含。`allow` → `302 <redirect_uri>?code=…&iss=<origin>&state=…`，寫入稽核 `oauth_grant`；`deny` → `302 <redirect_uri>?error=access_denied&iss=<origin>&state=…`。授權碼 10 分鐘內有效、只能用一次。
 
 **POST /oauth/token**（只接受 `application/x-www-form-urlencoded`）
 
@@ -356,6 +359,8 @@ Caloud 是 `/mcp` 的 OAuth 2.1 授權伺服器（FR-MCP-14）。`<origin>` 為 
 - 錯誤一律為 RFC 6749 格式 `{ "error": "…", "error_description": "…" }`；`Cache-Control: no-store`。
 
 **POST /oauth/revoke**（RFC 7009）`token`[、`token_type_hint`] → `200`（token 不存在也回 `200`），作廢該 token 所屬的整個授權。
+
+`/oauth/*` 依來源 IP 限速，與 `/api/**` 寫入同一類（每分鐘 120 次）。經 OAuth 的 MCP 操作，稽核來源為 `via=mcp:oauth:<用戶端名稱>:<授權 ID 前 8 碼>`。
 
 ### 3.6 後台（Admin API）
 

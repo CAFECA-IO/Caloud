@@ -40,6 +40,83 @@ impl Role {
     }
 }
 
+/// MCP 範圍（FR-MCP-09，[ADR 0046](../../../docs/adr/0046-mcp-oauth.md) §7）：OAuth 授權與個人權杖共用。
+/// 實際權限為範圍與使用者目前角色的交集；工具歸屬只定義在 [`Scope::for_tool`]。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Scope {
+    Read,
+    Deploy,
+    Delete,
+    Admin,
+}
+
+impl Scope {
+    pub const ALL: [Scope; 4] = [Scope::Read, Scope::Deploy, Scope::Delete, Scope::Admin];
+
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Scope::Read => "caloud:read",
+            Scope::Deploy => "caloud:deploy",
+            Scope::Delete => "caloud:delete",
+            Scope::Admin => "caloud:admin",
+        }
+    }
+    pub fn parse(s: &str) -> Option<Self> {
+        Scope::ALL.into_iter().find(|x| x.as_str() == s)
+    }
+    /// 以空白分隔的範圍字串（OAuth `scope` 參數）；不認得的值略過，結果排序、去重
+    pub fn parse_list(s: &str) -> Vec<Scope> {
+        let mut v: Vec<Scope> = s.split_whitespace().filter_map(Scope::parse).collect();
+        v.sort();
+        v.dedup();
+        v
+    }
+    /// 以空白連接（OAuth 回應與資料庫欄位）
+    pub fn join(list: &[Scope]) -> String {
+        list.iter().map(Scope::as_str).collect::<Vec<_>>().join(" ")
+    }
+    /// 授權頁與權杖頁的說明
+    pub fn label(&self) -> &'static str {
+        match self {
+            Scope::Read => "讀取：身分、App、網域、專案狀態、驗證結果與 log",
+            Scope::Deploy => "部署與設定：建立、更新、部署、停止 App，網域的新增、驗證與指向，部署 staging",
+            Scope::Delete => "刪除：刪除 App、網域，移除或釋出托管網域（仍須確認）",
+            Scope::Admin => "使用者管理：列出使用者、變更角色",
+        }
+    }
+    /// 這個角色用得到的範圍（Member 沒有 `caloud:admin`）
+    pub fn available(role: Role) -> Vec<Scope> {
+        Scope::ALL.into_iter().filter(|s| *s != Scope::Admin || role.is_admin()).collect()
+    }
+    /// 工具所屬的範圍（docs/06 §5.3「範圍」欄）；未列出的工具不屬於任何範圍
+    pub fn for_tool(tool: &str) -> Option<Scope> {
+        Some(match tool {
+            "whoami"
+            | "list_apps"
+            | "get_app"
+            | "get_app_logs"
+            | "list_domains"
+            | "list_my_domains"
+            | "get_project_status"
+            | "list_verifications"
+            | "get_verification"
+            | "get_issues"
+            | "get_logs"
+            | "wait_for_verification"
+            | "get_report" => Scope::Read,
+            "create_app" | "create_git_app" | "update_app" | "deploy_app" | "stop_app" | "create_domain" | "verify_domain"
+            | "bind_domain" | "host_domain" | "verify_my_domain" | "set_domain_host" | "claim_domain" | "deploy_staging" => Scope::Deploy,
+            "delete_app" | "delete_domain" | "remove_domain_host" | "release_domain" => Scope::Delete,
+            "list_users" | "set_user_role" => Scope::Admin,
+            _ => return None,
+        })
+    }
+    /// 這個範圍是否涵蓋工具
+    pub fn allows(&self, tool: &str) -> bool {
+        Scope::for_tool(tool) == Some(*self)
+    }
+}
+
 #[derive(Debug, Clone, Serialize, sqlx::FromRow)]
 pub struct User {
     pub account: String,
@@ -163,9 +240,19 @@ pub struct ApiToken {
     pub id: String,
     pub name: String,
     pub prefix: String,
+    /// FR-MCP-09：以空白分隔；NULL＝範圍功能之前建立的權杖（全部範圍），API 回傳時展開
+    #[serde(skip)]
+    pub scopes: Option<String>,
     pub created_at: i64,
     pub expires_at: i64,
     pub last_used_at: Option<i64>,
+}
+
+impl ApiToken {
+    /// 權杖的範圍；舊權杖為全部範圍
+    pub fn scope_list(&self) -> Vec<Scope> {
+        self.scopes.as_deref().map(Scope::parse_list).unwrap_or_else(|| Scope::ALL.to_vec())
+    }
 }
 
 /// 平臺專案（FR-GH-04、FR-AN-10，docs/06 §3.7）
@@ -214,4 +301,25 @@ pub struct AnalysisRow {
     pub created_at: i64,
     /// `user` | `auto`（ADR 0024）
     pub confirmed_via: Option<String>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // FR-MCP-09：範圍解析、角色可用範圍、工具歸屬
+    #[test]
+    fn scopes_parse_and_cover_tools() {
+        assert_eq!(
+            Scope::parse_list("caloud:deploy caloud:read  unknown caloud:read"),
+            vec![Scope::Read, Scope::Deploy]
+        );
+        assert_eq!(Scope::join(&[Scope::Read, Scope::Delete]), "caloud:read caloud:delete");
+        assert!(!Scope::available(Role::Member).contains(&Scope::Admin));
+        assert_eq!(Scope::available(Role::Admin), Scope::ALL.to_vec());
+        assert!(Scope::Read.allows("get_issues"));
+        assert!(!Scope::Read.allows("delete_app"));
+        assert!(Scope::Delete.allows("delete_app"));
+        assert_eq!(Scope::for_tool("nope"), None);
+    }
 }

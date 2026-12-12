@@ -9,7 +9,7 @@
 #   6. compose 政策的每個禁用鍵都列在 07-security.md
 #   7. docs/ 內的相對連結都指向存在的檔案
 #   8. web/ds/theme.css 的淺色與兩個深色區塊都完整定義語意 Token
-#   9. MCP 工具（crates/caloud-api/src/mcp.rs）與 06-api-spec.md §5.3 的工具表一一對應
+#   9. MCP 工具（crates/caloud-api/src/mcp.rs）與 06-api-spec.md §5.3 的工具表一一對應，範圍欄與 Scope::for_tool 一致
 #
 # 相容 macOS 內建 bash 3.2 與 Linux。
 set -u
@@ -124,6 +124,31 @@ doc_tools=$(awk '/^### 5\.3/{f=1;next} /^##/{f=0} f' "$API" | grep -oE '^\| `[a-
 [ -z "$code_tools" ] && err "在 $MCP 找不到工具定義"
 for t in $code_tools; do echo "$doc_tools" | grep -qx "$t" || err "MCP 工具 $t 未列在 $API §5.3"; done
 for t in $doc_tools; do echo "$code_tools" | grep -qx "$t" || err "$API §5.3 的工具 $t 沒有實作"; done
+
+# ---------------------------------------------------------------- 9b
+# FR-MCP-09、ADR 0046：§5.3 每個工具的「範圍」欄與 caloud-core::model 的 Scope::for_tool 一致
+section "MCP 工具的範圍與 $API §5.3 一致"
+MODEL=crates/caloud-core/src/model.rs
+code_scopes=$(awk '
+  /pub fn for_tool/ {f=1; next}
+  f && /pub fn allows/ {f=0}
+  f {
+    line=$0
+    while (match(line, /"[a-z0-9_]+"/)) { buf=buf " " substr(line, RSTART+1, RLENGTH-2); line=substr(line, RSTART+RLENGTH) }
+    if (match($0, /Scope::(Read|Deploy|Delete|Admin)/)) {
+      sc=tolower(substr($0, RSTART+7, RLENGTH-7)); n=split(buf, a, " ")
+      for (i=1; i<=n; i++) print a[i] " caloud:" sc
+      buf=""
+    }
+  }' "$MODEL" | sort -u)
+doc_scopes=$(awk '/^### 5\.3/{f=1;next} /^##/{f=0} f' "$API" | grep -E '^\| `[a-z0-9_]+` \|' |
+  sed -E 's/^\| `([a-z0-9_]+)` \|.*\| `(caloud:[a-z]+)` \|[[:space:]]*$/\1 \2/; t; s/^\| `([a-z0-9_]+)` \|.*/\1 -/' | sort -u)
+for t in $doc_tools; do
+  d=$(echo "$doc_scopes" | awk -v t="$t" '$1==t {print $2}')
+  c=$(echo "$code_scopes" | awk -v t="$t" '$1==t {print $2}')
+  [ -n "$c" ] || err "MCP 工具 $t 不屬於任何範圍（$MODEL 的 Scope::for_tool）"
+  [ "$d" = "$c" ] || err "$API §5.3 的工具 $t 範圍為 ${d:-（未標）}，程式為 ${c:-（未定義）}"
+done
 
 echo
 if [ "$fail" -ne 0 ]; then

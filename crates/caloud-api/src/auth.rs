@@ -312,6 +312,21 @@ impl CurrentUser {
     }
 }
 
+/// 由 session cookie 取得使用者（含 pending）與 session 的雜湊；OAuth 授權頁用（ADR 0046）
+pub(crate) async fn session_user(s: &AppState, headers: &axum::http::HeaderMap) -> Option<(User, String)> {
+    let jar = CookieJar::from_headers(headers);
+    let hash = hash_token(jar.get(COOKIE)?.value());
+    let user: Option<User> =
+        sqlx::query_as("SELECT u.* FROM sessions s JOIN users u ON u.account = s.account WHERE s.token_hash = ? AND s.expires_at > ?")
+            .bind(&hash)
+            .bind(now())
+            .fetch_optional(&s.db)
+            .await
+            .ok()
+            .flatten();
+    user.map(|u| (u, hash))
+}
+
 impl FromRequestParts<AppState> for CurrentUser {
     type Rejection = ApiError;
 

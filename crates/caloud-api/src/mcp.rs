@@ -4,13 +4,13 @@
 //! 所有資源操作都經由 `service`，權限與稽核和 REST 完全相同。
 use crate::error::ApiError;
 use crate::service::{AppInput, BindInput};
-use crate::{service, tokens, AppState, CurrentUser};
+use crate::{oauth, service, tokens, AppState, CurrentUser};
 use axum::body::Bytes;
 use axum::extract::State;
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
-use caloud_core::model::Role;
+use caloud_core::model::{Role, Scope};
 use serde_json::{json, Map, Value};
 
 /// 支援的協定版本，第一個為最新
@@ -71,17 +71,24 @@ pub async fn post(State(s): State<AppState>, headers: HeaderMap, body: Bytes) ->
         }
     }
     let auth = headers.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok());
+    // ADR 0046：401 指向受保護資源中繼資料，支援 OAuth 的用戶端據此開始授權
     let unauthorized = || {
         (
             StatusCode::UNAUTHORIZED,
-            [(header::WWW_AUTHENTICATE, "Bearer realm=\"caloud\"")],
-            Json(json!({ "error": "請在 Authorization 標頭帶入有效的 API 權杖（Bearer cld_…）或專案唯讀金鑰（Bearer cld_ro_…）。可在 Caloud 的「API 權杖」頁或專案設定建立。" })),
+            [(header::WWW_AUTHENTICATE, oauth::www_authenticate(&s))],
+            Json(json!({ "error": "需要授權：支援 OAuth 的用戶端（例如 Claude）會自動開啟 Caloud 授權頁；其他用戶端請在 Authorization 標頭帶入個人權杖（Bearer cld_…）或專案唯讀金鑰（Bearer cld_ro_…）。" })),
         )
             .into_response()
     };
     let bearer = auth.and_then(|a| a.strip_prefix("Bearer ")).map(str::trim);
-    // 專案唯讀金鑰也以 cld_ 開頭，必須先判斷（ADR 0028）
-    let me = if let Some(key) = bearer.filter(|k| k.starts_with(service::keys::KEY_PREFIX)) {
+    // 專案唯讀金鑰與 OAuth token 也以 cld_ 開頭，必須先判斷（ADR 0028、ADR 0046）
+    let me = if let Some(tok) = bearer.filter(|k| k.starts_with(oauth::ACCESS_PREFIX)) {
+        match oauth::authenticate(&s, tok).await {
+            Ok((me, scopes)) => Caller::User(me, Some(scopes)),
+            Err(ApiError::Unauthorized) => return unauthorized(),
+            Err(e) => return e.into_response(),
+        }
+    } else if let Some(key) = bearer.filter(|k| k.starts_with(service::keys::KEY_PREFIX)) {
         match service::keys::authenticate(&s, key).await {
             Ok((project, _)) => Caller::Project(project),
             Err(ApiError::Unauthorized) => return unauthorized(),
@@ -89,7 +96,7 @@ pub async fn post(State(s): State<AppState>, headers: HeaderMap, body: Bytes) ->
         }
     } else {
         match tokens::authenticate(&s, auth).await {
-            Ok(me) => Caller::User(me),
+            Ok((me, scopes)) => Caller::User(me, Some(scopes)),
             Err(ApiError::Unauthorized) => return unauthorized(),
             Err(e) => return e.into_response(),
         }
@@ -135,23 +142,37 @@ fn invalid_params(msg: impl Into<String>) -> RpcError {
     RpcError(-32602, msg.into())
 }
 
-/// 呼叫者：使用者權杖，或專案唯讀金鑰（只能讀這個專案的驗證）
+/// 呼叫者：使用者（OAuth token 與個人權杖都帶範圍，None＝不限），或專案唯讀金鑰（只能讀這個專案的驗證）
 enum Caller {
-    User(CurrentUser),
+    User(CurrentUser, Option<Vec<Scope>>),
     Project(String),
 }
 
 impl Caller {
-    /// 這個呼叫者可用的工具
-    fn tools(&self) -> Vec<Tool> {
+    /// 角色允許的工具（不看範圍）
+    fn role_tools(&self) -> Vec<Tool> {
         match self {
-            Caller::User(me) => tools()
+            Caller::User(me, _) => tools()
                 .into_iter()
                 .filter(|t| me.role().is_admin() || !is_admin_tool(t))
                 .chain(agent_tools(true))
                 .collect(),
             Caller::Project(_) => agent_tools(false),
         }
+    }
+    /// 範圍是否涵蓋工具（FR-MCP-09）
+    fn in_scope(&self, t: &Tool) -> bool {
+        match self {
+            Caller::User(_, Some(scopes)) => {
+                let name = t.def["name"].as_str().unwrap_or_default();
+                scopes.iter().any(|sc| sc.allows(name))
+            }
+            _ => true,
+        }
+    }
+    /// 這個呼叫者可用的工具：角色 ∩ 範圍
+    fn tools(&self) -> Vec<Tool> {
+        self.role_tools().into_iter().filter(|t| self.in_scope(t)).collect()
     }
 }
 
@@ -165,8 +186,8 @@ async fn dispatch(s: &AppState, me: &Caller, method: &str, params: &Value) -> Re
                 "capabilities": { "tools": { "listChanged": false } },
                 "serverInfo": server_info(&s.cfg.public_origin),
                 "instructions": match me {
-                    Caller::User(u) if u.role().is_admin() => INSTRUCTIONS,
-                    Caller::User(_) => MEMBER_INSTRUCTIONS,
+                    Caller::User(u, _) if u.role().is_admin() => INSTRUCTIONS,
+                    Caller::User(..) => MEMBER_INSTRUCTIONS,
                     Caller::Project(_) => AGENT_INSTRUCTIONS,
                 },
             }))
@@ -182,10 +203,18 @@ async fn dispatch(s: &AppState, me: &Caller, method: &str, params: &Value) -> Re
                 .and_then(Value::as_str)
                 .ok_or_else(|| invalid_params("缺少工具名稱 name"))?;
             let tool = me
-                .tools()
+                .role_tools()
                 .into_iter()
                 .find(|t| t.def["name"] == name)
                 .ok_or_else(|| invalid_params(format!("未知的工具：{name}")))?;
+            // FR-MCP-09：角色允許但範圍不含的工具，說明缺少哪個範圍
+            if !me.in_scope(&tool) {
+                let need = Scope::for_tool(name).map(|x| x.as_str()).unwrap_or("caloud:read");
+                let msg = format!(
+                    "這個連線沒有 `{need}` 範圍，無法使用 {name}。請在 Caloud 的「連接 AI 助理」頁撤銷這個應用程式後重新連線，並在授權頁勾選需要的範圍。"
+                );
+                return Ok(json!({ "content": [{ "type": "text", "text": msg }], "isError": true }));
+            }
             let empty = Map::new();
             let args = match params.get("arguments") {
                 None | Some(Value::Null) => &empty,
@@ -196,7 +225,7 @@ async fn dispatch(s: &AppState, me: &Caller, method: &str, params: &Value) -> Re
             let out = if is_agent_tool(name) {
                 let pid = match me {
                     Caller::Project(p) => Ok(p.clone()),
-                    Caller::User(u) => {
+                    Caller::User(u, _) => {
                         let id = args.get("project_id").and_then(Value::as_str).unwrap_or_default();
                         service::projects::owned(s, u, id).await.map(|p| p.id)
                     }
@@ -207,7 +236,7 @@ async fn dispatch(s: &AppState, me: &Caller, method: &str, params: &Value) -> Re
                 }
             } else {
                 match me {
-                    Caller::User(u) => call(s, u, name, Args(args)).await?,
+                    Caller::User(u, _) => call(s, u, name, Args(args)).await?,
                     Caller::Project(_) => return Err(invalid_params(format!("未知的工具：{name}"))),
                 }
             };
@@ -223,6 +252,28 @@ async fn dispatch(s: &AppState, me: &Caller, method: &str, params: &Value) -> Re
         }
         _ => Err(RpcError(-32601, format!("不支援的方法：{method}"))),
     }
+}
+
+/// `GET /api/oauth/scopes`：這個使用者可用的範圍與各範圍的工具（「連接 AI 助理」頁、FR-MCP-15）
+pub async fn scopes(me: CurrentUser) -> Json<Value> {
+    let caller = Caller::User(me, None);
+    let tools = caller.role_tools();
+    let role = match &caller {
+        Caller::User(u, _) => u.role(),
+        Caller::Project(_) => Role::Disabled,
+    };
+    let list: Vec<Value> = Scope::available(role)
+        .into_iter()
+        .map(|sc| {
+            let items: Vec<Value> = tools
+                .iter()
+                .filter(|t| sc.allows(t.def["name"].as_str().unwrap_or_default()))
+                .map(|t| json!({ "name": t.def["name"], "title": t.def["title"] }))
+                .collect();
+            json!({ "scope": sc.as_str(), "label": sc.label(), "required": sc == Scope::Read, "tools": items })
+        })
+        .collect();
+    Json(json!({ "scopes": list }))
 }
 
 // ───────────────────────── 工具定義 ─────────────────────────
@@ -944,6 +995,15 @@ mod tests {
             let destructive = d["annotations"]["destructiveHint"].as_bool().unwrap();
             let needs_confirm = d["inputSchema"]["required"].as_array().unwrap().contains(&json!("confirm"));
             assert_eq!(destructive, needs_confirm, "{}", d["name"]);
+            // FR-MCP-09：每個工具都屬於一個範圍；刪除類工具一律是 caloud:delete，唯讀工具是 caloud:read（使用者管理為 caloud:admin）
+            let name = d["name"].as_str().unwrap();
+            let scope = Scope::for_tool(name).unwrap_or_else(|| panic!("{name} 沒有範圍"));
+            if destructive {
+                assert_eq!(scope, Scope::Delete, "{name}");
+            }
+            if d["annotations"]["readOnlyHint"].as_bool().unwrap() {
+                assert!(matches!(scope, Scope::Read | Scope::Admin), "{name}");
+            }
         }
     }
 }

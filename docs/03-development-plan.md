@@ -186,9 +186,9 @@
 | M7-55 | 自訂網域成為主要網址：主要主機名稱（自動與指定）、介面與 MCP 改用主要網址、`CALOUD_HOST`／`CALOUD_ORIGIN`、主要網址改變時改寫用戶變數（[ADR 0045](adr/0045-primary-host.md)） | FR-DOM-18 | 🚧 |
 | M7-56 | 品牌標誌改為「鯨尾雲」：重繪圖形、橫式標誌淺／深色、favicon 小尺寸版與 16px 專用版，間隙改用遮罩挖空；`build.sh` 一併產生 `logo-small.svg`；Edge 狀態頁、caloud.tw 形象頁與手冊改用新標誌（docs/04 §4.1） | FR-UI-04 | 🚧 |
 | M7-57 | 專案「設定」分頁手機排版：新增 `c-table--stack`（≤ 640px 逐列堆疊），套用在服務、判斷與依據、AI Agent 唯讀金鑰表格；`c-code` 改為放不下才斷字（docs/04 §3、docs/05 Table） | FR-UI-11 | 🚧 |
-| M7-58 | MCP OAuth 2.1 授權伺服器：中繼資料、CIMD 抓取（防 SSRF）、伺服器輸出的授權頁（CSP、CSRF）、授權碼與 PKCE、token 發放與輪替、撤銷、閒置失效、稽核；`/mcp` 接受 `cld_at_`；claude.ai／Claude Desktop／Claude Code 實機測試（[ADR 0046](adr/0046-mcp-oauth.md)） | FR-MCP-03、FR-MCP-14 | ⬜ |
-| M7-59 | MCP 範圍：工具歸屬範圍、`tools/list` 篩選、範圍外錯誤訊息；個人權杖加 `scopes`（既有權杖設為全部範圍）；`check-docs.sh` 檢查 §5.3 每個工具都有範圍（[ADR 0046](adr/0046-mcp-oauth.md)） | FR-MCP-09 | ⬜ |
-| M7-60 | 「連接 AI 助理」頁：用戶端分頁、可用工具、我授權的應用程式、自動化用的權杖（含範圍）（[ADR 0046](adr/0046-mcp-oauth.md)） | FR-MCP-08、FR-MCP-12、FR-MCP-15 | ⬜ |
+| M7-58 | MCP OAuth 2.1 授權伺服器：中繼資料、CIMD 抓取（防 SSRF）、伺服器輸出的授權頁（CSP、CSRF）、授權碼與 PKCE、token 發放與輪替、撤銷、閒置失效、稽核；`/mcp` 接受 `cld_at_`；claude.ai／Claude Desktop／Claude Code 實機測試（[ADR 0046](adr/0046-mcp-oauth.md)）；伺服器端已完成並有整合測試，待實機測試 | FR-MCP-03、FR-MCP-14 | 🚧 |
+| M7-59 | MCP 範圍：工具歸屬範圍、`tools/list` 篩選、範圍外錯誤訊息；個人權杖加 `scopes`（既有權杖設為全部範圍）；`check-docs.sh` 檢查 §5.3 每個工具都有範圍（[ADR 0046](adr/0046-mcp-oauth.md)）；`GET /api/oauth/scopes` 提供範圍與工具清單 | FR-MCP-09 | ✅ |
+| M7-60 | 「連接 AI 助理」頁：用戶端分頁、可用工具、我授權的應用程式、自動化用的權杖（含範圍）（[ADR 0046](adr/0046-mcp-oauth.md)） | FR-MCP-08、FR-MCP-12、FR-MCP-15 | ✅ |
 
 ### M8 訂閱與上線
 

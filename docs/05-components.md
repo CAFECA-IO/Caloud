@@ -68,7 +68,7 @@
 | Menu | `c-menu`、`c-menu__list`、`c-menu__item`、`c-menu__item--danger` | 「更多」選單（`<details>`） | FR-UI-14 |
 | Card | `c-card`、`c-card__header`、`c-card__title`、`c-card__body`、`c-card__body--flush` | 內容分區；`--flush` 給表格 | — |
 | Stat | `c-stat`、`c-stat__label`、`c-stat__value`、`c-stat__meta` | 總覽數字卡，可為連結 | FR-UI-09 |
-| Table | `c-table-wrap`、`c-table`、`c-table--stack`、`c-table__primary`、`c-table__secondary`、`c-table__actions` | 資料列表；可點擊列加 `is-clickable`。`--stack`：寬度 ≤ 640px 時表頭隱藏、每列堆疊成一張卡片，欄名取自 `td` 的 `data-label` 顯示在值的左側；沒有 `data-label` 的格佔滿整列（列標題、長文字、操作），空的格隱藏 | FR-UI-11 |
+| Table | `c-table-wrap`、`c-table`、`c-table--stack`、`c-table__primary`、`c-table__secondary`、`c-table__actions` | 資料列表；可點擊列加 `is-clickable`。`--stack`：寬度 ≤ 640px 時表頭隱藏、每列堆疊成一張卡片，欄名取自 `td` 的 `data-label` 顯示在值的左側；沒有 `data-label` 的格佔滿整列（列標題、長文字、操作），空的格隱藏；在 `c-card__body--flush` 內時列自帶左右內距 | FR-UI-11 |
 | Badge | `c-badge`、`c-badge__dot`、`c-badge--success`、`c-badge--warning`、`c-badge--danger`、`c-badge--accent`、`c-badge--admin`、`c-badge--pulse`、`c-badge--icon` | 狀態（StatusPill）與分類標籤（`UI.tag`）；`--icon` 只顯示圖示，文字在 `aria-label` 與浮動 Tooltip（ADR 0029 §5）；數字類維持文字 | FR-UI-04、FR-UI-15 |
 | Banner | `c-banner`、`c-banner__body`、`c-banner--success`、`c-banner--warning`、`c-banner--danger` | 頁面層級提示、待處理事項；`--success` 為「沒有需要處理的事項」 | FR-UI-09 |
 | InlineMessage | `c-msg`、`c-msg--danger` | 頁面載入錯誤 | — |
@@ -81,7 +81,7 @@
 | Drawer | `c-drawer`、`c-drawer__header`、`c-drawer__heading`、`c-drawer__title`、`c-drawer__body`、`c-drawer__footer` | 右側面板，檢視／編輯單一資源 | FR-UI-10 |
 | ConfirmDialog | `c-dialog`、`c-dialog--wide`、`c-dialog__body`、`c-dialog__title`、`c-dialog__actions` | 破壞性操作確認；`--wide`（640px）放差異等較寬內容 | FR-UI-03 |
 | Toast | `c-toast-region`、`c-toast`、`c-toast--success`、`c-toast--danger` | 操作結果短暫回饋 | FR-UI-05 |
-| Login | `c-login`、`c-login__panel`、`c-login__mark`、`c-login__title`、`c-login__desc`、`c-login__alt` | 登入與等待核准畫面；`__mark` 為品牌標誌圖（04 §4.1）；`__alt` 為次要登入方式與切換帳號說明 | FR-AUTH-01、FR-USER-04、FR-AUTH-09 |
+| Login | `c-login`、`c-login__panel`、`c-login__mark`、`c-login__title`、`c-login__desc`、`c-login__alt`、`c-login__form` | 登入與等待核准畫面，也用於伺服器輸出的 MCP 授權頁（ADR 0046）；`__mark` 為品牌標誌圖（04 §4.1）；`__alt` 為次要登入方式、切換帳號說明與授權範圍清單；`__form` 為授權頁的表單（整列寬） | FR-AUTH-01、FR-USER-04、FR-AUTH-09、FR-MCP-14 |
 | QRCode | `c-qr` | 跨裝置登入的 QR code（SVG，白底留白） | FR-AUTH-09 |
 | Layout | `l-stack`、`l-row`、`l-grid`、`l-spacer` | 垂直堆疊／水平排列／自動欄格／撐開空間 | — |
 | Utilities | `u-muted`、`u-small`、`u-mono`、`u-nowrap`、`u-truncate`、`u-hidden`、`u-sr-only` | 次要色／小字／等寬／不換行／截斷／隱藏／僅報讀器 | — |

@@ -13,6 +13,7 @@ pub mod github;
 pub mod guard;
 mod mcp;
 mod my_domains;
+pub mod oauth;
 mod projects;
 pub mod service;
 mod tokens;
@@ -135,6 +136,16 @@ pub fn router(state: AppState) -> Router {
         .route("/api/tokens", get(tokens::list).post(tokens::create))
         .route("/api/tokens/{id}", delete(tokens::remove))
         .route("/mcp", post(mcp::post).get(mcp::method_not_allowed).delete(mcp::method_not_allowed))
+        // MCP OAuth 2.1 授權伺服器（ADR 0046，docs/06 §3.9）
+        .route("/.well-known/oauth-protected-resource", get(oauth::protected_resource))
+        .route("/.well-known/oauth-protected-resource/mcp", get(oauth::protected_resource))
+        .route("/.well-known/oauth-authorization-server", get(oauth::authorization_server))
+        .route("/oauth/authorize", get(oauth::authorize_page).post(oauth::authorize_submit))
+        .route("/oauth/token", post(oauth::token))
+        .route("/oauth/revoke", post(oauth::revoke))
+        .route("/api/oauth/scopes", get(mcp::scopes))
+        .route("/api/oauth/grants", get(oauth::list_grants))
+        .route("/api/oauth/grants/{id}", delete(oauth::delete_grant))
         // 後台（ADR 0010）
         .route("/api/admin/domain-pools", get(admin::list_pools).post(admin::create_pool))
         .route("/api/admin/domain-pools/{root}", put(admin::update_pool).delete(admin::delete_pool))

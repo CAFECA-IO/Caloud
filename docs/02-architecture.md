@@ -243,9 +243,9 @@ MCP 用戶端 ──POST /mcp (Bearer cld_…)──► mcp.rs ──► service
 | `claim_tiers` | 自增 `id` | 平臺子網域的等級：名稱、最少與最多字數（1–63，不可重疊）、預設配額（ADR 0043） | FR-DOM-17 |
 | `claim_limits` | `(account, tier)` | 個別用戶在某等級的配額（覆蓋預設）；等級或用戶刪除時一併刪除 | FR-DOM-17 |
 | `audit_log` | 自增 `id` | 操作者、動作、對象、細節、時間 | FR-AUD-01 |
-| `api_tokens` | `id`（UUID） | 擁有者、名稱、token 雜湊、前綴、範圍（`scopes`，JSON 陣列）、建立／到期／最後使用時間 | FR-MCP-02、FR-MCP-03、FR-MCP-09 |
+| `api_tokens` | `id`（UUID） | 擁有者、名稱、token 雜湊、前綴、範圍（`scopes`，以空白分隔；NULL＝範圍功能之前建立，視為全部範圍）、建立／到期／最後使用時間 | FR-MCP-02、FR-MCP-03、FR-MCP-09 |
 | `oauth_clients` | `client_id`（CIMD 網址） | OAuth 用戶端快取（[ADR 0046](adr/0046-mcp-oauth.md)）：名稱、`redirect_uris`、文件抓取時間、最後使用時間 | FR-MCP-14 |
-| `oauth_codes` | 授權碼雜湊 | 用戶端、使用者、`redirect_uri`、`code_challenge`、範圍、`resource`、到期（10 分鐘）、已使用 | FR-MCP-14 |
+| `oauth_codes` | 授權碼雜湊 | 用戶端、使用者、`redirect_uri`、`code_challenge`、範圍、`resource`、表單 CSRF 雜湊（唯一，同一份表單只能送出一次）、到期（10 分鐘）、已使用、換發出的授權 | FR-MCP-14 |
 | `oauth_grants` | `id`（UUID） | 使用者 × 用戶端的授權：範圍、建立／最後使用／撤銷時間、撤銷原因 | FR-MCP-14、FR-MCP-15 |
 | `oauth_tokens` | token 雜湊 | 授權、類型（`access`／`refresh`）、到期、作廢時間（refresh 輪替與重放偵測） | FR-MCP-14 |
 | `domain_pools` | `root` | 根網域、用途（production／staging／verify／system／claim，claim＝開放用戶申請子網域，ADR 0043）、Cloudflare zone 與 zone id、權杖密文與提示、ID 長度 | FR-OPS-03、FR-OPS-14 |

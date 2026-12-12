@@ -70,6 +70,10 @@ pub fn classify(method: &Method, path: &str) -> Option<Class> {
     if path == "/api/github/webhook" {
         return Some(Class::Webhook);
     }
+    // ADR 0046：OAuth 端點（授權頁會抓取用戶端的 CIMD）
+    if path.starts_with("/oauth/") {
+        return Some(Class::Write);
+    }
     let write = matches!(*method, Method::POST | Method::PUT | Method::PATCH | Method::DELETE);
     (write && path.starts_with("/api/")).then_some(Class::Write)
 }
@@ -123,7 +127,8 @@ pub async fn guard(State(s): State<AppState>, req: Request, next: Next) -> Respo
     h.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
     // ADR 0023：建置識別
     h.insert("x-caloud-build", HeaderValue::from_static(caloud_core::build::COMMIT));
-    h.insert(header::REFERRER_POLICY, HeaderValue::from_static("strict-origin-when-cross-origin"));
+    h.entry(header::REFERRER_POLICY)
+        .or_insert(HeaderValue::from_static("strict-origin-when-cross-origin"));
     h.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
     if s.cfg.public_origin.starts_with("https://") {
         h.insert(header::STRICT_TRANSPORT_SECURITY, HeaderValue::from_static("max-age=31536000"));
@@ -132,7 +137,8 @@ pub async fn guard(State(s): State<AppState>, req: Request, next: Next) -> Respo
         .get(header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
         .is_some_and(|c| c.starts_with("text/html"));
-    if html {
+    // 頁面自己設定的 CSP 優先（OAuth 授權頁，ADR 0046）
+    if html && !h.contains_key(header::CONTENT_SECURITY_POLICY) {
         let wallet = s.cfg.cafeca_wallet.trim_end_matches('/');
         let csp = format!(
             "default-src 'self'; script-src 'self' 'unsafe-inline' {wallet}; style-src 'self' 'unsafe-inline'; \
@@ -173,6 +179,8 @@ mod tests {
         assert_eq!(classify(&Method::DELETE, "/api/apps/x"), Some(Class::Write));
         assert_eq!(classify(&Method::GET, "/api/apps"), None);
         assert_eq!(classify(&Method::POST, "/mcp"), None);
+        assert_eq!(classify(&Method::GET, "/oauth/authorize"), Some(Class::Write));
+        assert_eq!(classify(&Method::POST, "/oauth/token"), Some(Class::Write));
 
         let edge: SocketAddr = "127.0.0.1:40000".parse().unwrap();
         let remote: SocketAddr = "198.51.100.7:5000".parse().unwrap();
