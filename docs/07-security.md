@@ -29,7 +29,7 @@
 | MCP OAuth 回呼網址 | 竄改 `redirect_uri` 把授權碼送到攻擊者 | 必須完全符合 CIMD 的 `redirect_uris`（loopback 只忽略埠號）；`client_id` 或 `redirect_uri` 無效時不轉址 | FR-MCP-14 |
 | MCP OAuth 用戶端識別（CIMD） | 抓取 `client_id` 網址時被用來打內網（SSRF）；假冒知名用戶端名稱 | 只抓 `https`、拒絕私有／迴路／鏈路本機位址、不跟隨轉址、3 秒逾時、16 KB 上限；授權頁標示名稱未經驗證並顯示回呼主機；不開放動態註冊 | FR-MCP-14 |
 | MCP OAuth token | 外洩後被冒用 | access token 1 小時、只在 `/mcp` 有效、DB 存雜湊；refresh token 每次輪替，舊 token 重放即撤銷整個授權；授權 30 天未使用失效；使用者可在「連接 AI 助理」頁撤銷 | FR-MCP-14、FR-MCP-15 |
-| MCP OAuth 授權頁 | 點擊劫持、跨站送出授權、授權頁注入 | 伺服器輸出、不含 JavaScript；`frame-ancestors 'none'`、`form-action` 限本站與回呼 origin；表單需 session、一次性 CSRF 值與 `Origin` 檢查；登入後的 `next` 只接受站內 `/oauth/authorize` | FR-MCP-14 |
+| MCP OAuth 授權頁 | 點擊劫持、跨站送出授權、授權頁注入 | 伺服器輸出、不含 JavaScript；`frame-ancestors 'none'`、`form-action` 限本站與回呼 origin；表單需 session、一次性 CSRF 值與來源檢查（`Origin`，為 `null` 時看 `Sec-Fetch-Site`）；登入後的 `next` 只接受站內 `/oauth/authorize` | FR-MCP-14 |
 | MCP 端點 | 瀏覽器跨站呼叫、DNS rebinding | `/mcp` 只接受 Bearer、不接受 cookie；`Origin` 不符即拒絕 | FR-MCP-03 |
 | MCP 工具 | AI 助手誤刪資源 | 刪除類工具標示 `destructiveHint` 並要求 `confirm: true`；所有操作寫入稽核並標示 `via=mcp` | FR-MCP-05、FR-MCP-07 |
 | 內部資訊 | 錯誤訊息洩漏 | 500 固定訊息，細節只寫 log | NFR-SEC-03 |

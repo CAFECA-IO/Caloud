@@ -8132,6 +8132,18 @@ impl Env {
 
     /// 走完授權頁：回傳授權碼與 PKCE verifier；`keep` 為送出時勾選的範圍（caloud:read 一律送出）
     async fn oauth_code(&self, cookie: &str, client_id: &str, scope: &str, keep: &[&str]) -> (String, String) {
+        self.oauth_code_with(cookie, client_id, scope, keep, None).await
+    }
+
+    /// `origin_header`：表單送出時的 `Origin`（None＝本站）；瀏覽器在某些情況送 `null`，此時以 `Sec-Fetch-Site` 判斷
+    async fn oauth_code_with(
+        &self,
+        cookie: &str,
+        client_id: &str,
+        scope: &str,
+        keep: &[&str],
+        origin_header: Option<&str>,
+    ) -> (String, String) {
         let (verifier, challenge) = pkce();
         let http = self.no_redirect();
         let q = [
@@ -8175,7 +8187,8 @@ impl Env {
         let res = http
             .post(self.url("/oauth/authorize"))
             .header("cookie", cookie)
-            .header("origin", &self.origin)
+            .header("origin", origin_header.unwrap_or(&self.origin))
+            .header("sec-fetch-site", "same-origin")
             .form(&form)
             .send()
             .await
@@ -8315,6 +8328,8 @@ async fn mcp_oauth_authorization_flow() {
     );
     assert!(!csp.contains("unsafe-inline"), "{csp}");
     assert_eq!(res.headers()["cache-control"], "no-store");
+    // no-referrer 會讓瀏覽器把表單的 Origin 送成 null（實機發現）
+    assert_eq!(res.headers()["referrer-policy"], "same-origin");
     let html = res.text().await.unwrap();
     assert!(html.contains("Test Client") && html.contains("caloud:admin") && !html.contains("<script"));
     // 跨站送出（沒有本站 Origin）被拒
@@ -8326,6 +8341,21 @@ async fn mcp_oauth_authorization_flow() {
         .await
         .unwrap();
     assert_eq!(res.status(), StatusCode::FORBIDDEN);
+    for (origin, site) in [
+        ("null", None),
+        ("https://evil.example", Some("same-origin")),
+        ("null", Some("cross-site")),
+    ] {
+        let mut req = http
+            .post(env.url("/oauth/authorize"))
+            .header("cookie", &admin)
+            .header("origin", origin)
+            .form(&[("client_id", client_id.as_str()), ("decision", "allow")]);
+        if let Some(site) = site {
+            req = req.header("sec-fetch-site", site);
+        }
+        assert_eq!(req.send().await.unwrap().status(), StatusCode::FORBIDDEN, "{origin} {site:?}");
+    }
 
     // ── 只授權 caloud:read（取消 caloud:deploy）
     let (code, verifier) = env.oauth_code(&admin, &client_id, "caloud:read caloud:deploy", &[]).await;
@@ -8454,8 +8484,8 @@ async fn mcp_oauth_authorization_flow() {
         .await;
     assert_eq!(st, StatusCode::BAD_REQUEST);
 
-    // 用戶端撤銷與使用者撤銷
-    let (code, verifier) = env.oauth_code(&admin, &client_id, "caloud:read", &[]).await;
+    // 用戶端撤銷與使用者撤銷；這次以瀏覽器送 Origin: null 的情況授權（Sec-Fetch-Site: same-origin）
+    let (code, verifier) = env.oauth_code_with(&admin, &client_id, "caloud:read", &[], Some("null")).await;
     let (_, t4) = env
         .oauth_token(&[
             ("grant_type", "authorization_code"),

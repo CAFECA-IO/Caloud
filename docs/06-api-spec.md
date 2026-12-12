@@ -348,9 +348,9 @@ Caloud 是 `/mcp` 的 OAuth 2.1 授權伺服器（FR-MCP-14）。`<origin>` 為 
 - `client_id`、`redirect_uri` 無效時頁面顯示錯誤，不轉址；其他參數錯誤轉址回 `redirect_uri` 帶 `error=invalid_request`。
 - 未登入 → `302 /?next=<本頁網址>`：session cookie 為 `SameSite=Strict`，從其他網站跳轉過來時不會帶上，由管理介面確認登入後以同站導覽回到授權頁（只接受 `/oauth/authorize?` 開頭的 `next`）；pending／disabled → `403` 頁面說明原因，沒有「允許」。
 - 頁面顯示用戶端名稱（標示未經 Caloud 驗證）、回呼主機名稱、範圍核取方塊與各範圍的工具；`caloud:read` 必選；只列角色用得到的範圍。
-- 回應標頭：`Content-Security-Policy: default-src 'none'; style-src 'self'; img-src 'self'; frame-ancestors 'none'; form-action 'self' <回呼 origin>`、`Cache-Control: no-store`、`Referrer-Policy: no-referrer`。
+- 回應標頭：`Content-Security-Policy: default-src 'none'; style-src 'self'; img-src 'self'; frame-ancestors 'none'; form-action 'self' <回呼 origin>`、`Cache-Control: no-store`、`Referrer-Policy: same-origin`（不可用 `no-referrer`：瀏覽器會因此把表單送出的 `Origin` 設為 `null`；`same-origin` 一樣不會把網址帶給回呼網站）。
 
-**POST /oauth/authorize**（`application/x-www-form-urlencoded`）：原授權參數、`requested_scope`（用戶端原本要求的 `scope`）、`csrf`、`scope`（勾選的範圍，可多值）、`decision`（`allow`｜`deny`）。需 session、`Origin` 等於 `<origin>`、`csrf` 符合（由 session 雜湊與 `client_id`、`redirect_uri`、`code_challenge`、`state`、要求的範圍算出）且同一份表單只能送出一次，否則 `403` 頁面。只接受授權頁列出的範圍，`caloud:read` 一律包含。`allow` → `302 <redirect_uri>?code=…&iss=<origin>&state=…`，寫入稽核 `oauth_grant`；`deny` → `302 <redirect_uri>?error=access_denied&iss=<origin>&state=…`。授權碼 10 分鐘內有效、只能用一次。
+**POST /oauth/authorize**（`application/x-www-form-urlencoded`）：原授權參數、`requested_scope`（用戶端原本要求的 `scope`）、`csrf`、`scope`（勾選的範圍，可多值）、`decision`（`allow`｜`deny`）。需 session、來源為本站（`Origin` 等於 `<origin>`；`Origin` 為 `null` 或缺少時，以瀏覽器設定的 `Sec-Fetch-Site: same-origin` 判斷）、`csrf` 符合（由 session 雜湊與 `client_id`、`redirect_uri`、`code_challenge`、`state`、要求的範圍算出）且同一份表單只能送出一次，否則 `403` 頁面。只接受授權頁列出的範圍，`caloud:read` 一律包含。`allow` → `302 <redirect_uri>?code=…&iss=<origin>&state=…`，寫入稽核 `oauth_grant`；`deny` → `302 <redirect_uri>?error=access_denied&iss=<origin>&state=…`。授權碼 10 分鐘內有效、只能用一次。
 
 **POST /oauth/token**（只接受 `application/x-www-form-urlencoded`）
 

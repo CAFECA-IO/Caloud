@@ -544,8 +544,8 @@ pub async fn authorize_submit(
     let Ok(Form(fields)) = form else {
         return forbidden("表單格式不正確。");
     };
-    // 跨站送出：Origin 必須是本站（瀏覽器送出表單時一定會帶）
-    if headers.get(header::ORIGIN).and_then(|v| v.to_str().ok()) != Some(origin(&s)) {
+    // 跨站送出：來源必須是本站
+    if !same_origin_form(&s, &headers) {
         return forbidden("不允許的來源，請從授權頁重新操作。");
     }
     let Some((user, session_hash)) = session_user(&s, &headers).await else {
@@ -620,6 +620,16 @@ pub async fn authorize_submit(
     audit(&s.db, Some(&user.account), "oauth_grant", None, Some(&detail)).await;
     pairs.insert(0, ("code", code.as_str()));
     redirect_with(&req.redirect_uri, &pairs)
+}
+
+/// 表單是否從本站送出：`Origin` 等於本站；瀏覽器送出 `Origin: null` 或沒帶時，
+/// 改看 `Sec-Fetch-Site: same-origin`（瀏覽器設定、網頁無法偽造）
+fn same_origin_form(s: &AppState, headers: &HeaderMap) -> bool {
+    let get = |h: header::HeaderName| headers.get(h).and_then(|v| v.to_str().ok());
+    match get(header::ORIGIN) {
+        Some(o) if o != "null" => o == origin(s),
+        _ => headers.get("sec-fetch-site").and_then(|v| v.to_str().ok()) == Some("same-origin"),
+    }
 }
 
 // ───────────────────────── token ─────────────────────────
@@ -1067,7 +1077,8 @@ fn page(status: StatusCode, title: &str, body: &str, form_target: &str) -> Respo
         h.insert(header::CONTENT_SECURITY_POLICY, v);
     }
     h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    h.insert(header::REFERRER_POLICY, HeaderValue::from_static("no-referrer"));
+    // 不可用 no-referrer：瀏覽器會把表單的 Origin 送成 null；same-origin 同樣不會把網址帶給回呼網站
+    h.insert(header::REFERRER_POLICY, HeaderValue::from_static("same-origin"));
     r
 }
 
