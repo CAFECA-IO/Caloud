@@ -86,6 +86,13 @@ docs/07 §3.6 已規定：建置以 rootless BuildKit 執行，不使用主機 D
   - 安裝時以 `runner-setup.sh install --work-dir <目錄>` 設定。
 - **清除中斷的驗證**：驗證開始時在建置目錄放標記，結束時移除。agent 啟動時，有標記的驗證環境一律銷毀，因為控制面已把中斷的驗證記為錯誤，不會繼續。沒有環境目錄、也沒有建置目錄的 `caloud-bkcache-*` volume 與 `caloud-env/<環境>/*` 映像，一併移除。
 
+**補充（2026-12-13，containerd 資料目錄）**：cafeca-dev-004 的根分割區（79 GB）用到 100%，可用 0。Docker 29 預設使用 containerd 映像儲存區（`io.containerd.snapshotter.v1`），映像與 `docker build` 的建置快取放在 `/var/lib/containerd`，不在 Docker 資料目錄（`/var/lib/docker` 是獨立的 320 GB 分割區，只放 volume 等）；其中 31.7 GB 是在 Runner 上建置控制面映像留下的建置快取，另有 Unimatrix 兩個版本的映像各約 14.7 GB。因此：
+
+- **containerd 資料目錄搬到大磁碟**：`runner-setup.sh containerd-dir --dir <目錄>` 停止 docker 與 containerd、以 `cp -a` 複製（保留 xattr 與硬連結，比對位元組數與檔案數）、原目錄改名為 `.old`、在 `/etc/fstab` 加 bind mount（`x-systemd.requires-mounts-for` 指向目標分割區）後啟動，比對前後的容器清單；確認無誤後再手動刪除 `.old`。XFS 需 `ftype=1`。停機時間約等於複製時間，容器依 restart 原則自動回來。
+- 不納入 `install`：`install` 承諾不重啟既有容器，搬移必須停止 Docker，所以另立指令、由維運者選時間執行。
+- 2026-12-13 已在兩台 Runner 執行，目錄為 `/workspace/containerd`：cafeca-dev-004 搬 33.6 GB、停機 38 秒；cafeca-dev-003 搬 26.1 GB、停機 35 秒。根分割區都降到 20%。
+- 在 Runner 上建置控制面映像後，以 `docker builder prune` 清除建置快取。
+
 **補充（2026-12-06，Docker 29.10）**：兩台 Runner 重灌為 Ubuntu 26.04 與 Docker 29.10 後，建置容器中的 rootlesskit 建立 user namespace 失敗（`fork/exec /proc/self/exe: operation not permitted`），所有建置都失敗。原因是 Docker 預設的 seccomp 設定檔不允許 `CLONE_NEWUSER`，而且 runsc 會在沙箱內套用這份設定檔；加上 `apparmor=unconfined` 無效。
 
 因此建置與整理快取的臨時容器改加 `--security-opt seccomp=unconfined`。隔離邊界仍是 gVisor：容器內的系統呼叫由 gVisor 的 Sentry 處理，Sentry 本身受 runsc 對主機的 seccomp 限制，並不會因此直接開放主機的系統呼叫。執行期的環境容器維持預設的 seccomp。

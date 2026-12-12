@@ -202,6 +202,7 @@
 | M7-71 | 主控世代與舊主機轉送：`control_state` 與啟動檢查、agent `ack` 的 `epoch` 與本機記錄；舊主機轉送模式（`/takeover/v1/forward`、PROXY protocol v2、專屬 IP 轉發 port）、7 天觀察、反向接手回退、完成與 `caloud takeover purge`（[ADR 0050](adr/0050-control-node-takeover.md)） | FR-OPS-26、FR-OPS-27 | ⬜ |
 | M7-72 | 主控節點遷移介面：設計稿；後台「主控節點」頁與接手精靈（連線、預檢與選擇、預同步與演練、凍結並切換、觀察）、主控台維護中橫幅、「我的網域」的 DNS 變更提示、稽核（[ADR 0050](adr/0050-control-node-takeover.md)） | FR-OPS-25、FR-OPS-26 | ⬜ |
 | M7-73 | 主控節點遷移實測：兩台主機以 ACME staging 完整演練 `ip` 與 `dns` 兩種切換、回退與誤啟動舊主機；README 遷移手冊（[ADR 0050](adr/0050-control-node-takeover.md)） | FR-OPS-25、FR-OPS-26、FR-OPS-27 | ⬜ |
+| M7-74 | Runner 的 containerd 資料目錄搬到大磁碟：`runner-setup.sh containerd-dir --dir <目錄>`（停止 docker／containerd、複製、bind mount、比對容器清單）、`status` 顯示 containerd 位置；兩台 Runner 改用 `/workspace/containerd`（ADR 0018 補充，2026-12-13 cafeca-dev-004 根分割區用滿） | FR-CI-06、FR-OPS-04 | ✅ |
 
 ### M8 訂閱與上線
 

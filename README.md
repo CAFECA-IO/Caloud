@@ -210,7 +210,7 @@ ssh -L 8080:localhost:8080 <主機>
 | --- | --- | --- |
 | 1. 主金鑰 | `deploy/.env` 的 `CALOUD_MASTER_KEY` | 加密秘密變數、Cloudflare 權杖與 GitHub App 機密；用 `openssl rand -base64 32` 產生並離線備份 |
 | 2. 網域池 | 「HTTPS 憑證」→「新增網域池」 | 環境網址的根網域（例如 `caloud.example.com`），用途選 production、staging、verify。<br>DNS 加一筆 `*.<根網域>` 的 A 紀錄指向主機。<br>設定 Cloudflare 權杖後以 DNS-01 申請 wildcard 憑證 |
-| 3. Runner 節點 | 「Runner 節點」→「加入節點」 | 在 Runner 主機執行畫面上的指令：`sudo scripts/runner-setup.sh install --server <管理介面網址> --join <權杖>`。<br>權杖只顯示一次，60 分鐘內有效。<br>腳本會安裝 gVisor、環境防火牆、建置環境與 agent 服務；以 reload 生效，不重啟主機上既有的容器。<br>根磁碟較小時，加上 `--work-dir <較大磁碟上的目錄>`，建置目錄與建置快取會放在那裡。<br>節點通過自我檢查後才會接工作 |
+| 3. Runner 節點 | 「Runner 節點」→「加入節點」 | 在 Runner 主機執行畫面上的指令：`sudo scripts/runner-setup.sh install --server <管理介面網址> --join <權杖>`。<br>權杖只顯示一次，60 分鐘內有效。<br>腳本會安裝 gVisor、環境防火牆、建置環境與 agent 服務；以 reload 生效，不重啟主機上既有的容器。<br>根磁碟較小時，加上 `--work-dir <較大磁碟上的目錄>`，建置目錄與建置快取會放在那裡。映像（containerd）預設在根磁碟，可另外執行 `sudo scripts/runner-setup.sh containerd-dir --dir <較大磁碟上的目錄>` 搬過去（會停止 Docker，主機上的容器暫停數十秒）。<br>節點通過自我檢查後才會接工作 |
 | 4. 開放申請子網域（選填） | 「網域」→「開放申請平臺子網域」 | 打開網域池的開關後，用戶可在「我的網域」申請 `<名稱>.<網域池>`；同頁設定依字數的等級、預設配額與個別用戶的上限 |
 | 5. GitHub App（私有儲存庫才需要） | 「GitHub App」 | 在 GitHub 建立 App，把畫面上的 Callback URL 與 Webhook URL 填入；再把 App ID、Client ID、Client secret、Webhook secret、私鑰填回 Caloud，見下方說明 |
 
