@@ -97,6 +97,25 @@ pub struct EnvSpec {
     /// GPU 服務分到的卡（FR-ENV-21，ADR 0047）；沒有列出的 GPU 服務掛全部的卡
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub gpus: Vec<GpuAssign>,
+    /// 帶資料遷移（ADR 0049）：沒有 `source`、compose 已改用搬過來的建置映像時，原本從儲存庫建置的服務（注入變數用）
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub prebuilt: Vec<String>,
+}
+
+/// 從儲存庫建置的映像標籤（ADR 0018）：`caloud-env/<環境>/<服務>:<commit 前 12 碼>`；控制面與 agent 共用
+pub fn built_image_tag(env_id: &str, service: &str, commit: &str) -> String {
+    let part: String = service
+        .to_ascii_lowercase()
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
+        .collect();
+    let part = part.trim_matches('-');
+    let c: String = commit.chars().filter(char::is_ascii_hexdigit).take(12).collect();
+    format!(
+        "caloud-env/{env_id}/{}:{}",
+        if part.is_empty() { "svc" } else { part },
+        if c.is_empty() { "latest".into() } else { c }
+    )
 }
 
 /// 大小已知的 volume 或映像（ADR 0049）

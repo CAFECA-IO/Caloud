@@ -1,17 +1,23 @@
-//! Admin 把環境遷移到指定的 Runner 節點（FR-OPS-22，[ADR 0048](../../../../docs/adr/0048-admin-migrate.md)）：
-//! 先預檢（阻擋／警示），有警示時須 Admin 確認；以上線的版本在新節點重建，原節點停止並保留 volume。
+//! Admin 把環境遷移到指定的 Runner 節點（FR-OPS-22、FR-OPS-23，[ADR 0048](../../../../docs/adr/0048-admin-migrate.md)、
+//! [ADR 0049](../../../../docs/adr/0049-stateful-migration.md)）：先預檢（阻擋／警示），有警示時須 Admin 確認；
+//! 之後帶著 volume 與建置映像遷移：準備 → 預同步 → 凍結 → 最後同步 → 比對 → 啟動 → 切換，切換前任何失敗回到原節點。
 use super::admin::{get_node, Node};
 use super::deploy::{self, Target};
 use super::environments::{self as envs, Environment};
 use crate::error::{ApiError, ApiResult};
 use crate::{AppState, CurrentUser};
-use caloud_core::agent::{GpuAssign, ServerMsg};
+use caloud_core::agent::{built_image_tag, AgentMsg, GpuAssign, ServerMsg, SizedItem, TransferItem, TransferRole, TransferSpec};
 use caloud_core::db::audit;
+use caloud_core::model::MoveProgress;
 use caloud_core::model::Project;
 use caloud_core::now;
 use caloud_core::placement::assign_gpus_forced;
 use caloud_core::subdomain::EnvKind;
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct Issue {
@@ -32,6 +38,16 @@ pub struct Check {
     pub blockers: Vec<Issue>,
     pub warnings: Vec<Issue>,
     pub gpus: Vec<GpuAssign>,
+    /// 原節點上的 volume 與建置映像（ADR 0049）
+    pub volumes: Vec<SizedItem>,
+    pub images: Vec<SizedItem>,
+    pub total_bytes: u64,
+    /// 是否在服務運作中先預同步（合計 1 GB 以上）
+    pub presync: bool,
+    /// 同網段群組直傳
+    pub direct: bool,
+    /// 估計停機秒數
+    pub downtime_secs: u64,
 }
 
 /// 預檢與執行共用的內容
@@ -139,11 +155,8 @@ async fn plan(s: &AppState, sub: &str, node_id: &str) -> ApiResult<Plan> {
                 }
             }
         }
-        if super::failover::has_volumes(&t.compose) {
-            warnings.push(issue(
-                "volume_data",
-                "compose 有 volume：資料不會搬移，新節點以空的 volume 啟動；原節點的 volume 保留 7 天。",
-            ));
+        if compose_uses_env_file(&t.compose) {
+            blockers.push(issue("config", "compose 使用 env_file（儲存庫內的檔案），帶資料遷移目前不支援。"));
         }
         if !capacity_ok(&to, &e, t) {
             let free = to.allocatable.minus(to.allocated);
@@ -159,13 +172,80 @@ async fn plan(s: &AppState, sub: &str, node_id: &str) -> ApiResult<Plan> {
             ));
         }
     }
-    if !s.agents.is_connected(&e.node) {
-        warnings.push(issue(
-            "source_offline",
-            format!("原節點 {from_name} 離線，無法通知它停止；它重新連線時會停止這個環境並保留 volume。"),
+    let source_online = s.agents.is_connected(&e.node);
+    if !source_online {
+        blockers.push(issue("source_offline", format!("原節點 {from_name} 離線，讀不到資料，不能遷移。")));
+    }
+    if running_migration(s).await?.is_some_and(|m| m != e.subdomain) {
+        blockers.push(issue("busy", "已有其他遷移正在進行，同時只能進行一筆。"));
+    } else if running_migration(s).await?.is_some() {
+        blockers.push(issue("busy", "這個環境正在遷移。"));
+    }
+    // ADR 0049：原節點上的 volume 與建置映像
+    let (mut volumes, mut images) = (vec![], vec![]);
+    if blockers.is_empty() && source_online {
+        match inspect(s, &e.node, &e.subdomain).await {
+            Ok((v, i)) => (volumes, images) = (v, i),
+            Err(m) => blockers.push(issue("config", format!("無法查詢原節點的資料：{m}"))),
+        }
+        if let Some((_, t, _)) = &target {
+            let commit = e.running_commit.clone().or(e.commit_sha.clone()).unwrap_or_default();
+            for svc in built_services(&t.compose) {
+                let tag = built_image_tag(&e.subdomain, &svc, &commit);
+                if !images.iter().any(|i| i.name == tag) {
+                    blockers.push(issue(
+                        "config",
+                        format!("原節點找不到 `{svc}` 上線版本的映像（{tag}），請先重新部署再遷移。"),
+                    ));
+                }
+            }
+            // 只搬上線版本用到的映像
+            let wanted: Vec<String> = built_services(&t.compose)
+                .iter()
+                .map(|svc| built_image_tag(&e.subdomain, svc, &commit))
+                .collect();
+            images.retain(|i| wanted.contains(&i.name));
+        }
+    }
+    let total_bytes: u64 = volumes.iter().chain(&images).map(|x| x.bytes).sum();
+    if total_bytes > MAX_BYTES {
+        blockers.push(issue(
+            "too_large",
+            format!("volume 與映像合計 {}，超過單次遷移上限 200 GB。", gb(total_bytes)),
         ));
     }
-    warnings.push(issue("downtime", "原節點先停止，新節點建置並啟動期間網址回「服務搬移中」。"));
+    if total_bytes > 0 && to.specs.disk_free_bytes < total_bytes / 5 * 6 {
+        blockers.push(issue(
+            "disk",
+            format!(
+                "目標節點磁碟剩 {}，需要至少 {}（資料的 1.2 倍）。",
+                gb(to.specs.disk_free_bytes),
+                gb(total_bytes / 5 * 6)
+            ),
+        ));
+    }
+    let from_node = get_node(s, &e.node).await.ok();
+    let direct = from_node
+        .as_ref()
+        .is_some_and(|f| f.segment.is_some() && f.segment == to.segment && f.specs.lan_addr.is_some() && to.specs.lan_addr.is_some());
+    let volume_bytes: u64 = volumes.iter().map(|v| v.bytes).sum();
+    let presync = volume_bytes >= PRESYNC_MIN;
+    let downtime_secs = estimate_downtime(volume_bytes, presync, direct);
+    if let Some(note) = unpreserved(s, &target).await {
+        warnings.push(issue("unpreserved", note));
+    }
+    warnings.push(issue(
+        "downtime",
+        format!(
+            "停機約 {}：原節點先停止，資料同步並在新節點啟動期間，網址顯示「服務遷移中」。{}",
+            minutes(downtime_secs),
+            if direct {
+                "同網段群組，節點之間直接傳輸。"
+            } else {
+                "資料經控制面轉送。"
+            }
+        ),
+    ));
     Ok(Plan {
         check: Check {
             env: e.subdomain.clone(),
@@ -174,6 +254,12 @@ async fn plan(s: &AppState, sub: &str, node_id: &str) -> ApiResult<Plan> {
             blockers,
             warnings,
             gpus,
+            volumes,
+            images,
+            total_bytes,
+            presync,
+            direct,
+            downtime_secs,
         },
         env: e,
         target,
@@ -204,6 +290,139 @@ async fn load_target(s: &AppState, pid: &str, e: &Environment) -> Result<(Projec
     Ok((p, t))
 }
 
+/// 單次遷移上限（ADR 0049）
+const MAX_BYTES: u64 = 200 * (1 << 30);
+/// volume 合計達到這個大小才在服務運作中預同步
+const PRESYNC_MIN: u64 = 1 << 30;
+/// 沒有實測值時的傳輸速度估計（位元組／秒）
+const RELAY_BPS: u64 = 30 * (1 << 20);
+const DIRECT_BPS: u64 = 100 * (1 << 20);
+/// 停止與啟動的估計時間（秒）
+const STOP_START_SECS: u64 = 90;
+
+fn minutes(secs: u64) -> String {
+    if secs < 90 {
+        "1 分鐘".into()
+    } else {
+        format!("{} 分鐘", secs.div_ceil(60))
+    }
+}
+
+/// 停機估計：有預同步時最後只傳變更（以一成估計），否則傳全部
+fn estimate_downtime(volume_bytes: u64, presync: bool, direct: bool) -> u64 {
+    let bps = if direct { DIRECT_BPS } else { RELAY_BPS };
+    let bytes = if presync { volume_bytes / 10 } else { volume_bytes };
+    STOP_START_SECS + bytes / bps
+}
+
+fn compose_doc(compose: &str) -> serde_yaml::Value {
+    serde_yaml::from_str(compose).unwrap_or(serde_yaml::Value::Null)
+}
+
+fn compose_uses_env_file(compose: &str) -> bool {
+    compose_doc(compose)["services"]
+        .as_mapping()
+        .is_some_and(|m| m.values().any(|v| v.get("env_file").is_some()))
+}
+
+/// 從儲存庫建置的服務（有 `build`）
+fn built_services(compose: &str) -> Vec<String> {
+    super::strategy::built_services(&compose_doc(compose))
+}
+
+/// 把建置的服務改成搬過來的映像（不帶 `build`）
+fn prebuilt_compose(compose: &str, env_id: &str, commit: &str) -> Result<String, String> {
+    let mut doc = compose_doc(compose);
+    let services = doc
+        .get_mut("services")
+        .and_then(serde_yaml::Value::as_mapping_mut)
+        .ok_or("compose 沒有 services")?;
+    for (k, v) in services.iter_mut() {
+        let (Some(name), Some(svc)) = (k.as_str(), v.as_mapping_mut()) else {
+            continue;
+        };
+        if svc.remove("build").is_some() {
+            svc.insert("image".into(), built_image_tag(env_id, name, commit).into());
+        }
+    }
+    serde_yaml::to_string(&doc).map_err(|e| e.to_string())
+}
+
+/// 解析器提示過、但沒有掛 volume 的持久化目錄：遷移後不會保留
+async fn unpreserved(s: &AppState, target: &Option<(Project, Target, EnvKind)>) -> Option<String> {
+    let (_, t, _) = target.as_ref()?;
+    let result: String = sqlx::query_scalar("SELECT result FROM analyses WHERE id = ?")
+        .bind(&t.analysis)
+        .fetch_optional(&s.db)
+        .await
+        .ok()??;
+    let a: caloud_analyzer::Analysis = serde_json::from_str(&result).ok()?;
+    let dirs: Vec<String> = a
+        .findings
+        .iter()
+        .filter_map(|f| f.volume.as_ref())
+        .map(|v| format!("`{}` 的 {}", v.service, v.target))
+        .collect();
+    (!dirs.is_empty()).then(|| {
+        format!(
+            "沒有掛 volume 的目錄不會搬過去：{}。需要保留請先在專案設定加上 volume。",
+            dirs.join("、")
+        )
+    })
+}
+
+/// 正在進行的遷移（同時只能一筆）；回傳環境
+async fn running_migration(s: &AppState) -> ApiResult<Option<String>> {
+    Ok(
+        sqlx::query_scalar("SELECT env FROM env_migrations WHERE status = 'running' LIMIT 1")
+            .fetch_optional(&s.db)
+            .await?,
+    )
+}
+
+/// 送出請求並等 agent 回應（以 `req` 對應）
+async fn ask(s: &AppState, node: &str, req: &str, msg: ServerMsg, wait: Duration) -> Result<AgentMsg, String> {
+    let mut rx = s.agents.subscribe(req);
+    s.agents.send(node, msg);
+    let r = tokio::time::timeout(wait, rx.recv()).await;
+    s.agents.unsubscribe(req);
+    match r {
+        Ok(Some((_, m))) => Ok(m),
+        _ => Err("節點沒有回應（可能是舊版 agent，請更新）。".into()),
+    }
+}
+
+async fn inspect(s: &AppState, node: &str, env_id: &str) -> Result<(Vec<SizedItem>, Vec<SizedItem>), String> {
+    let req = new_id();
+    let msg = ServerMsg::Inspect {
+        req: req.clone(),
+        env_id: env_id.into(),
+    };
+    match ask(s, node, &req, msg, Duration::from_secs(60)).await? {
+        AgentMsg::Inspected { error: Some(e), .. } => Err(e),
+        AgentMsg::Inspected { volumes, images, .. } => Ok((volumes, images)),
+        _ => Err("回應格式錯誤。".into()),
+    }
+}
+
+async fn manifest(s: &AppState, node: &str, env_id: &str, volume: &str) -> Result<(u64, u64, String), String> {
+    let req = new_id();
+    let msg = ServerMsg::Manifest {
+        req: req.clone(),
+        env_id: env_id.into(),
+        volume: volume.into(),
+    };
+    match ask(s, node, &req, msg, Duration::from_secs(3600)).await? {
+        AgentMsg::ManifestDone { error: Some(e), .. } => Err(e),
+        AgentMsg::ManifestDone { files, bytes, digest, .. } => Ok((files, bytes, digest)),
+        _ => Err("回應格式錯誤。".into()),
+    }
+}
+
+fn new_id() -> String {
+    uuid::Uuid::new_v4().simple().to_string()
+}
+
 /// `GET /api/admin/environments/{subdomain}/migrate?node=`
 pub async fn check(s: &AppState, me: &CurrentUser, sub: &str, node: &str) -> ApiResult<Check> {
     me.require_admin()?;
@@ -215,6 +434,9 @@ pub struct MigrateInput {
     pub node: String,
     #[serde(default)]
     pub confirm: bool,
+    /// 合計小於 1 GB 時仍要預同步（ADR 0049 §2）
+    #[serde(default)]
+    pub presync: Option<bool>,
 }
 
 /// 確認時要列出的警示（`downtime` 一律出現，不需要另外確認）
@@ -222,8 +444,80 @@ fn needs_confirm(c: &Check) -> Vec<&Issue> {
     c.warnings.iter().filter(|w| w.code != "downtime").collect()
 }
 
-/// `POST /api/admin/environments/{subdomain}/migrate`
-pub async fn migrate(s: &AppState, me: &CurrentUser, sub: &str, input: MigrateInput) -> ApiResult<Environment> {
+/// 遷移紀錄
+#[derive(Debug, Clone, Serialize, sqlx::FromRow)]
+pub struct Migration {
+    pub id: String,
+    pub env: String,
+    pub project: Option<String>,
+    pub from_node: String,
+    pub to_node: String,
+    pub phase: String,
+    pub status: String,
+    pub direct: bool,
+    pub presync: bool,
+    pub bytes_total: i64,
+    pub bytes_done: i64,
+    pub note: Option<String>,
+    pub error: Option<String>,
+    pub created_by: Option<String>,
+    pub started_at: i64,
+    pub frozen_at: Option<i64>,
+    pub finished_at: Option<i64>,
+}
+
+const MIGRATION_COLUMNS: &str = "id, env, project, from_node, to_node, phase, status, direct, presync, bytes_total, bytes_done, note, error, created_by, started_at, frozen_at, finished_at";
+
+async fn get_migration(s: &AppState, id: &str) -> ApiResult<Migration> {
+    sqlx::query_as(&format!("SELECT {MIGRATION_COLUMNS} FROM env_migrations WHERE id = ?"))
+        .bind(id)
+        .fetch_optional(&s.db)
+        .await?
+        .ok_or(ApiError::NotFound)
+}
+
+/// `GET /api/admin/environments/{subdomain}/migrations`：最近的遷移（新的在前，最多 20 筆）
+pub async fn list(s: &AppState, me: &CurrentUser, sub: &str) -> ApiResult<Vec<Migration>> {
+    me.require_admin()?;
+    Ok(sqlx::query_as(&format!(
+        "SELECT {MIGRATION_COLUMNS} FROM env_migrations WHERE env = ? ORDER BY started_at DESC, rowid DESC LIMIT 20"
+    ))
+    .bind(sub)
+    .fetch_all(&s.db)
+    .await?)
+}
+
+/// 執行中的遷移：ID → 取消旗標
+static CANCELS: std::sync::LazyLock<Mutex<HashMap<String, Arc<AtomicBool>>>> = std::sync::LazyLock::new(Default::default);
+
+/// `POST /api/admin/migrations/{id}/cancel`：只能在凍結之前取消
+pub async fn cancel(s: &AppState, me: &CurrentUser, id: &str) -> ApiResult<Migration> {
+    me.require_admin()?;
+    let m = get_migration(s, id).await?;
+    if m.status != "running" {
+        return Err(ApiError::Conflict("這筆遷移已經結束。".into()));
+    }
+    if m.frozen_at.is_some() {
+        return Err(ApiError::Conflict(
+            "已經停止原節點的服務，不能取消；遷移會完成或自動回到原節點。".into(),
+        ));
+    }
+    if let Some(flag) = CANCELS.lock().unwrap_or_else(|e| e.into_inner()).get(id) {
+        flag.store(true, Ordering::SeqCst);
+    }
+    audit(
+        &s.db,
+        Some(&me.0.account),
+        "env_migrate_cancel",
+        m.project.as_deref(),
+        me.audit_detail(Some(&m.env)).as_deref(),
+    )
+    .await;
+    get_migration(s, id).await
+}
+
+/// `POST /api/admin/environments/{subdomain}/migrate`：開始帶資料遷移，回傳遷移紀錄（之後在背景進行）
+pub async fn migrate(s: &AppState, me: &CurrentUser, sub: &str, input: MigrateInput) -> ApiResult<Migration> {
     me.require_admin()?;
     let Plan { check, env: e, target } = plan(s, sub, &input.node).await?;
     if let Some(b) = check.blockers.first() {
@@ -245,80 +539,26 @@ pub async fn migrate(s: &AppState, me: &CurrentUser, sub: &str, input: MigrateIn
         .fetch_optional(&s.db)
         .await?
         .unwrap_or_else(|| e.node.clone());
-    let public_ip: Option<String> = sqlx::query_scalar("SELECT public_ip FROM environments WHERE subdomain = ?")
-        .bind(&e.subdomain)
-        .fetch_one(&s.db)
-        .await?;
-    let index = envs::free_index(s, &to.id).await?;
-    let ts = now();
+    let id = new_id();
+    let presync = input.presync.unwrap_or(check.presync);
     sqlx::query(
-        "UPDATE environments SET node = ?, subnet_index = ?, status = 'deploying', stage = NULL, error = NULL, public_ip = NULL, \
-         services = '[]', running_commit = NULL, moving = 1, gpus = ?, updated_at = ? WHERE subdomain = ?",
+        "INSERT INTO env_migrations (id, env, project, from_node, to_node, phase, status, direct, presync, volumes, images, bytes_total, created_by, started_at) \
+         VALUES (?, ?, ?, ?, ?, 'prepare', 'running', ?, ?, ?, ?, ?, ?, ?)",
     )
-    .bind(&to.id)
-    .bind(index)
-    .bind(super::gpu::to_json(&check.gpus))
-    .bind(ts)
+    .bind(&id)
     .bind(&e.subdomain)
+    .bind(&p.id)
+    .bind(&e.node)
+    .bind(&to.id)
+    .bind(check.direct)
+    .bind(presync)
+    .bind(serde_json::to_string(&check.volumes).unwrap_or_default())
+    .bind(serde_json::to_string(&check.images).unwrap_or_default())
+    .bind(check.total_bytes as i64)
+    .bind(&me.0.account)
+    .bind(now())
     .execute(&s.db)
     .await?;
-    let env = match deploy::start_target_kind(s, &p, t, "migrate", Some(&me.0.account), kind).await {
-        Ok(env) => env,
-        Err(err) => {
-            // 新節點沒有開始部署：回到原節點，原本的容器沒有動過
-            sqlx::query(
-                "UPDATE environments SET node = ?, subnet_index = ?, status = ?, stage = ?, error = ?, public_ip = ?, services = ?, \
-                 running_commit = ?, moving = 0, moving_progress = NULL, gpus = ?, updated_at = ? WHERE subdomain = ?",
-            )
-            .bind(&e.node)
-            .bind(e.subnet_index)
-            .bind(&e.status)
-            .bind(&e.stage)
-            .bind(&e.error)
-            .bind(&public_ip)
-            .bind(serde_json::to_string(&e.services).unwrap_or_else(|_| "[]".into()))
-            .bind(&e.running_commit)
-            .bind(super::gpu::to_json(&e.gpus))
-            .bind(now())
-            .bind(&e.subdomain)
-            .execute(&s.db)
-            .await?;
-            envs::refresh_assigned(s, &to.id).await?;
-            envs::refresh_assigned(s, &e.node).await?;
-            return Err(err);
-        }
-    };
-    // 原節點：停止（保留 volume）並標為殘留環境；舊版 agent 只處理 stop（ADR 0048 §3）
-    if s.agents.is_connected(&e.node) {
-        s.agents.send(
-            &e.node,
-            ServerMsg::Stop {
-                env_id: e.subdomain.clone(),
-            },
-        );
-        s.agents.send(
-            &e.node,
-            ServerMsg::Release {
-                env_id: e.subdomain.clone(),
-            },
-        );
-    }
-    envs::refresh_assigned(s, &e.node).await?;
-    envs::refresh_assigned(s, &to.id).await?;
-    let line = format!("Admin 遷移：{from_name} → {}；volume 資料不會搬移", to.name);
-    sqlx::query("INSERT INTO deploy_logs (env, stage, line, at) VALUES (?, 'fetch', ?, ?)")
-        .bind(&e.subdomain)
-        .bind(&line)
-        .bind(ts)
-        .execute(&s.db)
-        .await?;
-    envs::reload_routes(s).await;
-    for n in [&e.node, &to.id] {
-        if let Err(err) = super::ips::push_node(s, n).await {
-            tracing::warn!(node = %n, error = %err, "dedicated IP push failed");
-        }
-    }
-    tracing::warn!(env = %e.subdomain, from = %e.node, to = %to.id, "environment migrated by admin");
     let codes: Vec<&str> = confirm.iter().map(|w| w.code).collect();
     audit(
         &s.db,
@@ -334,5 +574,653 @@ pub async fn migrate(s: &AppState, me: &CurrentUser, sub: &str, input: MigrateIn
         .as_deref(),
     )
     .await;
-    Ok(env)
+    let flag = Arc::new(AtomicBool::new(false));
+    CANCELS.lock().unwrap_or_else(|e| e.into_inner()).insert(id.clone(), flag.clone());
+    let run = Run {
+        s: s.clone(),
+        id: id.clone(),
+        env: e,
+        from_name,
+        to,
+        project: p,
+        kind,
+        target: t,
+        gpus: check.gpus,
+        volumes: check.volumes,
+        images: check.images,
+        direct: check.direct,
+        presync,
+        by: me.0.account.clone(),
+        cancel: flag,
+        bps: if check.direct { DIRECT_BPS } else { RELAY_BPS },
+    };
+    tokio::spawn(run.go());
+    get_migration(s, &id).await
+}
+
+/// 一筆進行中的遷移
+struct Run {
+    s: AppState,
+    id: String,
+    env: Environment,
+    from_name: String,
+    to: Node,
+    project: Project,
+    kind: EnvKind,
+    target: Target,
+    gpus: Vec<GpuAssign>,
+    volumes: Vec<SizedItem>,
+    images: Vec<SizedItem>,
+    direct: bool,
+    presync: bool,
+    by: String,
+    cancel: Arc<AtomicBool>,
+    /// 實測（或估計）的傳輸速度
+    bps: u64,
+}
+
+/// 凍結前的環境欄位（回退用）
+#[derive(Debug, Serialize, Deserialize)]
+struct Snapshot {
+    node: String,
+    subnet_index: i64,
+    status: String,
+    public_ip: Option<String>,
+    services: String,
+    running_commit: Option<String>,
+    gpus: String,
+}
+
+/// 失敗發生在哪一段：決定要回退多少
+enum Failed {
+    /// 凍結之前：原節點的服務沒有動過
+    BeforeFreeze(String),
+    /// 已凍結、還沒改到目標節點
+    Frozen(String),
+    /// 已在目標節點部署
+    Started(String),
+}
+
+impl Run {
+    async fn go(self) {
+        let r = self.steps().await;
+        let id = self.id.clone();
+        match r {
+            Ok(()) => {}
+            Err(f) => self.fail(f).await,
+        }
+        CANCELS.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
+    }
+
+    async fn phase(&self, phase: &str) {
+        let _ = sqlx::query("UPDATE env_migrations SET phase = ? WHERE id = ?")
+            .bind(phase)
+            .bind(&self.id)
+            .execute(&self.s.db)
+            .await;
+    }
+
+    async fn log(&self, line: &str) {
+        let _ = sqlx::query("INSERT INTO deploy_logs (env, stage, line, at) VALUES (?, 'fetch', ?, ?)")
+            .bind(&self.env.subdomain)
+            .bind(line)
+            .bind(now())
+            .execute(&self.s.db)
+            .await;
+        tracing::info!(env = %self.env.subdomain, migration = %self.id, "{line}");
+    }
+
+    fn cancelled(&self) -> bool {
+        self.cancel.load(Ordering::SeqCst)
+    }
+
+    /// 遷移中頁的進度（ADR 0049 §6）
+    async fn progress(&self, stage: u8, percent: u64, remaining_bytes: u64) {
+        let eta = now() + (remaining_bytes / self.bps.max(1)) as i64 + if stage < 2 { 60 } else { 30 };
+        let p = MoveProgress {
+            stage,
+            percent: percent.min(100) as u8,
+            eta_at: eta,
+        };
+        let _ = sqlx::query("UPDATE environments SET moving_progress = ? WHERE subdomain = ? AND moving = 1")
+            .bind(serde_json::to_string(&p).unwrap_or_default())
+            .bind(&self.env.subdomain)
+            .execute(&self.s.db)
+            .await;
+        envs::reload_routes(&self.s).await;
+    }
+
+    async fn steps(&self) -> Result<(), Failed> {
+        let s = &self.s;
+        let sub = self.env.subdomain.clone();
+        let commit = self.env.running_commit.clone().or(self.env.commit_sha.clone()).unwrap_or_default();
+        // 1. 準備：建置的映像
+        self.log(&format!(
+            "Admin 遷移：{} → {}（{}）",
+            self.from_name,
+            self.to.name,
+            if self.direct { "同網段直傳" } else { "經控制面轉送" }
+        ))
+        .await;
+        for img in &self.images {
+            if self.cancelled() {
+                return Err(Failed::BeforeFreeze("已取消。".into()));
+            }
+            self.transfer(TransferItem::Image { image: img.name.clone() }, None)
+                .await
+                .map_err(|e| Failed::BeforeFreeze(format!("傳送映像 {} 失敗：{e}", img.name)))?;
+        }
+        // 2. 預同步（服務照常運作）
+        let mut synced_level0 = false;
+        if self.presync && !self.volumes.is_empty() {
+            self.phase("presync").await;
+            let started = std::time::Instant::now();
+            let mut bytes = 0u64;
+            for v in &self.volumes {
+                if self.cancelled() {
+                    return Err(Failed::BeforeFreeze("已取消。".into()));
+                }
+                bytes += self
+                    .transfer(
+                        TransferItem::Volume {
+                            name: v.name.clone(),
+                            level: 0,
+                        },
+                        None,
+                    )
+                    .await
+                    .map_err(|e| Failed::BeforeFreeze(format!("預同步 {} 失敗：{e}", v.name)))?;
+            }
+            synced_level0 = true;
+            let secs = started.elapsed().as_secs().max(1);
+            if bytes > 64 << 20 {
+                // 以實測速度估計停機中的剩餘時間
+                let _ = sqlx::query("UPDATE env_migrations SET note = ? WHERE id = ?")
+                    .bind(format!("預同步 {}，{} 秒", gb(bytes), secs))
+                    .bind(&self.id)
+                    .execute(&s.db)
+                    .await;
+            }
+            self.log(&format!("預同步完成：{}", gb(bytes))).await;
+        }
+        if self.cancelled() {
+            return Err(Failed::BeforeFreeze("已取消。".into()));
+        }
+        // 3. 凍結：遷移中頁、停止原節點
+        let snap: Snapshot = {
+            let row: (String, i64, String, Option<String>, String, Option<String>, String) = sqlx::query_as(
+                "SELECT node, subnet_index, status, public_ip, services, running_commit, gpus FROM environments WHERE subdomain = ?",
+            )
+            .bind(&sub)
+            .fetch_one(&s.db)
+            .await
+            .map_err(|e| Failed::BeforeFreeze(e.to_string()))?;
+            Snapshot {
+                node: row.0,
+                subnet_index: row.1,
+                status: row.2,
+                public_ip: row.3,
+                services: row.4,
+                running_commit: row.5,
+                gpus: row.6,
+            }
+        };
+        if snap.status != "running" || snap.node != self.env.node {
+            return Err(Failed::BeforeFreeze(
+                "環境在遷移期間有變動（部署、暫停或已搬走），已停止遷移。".into(),
+            ));
+        }
+        let ts = now();
+        sqlx::query("UPDATE env_migrations SET phase = 'freeze', frozen_at = ?, snapshot = ? WHERE id = ?")
+            .bind(ts)
+            .bind(serde_json::to_string(&snap).unwrap_or_default())
+            .bind(&self.id)
+            .execute(&s.db)
+            .await
+            .map_err(|e| Failed::BeforeFreeze(e.to_string()))?;
+        sqlx::query(
+            "UPDATE environments SET moving = 1, status = 'deploying', stage = NULL, error = NULL, updated_at = ? WHERE subdomain = ?",
+        )
+        .bind(ts)
+        .bind(&sub)
+        .execute(&s.db)
+        .await
+        .map_err(|e| Failed::Frozen(e.to_string()))?;
+        let volume_bytes: u64 = self.volumes.iter().map(|v| v.bytes).sum();
+        self.progress(0, 0, if synced_level0 { volume_bytes / 10 } else { volume_bytes })
+            .await;
+        self.log("停止原節點的服務").await;
+        let key = format!("env:{sub}@{}", snap.node);
+        let mut rx = s.agents.subscribe(&key);
+        s.agents.send(&snap.node, ServerMsg::Stop { env_id: sub.clone() });
+        let stopped = tokio::time::timeout(Duration::from_secs(300), async {
+            while let Some((_, m)) = rx.recv().await {
+                if let AgentMsg::EnvStatus { status, error, .. } = m {
+                    return match status.as_str() {
+                        "paused" => Ok(()),
+                        _ => Err(error.unwrap_or_else(|| "停止失敗".into())),
+                    };
+                }
+            }
+            Err("原節點中斷連線".into())
+        })
+        .await;
+        s.agents.unsubscribe(&key);
+        match stopped {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => return Err(Failed::Frozen(format!("原節點停止服務失敗：{e}"))),
+            Err(_) => return Err(Failed::Frozen("原節點停止服務逾時。".into())),
+        }
+        // 4. 最後同步
+        self.phase("sync").await;
+        let level = u8::from(synced_level0);
+        let n = self.volumes.len().max(1) as u64;
+        for (i, v) in self.volumes.iter().enumerate() {
+            let left: u64 = self.volumes[i..]
+                .iter()
+                .map(|x| if synced_level0 { x.bytes / 10 } else { x.bytes })
+                .sum();
+            self.progress(1, i as u64 * 100 / n, left).await;
+            self.transfer(
+                TransferItem::Volume {
+                    name: v.name.clone(),
+                    level,
+                },
+                Some((i as u64, n)),
+            )
+            .await
+            .map_err(|e| Failed::Frozen(format!("同步 {} 失敗：{e}", v.name)))?;
+        }
+        // 5. 比對
+        self.phase("verify").await;
+        for v in &self.volumes {
+            let (a, b) = tokio::join!(manifest(s, &snap.node, &sub, &v.name), manifest(s, &self.to.id, &sub, &v.name));
+            let a = a.map_err(|e| Failed::Frozen(format!("原節點的 {} 清單：{e}", v.name)))?;
+            let b = b.map_err(|e| Failed::Frozen(format!("目標節點的 {} 清單：{e}", v.name)))?;
+            if a != b {
+                return Err(Failed::Frozen(format!(
+                    "{} 比對不一致（原節點 {} 個檔案、{}；目標 {} 個檔案、{}）。",
+                    v.name,
+                    a.0,
+                    gb(a.1),
+                    b.0,
+                    gb(b.1)
+                )));
+            }
+            self.log(&format!("{} 比對一致：{} 個檔案、{}", v.name, a.0, gb(a.1))).await;
+        }
+        // 6. 在目標節點啟動
+        self.phase("start").await;
+        let index = envs::free_index(s, &self.to.id).await.map_err(|e| Failed::Frozen(e.to_string()))?;
+        sqlx::query(
+            "UPDATE environments SET node = ?, subnet_index = ?, public_ip = NULL, services = '[]', running_commit = NULL, gpus = ?, updated_at = ? WHERE subdomain = ?",
+        )
+        .bind(&self.to.id)
+        .bind(index)
+        .bind(super::gpu::to_json(&self.gpus))
+        .bind(now())
+        .bind(&sub)
+        .execute(&s.db)
+        .await
+        .map_err(|e| Failed::Frozen(e.to_string()))?;
+        envs::refresh_assigned(s, &snap.node)
+            .await
+            .map_err(|e| Failed::Started(e.to_string()))?;
+        self.progress(2, 100, 0).await;
+        let mut t = self.target.clone();
+        t.compose = prebuilt_compose(&t.compose, &sub, &commit).map_err(Failed::Started)?;
+        t.prebuilt = built_services(&self.target.compose);
+        t.migrate = true;
+        t.gpu = vec![];
+        deploy::start_target_kind(s, &self.project, t, "migrate", Some(&self.by), self.kind)
+            .await
+            .map_err(|e| Failed::Started(format!("無法在目標節點部署：{e}")))?;
+        // 部署會清掉先前的 log：補一行摘要
+        let vb: u64 = self.volumes.iter().map(|v| v.bytes).sum();
+        self.log(&format!(
+            "Admin 遷移：{} → {}；{} 個 volume（{}）與 {} 個建置映像已同步並比對一致，在新節點啟動中",
+            self.from_name,
+            self.to.name,
+            self.volumes.len(),
+            gb(vb),
+            self.images.len()
+        ))
+        .await;
+        let deadline = std::time::Instant::now() + Duration::from_secs(1800);
+        loop {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            let e = envs::get(s, &sub).await.map_err(|e| Failed::Started(e.to_string()))?;
+            if e.status == "running" && e.stage.as_deref() == Some("done") {
+                break;
+            }
+            if e.status == "failed" {
+                return Err(Failed::Started(format!("目標節點啟動失敗：{}", e.error.unwrap_or_default())));
+            }
+            if std::time::Instant::now() > deadline {
+                return Err(Failed::Started("目標節點啟動逾時。".into()));
+            }
+        }
+        // 7. 切換完成：原節點標為殘留（保留 7 天）
+        if s.agents.is_connected(&snap.node) {
+            s.agents.send(&snap.node, ServerMsg::Release { env_id: sub.clone() });
+        }
+        for node in [&snap.node, &self.to.id] {
+            let _ = super::ips::push_node(s, node).await;
+        }
+        envs::reload_routes(s).await;
+        sqlx::query("UPDATE env_migrations SET phase = 'done', status = 'done', finished_at = ? WHERE id = ?")
+            .bind(now())
+            .bind(&self.id)
+            .execute(&s.db)
+            .await
+            .map_err(|e| Failed::Started(e.to_string()))?;
+        self.log(&format!("遷移完成：{} → {}", self.from_name, self.to.name)).await;
+        audit(
+            &s.db,
+            Some(&self.by),
+            "env_migrate_done",
+            Some(&self.project.id),
+            Some(&format!("{} → {}", sub, self.to.name)),
+        )
+        .await;
+        Ok(())
+    }
+
+    /// 傳一項資料；volume 回傳位元組數。同網段時先試直傳，失敗改走控制面轉送（level 1 改為 level 0）
+    async fn transfer(&self, item: TransferItem, slot: Option<(u64, u64)>) -> Result<u64, String> {
+        if self.direct {
+            match self.transfer_once(item.clone(), true, slot).await {
+                Ok(b) => return Ok(b),
+                Err(e) => {
+                    self.log(&format!("直傳失敗，改走控制面轉送：{e}")).await;
+                }
+            }
+        }
+        let item = match item {
+            TransferItem::Volume { name, .. } if self.direct => TransferItem::Volume { name, level: 0 },
+            other => other,
+        };
+        self.transfer_once(item, false, slot).await
+    }
+
+    async fn transfer_once(&self, item: TransferItem, direct: bool, slot: Option<(u64, u64)>) -> Result<u64, String> {
+        let s = &self.s;
+        let id = new_id();
+        let from = self.env.node.clone();
+        let to = self.to.id.clone();
+        let size = match &item {
+            TransferItem::Volume { name, .. } => self.volumes.iter().find(|v| &v.name == name).map_or(0, |v| v.bytes),
+            TransferItem::Image { image } => self.images.iter().find(|v| &v.name == image).map_or(0, |v| v.bytes),
+        };
+        let spec = |role: TransferRole| TransferSpec {
+            id: id.clone(),
+            env_id: self.env.subdomain.clone(),
+            item: item.clone(),
+            role,
+            expires_at: now() + 600,
+        };
+        let mut rx = s.agents.subscribe(&id);
+        let relay = if direct {
+            let allow = get_node(s, &from)
+                .await
+                .ok()
+                .and_then(|n| n.specs.lan_addr)
+                .ok_or("原節點沒有網段位址。")?;
+            s.agents.send(
+                &to,
+                ServerMsg::Transfer {
+                    spec: Box::new(spec(TransferRole::ReceiveDirect { allow_from: allow })),
+                },
+            );
+            let listening = tokio::time::timeout(Duration::from_secs(30), async {
+                while let Some((_, m)) = rx.recv().await {
+                    match m {
+                        AgentMsg::TransferListening { addr, fingerprint, .. } => return Ok((addr, fingerprint)),
+                        AgentMsg::TransferDone { error, .. } => return Err(error.unwrap_or_default()),
+                        _ => {}
+                    }
+                }
+                Err("中斷".to_string())
+            })
+            .await;
+            let (addr, fingerprint) = match listening {
+                Ok(Ok(x)) => x,
+                Ok(Err(e)) => {
+                    s.agents.unsubscribe(&id);
+                    return Err(e);
+                }
+                Err(_) => {
+                    s.agents.send(&to, ServerMsg::CancelTransfer { id: id.clone() });
+                    s.agents.unsubscribe(&id);
+                    return Err("接收端沒有開始監聽。".into());
+                }
+            };
+            s.agents.send(
+                &from,
+                ServerMsg::Transfer {
+                    spec: Box::new(spec(TransferRole::SendDirect { addr, fingerprint })),
+                },
+            );
+            None
+        } else {
+            s.agents.send(
+                &to,
+                ServerMsg::Transfer {
+                    spec: Box::new(spec(TransferRole::Receive)),
+                },
+            );
+            s.agents.send(
+                &from,
+                ServerMsg::Transfer {
+                    spec: Box::new(spec(TransferRole::Send)),
+                },
+            );
+            // 兩端登記後才接得上：ERR 時稍候重試
+            let open = |node: String| {
+                let s = s.clone();
+                let id = id.clone();
+                async move {
+                    for _ in 0..50 {
+                        match s.tunnels.open_transfer(&node, &id).await {
+                            Ok(st) => return Ok(st),
+                            Err(_) => tokio::time::sleep(Duration::from_millis(200)).await,
+                        }
+                    }
+                    Err(format!("無法開啟到 {node} 的資料流"))
+                }
+            };
+            let (a, b) = tokio::join!(open(from.clone()), open(to.clone()));
+            match (a, b) {
+                (Ok(mut a), Ok(mut b)) => Some(tokio::spawn(async move {
+                    let r = tokio::io::copy(&mut a, &mut b).await;
+                    let _ = tokio::io::AsyncWriteExt::shutdown(&mut b).await;
+                    r
+                })),
+                _ => {
+                    for n in [&from, &to] {
+                        s.agents.send(n, ServerMsg::CancelTransfer { id: id.clone() });
+                    }
+                    s.agents.unsubscribe(&id);
+                    return Err("無法開啟資料流。".into());
+                }
+            }
+        };
+        // 等兩端結束；5 分鐘沒有進度視為中斷
+        let mut results: HashMap<String, (u64, String, Option<String>)> = HashMap::new();
+        let outcome = loop {
+            match tokio::time::timeout(Duration::from_secs(300), rx.recv()).await {
+                Ok(Some((node, AgentMsg::TransferDone { bytes, sha256, error, .. }))) => {
+                    results.insert(node, (bytes, sha256, error));
+                    if results.len() == 2 {
+                        break Ok(());
+                    }
+                }
+                Ok(Some((_, AgentMsg::TransferProgress { bytes, .. }))) => {
+                    let _ = sqlx::query("UPDATE env_migrations SET bytes_done = ? WHERE id = ?")
+                        .bind(bytes as i64)
+                        .bind(&self.id)
+                        .execute(&s.db)
+                        .await;
+                    if let (Some((i, n)), true) = (slot, size > 0) {
+                        let frac = (bytes.min(size) * 100 / size).min(99);
+                        self.progress(1, (i * 100 + frac) / n, size.saturating_sub(bytes)).await;
+                    }
+                }
+                Ok(Some(_)) => {}
+                Ok(None) | Err(_) => break Err("傳輸沒有進度，已中斷。".to_string()),
+            }
+            if self.cancelled() && slot.is_none() {
+                break Err("已取消。".into());
+            }
+        };
+        s.agents.unsubscribe(&id);
+        if let Some(h) = relay {
+            if outcome.is_err() {
+                h.abort();
+            }
+        }
+        if outcome.is_err() {
+            for n in [&from, &to] {
+                s.agents.send(n, ServerMsg::CancelTransfer { id: id.clone() });
+            }
+        }
+        outcome?;
+        let a = results.get(&from).cloned().unwrap_or_default();
+        let b = results.get(&to).cloned().unwrap_or_default();
+        if let Some(e) = a.2.or(b.2) {
+            return Err(e);
+        }
+        if a.0 != b.0 || a.1 != b.1 {
+            return Err(format!("兩端資料不一致（送出 {} 位元組、收到 {} 位元組）。", a.0, b.0));
+        }
+        Ok(a.0)
+    }
+
+    /// 回退：凍結後讓原節點恢復服務；已在目標節點部署時清除目標上的環境
+    async fn fail(&self, f: Failed) {
+        let s = &self.s;
+        let sub = &self.env.subdomain;
+        let (msg, frozen, started) = match f {
+            Failed::BeforeFreeze(m) => (m, false, false),
+            Failed::Frozen(m) => (m, true, false),
+            Failed::Started(m) => (m, true, true),
+        };
+        let cancelled = !frozen && self.cancelled();
+        tracing::warn!(env = %sub, migration = %self.id, error = %msg, "migration failed");
+        self.log(&format!("遷移{}：{msg}", if cancelled { "已取消" } else { "失敗" })).await;
+        if frozen {
+            let snap: Option<Snapshot> = sqlx::query_scalar::<_, Option<String>>("SELECT snapshot FROM env_migrations WHERE id = ?")
+                .bind(&self.id)
+                .fetch_one(&s.db)
+                .await
+                .ok()
+                .flatten()
+                .and_then(|j| serde_json::from_str(&j).ok());
+            if let Some(snap) = snap {
+                restore(s, sub, &snap, "resuming", None).await;
+                if started && s.agents.is_connected(&self.to.id) {
+                    s.agents.send(&self.to.id, ServerMsg::Destroy { env_id: sub.clone() });
+                }
+                s.agents.send(&snap.node, ServerMsg::Start { env_id: sub.clone() });
+                let _ = envs::refresh_assigned(s, &self.to.id).await;
+                let _ = envs::refresh_assigned(s, &snap.node).await;
+                envs::reload_routes(s).await;
+                self.log(&format!("已回到原節點 {}", self.from_name)).await;
+            }
+        }
+        let _ = sqlx::query("UPDATE env_migrations SET status = ?, error = ?, finished_at = ? WHERE id = ?")
+            .bind(if cancelled { "canceled" } else { "failed" })
+            .bind(&msg)
+            .bind(now())
+            .bind(&self.id)
+            .execute(&s.db)
+            .await;
+        audit(
+            &s.db,
+            Some(&self.by),
+            if cancelled { "env_migrate_canceled" } else { "env_migrate_failed" },
+            Some(&self.project.id),
+            Some(&format!("{sub}: {msg}")),
+        )
+        .await;
+    }
+}
+
+/// 把環境還原成凍結前的節點與欄位
+async fn restore(s: &AppState, sub: &str, snap: &Snapshot, status: &str, error: Option<&str>) {
+    let _ = sqlx::query(
+        "UPDATE environments SET node = ?, subnet_index = ?, status = ?, stage = 'done', error = ?, public_ip = ?, services = ?, running_commit = ?, \
+         gpus = ?, moving = 0, moving_progress = NULL, updated_at = ? WHERE subdomain = ?",
+    )
+    .bind(&snap.node)
+    .bind(snap.subnet_index)
+    .bind(status)
+    .bind(error)
+    .bind(&snap.public_ip)
+    .bind(&snap.services)
+    .bind(&snap.running_commit)
+    .bind(&snap.gpus)
+    .bind(now())
+    .bind(sub)
+    .execute(&s.db)
+    .await;
+}
+
+/// 控制面啟動時：上次沒有結束的遷移視為失敗；已凍結的環境回到原節點並標為暫停（容器已停止，按「恢復」即可啟動）
+pub async fn recover(s: &AppState) {
+    let rows: Vec<(String, String, Option<String>)> =
+        sqlx::query_as("SELECT id, env, snapshot FROM env_migrations WHERE status = 'running'")
+            .fetch_all(&s.db)
+            .await
+            .unwrap_or_default();
+    for (id, env, snap) in rows {
+        let msg = "控制面重啟，遷移中斷。";
+        if let Some(snap) = snap.and_then(|j| serde_json::from_str::<Snapshot>(&j).ok()) {
+            restore(
+                s,
+                &env,
+                &snap,
+                "paused",
+                Some("遷移因控制面重啟中斷：服務在原節點上已停止，按「恢復」即可重新啟動。"),
+            )
+            .await;
+        }
+        let _ = sqlx::query("UPDATE env_migrations SET status = 'failed', error = ?, finished_at = ? WHERE id = ?")
+            .bind(msg)
+            .bind(now())
+            .bind(&id)
+            .execute(&s.db)
+            .await;
+        tracing::warn!(%env, migration = %id, "interrupted migration marked failed");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // FR-OPS-23：建置的服務改用搬過來的映像，其他不變
+    #[test]
+    fn rewrites_built_services_to_images() {
+        let c = "services:\n  web:\n    build: .\n    expose: [3000]\n  db:\n    image: postgres:17\n";
+        let out = prebuilt_compose(c, "k2m9xq7a", "98b705d0123456789").unwrap();
+        let d: serde_yaml::Value = serde_yaml::from_str(&out).unwrap();
+        assert_eq!(d["services"]["web"]["image"], "caloud-env/k2m9xq7a/web:98b705d01234");
+        assert!(d["services"]["web"].get("build").is_none());
+        assert_eq!(d["services"]["db"]["image"], "postgres:17");
+        assert_eq!(built_services(c), vec!["web"]);
+        assert!(compose_uses_env_file("services:\n  web:\n    image: x\n    env_file: .env\n"));
+        assert!(!compose_uses_env_file(c));
+    }
+
+    // FR-OPS-23：停機估計
+    #[test]
+    fn estimates_downtime() {
+        assert_eq!(estimate_downtime(0, false, false), STOP_START_SECS);
+        let ten_gb = 10 * (1u64 << 30);
+        assert!(estimate_downtime(ten_gb, true, false) < estimate_downtime(ten_gb, false, false));
+        assert!(estimate_downtime(ten_gb, false, true) < estimate_downtime(ten_gb, false, false));
+        assert_eq!(minutes(30), "1 分鐘");
+        assert_eq!(minutes(400), "7 分鐘");
+    }
 }

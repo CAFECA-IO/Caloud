@@ -891,6 +891,7 @@ mod tests {
                 strategy: String::new(),
                 public_port: 0,
                 gpus: vec![],
+                prebuilt: vec![],
             },
             public_port: 80,
             test: Some(VerifyCmd {

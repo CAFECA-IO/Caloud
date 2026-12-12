@@ -48,6 +48,7 @@ fn parse(a: &AnalysisRow) -> ApiResult<Analysis> {
 }
 
 /// 要部署（或驗證）的內容
+#[derive(Clone)]
 pub(crate) struct Target {
     pub compose: String,
     pub compose_dir: String,
@@ -67,6 +68,10 @@ pub(crate) struct Target {
     /// 各服務的資源上限與排程預留量（ADR 0025）
     pub limits: Vec<caloud_core::agent::ServiceLimit>,
     pub need: caloud_core::placement::Resources,
+    /// 帶資料遷移（ADR 0049）：compose 已改用搬過來的建置映像，不取得原始碼、不建置、不跑發布前任務
+    pub migrate: bool,
+    /// 同上：原本從儲存庫建置的服務（注入變數用）
+    pub prebuilt: Vec<String>,
 }
 
 /// 設定指紋（ADR 0024）：有效 compose（編輯過的優先）、compose 目錄、對外服務。
@@ -172,6 +177,8 @@ pub(crate) fn target_for(p: &Project, c: &AnalysisRow, commit: String, pending_c
         gpu: super::gpu::needs(&v).map_err(conflict)?,
         commit,
         pending_changes,
+        migrate: false,
+        prebuilt: vec![],
     })
 }
 
@@ -662,6 +669,7 @@ pub(crate) async fn start_target_kind(
 
     // ADR 0018 §3：installation token 只在 Deploy 訊息中
     let auth_header = match p.installation_id {
+        Some(_) if t.migrate => None,
         Some(inst) => {
             let token = crate::github::app::installation_token(s, inst)
                 .await
@@ -679,18 +687,19 @@ pub(crate) async fn start_target_kind(
                 compose: t.compose,
                 subnet_index: env.subnet_index as u16,
                 public_service: t.public_service,
-                source: Some(EnvSource {
+                source: (!t.migrate).then(|| EnvSource {
                     repo_url: p.repo_url.clone(),
-                    commit: t.commit,
+                    commit: t.commit.clone(),
                     git_ref: p.git_ref.clone().or_else(|| p.branch.clone()),
-                    compose_dir: t.compose_dir,
+                    compose_dir: t.compose_dir.clone(),
                     auth_header,
                 }),
-                build: Some(build),
+                build: (!t.migrate).then_some(build),
                 release: t
                     .verify
                     .release
                     .iter()
+                    .filter(|_| !t.migrate)
                     .map(|r| caloud_core::agent::ReleaseTask {
                         service: r.service.clone(),
                         command: r.command.clone(),
@@ -702,6 +711,7 @@ pub(crate) async fn start_target_kind(
                 strategy: strat.mode.to_string(),
                 public_port: u16::try_from(t.public_port).unwrap_or(0),
                 gpus,
+                prebuilt: t.prebuilt.clone(),
             }),
         },
     );

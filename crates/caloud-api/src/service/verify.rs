@@ -379,6 +379,7 @@ pub(crate) async fn start(
                     strategy: String::new(),
                     public_port: 0,
                     gpus,
+                    prebuilt: vec![],
                 },
                 public_port: t.public_port as u16,
                 test: t.verify.test.as_ref().map(cmd),

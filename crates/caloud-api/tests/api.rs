@@ -5967,9 +5967,10 @@ async fn offline_node_envs_are_rebuilt_elsewhere() {
     assert_eq!(st, StatusCode::NO_CONTENT);
 }
 
-// FR-OPS-22（ADR 0048）：Admin 預檢、確認後把環境遷移到指定節點；原節點停止並標為殘留環境
+// FR-OPS-22、FR-OPS-23（ADR 0048、0049）：Admin 預檢後帶資料遷移；volume 與建置映像搬到新節點並比對；
+// 比對不一致時回到原節點；原節點標為殘留環境
 #[tokio::test]
-async fn admin_migrates_environment_to_chosen_node() {
+async fn admin_migrates_environment_with_data() {
     use caloud_runner::client::{run_once, Options};
     use caloud_runner::envs::EnvRunner;
     use caloud_runner::selfcheck::SelfCheck;
@@ -6006,18 +6007,50 @@ async fn admin_migrates_environment_to_chosen_node() {
         Some(json!({ "public_service": "web" })),
     )
     .await;
+    // 每台 Runner 自己的替身 docker：volume 與映像存成檔案
+    let fake = |name: &str| {
+        let d = env.dir.join(format!("{name}-docker"));
+        std::fs::create_dir_all(d.join("vols")).unwrap();
+        std::fs::create_dir_all(d.join("images")).unwrap();
+        let p = d.join("docker.sh");
+        std::fs::write(
+            &p,
+            format!(
+                "#!/bin/sh\nD='{d}'\necho \"$*\" >> \"$D/docker.log\"\nvol=''; prev=''\nfor a in \"$@\"; do [ \"$prev\" = '-v' ] && [ -z \"$vol\" ] && vol=\"${{a%%:*}}\"; prev=\"$a\"; done\nlast=$(eval echo \\${{$#}})\n\
+                 case \"$*\" in\n\
+                 'volume ls'*) ls \"$D/vols\";;\n\
+                 'volume inspect'*) [ -f \"$D/vols/$last\" ] || exit 1; echo \"${{last%%_*}}\";;\n\
+                 'volume create'*) touch \"$D/vols/$last\";;\n\
+                 *'du -sb'*) for f in \"$D\"/vols/*; do echo \"$(wc -c < \"$f\") /v/$(basename \"$f\")\"; done;;\n\
+                 *'tar --create'*) cat \"$D/vols/$vol\";;\n\
+                 *'tar --extract'*) if [ -f \"$D/corrupt\" ]; then cat > /dev/null; echo broken > \"$D/vols/$vol\"; else cat > \"$D/vols/$vol\"; fi;;\n\
+                 *'cd /data'*) sha256sum < \"$D/vols/$vol\";;\n\
+                 'image ls --format {{{{.Repository}}}}:{{{{.Tag}}}} --filter'*) ls \"$D/images\" | sed 's#__#/#g';;\n\
+                 'image inspect --format {{{{.Size}}}}'*) echo 1234;;\n\
+                 'save '*) cat \"$D/images/$(echo \"$2\" | sed 's#/#__#g')\";;\n\
+                 'load') cat > \"$D/img.tmp\"; n=$(head -1 \"$D/img.tmp\"); mv \"$D/img.tmp\" \"$D/images/$(echo \"$n\" | sed 's#/#__#g')\"; echo \"Loaded image: $n\";;\n\
+                 *' ps '*) echo '{{\"Service\":\"web\",\"Name\":\"caloud-x-web-1\",\"Image\":\"img\",\"State\":\"running\",\"Health\":\"\"}}';;\n\
+                 esac\nexit 0\n",
+                d = d.display()
+            ),
+        )
+        .unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        (p.display().to_string(), d)
+    };
     let smoke = smoke_server().await;
     let start = |name: &'static str| {
         let env = &env;
         let admin = admin.clone();
         let smoke = smoke.clone();
+        let (docker, d) = fake(name);
         async move {
             let (_, jt) = env.call("POST", "/api/admin/nodes/join-tokens", &admin, Some(json!({}))).await;
-            let mut runner = EnvRunner::new(
-                env.dir.join("fake-docker.sh").display().to_string(),
-                env.dir.join(name),
-                vec!["1.1.1.1".into()],
-            );
+            let mut runner = EnvRunner::new(docker, env.dir.join(name), vec!["1.1.1.1".into()]);
             runner.git_bin = env.dir.join("fake-git.sh").display().to_string();
             runner.smoke_target = Some(smoke);
             let opts = Options {
@@ -6037,40 +6070,36 @@ async fn admin_migrates_environment_to_chosen_node() {
             };
             let agent = tokio::spawn(async move { run_once(&opts).await });
             let node = wait_node(env, &admin, name, "active").await;
-            (agent, node["id"].as_str().unwrap().to_string())
+            (agent, node["id"].as_str().unwrap().to_string(), d)
         }
     };
-    let (_agent_a, node_a) = start("runner-a").await;
+    let (_agent_a, node_a, dir_a) = start("runner-a").await;
     let deploy = format!("/api/projects/{id}/deploy");
     env.call("POST", &deploy, &admin, Some(json!({ "force": true }))).await;
     let d = wait_deploy(&env, &member, &id, |d| d["status"] == "running" && d["stage"] == "done").await;
     let sub = d["subdomain"].as_str().unwrap().to_string();
     assert_eq!(d["node"], node_a.as_str());
-    let (_agent_b, node_b) = start("runner-b").await;
-
-    // 環境數顯示在節點列表
-    let (_, nodes) = env.call("GET", "/api/admin/nodes", &admin, None).await;
-    let a = nodes.as_array().unwrap().iter().find(|n| n["id"] == node_a.as_str()).unwrap();
-    assert_eq!(a["env_count"], 1, "{a}");
+    let (_agent_b, node_b, dir_b) = start("runner-b").await;
+    // 原節點上的資料：一個 volume、上線版本的建置映像
+    let vol = format!("caloud-env-{sub}_web-data");
+    std::fs::write(dir_a.join("vols").join(&vol), "user uploads and database pages").unwrap();
+    let tag = format!("caloud-env/{sub}/web:98b705d01234");
+    std::fs::write(dir_a.join("images").join(tag.replace('/', "__")), format!("{tag}\nlayers")).unwrap();
 
     let url = format!("/api/admin/environments/{sub}/migrate");
-    // 只有 Admin
     let (st, _) = env.call("GET", &format!("{url}?node={node_b}"), &member, None).await;
     assert_eq!(st, StatusCode::FORBIDDEN);
-    // 同一個節點：阻擋
     let (st, c) = env.call("GET", &format!("{url}?node={node_a}"), &admin, None).await;
     assert_eq!(st, StatusCode::OK, "{c}");
     assert_eq!(c["blockers"][0]["code"], "same_node", "{c}");
-    let (st, e) = env
-        .call("POST", &url, &admin, Some(json!({ "node": node_a, "confirm": true })))
-        .await;
-    assert_eq!(st, StatusCode::CONFLICT, "{e}");
-    // 不存在的節點：404
     let (st, _) = env.call("GET", &format!("{url}?node=nope"), &admin, None).await;
     assert_eq!(st, StatusCode::NOT_FOUND);
-    // 沒有 volume：只有停機提示
     let (_, c) = env.call("GET", &format!("{url}?node={node_b}"), &admin, None).await;
     assert_eq!(c["blockers"], json!([]), "{c}");
+    assert_eq!(c["volumes"][0]["name"], vol.as_str(), "{c}");
+    assert_eq!(c["images"][0]["name"], tag.as_str(), "{c}");
+    assert_eq!(c["presync"], false, "1 GB 以下直接停機複製");
+    assert_eq!(c["direct"], false);
     let codes: Vec<&str> = c["warnings"]
         .as_array()
         .unwrap()
@@ -6079,43 +6108,48 @@ async fn admin_migrates_environment_to_chosen_node() {
         .collect();
     assert_eq!(codes, ["downtime"], "{c}");
 
-    // 加上 volume：資料不搬移 → 需要確認
-    let (st, v) = env
-        .call(
-            "POST",
-            &format!("/api/projects/{id}/volume-fix"),
-            &member,
-            Some(json!({ "service": "web", "target": "/app/.data" })),
-        )
+    // 帶資料遷移（要求預同步，走過 level 0＋level 1）
+    let (st, m) = env
+        .call("POST", &url, &admin, Some(json!({ "node": node_b, "presync": true })))
         .await;
-    assert_eq!(st, StatusCode::OK, "{v}");
-    let (_, c) = env.call("GET", &format!("{url}?node={node_b}"), &admin, None).await;
-    assert!(c["warnings"].as_array().unwrap().iter().any(|w| w["code"] == "volume_data"), "{c}");
-    let (st, e) = env.call("POST", &url, &admin, Some(json!({ "node": node_b }))).await;
-    assert_eq!(st, StatusCode::CONFLICT, "{e}");
-    assert!(e["error"].as_str().unwrap().contains("需要確認"), "{e}");
-
-    let (st, moved) = env
-        .call("POST", &url, &admin, Some(json!({ "node": node_b, "confirm": true })))
-        .await;
-    assert_eq!(st, StatusCode::ACCEPTED, "{moved}");
-    assert_eq!(moved["node"], node_b.as_str());
-    let d = wait_deploy(&env, &member, &id, |d| {
-        d["status"] == "running" && d["stage"] == "done" && d["node"] == node_b.as_str()
-    })
-    .await;
+    assert_eq!(st, StatusCode::ACCEPTED, "{m}");
+    assert_eq!(m["status"], "running");
+    let list = format!("/api/admin/environments/{sub}/migrations");
+    let wait_migration = |want: &'static str| {
+        let env = &env;
+        let admin = admin.clone();
+        let list = list.clone();
+        async move {
+            for _ in 0..600 {
+                let (_, l) = env.call("GET", &list, &admin, None).await;
+                if l[0]["status"] != "running" {
+                    assert_eq!(l[0]["status"], want, "{l}");
+                    return l[0].clone();
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            panic!("migration did not finish");
+        }
+    };
+    let m = wait_migration("done").await;
+    assert_eq!(m["phase"], "done", "{m}");
+    assert_eq!(
+        std::fs::read_to_string(dir_b.join("vols").join(&vol)).unwrap(),
+        "user uploads and database pages"
+    );
+    assert!(dir_b.join("images").join(tag.replace('/', "__")).exists(), "建置映像搬過去");
+    let d = wait_deploy(&env, &member, &id, |d| d["status"] == "running" && d["node"] == node_b.as_str()).await;
     assert_eq!(d["subdomain"], sub.as_str(), "子網域不變");
+    let log_b = std::fs::read_to_string(dir_b.join("docker.log")).unwrap();
+    assert!(!log_b.contains("buildx") && !log_b.contains("build "), "不重新建置：{log_b}");
     let (_, v) = env.call("GET", &format!("/api/projects/{id}"), &member, None).await;
     let logs = v["deployment"]["logs"].to_string();
-    assert!(logs.contains("Admin 遷移") && logs.contains("runner-b"), "{logs}");
-    let detail: String = sqlx::query_scalar("SELECT detail FROM audit_log WHERE action = 'env_migrate'")
-        .fetch_one(&env.db)
+    assert!(logs.contains("遷移完成"), "{logs}");
+    let actions: Vec<String> = sqlx::query_scalar("SELECT action FROM audit_log WHERE action LIKE 'env_migrate%' ORDER BY rowid")
+        .fetch_all(&env.db)
         .await
         .unwrap();
-    assert!(
-        detail.contains("runner-a → runner-b") && detail.contains("warnings=volume_data"),
-        "{detail}"
-    );
+    assert_eq!(actions, ["env_migrate", "env_migrate_done"]);
     // 原節點：停止並標為殘留環境（保留 volume）
     let fenced = env.dir.join(format!("runner-a/envs/{sub}/fenced"));
     for _ in 0..200 {
@@ -6125,6 +6159,25 @@ async fn admin_migrates_environment_to_chosen_node() {
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
     assert!(fenced.exists(), "原節點應標為殘留環境");
+
+    // 遷回 A，但 A 寫入的資料損壞：比對不一致 → 回到 B 繼續服務
+    std::fs::write(dir_a.join("corrupt"), "").unwrap();
+    let (st, m) = env.call("POST", &url, &admin, Some(json!({ "node": node_a }))).await;
+    assert_eq!(st, StatusCode::ACCEPTED, "{m}");
+    let m = wait_migration("failed").await;
+    assert!(m["error"].as_str().unwrap().contains("比對不一致"), "{m}");
+    let d = wait_deploy(&env, &member, &id, |d| d["status"] == "running").await;
+    assert_eq!(d["node"], node_b.as_str(), "回到原節點");
+    let e: (i64, Option<String>) = sqlx::query_as("SELECT moving, moving_progress FROM environments WHERE subdomain = ?")
+        .bind(&sub)
+        .fetch_one(&env.db)
+        .await
+        .unwrap();
+    assert_eq!(e, (0, None), "清除遷移中標記");
+    assert!(
+        std::fs::read_to_string(dir_b.join("docker.log")).unwrap().contains(" start"),
+        "原節點重新啟動"
+    );
 }
 
 // FR-OPS-20、FR-OPS-21、FR-ENV-18：節點離線超過門檻後自動搬移、誤判防護、原節點重新連線時停止已搬走的環境

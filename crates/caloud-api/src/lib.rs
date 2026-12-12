@@ -198,6 +198,8 @@ pub fn router(state: AppState) -> Router {
             "/api/admin/environments/{subdomain}/migrate",
             get(admin::migrate_check).post(admin::migrate_env),
         )
+        .route("/api/admin/environments/{subdomain}/migrations", get(admin::migrations))
+        .route("/api/admin/migrations/{id}/cancel", post(admin::cancel_migration))
         .route("/api/admin/certificates", get(admin::list_certs))
         .route("/api/admin/github-app", get(github::admin_get).put(github::admin_put))
         // GitHub App（docs/06 §3.8，ADR 0017）

@@ -1,7 +1,7 @@
 //! Runner 通道（FR-OPS-09，docs/06 §6.1）：節點 id → yamux Control。
 //!
 //! 控制面的 `/agent/v1/tunnel` 端點建立 yamux session 後登記到這裡；Edge 經 `dial` 開 stream 轉發。
-use caloud_core::tunnel::request_connect;
+use caloud_core::tunnel::{request_connect, request_line};
 use std::collections::HashMap;
 use std::io;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -58,6 +58,17 @@ impl TunnelRegistry {
         tokio::time::timeout(Duration::from_secs(10), request_connect(&mut stream, target))
             .await
             .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "tunnel connect timed out"))??;
+        Ok(stream)
+    }
+
+    /// 帶資料遷移的資料流（ADR 0049）：在節點通道開 stream 送 `XFER <id>`
+    pub async fn open_transfer(&self, node: &str, id: &str) -> io::Result<tokio_yamux::StreamHandle> {
+        let control = self.map.lock().unwrap_or_else(|e| e.into_inner()).get(node).map(|(_, c)| c.clone());
+        let mut control = control.ok_or_else(|| io::Error::new(io::ErrorKind::NotConnected, "node tunnel not connected"))?;
+        let mut stream = control.open_stream().await.map_err(io::Error::other)?;
+        tokio::time::timeout(Duration::from_secs(10), request_line(&mut stream, &format!("XFER {id}")))
+            .await
+            .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "tunnel transfer timed out"))??;
         Ok(stream)
     }
 

@@ -324,6 +324,7 @@ pub async fn create(s: &AppState, me: &CurrentUser, input: EnvInput) -> ApiResul
                 strategy: String::new(),
                 public_port: 0,
                 gpus,
+                prebuilt: vec![],
             }),
         },
     );
@@ -405,6 +406,21 @@ pub(crate) async fn report(
     error: Option<String>,
     services: Vec<EnvService>,
 ) -> ApiResult<()> {
+    // ADR 0049：遷移中等待原節點停止的回應，不更新環境狀態
+    let key = format!("env:{env_id}@{node}");
+    if s.agents.deliver(
+        &key,
+        node,
+        caloud_core::agent::AgentMsg::EnvStatus {
+            env_id: env_id.into(),
+            status: status.into(),
+            stage: stage.clone(),
+            error: error.clone(),
+            services: services.clone(),
+        },
+    ) {
+        return Ok(());
+    }
     let env = match get(s, env_id).await {
         Ok(e) if e.node == node => e,
         _ => {

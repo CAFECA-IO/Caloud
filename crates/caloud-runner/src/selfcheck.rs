@@ -238,6 +238,7 @@ async fn probe(env: &EnvRunner) -> Result<(), String> {
         strategy: String::new(),
         public_port: 0,
         gpus: vec![],
+        prebuilt: vec![],
     };
     let b = EnvSpec {
         id: PROBE_B.into(),

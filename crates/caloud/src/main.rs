@@ -93,6 +93,8 @@ async fn main() -> anyhow::Result<()> {
     caloud_api::service::staging::spawn(state.clone());
     caloud_api::service::user_domains::spawn(state.clone());
     caloud_api::service::failover::spawn(state.clone());
+    // ADR 0049：上次沒有結束的遷移
+    caloud_api::service::migrate::recover(&state).await;
 
     let api = tokio::net::TcpListener::bind(&cfg.api_listen).await?;
     tracing::info!(addr = %cfg.api_listen, "api listening");

@@ -18,9 +18,12 @@ use tokio::sync::mpsc;
 /// 單則訊息上限
 const MAX_MESSAGE: usize = 64 * 1024;
 
-/// 已連線的 agent：節點 id → 推送通道
+/// 已連線的 agent：節點 id → 推送通道；另有等待 agent 回應的訂閱（帶資料遷移，ADR 0049）
 #[derive(Clone, Default)]
-pub struct AgentHub(Arc<Mutex<HashMap<String, mpsc::UnboundedSender<ServerMsg>>>>);
+pub struct AgentHub(Arc<Mutex<HashMap<String, mpsc::UnboundedSender<ServerMsg>>>>, Waiters);
+
+/// 訂閱鍵 → 收到的（節點, 訊息）
+type Waiters = Arc<Mutex<HashMap<String, mpsc::UnboundedSender<(String, AgentMsg)>>>>;
 
 impl AgentHub {
     fn insert(&self, id: &str, tx: mpsc::UnboundedSender<ServerMsg>) {
@@ -43,6 +46,23 @@ impl AgentHub {
         if let Some(tx) = self.0.lock().unwrap_or_else(|e| e.into_inner()).get(id) {
             let _ = tx.send(msg);
         }
+    }
+
+    /// 訂閱某個鍵的 agent 回應（傳輸 ID、`req`、`env:<環境>@<節點>`）；同一個鍵只保留最新的訂閱
+    pub fn subscribe(&self, key: &str) -> mpsc::UnboundedReceiver<(String, AgentMsg)> {
+        let (tx, rx) = mpsc::unbounded_channel();
+        self.1.lock().unwrap_or_else(|e| e.into_inner()).insert(key.to_string(), tx);
+        rx
+    }
+
+    pub fn unsubscribe(&self, key: &str) {
+        self.1.lock().unwrap_or_else(|e| e.into_inner()).remove(key);
+    }
+
+    /// 有訂閱時交給訂閱者並回傳 true
+    pub fn deliver(&self, key: &str, node: &str, msg: AgentMsg) -> bool {
+        let map = self.1.lock().unwrap_or_else(|e| e.into_inner());
+        map.get(key).is_some_and(|tx| tx.send((node.to_string(), msg)).is_ok())
     }
 
     /// 中斷連線（節點被移除）：通知 agent 不要再重連
@@ -194,6 +214,23 @@ async fn session(s: AppState, mut sock: WebSocket) {
                         if let Err(e) = crate::service::failover::set_orphans(&s, &node.id, envs).await {
                             tracing::warn!(error = %e, "orphans report failed");
                         }
+                    }
+                    // ADR 0049：帶資料遷移的回應交給等待中的遷移
+                    Ok(m @ (AgentMsg::TransferListening { .. } | AgentMsg::TransferProgress { .. } | AgentMsg::TransferDone { .. })) => {
+                        let key = match &m {
+                            AgentMsg::TransferListening { id, .. } | AgentMsg::TransferProgress { id, .. } | AgentMsg::TransferDone { id, .. } => id.clone(),
+                            _ => String::new(),
+                        };
+                        if !s.agents.deliver(&key, &node.id, m) {
+                            tracing::debug!(node = %node.id, %key, "transfer message without waiter");
+                        }
+                    }
+                    Ok(m @ (AgentMsg::Inspected { .. } | AgentMsg::ManifestDone { .. })) => {
+                        let key = match &m {
+                            AgentMsg::Inspected { req, .. } | AgentMsg::ManifestDone { req, .. } => req.clone(),
+                            _ => String::new(),
+                        };
+                        s.agents.deliver(&key, &node.id, m);
                     }
                     Ok(AgentMsg::EnvLog { env_id, stage, line }) => {
                         if let Err(e) = crate::service::environments::add_log(&s, Some(&node.id), &env_id, &stage, &line).await {

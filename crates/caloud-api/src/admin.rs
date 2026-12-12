@@ -164,11 +164,29 @@ pub async fn migrate_env(
     me: CurrentUser,
     Path(sub): Path<String>,
     Json(b): Json<crate::service::migrate::MigrateInput>,
-) -> ApiResult<(StatusCode, Json<envs::Environment>)> {
+) -> ApiResult<(StatusCode, Json<crate::service::migrate::Migration>)> {
     Ok((
         StatusCode::ACCEPTED,
         Json(crate::service::migrate::migrate(&s, &me, &sub, b).await?),
     ))
+}
+
+/// FR-OPS-23（ADR 0049）：環境的遷移紀錄
+pub async fn migrations(
+    State(s): State<AppState>,
+    me: CurrentUser,
+    Path(sub): Path<String>,
+) -> ApiResult<Json<Vec<crate::service::migrate::Migration>>> {
+    Ok(Json(crate::service::migrate::list(&s, &me, &sub).await?))
+}
+
+/// FR-OPS-23（ADR 0049）：在停止原節點前取消遷移
+pub async fn cancel_migration(
+    State(s): State<AppState>,
+    me: CurrentUser,
+    Path(id): Path<String>,
+) -> ApiResult<Json<crate::service::migrate::Migration>> {
+    Ok(Json(crate::service::migrate::cancel(&s, &me, &id).await?))
 }
 
 /// FR-CI-06（ADR 0021）：建置資源與每月建置分鐘

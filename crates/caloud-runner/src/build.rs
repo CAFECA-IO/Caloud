@@ -269,12 +269,8 @@ fn image_part(s: &str) -> String {
 }
 
 pub fn image_tag(env_id: &str, service: &str, commit: &str) -> String {
-    let c: String = commit.chars().filter(char::is_ascii_hexdigit).take(12).collect();
-    format!(
-        "{IMAGE_PREFIX}{env_id}/{}:{}",
-        image_part(service),
-        if c.is_empty() { "latest".into() } else { c }
-    )
+    // ADR 0049：與控制面共用同一個規則
+    caloud_core::agent::built_image_tag(env_id, service, commit)
 }
 
 /// 一個要建置的服務

@@ -59,6 +59,18 @@ pub async fn request_connect<S: AsyncRead + AsyncWrite + Unpin>(s: &mut S, targe
     }
 }
 
+/// 送出任意一行請求（例：`XFER <id>`，ADR 0049）並等 `OK`
+pub async fn request_line<S: AsyncRead + AsyncWrite + Unpin>(s: &mut S, line: &str) -> io::Result<()> {
+    write_line(s, line).await?;
+    match read_line(s).await?.as_str() {
+        "OK" => Ok(()),
+        other => Err(io::Error::new(
+            io::ErrorKind::ConnectionRefused,
+            other.strip_prefix("ERR ").unwrap_or(other).to_string(),
+        )),
+    }
+}
+
 /// 解析 `CONNECT host:port`
 pub fn parse_connect(line: &str) -> Result<(String, u16), String> {
     let target = line.strip_prefix("CONNECT ").ok_or("expected CONNECT")?;

@@ -443,7 +443,8 @@ impl EnvRunner {
         };
         let secrets: Vec<String> = env.vars.iter().map(|v| v.value.clone()).collect();
         let (compose, built) = match &env.source {
-            None => (env.compose.clone(), vec![]),
+            // ADR 0049：遷移時沿用搬過來的建置映像，原本建置的服務照樣注入變數
+            None => (env.compose.clone(), env.prebuilt.clone()),
             Some(src) => match self.build_source(env, src, tx, &stage).await {
                 Ok(c) => c,
                 Err((st, e)) => {
@@ -1251,6 +1252,7 @@ mod tests {
             strategy: String::new(),
             public_port: 0,
             gpus: vec![],
+            prebuilt: vec![],
         };
         let ok = "services:\n  web:\n    image: nginx:1.27\n  db:\n    image: postgres:16\n";
         match r.deploy(&spec(ok, 3)).await {
@@ -1386,6 +1388,7 @@ mod tests {
             strategy: String::new(),
             public_port: 0,
             gpus: vec![],
+            prebuilt: vec![],
         };
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         let res = r.deploy_with(&spec, Some(&tx)).await;
@@ -1579,6 +1582,7 @@ mod tests {
             strategy: String::new(),
             public_port: 0,
             gpus: vec![],
+            prebuilt: vec![],
         };
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         let res = r.deploy_with(&spec, Some(&tx)).await;

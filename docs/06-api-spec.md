@@ -405,28 +405,50 @@ Caloud 是 `/mcp` 的 OAuth 2.1 授權伺服器（FR-MCP-14）。`<origin>` 為 
 | POST | `/api/admin/environments` | admin+ | FR-OPS-13 |
 | DELETE | `/api/admin/environments/{subdomain}` | admin+ | FR-OPS-13 |
 | GET | `/api/admin/environments/{subdomain}/migrate` | admin+ | FR-OPS-22 |
-| POST | `/api/admin/environments/{subdomain}/migrate` | admin+ | FR-OPS-22 |
+| POST | `/api/admin/environments/{subdomain}/migrate` | admin+ | FR-OPS-22、FR-OPS-23 |
+| GET | `/api/admin/environments/{subdomain}/migrations` | admin+ | FR-OPS-23 |
+| POST | `/api/admin/migrations/{id}/cancel` | admin+ | FR-OPS-23 |
 | GET | `/api/admin/certificates` | admin+ | FR-OPS-10、FR-DOM-05 |
 | GET | `/api/admin/github-app` | admin+ | FR-GH-05 |
 | PUT | `/api/admin/github-app` | admin+ | FR-GH-05 |
 
 **遷移環境**（FR-OPS-22，[ADR 0048](adr/0048-admin-migrate.md)）
 
-**GET /api/admin/environments/{subdomain}/migrate?node=<id>** → `200`：預檢，不做變更。
+**GET /api/admin/environments/{subdomain}/migrate?node=<id>** → `200`：預檢，不做變更；原節點在線時會向它查詢 volume 與建置映像大小（ADR 0049）。
 
 ```json
 { "env": "k2m9xq7a", "from": "node-a", "to": "node-b",
   "blockers": [{ "code": "target_gpu", "text": "目標節點的 GPU 沒有就緒。" }],
-  "warnings": [{ "code": "volume_data", "text": "…" }, { "code": "downtime", "text": "…" }],
-  "gpus": [{ "service": "llm", "index": 0, "memory_mb": 12288 }] }
+  "warnings": [{ "code": "unpreserved", "text": "…" }, { "code": "downtime", "text": "停機約 3 分鐘：…" }],
+  "gpus": [{ "service": "llm", "index": 0, "memory_mb": 12288 }],
+  "volumes": [{ "name": "caloud-env-k2m9xq7a_db-data", "bytes": 734003200 }],
+  "images": [{ "name": "caloud-env/k2m9xq7a/web:98b705d01234", "bytes": 412000000 }],
+  "total_bytes": 1146003200, "presync": false, "direct": true, "downtime_secs": 160 }
 ```
 
-- `blockers` 代碼：`same_node`、`kind`、`target_owner`、`target_offline`、`target_check`、`target_gpu`、`busy`、`segment`、`subnet`、`config`；有任何一項不能遷移。
-- `warnings` 代碼：`volume_data`、`capacity`、`gpu_memory`、`source_offline`、`downtime`（一律出現）。
-- `gpus`：在目標節點預計分到的卡（ADR 0047）；沒有 GPU 服務時為空。
+- `blockers` 代碼：`same_node`、`kind`、`target_owner`、`target_offline`、`target_check`、`target_gpu`、`busy`（部署中、暫停、休眠，或已有其他遷移進行中）、`segment`、`subnet`、`source_offline`（原節點離線，讀不到資料）、`config`（設定找不到、使用 `env_file`、原節點找不到上線版本的映像、查詢失敗）、`too_large`（合計超過 200 GB）、`disk`（目標磁碟不到資料的 1.2 倍）；有任何一項不能遷移。
+- `warnings` 代碼：`capacity`、`gpu_memory`、`unpreserved`（解析器提示過、沒有掛 volume 的目錄不會搬過去）、`downtime`（一律出現，含估計停機時間與傳輸路徑）。
+- `gpus`：在目標節點預計分到的卡（ADR 0047）；沒有 GPU 服務時為空。`presync`：volume 合計 1 GB 以上時在服務運作中先預同步；`direct`：兩台節點在同一個網段群組且都有網段位址時直接傳輸。
 - 環境或節點不存在 → `404`。
 
-**POST /api/admin/environments/{subdomain}/migrate** `{ "node": "<id>", "confirm": true }` → `202 Environment`：重新預檢；有阻擋 → `409`（訊息為第一項阻擋）；有 `downtime` 以外的警示而 `confirm` 不是 `true` → `409`（訊息列出警示）。通過後改到目標節點、原節點在線時送 `stop` 與 `release`、以觸發者 `migrate` 部署。稽核 `env_migrate`（`環境 來源 → 目標; warnings=代碼…`）。
+**POST /api/admin/environments/{subdomain}/migrate** `{ "node": "<id>", "confirm": true, "presync"?: true }` → `202 Migration`：重新預檢；有阻擋 → `409`（訊息為第一項阻擋）；有 `downtime` 以外的警示而 `confirm` 不是 `true` → `409`（訊息列出警示）。通過後在背景依序進行：傳送建置映像 → 預同步（`presync`，預設依大小）→ 凍結（環境 `moving = 1`、`deploying`，Edge 顯示遷移中頁；原節點 `stop`）→ 最後同步 → 兩端清單比對 → 在目標節點以搬過來的映像部署（觸發者 `migrate`，不取得原始碼、不建置、不跑發布前任務）→ 原節點 `release`。切換前任何失敗：還原環境、原節點 `start`、已部署時清除目標節點上的環境。稽核 `env_migrate`（`環境 來源 → 目標; warnings=代碼…`）、`env_migrate_done`／`env_migrate_failed`／`env_migrate_canceled`。
+
+**Migration**
+
+```json
+{ "id": "…", "env": "k2m9xq7a", "project": "uuid", "from_node": "node-a", "to_node": "node-b",
+  "phase": "sync", "status": "running", "direct": true, "presync": false,
+  "bytes_total": 1146003200, "bytes_done": 524288000, "note": null, "error": null,
+  "created_by": "0x…", "started_at": 0, "frozen_at": 0, "finished_at": null }
+```
+
+- `phase`：`prepare` → `presync` → `freeze` → `sync` → `verify` → `start` → `done`；`status`：`running` | `done` | `failed` | `canceled`。同時只能有一筆 `running`。
+- 控制面重啟時，`running` 的遷移標為 `failed`；已凍結的環境回到原節點並標為 `paused`（容器已停止，按「恢復」即可啟動）。
+
+**GET /api/admin/environments/{subdomain}/migrations** → `200 Migration[]`：最近 20 筆，新的在前。
+
+**POST /api/admin/migrations/{id}/cancel** → `200 Migration`：只能在凍結前取消（之後 `409`）；遷移在目前這一項傳輸結束後停止，原節點的服務不受影響。稽核 `env_migrate_cancel`。
+
 
 **DomainPool**
 
