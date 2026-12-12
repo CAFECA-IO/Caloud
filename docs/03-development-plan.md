@@ -196,6 +196,12 @@
 | M7-65 | 帶資料遷移的控制面：取代 ADR 0048 的重建式遷移（`source_offline` 改為阻擋、1 GB 門檻、200 GB 上限 `too_large`）、`env_migrations` 與階段狀態機、目標節點「準備不啟動」（載入映像、建立 volume，`prepare`）（預檢、準備、預同步、凍結、最後同步、啟動、切換）、stream 轉送與進度、比對、失敗回退、取消、7 天內回到原節點、控制面重啟後標為失敗並把已凍結的環境回到原節點（暫停）、稽核；整合測試以兩台 fake Runner 驗證資料一致與回退（[ADR 0049](adr/0049-stateful-migration.md)） | FR-OPS-23、FR-OPS-22 | ✅ |
 | M7-66 | Edge「服務遷移中」頁：設計稿、`Page::Migrating`、路由帶遷移中旗標與估計時間、自動重新整理（每 15 秒）；`environments.moving_progress`；ADR 0039 自動搬移改用此頁（[ADR 0049](adr/0049-stateful-migration.md)） | FR-OPS-24 | ✅ |
 | M7-67 | 遷移介面：遷移抽屜列出要搬的 volume 與映像、大小、傳輸路徑、估計停機與未保留狀態，可選預同步；送出後在抽屜顯示階段與進度、凍結前可取消；節點頁環境表顯示遷移中狀態、「查看進度」與 7 天內「回到原節點」；專案概況顯示遷移中／已完成（停機時間）／未完成已回原節點；部署紀錄觸發者「遷移」（[ADR 0049](adr/0049-stateful-migration.md)） | FR-OPS-23、FR-OPS-24 | ✅ |
+| M7-68 | 主控節點接手的協定與預檢：`caloud takeover` 子命令、一次性接手權杖、主金鑰相互驗證與版本檢查、`/takeover/v1/connect`、`takeovers` 資料表、盤點（資料庫、`/data`、系統服務的映像與 volume、對外位址與 DNS 記錄）、阻擋與警示、API（[ADR 0050](adr/0050-control-node-takeover.md)） | FR-OPS-25 | ⬜ |
+| M7-69 | 主控節點的資料同步與演練：資料庫快照（`VACUUM INTO`）與最終複製、`/data` 清單比對、volume／映像傳輸共用模組由 `caloud-runner::transfer` 移到 `caloud-orchestrator`、系統服務三種搬法、新主機以快照演練開機（[ADR 0050](adr/0050-control-node-takeover.md)） | FR-OPS-25 | ⬜ |
+| M7-70 | 主控節點的凍結與切換：維護模式、等待進行中工作（10 分鐘、強制中止）、最後同步、新主機待命與外部檢查、`ip`／`dns` 兩種切換（轉接容器代搬位址：`NET_ADMIN`、宣告式位址清單、gratuitous ARP；Cloudflare 記錄批次修改、Edge IP 對應）、切換前自動回退、節點尚未連上時回「服務遷移中」頁、接手後的自動搬移寬限（[ADR 0050](adr/0050-control-node-takeover.md)） | FR-OPS-26、FR-OPS-27 | ⬜ |
+| M7-71 | 主控世代與舊主機轉送：`control_state` 與啟動檢查、agent `ack` 的 `epoch` 與本機記錄；舊主機轉送模式（`/takeover/v1/forward`、PROXY protocol v2、專屬 IP 轉發 port）、7 天觀察、反向接手回退、完成與 `caloud takeover purge`（[ADR 0050](adr/0050-control-node-takeover.md)） | FR-OPS-26、FR-OPS-27 | ⬜ |
+| M7-72 | 主控節點遷移介面：設計稿；後台「主控節點」頁與接手精靈（連線、預檢與選擇、預同步與演練、凍結並切換、觀察）、主控台維護中橫幅、「我的網域」的 DNS 變更提示、稽核（[ADR 0050](adr/0050-control-node-takeover.md)） | FR-OPS-25、FR-OPS-26 | ⬜ |
+| M7-73 | 主控節點遷移實測：兩台主機以 ACME staging 完整演練 `ip` 與 `dns` 兩種切換、回退與誤啟動舊主機；README 遷移手冊（[ADR 0050](adr/0050-control-node-takeover.md)） | FR-OPS-25、FR-OPS-26、FR-OPS-27 | ⬜ |
 
 ### M8 訂閱與上線
 
