@@ -627,12 +627,15 @@ fn self_signed_acceptor() -> Result<(tokio_rustls::TlsAcceptor, String), String>
     let der = cert.der().clone();
     let fingerprint = hex::encode(ring::digest::digest(&ring::digest::SHA256, der.as_ref()).as_ref());
     let key = rustls_pki_types::PrivateKeyDer::Pkcs8(rustls_pki_types::PrivatePkcs8KeyDer::from(key.serialize_der()));
-    let cfg = rustls::ServerConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
+    let mut cfg = rustls::ServerConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
         .with_protocol_versions(&[&rustls::version::TLS13])
         .map_err(|e| e.to_string())?
         .with_no_client_auth()
         .with_single_cert(vec![der], key)
         .map_err(|e| e.to_string())?;
+    // 接收端不送 TLS 1.3 session ticket：送出端只寫不讀，未讀的 ticket 留在送出端的 socket，
+    // 關閉時 Linux 會送 RST，接收端還沒讀完就收到「Connection reset by peer」
+    cfg.send_tls13_tickets = 0;
     Ok((tokio_rustls::TlsAcceptor::from(Arc::new(cfg)), fingerprint))
 }
 
