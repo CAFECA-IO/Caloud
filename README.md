@@ -168,7 +168,7 @@ docker compose -f deploy/docker-compose.yml logs -f caloud
 
 ### 連到管理介面
 
-CAFECA 簽章會綁定管理介面的網址，所以 `CALOUD_PUBLIC_ORIGIN` 必須**和瀏覽器網址列完全相同**；CAFECA 只接受 `https://` 或本機的 `http://localhost`。
+CAFECA 簽章會綁定管理介面的網址，所以 `CALOUD_PUBLIC_ORIGIN` 必須**和瀏覽器網址列完全相同**；CAFECA 只接受 `https://` 或本機的 `http://localhost`。MCP 的 OAuth 授權也綁定這個網址（[ADR 0046](docs/adr/0046-mcp-oauth.md)）：改變後，Claude 等用戶端的既有授權全部失效，需要重新連線。
 
 建議直接以網域對外（[ADR 0017](docs/adr/0017-github-app-public-console.md)）：
 

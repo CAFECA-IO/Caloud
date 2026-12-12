@@ -68,13 +68,13 @@
 | Menu | `c-menu`、`c-menu__list`、`c-menu__item`、`c-menu__item--danger` | 「更多」選單（`<details>`） | FR-UI-14 |
 | Card | `c-card`、`c-card__header`、`c-card__title`、`c-card__body`、`c-card__body--flush` | 內容分區；`--flush` 給表格 | — |
 | Stat | `c-stat`、`c-stat__label`、`c-stat__value`、`c-stat__meta` | 總覽數字卡，可為連結 | FR-UI-09 |
-| Table | `c-table-wrap`、`c-table`、`c-table__primary`、`c-table__secondary`、`c-table__actions` | 資料列表；可點擊列加 `is-clickable` | — |
+| Table | `c-table-wrap`、`c-table`、`c-table--stack`、`c-table__primary`、`c-table__secondary`、`c-table__actions` | 資料列表；可點擊列加 `is-clickable`。`--stack`：寬度 ≤ 640px 時表頭隱藏、每列堆疊成一張卡片，欄名取自 `td` 的 `data-label` 顯示在值的左側；沒有 `data-label` 的格佔滿整列（列標題、長文字、操作），空的格隱藏 | FR-UI-11 |
 | Badge | `c-badge`、`c-badge__dot`、`c-badge--success`、`c-badge--warning`、`c-badge--danger`、`c-badge--accent`、`c-badge--admin`、`c-badge--pulse`、`c-badge--icon` | 狀態（StatusPill）與分類標籤（`UI.tag`）；`--icon` 只顯示圖示，文字在 `aria-label` 與浮動 Tooltip（ADR 0029 §5）；數字類維持文字 | FR-UI-04、FR-UI-15 |
 | Banner | `c-banner`、`c-banner__body`、`c-banner--success`、`c-banner--warning`、`c-banner--danger` | 頁面層級提示、待處理事項；`--success` 為「沒有需要處理的事項」 | FR-UI-09 |
 | InlineMessage | `c-msg`、`c-msg--danger` | 頁面載入錯誤 | — |
 | EmptyState | `c-empty`、`c-empty__title` | 空列表＋下一步 | — |
 | Skeleton | `c-skeleton` | 載入中佔位 | FR-UI-05 |
-| Code / Log | `c-code`、`c-log` | 行內程式碼／多行 log | FR-APP-06 |
+| Code / Log | `c-code`、`c-log` | 行內程式碼／多行 log；`c-code` 只在放不下時才斷字（先在 `-`、`/` 等處換行），不會把短名稱拆開 | FR-APP-06 |
 | CopyField | `c-copy`、`c-copy__value` | 可一鍵複製的值 | FR-UI-06 |
 | KeyValue | `c-kv`、`c-kv__key`、`c-kv__value` | 詳細資料的欄位列表 | FR-UI-10 |
 | Stepper | `c-stepper`、`c-stepper__step`、`c-stepper__index`、`c-stepper__content`、`c-stepper__label` | 多步驟流程；步驟加 `is-done`／`is-current` | FR-UI-07 |
@@ -272,7 +272,9 @@
 | `db::audit(db, actor, action, target, detail)` | `caloud-core::db` | 稽核紀錄 | FR-AUD-01 列出的動作都必須呼叫；`action` 用 snake_case `<資源>_<動詞>` |
 | `Role` | `caloud-core::model` | 角色與權限判斷 | 權限判斷只用 `can_deploy()`／`is_admin()`，不比對字串 |
 | `CafecaVerifier` | `caloud-auth` | 登入驗證 | 唯一驗證入口 |
-| `new_nonce()`、`new_token()`、`new_subdomain_id(len)` | `caloud-auth` | 安全隨機值、子網域 ID | 不自行用 `rand` 產生秘密值或 ID |
+| `new_nonce()`、`new_token()`、`new_subdomain_id(len)` | `caloud-auth` | 安全隨機值、子網域 ID | 不自行用 `rand` 產生秘密值或 ID；OAuth 授權碼與 token 也用 `new_token()` |
+| `Scope`、`Scope::allows(tool)` | `caloud-core::model` | MCP 範圍與工具歸屬（FR-MCP-09，ADR 0046） | 範圍判斷只經此；工具的範圍只定義一次，`tools/list` 篩選與呼叫檢查共用 |
+| `oauth::{metadata, authorize, token, revoke, fetch_client}` | `caloud-api::oauth` | OAuth 授權伺服器（FR-MCP-14） | CIMD 抓取只經 `fetch_client`（含 SSRF 限制）；token 驗證與授權狀態檢查只在此 |
 | `subdomain::validate_id`、`subdomain::IdRules`、`EnvKind` | `caloud-core::subdomain` | 子網域 ID 規則（FR-ENV-07） | 產生或接受 ID 前一律檢查；可用性（未使用、未封鎖）由 `service::admin::new_env_id` 查詢 |
 | `placement::choose_node` | `caloud-core::placement` | 依容量選節點（FR-OPS-08） | 所有派工都經此函式 |
 | `agent::{AgentMsg, ServerMsg, NodeSpecs}` | `caloud-core::agent` | Agent 協定型別（[06 §6](06-api-spec.md#6-agent-協定)） | 控制面與 `caloud-agent` 共用，不另定義 |

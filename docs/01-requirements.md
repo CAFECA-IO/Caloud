@@ -110,17 +110,19 @@ Caloud 是自架的容器托管平台。管理者以 CAFECA 身分登入 Web 介
 | --- | --- | --- | --- |
 | FR-MCP-01 | 提供 MCP 伺服器，傳輸為 Streamable HTTP，端點 `POST /mcp`（JSON-RPC 2.0），支援 `initialize`、`ping`、`tools/list`、`tools/call` | P0 | M1 |
 | FR-MCP-02 | Member 以上可在介面建立具名 API 權杖（可設有效天數），權杖**只在建立時顯示一次**；可檢視自己的權杖（名稱、建立、最後使用、到期）並撤銷 | P0 | M1 |
-| FR-MCP-03 | `/mcp` 只接受 `Authorization: Bearer <權杖>`，不接受 session cookie；權杖代表建立者本人，權限與其目前角色相同；角色變為 pending／disabled 後權杖立即失效 | P0 | M1 |
+| FR-MCP-03 | `/mcp` 只接受 `Authorization: Bearer`（OAuth access token、個人權杖或專案唯讀金鑰），不接受 session cookie；OAuth token 與個人權杖代表使用者本人，權限為範圍與其目前角色的交集；角色變為 pending／disabled 後立即失效（[ADR 0046](adr/0046-mcp-oauth.md)） | P0 | M1 |
 | FR-MCP-04 | 提供工具：查詢身分；Admin 以上另有 App 的列表、詳細、建立、更新、部署、停止、刪除、log，網域的列表、新增、驗證、綁定、刪除，以及使用者列表與角色變更（ADR 0033）。行為與權限和 REST API 相同；伺服器說明依角色調整 | P0 | M1 |
 | FR-MCP-05 | 每個工具標示 `readOnlyHint`／`destructiveHint`／`idempotentHint`；刪除類工具需傳入 `confirm: true` 才執行 | P0 | M1 |
 | FR-MCP-06 | 工具錯誤以 `isError: true` 與人看得懂的訊息回傳（同 REST 錯誤訊息），協定錯誤以 JSON-RPC error 回傳 | P0 | M1 |
 | FR-MCP-07 | 經由 MCP 的操作寫入稽核紀錄，細節標示 `via=mcp` 與權杖名稱；權杖建立與撤銷亦寫入稽核 | P0 | M1 |
-| FR-MCP-08 | 介面提供「API 權杖」頁，建立後顯示權杖與 MCP 用戶端設定範例（可一鍵複製） | P0 | M1 |
-| FR-MCP-09 | 平臺 MCP 權杖限定專案與範圍（`read`、`verify`、`staging`、`production`、`config`），預設只有 `read`、`verify`；有效期預設 30 天、最長 365 天 | P0 | M7 |
+| FR-MCP-08 | 介面提供「連接 AI 助理」頁（原「API 權杖」頁），可建立個人權杖，建立後顯示權杖與 MCP 用戶端設定範例（可一鍵複製）；細節見 FR-MCP-15 | P0 | M1 |
+| FR-MCP-09 | OAuth 授權與個人權杖使用同一組範圍：`caloud:read`（必選）、`caloud:deploy`、`caloud:delete`、`caloud:admin`（只對 Admin 以上）；每個 MCP 工具屬於一個範圍，`tools/list` 只列出範圍允許的工具；個人權杖建立時勾選範圍，預設只有 `caloud:read`；限定單一專案由專案唯讀金鑰（FR-MCP-13）承接（[ADR 0046](adr/0046-mcp-oauth.md)） | P0 | M7 |
 | FR-MCP-10 | AI 可觸發驗證（指定 ref，或送出套用在某 commit 上的 patch，≤ 1 MB）、讀報告、問題與日誌；patch 驗證產生的發布只能部署到 staging | P0 | M7 |
-| FR-MCP-11 | 權杖含 `staging` 範圍可部署與停止 staging；含 `production` 範圍可發布與回滾 production，仍須 `confirm: true`，且未通過驗證的發布一律拒絕 | P0 | M7 |
-| FR-MCP-12 | MCP 設定頁提供 Claude Code、Cursor 等工具可直接貼上的設定 | P1 | M7 |
+| FR-MCP-11 | 含 `caloud:deploy` 範圍可部署與停止 staging、發布與回滾 production；發布與回滾仍須 `confirm: true`，且未通過驗證的發布一律拒絕 | P0 | M7 |
+| FR-MCP-12 | 「連接 AI 助理」頁提供 Claude、Claude Code 與其他 MCP 用戶端可直接貼上的設定（分頁呈現） | P1 | M7 |
 | FR-MCP-13 | AI Agent 以專案唯讀金鑰（`cld_ro_…`，專案擁有者產生、可撤銷、有效期）連上 MCP，讀取專案狀態、驗證結果、問題（附程式碼片段與修正方向，秘密外洩問題不附片段）、log 與報告，並可等待某個 commit 的驗證結束；不提供任何寫入或部署動作（[ADR 0028](adr/0028-agent-read-keys.md)；FR-MCP-09、10 延後） | P1 | M7 |
+| FR-MCP-14 | Caloud 擔任 MCP 的 OAuth 2.1 授權伺服器：`/mcp` 未授權回 `401` 並指向受保護資源中繼資料；提供授權伺服器中繼資料；用戶端以 Client ID Metadata Document 識別，不開放動態註冊；一律 PKCE S256；授權頁由伺服器輸出、沿用 CAFECA 登入，使用者可取消部分範圍；access token 1 小時，refresh token 每次輪替並偵測重放；授權 30 天未使用即失效；用戶端可撤銷（[ADR 0046](adr/0046-mcp-oauth.md)） | P0 | M7 |
+| FR-MCP-15 | 「連接 AI 助理」頁：Claude／Claude Code／其他 MCP 用戶端分頁、依範圍列出可用工具、「我授權的應用程式」（名稱、主機、範圍、授權與最後使用時間，可撤銷）、自動化用的個人權杖（含範圍）（[ADR 0046](adr/0046-mcp-oauth.md)） | P0 | M7 |
 
 ### 2.6 稽核 AUD
 
@@ -143,7 +145,7 @@ Caloud 是自架的容器托管平台。管理者以 CAFECA 身分登入 Web 介
 | FR-UI-08 | App 與網域列表可依名稱搜尋；App 可依狀態篩選 | P1 | M1 |
 | FR-UI-09 | 登入後首頁為總覽：運作中 App、轉發中網域、待處理數、使用者數，以及「需要處理」清單（部署失敗、待驗證、未綁定、待核准），每項可直接前往處理 | P0 | M1 |
 | FR-UI-10 | App 詳細資料（容器、綁定網域、compose 編輯、log）在側邊 Drawer 中檢視，不離開列表 | P0 | M1 |
-| FR-UI-11 | 版面為側欄導覽＋內容；寬度 < 768px 時側欄改為頂部列；側欄顯示待核准人數 | P0 | M1 |
+| FR-UI-11 | 版面為側欄導覽＋內容；寬度 < 768px 時側欄改為頂部列；寬度 ≤ 640px 時多欄表格逐列堆疊顯示，不可把欄位擠成一字一行；側欄顯示待核准人數 | P0 | M1 |
 | FR-UI-12 | 提供 `/styleguide` 元件總覽頁，列出所有元件與 Token | P1 | M1 |
 | FR-UI-13 | 採用單一正式介面風格「企業儀表板」，不保留其他風格與切換機制（[ADR 0007](adr/0007-ui-style-proposals.md)） | P0 | M1 |
 | FR-UI-14 | 專案頁分為「概況」（預設）、「設定」、「環境變數」、「紀錄」分頁：概況顯示線上版本、下一個版本與會不會自動部署、進行中的流程（耗時與預估）、需要處理的事項；開關一律使用 toggle switch（[ADR 0024](adr/0024-project-page.md)） | P0 | M7 |

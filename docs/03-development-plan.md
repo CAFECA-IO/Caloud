@@ -135,7 +135,7 @@
 | M7-04 | 用戶托管網域：托管與驗證（子網域免驗證）、主機名稱指到專案環境的服務、等待 DNS 後申請憑證、直通、上限、每日重驗與釋出、網域頁與 MCP 工具（[ADR 0038](adr/0038-user-domains.md)）。2026-12-08 於正式環境以 `unimatrix.tidebit-defi.com` 實測：TXT 驗證、指向、DNS 檢查、Let's Encrypt 簽發、HTTP 308 轉 HTTPS 皆通過。萬用字元主機名稱與通知移到 M7-50 | FR-DOM-11～15 | ✅ |
 | M7-05 | 用戶自有設備：加入、執行位置、通道 | FR-DEV-01～03 | ⬜ |
 | M7-06 | 容量告警與備援容量告警（N+1）；離線節點的自動重建見 M7-46 | FR-OPS-07 | ⬜ |
-| M7-07 | 範圍化 MCP 權杖、patch 驗證、部署工具、設定頁 | FR-MCP-09～12 | ⬜ |
+| M7-07 | patch 驗證、部署工具（範圍見 M7-59，設定頁見 M7-60） | FR-MCP-10～11 | ⬜ |
 | M7-08 | 發布前任務（migration、seed）於切換前執行 | FR-ENV-08 | ✅ |
 | M7-09 | 常駐 worker 與排程任務 | FR-ENV-09 | ⬜ |
 | M7-10 | 部署策略（藍綠／先停後啟）與依環境建置 | FR-ENV-10、FR-ENV-11 | ⬜ |
@@ -185,6 +185,10 @@
 | M7-54 | 品牌標誌改為「節點雲」：由點陣標誌描圖向量化（圖形、橫式標誌淺／深色）；重繪 favicon（16px 專用版與 32 格線簡化版）；`logo-small.svg` 用於側欄；Edge 狀態頁、caloud.tw 形象頁與手冊改用新標誌；`docs/images/brand/build.sh`（docs/04 §4.1） | FR-UI-04 | 🚧 |
 | M7-55 | 自訂網域成為主要網址：主要主機名稱（自動與指定）、介面與 MCP 改用主要網址、`CALOUD_HOST`／`CALOUD_ORIGIN`、主要網址改變時改寫用戶變數（[ADR 0045](adr/0045-primary-host.md)） | FR-DOM-18 | 🚧 |
 | M7-56 | 品牌標誌改為「鯨尾雲」：重繪圖形、橫式標誌淺／深色、favicon 小尺寸版與 16px 專用版，間隙改用遮罩挖空；`build.sh` 一併產生 `logo-small.svg`；Edge 狀態頁、caloud.tw 形象頁與手冊改用新標誌（docs/04 §4.1） | FR-UI-04 | 🚧 |
+| M7-57 | 專案「設定」分頁手機排版：新增 `c-table--stack`（≤ 640px 逐列堆疊），套用在服務、判斷與依據、AI Agent 唯讀金鑰表格；`c-code` 改為放不下才斷字（docs/04 §3、docs/05 Table） | FR-UI-11 | 🚧 |
+| M7-58 | MCP OAuth 2.1 授權伺服器：中繼資料、CIMD 抓取（防 SSRF）、伺服器輸出的授權頁（CSP、CSRF）、授權碼與 PKCE、token 發放與輪替、撤銷、閒置失效、稽核；`/mcp` 接受 `cld_at_`；claude.ai／Claude Desktop／Claude Code 實機測試（[ADR 0046](adr/0046-mcp-oauth.md)） | FR-MCP-03、FR-MCP-14 | ⬜ |
+| M7-59 | MCP 範圍：工具歸屬範圍、`tools/list` 篩選、範圍外錯誤訊息；個人權杖加 `scopes`（既有權杖設為全部範圍）；`check-docs.sh` 檢查 §5.3 每個工具都有範圍（[ADR 0046](adr/0046-mcp-oauth.md)） | FR-MCP-09 | ⬜ |
+| M7-60 | 「連接 AI 助理」頁：用戶端分頁、可用工具、我授權的應用程式、自動化用的權杖（含範圍）（[ADR 0046](adr/0046-mcp-oauth.md)） | FR-MCP-08、FR-MCP-12、FR-MCP-15 | ⬜ |
 
 ### M8 訂閱與上線
 

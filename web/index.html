@@ -1195,21 +1195,21 @@ function drawSettings(id, box) {
   if (r) {
     const fixes = isConfirmedLatest ? volumeFixes() : [];
     const svcRows = r.services.map((s) => `<tr>
-        <td class="c-table__primary u-mono">${esc(s.name)}${s.gpu ? ` ${tag("cpu", "accent", "GPU：以 GPU 節點執行；同一節點上的環境分時共用，顯示記憶體不隔離")}` : ""}</td><td>${esc(ROLE_LABEL[s.role] || s.role)}</td><td class="u-mono">${s.port ?? '<span class="u-muted">—</span>'}</td>
-        <td>${s.role === "database" || s.role === "cache" ? '<span class="u-muted u-small">僅內部</span>' : `<label class="c-check"><input type="radio" name="pj-public" value="${esc(s.name)}" ${s.name === publicDefault ? "checked" : ""}><span class="u-sr-only">以 ${esc(s.name)} 為對外服務</span><span>路徑 /</span></label>`}</td></tr>`).join("");
+        <td class="c-table__primary u-mono">${esc(s.name)}${s.gpu ? ` ${tag("cpu", "accent", "GPU：以 GPU 節點執行；同一節點上的環境分時共用，顯示記憶體不隔離")}` : ""}</td><td data-label="類型">${esc(ROLE_LABEL[s.role] || s.role)}</td><td class="u-mono" data-label="Port">${s.port ?? '<span class="u-muted">—</span>'}</td>
+        <td data-label="對外">${s.role === "database" || s.role === "cache" ? '<span class="u-muted u-small">僅內部</span>' : `<label class="c-check"><input type="radio" name="pj-public" value="${esc(s.name)}" ${s.name === publicDefault ? "checked" : ""}><span class="u-sr-only">以 ${esc(s.name)} 為對外服務</span><span class="u-nowrap">路徑 /</span></label>`}</td></tr>`).join("");
     const findingRows = r.findings.map((f, i) => {
       const fi = fixes.findIndex((x) => x.message === f.message);
-      return `<tr><td>${statusPill("confidence", f.confidence)}</td><td>${fmtMsg(f.message)}</td>
-        <td>${f.evidence.map((ev) => evidenceLink(p, a.commit, ev)).join("<br>") || '<span class="u-muted">—</span>'}</td>
+      return `<tr><td data-label="信心">${statusPill("confidence", f.confidence)}</td><td>${fmtMsg(f.message)}</td>
+        <td data-label="依據">${f.evidence.map((ev) => evidenceLink(p, a.commit, ev)).join("<br>") || '<span class="u-muted">—</span>'}</td>
         <td>${f.confidence === "low" ? `<label class="c-check"><input type="checkbox" data-ack="${i}" ${acked.has(i) ? "checked" : ""}><span>我已確認</span></label>` : fi >= 0 ? `<button class="c-btn c-btn--sm" data-vfix="${fi}">加上 volume…</button>` : ""}</td></tr>`;
     }).join("");
     const sourceLabel = { override: `儲存庫的 ${r.source.file}`, compose: `沿用 ${r.source.file}`, dockerfile: `儲存庫的 Dockerfile`, template: `${r.source.template} 範本`, static: "靜態網站（nginx）", none: "找不到可解析的來源" }[r.source.kind];
     const pubFinding = r.findings.find((f) => f.key === "public_service");
-    out.push(card("服務", `<div class="c-table-wrap"><table class="c-table">
+    out.push(card("服務", `<div class="c-table-wrap"><table class="c-table c-table--stack">
         <thead><tr><th>服務</th><th>類型</th><th>Port</th><th>對外</th></tr></thead>
         <tbody>${svcRows || `<tr><td colspan="4">${empty({ iconName: "inbox", title: "沒有服務", body: "請指定根目錄或在儲存庫加入 compose 檔。" })}</td></tr>`}</tbody></table></div>`,
       `<span class="u-small u-muted">來源：${esc(sourceLabel)}${pubFinding ? ` · 對外服務信心 ${statusPill("confidence", pubFinding.confidence)}` : ""}</span>`));
-    out.push(card("判斷與依據", `<div class="c-table-wrap"><table class="c-table">
+    out.push(card("判斷與依據", `<div class="c-table-wrap"><table class="c-table c-table--stack">
         <thead><tr><th>信心</th><th>判斷</th><th>依據</th><th><span class="u-sr-only">操作</span></th></tr></thead><tbody>${findingRows}</tbody></table></div>`,
       `<span class="u-small u-muted">${r.findings.length} 項${lows.length ? `，${lows.length} 項低信心需確認` : ""}</span>`));
     out.push(`<section class="c-card"><div class="c-card__header"><h2 class="c-card__title" id="pj-compose-title"></h2><span class="l-spacer"></span><button class="c-btn c-btn--sm" id="pj-edit">編輯</button></div>
@@ -1262,7 +1262,7 @@ function drawSettings(id, box) {
     ${UI.switchHtml({ id: "ps-header", label: "網站回應帶 X-Caloud-Commit", hint: "值為執行中版本的前 7 碼，方便確認線上版本；變更立即生效。", checked: p.commit_header !== false })}`));
   // ADR 0028：AI Agent 存取
   out.push(card("AI Agent 存取", `<p class="u-small u-muted">讓 Claude Code 等 AI Agent 經 MCP 讀取這個專案的驗證結果（問題、程式碼片段、log），在自己的工作目錄修正後 push，Caloud 會自動重新驗證。唯讀金鑰只能讀取這個專案，不能修改、部署或觸發任何動作。</p>
-    <div class="c-table-wrap"><table class="c-table"><thead><tr><th>名稱</th><th>建立</th><th>最後使用</th><th>到期</th><th><span class="u-sr-only">操作</span></th></tr></thead>
+    <div class="c-table-wrap"><table class="c-table c-table--stack"><thead><tr><th>名稱</th><th>建立</th><th>最後使用</th><th>到期</th><th><span class="u-sr-only">操作</span></th></tr></thead>
       <tbody id="pk-list">${skeletonRows(5)}</tbody></table></div>`,
     `<span class="l-spacer"></span><button class="c-btn" id="pk-new">${icon("key")}<span>建立唯讀金鑰</span></button>`));
   out.push(card("刪除專案", `<div class="l-row"><span class="u-small u-muted l-spacer">解析紀錄、取得的原始碼與部署的環境會一併刪除，無法復原。</span><button class="c-btn c-btn--danger" id="ps-delete">${icon("trash")}<span>刪除專案</span></button></div>`));
@@ -2588,9 +2588,9 @@ async function drawProjectKeys(id) {
   const now = Date.now() / 1000;
   box.innerHTML = list.map((k) => `<tr data-kid="${esc(k.id)}">
       <td><div class="c-table__primary">${esc(k.name)}</div><div class="c-table__secondary u-mono">${esc(k.prefix)}…</div></td>
-      <td class="u-muted u-small u-nowrap">${relTime(k.created_at)}</td>
-      <td class="u-muted u-small u-nowrap">${k.last_used_at ? relTime(k.last_used_at) : "從未使用"}</td>
-      <td class="u-small u-nowrap">${k.expires_at < now ? tag("clock", "danger", "已過期") : relTime(k.expires_at)}</td>
+      <td class="u-muted u-small u-nowrap" data-label="建立">${relTime(k.created_at)}</td>
+      <td class="u-muted u-small u-nowrap" data-label="最後使用">${k.last_used_at ? relTime(k.last_used_at) : "從未使用"}</td>
+      <td class="u-small u-nowrap" data-label="到期">${k.expires_at < now ? tag("clock", "danger", "已過期") : relTime(k.expires_at)}</td>
       <td><div class="c-table__actions"><button class="c-btn c-btn--ghost c-btn--icon c-btn--sm c-btn--danger" data-pk-revoke aria-label="撤銷 ${esc(k.name)}" title="撤銷">${icon("trash")}</button></div></td></tr>`).join("")
     || `<tr><td colspan="5" class="u-small u-muted">還沒有唯讀金鑰。</td></tr>`;
   $$("[data-pk-revoke]", box).forEach((b) => b.addEventListener("click", async () => {

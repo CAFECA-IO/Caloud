@@ -1,6 +1,6 @@
 # ADR 0008：MCP 介面採 Streamable HTTP 與個人 API 權杖
 
-- 狀態：Accepted
+- 狀態：Accepted（決策第 3 點「身分」由 [0046](0046-mcp-oauth.md) 取代：改以 OAuth 2.1 為主，個人權杖保留並加上範圍）
 - 日期：2026-11-09
 - 相關需求：FR-MCP-01～08
 

@@ -24,7 +24,12 @@
 | 租戶隔離 | App 互相存取、搶占名稱 | 每 App 獨立 project 與 default 網路；禁止 `container_name`、`ports` | FR-APP-07 |
 | 管理介面 | XSS | 前端所有動態值經 `esc()`；不使用 `eval`／inline 事件屬性 | FR-UI-04 |
 | 資源 | 單一 App 耗盡主機 | 預設 `mem_limit: 1g`、`pids_limit: 512`；M3 配額 | FR-APP-12 |
-| API 權杖 | 外洩後被冒用 | 只顯示一次、DB 存雜湊、預設 90 天到期、可撤銷、記錄最後使用時間；權限隨使用者角色即時變化 | FR-MCP-02、FR-MCP-03 |
+| API 權杖 | 外洩後被冒用 | 只顯示一次、DB 存雜湊、預設 90 天到期、可撤銷、記錄最後使用時間；權限為建立時勾選的範圍（預設只有 `caloud:read`）與使用者角色的交集，角色變化即時生效 | FR-MCP-02、FR-MCP-03、FR-MCP-09 |
+| MCP OAuth 授權碼（[ADR 0046](adr/0046-mcp-oauth.md)） | 被攔截後換取 token | 一律 PKCE S256；授權碼 10 分鐘、只能用一次並綁定用戶端與回呼網址；重複使用即撤銷整個授權 | FR-MCP-14 |
+| MCP OAuth 回呼網址 | 竄改 `redirect_uri` 把授權碼送到攻擊者 | 必須完全符合 CIMD 的 `redirect_uris`（loopback 只忽略埠號）；`client_id` 或 `redirect_uri` 無效時不轉址 | FR-MCP-14 |
+| MCP OAuth 用戶端識別（CIMD） | 抓取 `client_id` 網址時被用來打內網（SSRF）；假冒知名用戶端名稱 | 只抓 `https`、拒絕私有／迴路／鏈路本機位址、不跟隨轉址、3 秒逾時、16 KB 上限；授權頁標示名稱未經驗證並顯示回呼主機；不開放動態註冊 | FR-MCP-14 |
+| MCP OAuth token | 外洩後被冒用 | access token 1 小時、只在 `/mcp` 有效、DB 存雜湊；refresh token 每次輪替，舊 token 重放即撤銷整個授權；授權 30 天未使用失效；使用者可在「連接 AI 助理」頁撤銷 | FR-MCP-14、FR-MCP-15 |
+| MCP OAuth 授權頁 | 點擊劫持、跨站送出授權、授權頁注入 | 伺服器輸出、不含 JavaScript；`frame-ancestors 'none'`、`form-action` 限本站與回呼 origin；表單需 session、一次性 CSRF 值與 `Origin` 檢查；登入後的 `next` 只接受站內 `/oauth/authorize` | FR-MCP-14 |
 | MCP 端點 | 瀏覽器跨站呼叫、DNS rebinding | `/mcp` 只接受 Bearer、不接受 cookie；`Origin` 不符即拒絕 | FR-MCP-03 |
 | MCP 工具 | AI 助手誤刪資源 | 刪除類工具標示 `destructiveHint` 並要求 `confirm: true`；所有操作寫入稽核並標示 `via=mcp` | FR-MCP-05、FR-MCP-07 |
 | 內部資訊 | 錯誤訊息洩漏 | 500 固定訊息，細節只寫 log | NFR-SEC-03 |

@@ -299,16 +299,63 @@ GET 的回應另有 `tiers: [ { "id", "name", "min_len", "max_len", "quota" } ]`
 | GET | `/api/tokens` | member+ | FR-MCP-02（只列自己的） |
 | POST | `/api/tokens` | member+ | FR-MCP-02 |
 | DELETE | `/api/tokens/{id}` | 擁有者 | FR-MCP-02 |
+| GET | `/api/oauth/grants` | member+ | FR-MCP-15（只列自己的） |
+| DELETE | `/api/oauth/grants/{id}` | 擁有者 | FR-MCP-15 |
 
 **ApiToken**
 
 ```json
-{ "id": "uuid", "name": "Claude Desktop", "prefix": "cld_AbCd", "created_at": 0, "expires_at": 0, "last_used_at": null }
+{ "id": "uuid", "name": "Claude Desktop", "prefix": "cld_AbCd", "scopes": ["caloud:read"], "created_at": 0, "expires_at": 0, "last_used_at": null }
 ```
 
-**POST /api/tokens** `{ "name": "Claude Desktop", "expires_in_days": 90 }` → `201 { "token": "cld_…", "api_token": ApiToken }`。`token` 只在此回應出現一次。`name` 1–60 字；`expires_in_days` 1–365，預設 90。`403`：pending。
+**POST /api/tokens** `{ "name": "Claude Desktop", "expires_in_days": 90, "scopes": ["caloud:read", "caloud:deploy"] }` → `201 { "token": "cld_…", "api_token": ApiToken }`。`token` 只在此回應出現一次。`name` 1–60 字；`expires_in_days` 1–365，預設 90；`scopes` 省略時為 `["caloud:read"]`，必須含 `caloud:read`，不可含角色用不到的範圍（Member 不可選 `caloud:admin`）→ 否則 `400`。範圍功能之前建立的權杖為全部四個範圍（ADR 0046）。`403`：pending。
 
 **DELETE /api/tokens/{id}** → `204`；非自己的權杖回 `404`。
+
+**OAuthGrant**
+
+```json
+{ "id": "uuid", "client_id": "https://claude.ai/oauth/mcp-oauth-client-metadata", "client_name": "Claude", "client_host": "claude.ai", "scopes": ["caloud:read"], "created_at": 0, "last_used_at": 0 }
+```
+
+**GET /api/oauth/grants** → `200 [OAuthGrant]`：自己仍有效的授權。**DELETE /api/oauth/grants/{id}** → `204`，作廢該授權的所有 token 並寫入稽核 `oauth_revoke`；非自己的授權回 `404`。
+
+### 3.9 OAuth（[ADR 0046](adr/0046-mcp-oauth.md)）
+
+Caloud 是 `/mcp` 的 OAuth 2.1 授權伺服器（FR-MCP-14）。`<origin>` 為 `CALOUD_PUBLIC_ORIGIN`。
+
+| Method | Path | 權限 | 需求 |
+| --- | --- | --- | --- |
+| GET | `/.well-known/oauth-protected-resource/mcp` | 公開 | FR-MCP-14 |
+| GET | `/.well-known/oauth-protected-resource` | 公開 | FR-MCP-14（備援，內容同上） |
+| GET | `/.well-known/oauth-authorization-server` | 公開 | FR-MCP-14 |
+| GET | `/oauth/authorize` | 公開（未登入轉往登入） | FR-MCP-14 |
+| POST | `/oauth/authorize` | session＋CSRF | FR-MCP-14 |
+| POST | `/oauth/token` | 公開（PKCE） | FR-MCP-14 |
+| POST | `/oauth/revoke` | 公開 | FR-MCP-14 |
+
+**受保護資源中繼資料** → `200 { "resource": "<origin>/mcp", "authorization_servers": ["<origin>"], "scopes_supported": ["caloud:read", "caloud:deploy", "caloud:delete", "caloud:admin"], "bearer_methods_supported": ["header"], "resource_name": "Caloud MCP" }`；回應帶 `Access-Control-Allow-Origin: *`。
+
+**授權伺服器中繼資料** → `200 { "issuer": "<origin>", "authorization_endpoint": "<origin>/oauth/authorize", "token_endpoint": "<origin>/oauth/token", "revocation_endpoint": "<origin>/oauth/revoke", "response_types_supported": ["code"], "grant_types_supported": ["authorization_code", "refresh_token"], "code_challenge_methods_supported": ["S256"], "token_endpoint_auth_methods_supported": ["none"], "client_id_metadata_document_supported": true, "scopes_supported": [同上] }`。沒有 `registration_endpoint`：不開放動態註冊。
+
+**GET /oauth/authorize** `?response_type=code&client_id=<CIMD 網址>&redirect_uri=…&code_challenge=…&code_challenge_method=S256&state=…[&scope=…][&resource=<origin>/mcp]` → 伺服器輸出的授權頁（`text/html`，不含 JavaScript）。
+
+- 抓取 `client_id` 的 CIMD：只接受 `https`、拒絕私有／迴路／鏈路本機位址、逾時 3 秒、上限 16 KB、不跟隨轉址、文件的 `client_id` 必須相同；快取 24 小時。
+- `redirect_uri` 必須完全符合 CIMD 的 `redirect_uris`；loopback（`http://localhost`、`http://127.0.0.1`）比對時忽略埠號；其他只接受 `https`。
+- `client_id`、`redirect_uri` 無效時頁面顯示錯誤，不轉址；其他參數錯誤轉址回 `redirect_uri` 帶 `error=invalid_request`。
+- 未登入 → `302 /?next=<本頁網址>`；pending／disabled → 頁面說明原因，沒有「允許」。
+- 頁面顯示用戶端名稱（標示未經 Caloud 驗證）、回呼主機名稱、範圍核取方塊與各範圍的工具；`caloud:read` 必選；只列角色用得到的範圍。
+- 回應標頭：`Content-Security-Policy: default-src 'none'; style-src 'self'; img-src 'self'; frame-ancestors 'none'; form-action 'self' <回呼 origin>`、`Cache-Control: no-store`、`Referrer-Policy: no-referrer`。
+
+**POST /oauth/authorize**（`application/x-www-form-urlencoded`）：原授權參數、`csrf`、`scope`（勾選的範圍，可多值）、`decision`（`allow`｜`deny`）。需 session、`csrf` 與 session 相符且只能用一次、`Origin` 等於 `<origin>`，否則 `403`。`allow` → `302 <redirect_uri>?code=…&state=…`，寫入稽核 `oauth_grant`；`deny` → `302 <redirect_uri>?error=access_denied&state=…`。授權碼 10 分鐘內有效、只能用一次。
+
+**POST /oauth/token**（只接受 `application/x-www-form-urlencoded`）
+
+- `grant_type=authorization_code`、`code`、`redirect_uri`、`client_id`、`code_verifier`[、`resource`] → `200 { "access_token": "cld_at_…", "token_type": "Bearer", "expires_in": 3600, "refresh_token": "cld_rt_…", "scope": "caloud:read caloud:deploy" }`。PKCE 或綁定不符 → `400 { "error": "invalid_grant" }`；授權碼重複使用 → `invalid_grant` 並撤銷由它發出的授權。
+- `grant_type=refresh_token`、`refresh_token`、`client_id` → 同上格式，並發新的 refresh token、作廢舊的。已作廢的 refresh token 再被使用 → `invalid_grant` 並撤銷整個授權（稽核原因 `replay`）；授權 30 天未使用或已撤銷 → `invalid_grant`。
+- 錯誤一律為 RFC 6749 格式 `{ "error": "…", "error_description": "…" }`；`Cache-Control: no-store`。
+
+**POST /oauth/revoke**（RFC 7009）`token`[、`token_type_hint`] → `200`（token 不存在也回 `200`），作廢該 token 所屬的整個授權。
 
 ### 3.6 後台（Admin API）
 
@@ -793,7 +840,7 @@ GET 的回應另有 `tiers: [ { "id", "name", "min_len", "max_len", "quota" } ]`
 | 端點 | `POST /mcp`，`Content-Type: application/json`，本文為單一 JSON-RPC 2.0 訊息（不支援批次） |
 | 回應 | request → `200 application/json`；notification → `202` 無本文；`GET`／`DELETE /mcp` → `405` |
 | 協定版本 | `2025-11-25`、`2025-06-18`、`2025-03-26`；`initialize` 時回應用戶端要求的版本（若支援），否則 `2025-11-25` |
-| 驗證 | `Authorization: Bearer cld_…`（§3.5）或專案唯讀金鑰 `cld_ro_…`（§3.7，ADR 0028）；缺少、無效、撤銷或過期 → `401` 並帶 `WWW-Authenticate: Bearer`；不接受 cookie。唯讀金鑰只看得到「專案驗證」工具，且只限所屬專案 |
+| 驗證 | `Authorization: Bearer`，三種：OAuth access token `cld_at_…`（§3.9，[ADR 0046](adr/0046-mcp-oauth.md)）、個人權杖 `cld_…`（§3.5）、專案唯讀金鑰 `cld_ro_…`（§3.7，ADR 0028）；缺少、無效、撤銷或過期 → `401` 並帶 `WWW-Authenticate: Bearer resource_metadata="<origin>/.well-known/oauth-protected-resource/mcp", scope="caloud:read"`；不接受 cookie。OAuth token 與個人權杖依範圍篩選工具（§5.3「範圍」欄）；唯讀金鑰只看得到「專案驗證」工具，且只限所屬專案 |
 | Origin | 帶有 `Origin` 且不等於 `CALOUD_PUBLIC_ORIGIN` → `403` |
 | 能力 | `initialize` 回傳 `capabilities: { tools: { listChanged: false } }`、`serverInfo: { name: "caloud", title: "Caloud MCP", version, websiteUrl, icons }` 與使用說明 `instructions`。`icons` 為 Caloud 標誌：`<PUBLIC_ORIGIN>/assets/ds/logo.svg`（`image/svg+xml`，sizes `any`）與 `<PUBLIC_ORIGIN>/assets/ds/logo-512.png`（`image/png`，`512x512`）。用戶端設定範例的伺服器名稱為 `caloud`；在 claude.ai 新增自訂連接器時，顯示名稱填「Caloud MCP」 |
 | 方法 | `initialize`、`notifications/initialized`、`ping`、`tools/list`、`tools/call`；其他 → `-32601` |
@@ -812,47 +859,47 @@ GET 的回應另有 `tiers: [ { "id", "name", "min_len", "max_len", "quota" } ]`
 
 成功時回傳 `content: [{ type: "text", text: <JSON 字串> }]` 與相同內容的 `structuredContent`。標記：R = `readOnlyHint`、D = `destructiveHint`、I = `idempotentHint`。
 
-| 工具 | 參數 | 回傳 | 標記 | 對應 REST | 權限 |
-| --- | --- | --- | --- | --- | --- |
-| `whoami` | — | User | R | `GET /api/me` | member+ |
-| `list_apps` | `status?` | `{ apps: [App] }` | R | `GET /api/apps` | admin+ |
-| `get_app` | `app_id` | 同 `GET /api/apps/{id}` | R | `GET /api/apps/{id}` | admin+ |
-| `create_app` | `compose_yaml`、`name?`、`env?`、`services?`、`deploy?`（預設 true） | App | — | `POST /api/apps` | admin+ |
-| `create_git_app` | `git_url`、`git_ref?`、`git_path?`、`compose_file?`、`name?`、`env?`、`services?`、`privileged?`、`deploy?` | App | — | `POST /api/apps`（`source: git`） | admin+ |
-| `update_app` | `app_id`、`compose_yaml?`、`git_ref?`、`name?`、`env?`、`services?`、`deploy?` | App | — | `PUT /api/apps/{id}` | admin+ |
-| `deploy_app` | `app_id` | `{ app_id, status: "deploying" }` | I | `POST /api/apps/{id}/deploy` | admin+ |
-| `stop_app` | `app_id` | `{ app_id, status: "stopped" }` | I | `POST /api/apps/{id}/stop` | admin+ |
-| `delete_app` | `app_id`、`confirm: true`、`purge_volumes?` | `{ deleted: app_id }` | D | `DELETE /api/apps/{id}` | admin+ |
-| `get_app_logs` | `app_id`、`service?`、`tail?`（預設 200，上限 5000）、`source?`（`containers`｜`deploy`，預設 `containers`） | `{ logs }` | R | `GET /api/apps/{id}/logs` | admin+ |
-| `list_domains` | — | `{ domains: [Domain] }` | R | `GET /api/domains` | admin+ |
-| `create_domain` | `hostname` | Domain ＋ `dns_records`（需設定的 A 與 TXT） | — | `POST /api/domains` | admin+ |
-| `verify_domain` | `hostname` | Domain | I | `POST /api/domains/{hostname}/verify` | admin+ |
-| `bind_domain` | `hostname`、`app_id?`（null 解除）、`service?`、`port?`、`tls_passthrough_port?` | Domain | I | `PUT /api/domains/{hostname}/bind` | admin+ |
-| `delete_domain` | `hostname`、`confirm: true` | `{ deleted: hostname }` | D | `DELETE /api/domains/{hostname}` | admin+ |
-| `list_my_domains` | — | `{ limits, claim, domains: [HostedDomain], targets }`（`targets` 同 `GET /api/my/hosts/{hostname}/targets` 的 `projects`） | R | `GET /api/my/domains` | member+ |
-| `host_domain` | `domain` | HostedDomain（含要設定的 TXT） | — | `POST /api/my/domains` | member+ |
-| `verify_my_domain` | `domain` | HostedDomain | I | `POST /api/my/domains/{domain}/verify` | 擁有者 |
-| `set_domain_host` | `hostname`、`project_id?`（null 解除指向）、`env?`（`production`｜`staging`，預設 production）、`service?`、`port?`、`tls_passthrough_port?` | Host（含要設定的 DNS 記錄）；主機名稱不存在時在所屬托管網域下建立 | I | `POST /api/my/domains/{domain}/hosts`、`PUT /api/my/hosts/{hostname}` | 擁有者 |
-| `remove_domain_host` | `hostname`、`confirm: true` | `{ deleted: hostname }` | D | `DELETE /api/my/hosts/{hostname}` | 擁有者 |
-| `release_domain` | `domain`、`confirm: true` | `{ deleted: domain }` | D | `DELETE /api/my/domains/{domain}` | 擁有者 |
-| `claim_domain` | `name`（名稱或完整主機名稱）、`pool?` | HostedDomain（已可指向，不需要驗證與 DNS） | — | `POST /api/my/claims` | member+ |
-| `list_users` | — | `{ users: [User] }` | R | `GET /api/users` | admin+ |
-| `set_user_role` | `account`、`role` | User | I | `PUT /api/users/{account}` | admin+ |
+| 工具 | 參數 | 回傳 | 標記 | 對應 REST | 權限 | 範圍 |
+| --- | --- | --- | --- | --- | --- | --- |
+| `whoami` | — | User | R | `GET /api/me` | member+ | `caloud:read` |
+| `list_apps` | `status?` | `{ apps: [App] }` | R | `GET /api/apps` | admin+ | `caloud:read` |
+| `get_app` | `app_id` | 同 `GET /api/apps/{id}` | R | `GET /api/apps/{id}` | admin+ | `caloud:read` |
+| `create_app` | `compose_yaml`、`name?`、`env?`、`services?`、`deploy?`（預設 true） | App | — | `POST /api/apps` | admin+ | `caloud:deploy` |
+| `create_git_app` | `git_url`、`git_ref?`、`git_path?`、`compose_file?`、`name?`、`env?`、`services?`、`privileged?`、`deploy?` | App | — | `POST /api/apps`（`source: git`） | admin+ | `caloud:deploy` |
+| `update_app` | `app_id`、`compose_yaml?`、`git_ref?`、`name?`、`env?`、`services?`、`deploy?` | App | — | `PUT /api/apps/{id}` | admin+ | `caloud:deploy` |
+| `deploy_app` | `app_id` | `{ app_id, status: "deploying" }` | I | `POST /api/apps/{id}/deploy` | admin+ | `caloud:deploy` |
+| `stop_app` | `app_id` | `{ app_id, status: "stopped" }` | I | `POST /api/apps/{id}/stop` | admin+ | `caloud:deploy` |
+| `delete_app` | `app_id`、`confirm: true`、`purge_volumes?` | `{ deleted: app_id }` | D | `DELETE /api/apps/{id}` | admin+ | `caloud:delete` |
+| `get_app_logs` | `app_id`、`service?`、`tail?`（預設 200，上限 5000）、`source?`（`containers`｜`deploy`，預設 `containers`） | `{ logs }` | R | `GET /api/apps/{id}/logs` | admin+ | `caloud:read` |
+| `list_domains` | — | `{ domains: [Domain] }` | R | `GET /api/domains` | admin+ | `caloud:read` |
+| `create_domain` | `hostname` | Domain ＋ `dns_records`（需設定的 A 與 TXT） | — | `POST /api/domains` | admin+ | `caloud:deploy` |
+| `verify_domain` | `hostname` | Domain | I | `POST /api/domains/{hostname}/verify` | admin+ | `caloud:deploy` |
+| `bind_domain` | `hostname`、`app_id?`（null 解除）、`service?`、`port?`、`tls_passthrough_port?` | Domain | I | `PUT /api/domains/{hostname}/bind` | admin+ | `caloud:deploy` |
+| `delete_domain` | `hostname`、`confirm: true` | `{ deleted: hostname }` | D | `DELETE /api/domains/{hostname}` | admin+ | `caloud:delete` |
+| `list_my_domains` | — | `{ limits, claim, domains: [HostedDomain], targets }`（`targets` 同 `GET /api/my/hosts/{hostname}/targets` 的 `projects`） | R | `GET /api/my/domains` | member+ | `caloud:read` |
+| `host_domain` | `domain` | HostedDomain（含要設定的 TXT） | — | `POST /api/my/domains` | member+ | `caloud:deploy` |
+| `verify_my_domain` | `domain` | HostedDomain | I | `POST /api/my/domains/{domain}/verify` | 擁有者 | `caloud:deploy` |
+| `set_domain_host` | `hostname`、`project_id?`（null 解除指向）、`env?`（`production`｜`staging`，預設 production）、`service?`、`port?`、`tls_passthrough_port?` | Host（含要設定的 DNS 記錄）；主機名稱不存在時在所屬托管網域下建立 | I | `POST /api/my/domains/{domain}/hosts`、`PUT /api/my/hosts/{hostname}` | 擁有者 | `caloud:deploy` |
+| `remove_domain_host` | `hostname`、`confirm: true` | `{ deleted: hostname }` | D | `DELETE /api/my/hosts/{hostname}` | 擁有者 | `caloud:delete` |
+| `release_domain` | `domain`、`confirm: true` | `{ deleted: domain }` | D | `DELETE /api/my/domains/{domain}` | 擁有者 | `caloud:delete` |
+| `claim_domain` | `name`（名稱或完整主機名稱）、`pool?` | HostedDomain（已可指向，不需要驗證與 DNS） | — | `POST /api/my/claims` | member+ | `caloud:deploy` |
+| `list_users` | — | `{ users: [User] }` | R | `GET /api/users` | admin+ | `caloud:admin` |
+| `set_user_role` | `account`、`role` | User | I | `PUT /api/users/{account}` | admin+ | `caloud:admin` |
 
 上表權限為 admin+ 的工具只列給 Admin 以上的個人權杖（ADR 0033）；`initialize` 的 `instructions` 依角色不同：Member 版以專案流程為主，Admin 版另含 App 與網域流程。
-| `deploy_staging` | `project_id`、`commit`（40 碼） | `Staging` | — | `POST /api/projects/{id}/staging` | 擁有者（只有個人權杖；只能部署通過驗證的版本，ADR 0032） |
+| `deploy_staging` | `project_id`、`commit`（40 碼） | `Staging` | — | `POST /api/projects/{id}/staging` | 擁有者（只有個人權杖；只能部署通過驗證的版本，ADR 0032） | `caloud:deploy` |
 
 **專案驗證工具**（FR-MCP-13，ADR 0028）：全部唯讀（R）。以使用者權杖呼叫時必須帶 `project_id`（專案擁有者或 admin+）；以專案唯讀金鑰呼叫時不接受 `project_id`，固定為金鑰所屬專案。
 
-| 工具 | 參數 | 回傳 | 標記 | 對應 REST | 權限 |
-| --- | --- | --- | --- | --- | --- |
-| `get_project_status` | `project_id`¹ | `{ project, url, branch, running_commit, deployed_at, branch_commit, latest_verification, verify_plan, staging }`（`url`、`staging.url` 為主要網址，ADR 0045；`staging`：`{ url, status, commit }` 或 null） | R | `GET /api/projects/{id}` | 擁有者／金鑰 |
-| `list_verifications` | `project_id`¹、`commit?`（前綴）、`branch?`、`limit?`（預設 10，上限 50） | `{ verifications: [Verification] }` | R | `GET /api/projects/{id}/verifications` | 擁有者／金鑰 |
-| `get_verification` | `project_id`¹、`verification_id?`、`commit?`（都沒有時為最新一次） | `{ verification, failed_stages, stage_times, compare: { new, existing, fixed } }` | R | `GET /api/verifications/{id}` | 擁有者／金鑰 |
-| `get_issues` | `project_id`¹、`verification_id`、`min_severity?`、`stage?`、`change?`（`new`／`existing`） | `{ issues: [Issue＋snippet＋hint], fixed: [Issue] }` | R | `GET /api/verifications/{id}` | 擁有者／金鑰 |
-| `get_logs` | `project_id`¹、`verification_id`、`stage?`、`contains?`、`tail?`（預設 200，上限 2000） | `{ logs: [ { stage, line, at } ] }` | R | `GET /api/verifications/{id}` | 擁有者／金鑰 |
-| `wait_for_verification` | `project_id`¹、`commit`（前綴 ≥ 7 碼）、`timeout_secs?`（預設 30，上限 55） | `{ done, verification? , hint }` | R | — | 擁有者／金鑰 |
-| `get_report` | `project_id`¹、`verification_id` | `{ markdown }` | R | `GET /api/verifications/{id}/report?format=md` | 擁有者／金鑰 |
+| 工具 | 參數 | 回傳 | 標記 | 對應 REST | 權限 | 範圍 |
+| --- | --- | --- | --- | --- | --- | --- |
+| `get_project_status` | `project_id`¹ | `{ project, url, branch, running_commit, deployed_at, branch_commit, latest_verification, verify_plan, staging }`（`url`、`staging.url` 為主要網址，ADR 0045；`staging`：`{ url, status, commit }` 或 null） | R | `GET /api/projects/{id}` | 擁有者／金鑰 | `caloud:read` |
+| `list_verifications` | `project_id`¹、`commit?`（前綴）、`branch?`、`limit?`（預設 10，上限 50） | `{ verifications: [Verification] }` | R | `GET /api/projects/{id}/verifications` | 擁有者／金鑰 | `caloud:read` |
+| `get_verification` | `project_id`¹、`verification_id?`、`commit?`（都沒有時為最新一次） | `{ verification, failed_stages, stage_times, compare: { new, existing, fixed } }` | R | `GET /api/verifications/{id}` | 擁有者／金鑰 | `caloud:read` |
+| `get_issues` | `project_id`¹、`verification_id`、`min_severity?`、`stage?`、`change?`（`new`／`existing`） | `{ issues: [Issue＋snippet＋hint], fixed: [Issue] }` | R | `GET /api/verifications/{id}` | 擁有者／金鑰 | `caloud:read` |
+| `get_logs` | `project_id`¹、`verification_id`、`stage?`、`contains?`、`tail?`（預設 200，上限 2000） | `{ logs: [ { stage, line, at } ] }` | R | `GET /api/verifications/{id}` | 擁有者／金鑰 | `caloud:read` |
+| `wait_for_verification` | `project_id`¹、`commit`（前綴 ≥ 7 碼）、`timeout_secs?`（預設 30，上限 55） | `{ done, verification? , hint }` | R | — | 擁有者／金鑰 | `caloud:read` |
+| `get_report` | `project_id`¹、`verification_id` | `{ markdown }` | R | `GET /api/verifications/{id}/report?format=md` | 擁有者／金鑰 | `caloud:read` |
 
 ¹ 只在以使用者權杖呼叫時需要。
 
@@ -860,7 +907,7 @@ GET 的回應另有 `tiers: [ { "id", "name", "min_len", "max_len", "quota" } ]`
 - `wait_for_verification`：這個 commit 還沒有驗證或仍在進行時等待（每秒檢查），結束即回傳 `done: true`；逾時回傳 `done: false` 與目前狀態，Agent 可再呼叫。
 
 - 刪除類工具未傳 `confirm: true` → `isError: true`，訊息提示需確認（FR-MCP-05）。
-- `tools/list` 對 member 不列出 admin 專用工具。
+- `tools/list` 對 member 不列出 admin 專用工具；OAuth token 與個人權杖只列出範圍允許的工具，呼叫範圍外的工具 → `isError: true`，訊息說明缺少的範圍與如何重新授權（FR-MCP-09，ADR 0046）。
 - 每個工具都有 `title`、`description`（繁體中文，說明用途與注意事項）與 `inputSchema`（JSON Schema，`additionalProperties: false`）。
 
 ## 6. Agent 協定
