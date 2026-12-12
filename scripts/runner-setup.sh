@@ -5,6 +5,8 @@
 #                                            # 安裝並生效（不重啟既有容器）；有 --server 時安裝並啟動 agent 服務
 #   sudo scripts/runner-setup.sh status      # 顯示目前狀態
 #   sudo scripts/runner-setup.sh uninstall   # 完整移除（含 agent 服務、節點權杖、建置網路與映像）
+#   sudo scripts/runner-setup.sh containerd-dir --dir <目錄>
+#                                            # 把 containerd 的資料（映像、建置快取）搬到較大的磁碟；會停止 Docker（ADR 0018 補充）
 #
 # 函式名稱以 do_ 開頭，避免遮蔽同名指令（例如 install）。
 # 只動 Caloud 自己的檔案與 chain：
@@ -291,6 +293,56 @@ do_uninstall() {
   echo "✓ 已移除。"
 }
 
+# containerd 資料目錄搬到大磁碟（ADR 0018 補充，2026-12-13）：停止 docker／containerd、複製、原路徑改為 bind mount。
+# 會暫停主機上的容器（依 restart 原則自動回來），所以不放進 install。原目錄留在 <原目錄>.old，確認後再手動刪除。
+do_containerd_dir() {
+  need_root
+  local src=/var/lib/containerd dst="$DIR" parent mnt before after
+  [ -n "$dst" ] || { echo "請用 --dir 指定目錄，例如 --dir /workspace/containerd。" >&2; exit 2; }
+  if mountpoint -q "$src"; then
+    echo "$src 已經掛載自 $(findmnt -no SOURCE "$src")，不需要搬移。"; return 0
+  fi
+  [ -e "$dst" ] && { echo "$dst 已存在，請指定新的目錄。" >&2; exit 1; }
+  [ -e "$src.old" ] && { echo "$src.old 已存在，請先確認並移除。" >&2; exit 1; }
+  parent=$(dirname "$dst"); mkdir -p "$parent"
+  mnt=$(findmnt -no TARGET -T "$parent")
+  [ "$mnt" != / ] || { echo "$dst 與 $src 在同一個根分割區，搬移沒有效果。" >&2; exit 1; }
+  if [ "$(findmnt -no FSTYPE -T "$parent")" = xfs ]; then
+    xfs_info "$mnt" | grep -q 'ftype=1' || { echo "$mnt 是 XFS 但 ftype=0，不能放 overlay 快照。" >&2; exit 1; }
+  fi
+  before=$(mktemp); after=$(mktemp)
+  # shellcheck disable=SC2064
+  trap "rm -f '$before' '$after'" EXIT
+  docker ps --format '{{.Names}}' | sort > "$before"
+  echo "▸ 停止 docker 與 containerd（執行中的容器 $(wc -l < "$before") 個）"
+  systemctl stop docker.socket docker containerd
+  echo "▸ 複製 $src → $dst"
+  mkdir -p "$dst"
+  cp -a "$src/." "$dst/"
+  local sb db sf df
+  sb=$(du -sx --bytes "$src" | cut -f1); db=$(du -sx --bytes "$dst" | cut -f1)
+  sf=$(find "$src" -xdev | wc -l); df=$(find "$dst" | wc -l)
+  if [ "$sb" != "$db" ] || [ "$sf" != "$df" ]; then
+    echo "複製結果不一致（位元組 $sb／$db，檔案 $sf／$df），維持原目錄並重新啟動。" >&2
+    systemctl start containerd docker; exit 1
+  fi
+  mv "$src" "$src.old"
+  mkdir "$src"; chmod --reference="$src.old" "$src"
+  cp -p /etc/fstab /etc/fstab.pre-containerd
+  echo "$dst $src none bind,x-systemd.requires-mounts-for=$mnt 0 0" >> /etc/fstab
+  systemctl daemon-reload
+  mount "$src"
+  echo "▸ 啟動 containerd 與 docker"
+  systemctl start containerd docker
+  sleep 20
+  docker ps --format '{{.Names}}' | sort > "$after"
+  if diff -q "$before" "$after" >/dev/null; then
+    echo "✓ 完成：容器清單與搬移前相同（$(wc -l < "$after") 個）。確認服務正常後執行 rm -rf $src.old 釋放空間。"
+  else
+    echo "⚠ 容器清單與搬移前不同："; diff "$before" "$after" || true
+  fi
+}
+
 do_status() {
   echo "runsc:        $([ -x "$RUNSC" ] && "$RUNSC" --version | head -1 || echo 未安裝)"
   echo "docker 註冊:   $(docker info --format '{{range $k, $v := .Runtimes}}{{$k}} {{end}}' 2>/dev/null)"
@@ -300,6 +352,7 @@ do_status() {
   echo "建置網路:      $(docker network inspect "$BUILD_NET" --format '{{index .Options "com.docker.network.bridge.name"}}' 2>/dev/null || echo 未建立)"
   echo "BuildKit:     $(docker image inspect --format '{{.Id}}' "$BUILDKIT_IMAGE" >/dev/null 2>&1 && echo 已拉取 || echo 未拉取)"
   echo "agent 服務:    $(systemctl is-active caloud-agent.service 2>/dev/null || echo 未安裝)"
+  echo "containerd:   $(findmnt -no SOURCE /var/lib/containerd 2>/dev/null || echo "/var/lib/containerd（根分割區）")"
   if command -v nvidia-smi >/dev/null; then
     echo "GPU:          $(nvidia-smi --query-gpu=name,memory.total --format=csv,noheader 2>/dev/null | paste -sd ';') 驅動 $(gpu_driver)"
     echo "nvproxy 支援:  $("$RUNSC" nvproxy list-supported-drivers 2>/dev/null | grep -qx "$(gpu_driver)" && echo 是 || echo 否)"
@@ -308,7 +361,7 @@ do_status() {
   fi
 }
 
-AGENT_BIN="" SERVER="" JOIN="" WORK=""
+AGENT_BIN="" SERVER="" JOIN="" WORK="" DIR=""
 cmd="${1:-}"; [ $# -gt 0 ] && shift
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -316,11 +369,13 @@ while [ $# -gt 0 ]; do
     --server) SERVER="${2:?}"; shift 2 ;;
     --join) JOIN="${2:?}"; shift 2 ;;
     --work-dir) WORK="${2:?}"; shift 2 ;;
+    --dir) DIR="${2:?}"; shift 2 ;;
     *) echo "未知參數：$1" >&2; exit 2 ;;
   esac
 done
 case "$SERVER" in ""|https://*) ;; *) echo "--server 需以 https:// 開頭。" >&2; exit 2 ;; esac
 case "$WORK" in ""|/*) ;; *) echo "--work-dir 需為絕對路徑。" >&2; exit 2 ;; esac
+case "$DIR" in ""|/*) ;; *) echo "--dir 需為絕對路徑。" >&2; exit 2 ;; esac
 
 case "$cmd" in
   install) do_install ;;
@@ -329,5 +384,6 @@ case "$cmd" in
   firewall-up) need_root; firewall_up ;;
   firewall-down) need_root; firewall_down ;;
   gpu-refresh) gpu_refresh; [ -f "$AGENT_DROPIN" ] || gpu_dropin ;;
-  *) echo "用法：$0 install [--agent <執行檔>] [--server <網址> --join <權杖>] [--work-dir <建置目錄>]|status|gpu-refresh|uninstall" >&2; exit 2 ;;
+  containerd-dir) do_containerd_dir ;;
+  *) echo "用法：$0 install [--agent <執行檔>] [--server <網址> --join <權杖>] [--work-dir <建置目錄>]|status|gpu-refresh|containerd-dir --dir <目錄>|uninstall" >&2; exit 2 ;;
 esac
