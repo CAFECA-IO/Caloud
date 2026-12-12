@@ -650,7 +650,7 @@ const projectTab = () => { const t = location.hash.slice(1).split("/")[2] || "";
 const DEPLOY_STAGES = [["fetch", "取得原始碼"], ["build", "建置"], ["release", "發布前任務"], ["start", "啟動"], ["health", "健康檢查"]];
 const VERIFY_STAGES = [["fetch", "取得"], ["analyze", "解析"], ["build", "建置"], ["static", "靜態檢查"], ["start", "啟動"], ["test", "測試"], ["smoke", "煙霧測試"], ["logs", "日誌"], ["report", "彙整"], ["destroy", "銷毀"]];
 const TRIGGER_LABEL = { manual: "手動", push: "push", deploy: "部署前", pr: "PR" };
-const DEPLOY_TRIGGER = { manual: "手動", forced: "強制", push: "push", failover: "自動搬移" };
+const DEPLOY_TRIGGER = { manual: "手動", forced: "強制", push: "push", failover: "自動搬移", migrate: "遷移" };
 const triggerLabel = (v) => (v.trigger === "pr" && v.pr_number ? `PR #${v.pr_number}` : TRIGGER_LABEL[v.trigger] || v.trigger);
 const short = (c) => (c ? c.slice(0, 7) : "");
 const sameCommit = (a, b) => !!a && !!b && (a.startsWith(b) || b.startsWith(a));
@@ -943,6 +943,16 @@ function drawOverview(id, box) {
   // ADR 0039：最近一週的自動搬移（或沒有搬移的原因）
   if (d?.failover_note && d.failover_at && Date.now() / 1000 - d.failover_at < 7 * 86400)
     out.push(`<div class="c-banner c-banner--warning">${icon("alert")}<div class="c-banner__body"><strong>${d.moving ? "服務搬移中" : "節點離線"}</strong><span class="u-small">${esc(d.failover_note)}（${relTime(d.failover_at)}）</span></div><a class="c-btn c-btn--sm" href="#projects/${esc(id)}/settings">搬移設定</a></div>`);
+  // ADR 0049：Admin 遷移（進行中或最近 7 天）
+  const mg = d?.migration;
+  if (mg) {
+    const mins = (a, b) => Math.max(1, Math.round((b - a) / 60));
+    const now = Date.now() / 1000;
+    if (mg.status === "running") out.push(banner(mg.frozen_at ? "warning" : "", mg.frozen_at ? "alert" : "info", "服務遷移中",
+      mg.frozen_at ? `平臺管理員正在把服務搬到新的主機，資料會完整保留。網址暫時顯示「服務遷移中」頁（已停機 ${mins(mg.frozen_at, now)} 分鐘）。` : "平臺管理員正在把服務搬到新的主機，目前服務照常運作、資料同步中；之後會短暫停機。"));
+    else if (mg.status === "done") out.push(banner("success", "check", "服務已搬到新的主機", `資料完整保留，網址不變；停機 ${mins(mg.frozen_at || mg.finished_at, mg.finished_at)} 分鐘（${relTime(mg.finished_at)}）。`));
+    else if (mg.frozen_at) out.push(banner("warning", "alert", "遷移沒有完成", `服務已回到原本的主機繼續運作（${relTime(mg.finished_at)}）。`));
+  }
   // 線上版本：左側版本，右側網址、資源、紀錄
   const liveCommit = d?.running_commit;
   const liveRun = s.runs.find((r) => sameCommit(r.commit, liveCommit) && r.status === "passed");
@@ -2453,7 +2463,7 @@ function drawNodeDetail() {
           <td><div class="c-table__primary">${esc(e.project_name || "系統服務")} · ${esc(KIND[e.kind] || e.kind)}</div><div class="c-table__secondary u-mono">${esc(e.hostname)}</div></td>
           <td data-label="狀態">${statusPill("deploy", e.status)}</td>
           <td data-label="GPU" class="u-small">${e.gpus.length ? e.gpus.map((g) => `GPU ${g.index}（${esc(g.service)}）`).join("、") : "—"}</td>
-          <td><div class="c-table__actions">${e.project && (e.kind === "production" || e.kind === "staging") ? `<button class="c-btn c-btn--sm" data-migrate="${esc(e.subdomain)}" data-host="${esc(e.hostname)}">遷移</button>` : ""}</div></td></tr>`).join("")}</tbody></table></div>` : `<p class="u-small u-muted">這個節點目前沒有環境。</p>`}
+          <td><div class="c-table__actions"><span class="u-small" data-mig="${esc(e.subdomain)}"></span>${e.project && (e.kind === "production" || e.kind === "staging") ? `<button class="c-btn c-btn--sm" data-migrate="${esc(e.subdomain)}" data-host="${esc(e.hostname)}">遷移</button>` : ""}</div></td></tr>`).join("")}</tbody></table></div>` : `<p class="u-small u-muted">這個節點目前沒有環境。</p>`}
       <h3 class="c-section-title">自我檢查</h3>
       <div class="l-grid">${check(sp.isolation, "隔離", sp.isolation ? "gVisor、防火牆、磁碟、探測環境" : sp.self_check || "未通過")}${check(sp.buildkit, "建置環境", sp.buildkit ? "BuildKit 與建置網路就緒" : "未安裝，不能從原始碼部署")}${(sp.gpus || []).length ? check(sp.gpu_ready, "GPU", sp.gpu_ready ? `驅動 ${sp.gpu_driver || ""}，以 gVisor nvproxy 執行` : sp.gpu_check || "未就緒") : ""}</div>
       <details><summary class="c-section-title">主機資訊</summary><dl class="c-kv">
@@ -2465,6 +2475,25 @@ function drawNodeDetail() {
         <dt class="c-kv__key">加入時間</dt><dd class="c-kv__value">${esc(UI.ts(n.created_at))}</dd></dl></details>
     </div>`;
   applyMeters(box);
+  drawEnvMigrations(n, envs);
+}
+/** 環境表：進行中的遷移與 7 天內「回到原節點」（ADR 0049） */
+async function drawEnvMigrations(n, envs) {
+  const PHASE = Object.fromEntries(MIGRATION_PHASES);
+  for (const e of envs.filter((x) => x.project && (x.kind === "production" || x.kind === "staging"))) {
+    let list;
+    try { list = await api(`/api/admin/environments/${encodeURIComponent(e.subdomain)}/migrations`); } catch { continue; }
+    const cell = $(`#node-detail [data-mig="${CSS.escape(e.subdomain)}"]`);
+    const m = list[0];
+    if (!cell || !m) continue;
+    if (m.status === "running") {
+      cell.innerHTML = `${statusPill("deploy", "deploying")} 遷移中 · ${esc(PHASE[m.phase] || m.phase)} <button class="c-btn c-btn--sm" data-mig-view="${esc(e.subdomain)}" data-host="${esc(e.hostname)}">查看進度</button>`;
+      $("[data-migrate]", cell.closest("td"))?.remove();
+    } else if (m.status === "done" && m.to_node === n.id && Date.now() / 1000 - m.finished_at < 7 * 86400 && nodeView.nodes.some((x) => x.id === m.from_node)) {
+      const back = nodeView.nodes.find((x) => x.id === m.from_node);
+      cell.innerHTML = `<button class="c-btn c-btn--sm" data-migrate="${esc(e.subdomain)}" data-host="${esc(e.hostname)}" data-to="${esc(back.id)}">回到 ${esc(back.name)}</button>`;
+    }
+  }
 }
 document.addEventListener("click", async (e) => {
   if (currentPage() !== "nodes") return;
@@ -2473,7 +2502,15 @@ document.addEventListener("click", async (e) => {
   const item = e.target.closest("#node-list [data-node]");
   if (item) { nodeView.sel = item.dataset.node; drawNodeList(); drawNodeDetail(); $("#node-detail").scrollIntoView({ block: "nearest", behavior: "smooth" }); return; }
   const mg = e.target.closest("#node-detail [data-migrate]");
-  if (mg) return openMigrate(mg.dataset.migrate, mg.dataset.host, nodeView.sel);
+  if (mg) return openMigrate(mg.dataset.migrate, mg.dataset.host, nodeView.sel, mg.dataset.to);
+  const mv = e.target.closest("#node-detail [data-mig-view]");
+  if (mv) {
+    const list = await api(`/api/admin/environments/${encodeURIComponent(mv.dataset.migView)}/migrations`).catch(() => []);
+    if (!list[0]) return;
+    const to = nodeView.nodes.find((x) => x.id === list[0].to_node);
+    const dr = drawer({ title: `遷移 ${mv.dataset.host}`, subtitle: "連同 volume 與建置映像搬到目標節點。", onClose: () => currentPage() === "nodes" && renderNodes() });
+    return showMigration(dr, mv.dataset.migView, list[0], to?.name);
+  }
   const b = e.target.closest("#node-detail [data-node-act]"); if (!b) return;
   const n = nodeView.nodes.find((x) => x.id === nodeView.sel); if (!n) return;
   b.closest("details")?.removeAttribute("open");
@@ -2491,21 +2528,22 @@ document.addEventListener("click", async (e) => {
     renderNodes();
   } catch (err) { toast(err.message, "danger"); }
 });
-/** 遷移抽屜：選目標節點 → 預檢（阻擋／警示）→ 有警示時確認後執行（FR-OPS-22，ADR 0048） */
-async function openMigrate(sub, host, from) {
-  const dr = drawer({ title: `遷移 ${host}`, subtitle: "以目前上線的版本在目標節點重建；子網域、用戶網域與專屬 IP 不變。", onClose: () => currentPage() === "nodes" && renderNodes() });
+/** 遷移抽屜：選目標節點 → 預檢（阻擋／警示、要搬的資料、估計停機）→ 確認後帶資料遷移並顯示進度（FR-OPS-22、FR-OPS-23，ADR 0048、0049） */
+async function openMigrate(sub, host, from, preset) {
+  const dr = drawer({ title: `遷移 ${host}`, subtitle: "連同 volume 與建置映像搬到目標節點，以目前上線的版本啟動；子網域、用戶網域與專屬 IP 不變。", onClose: () => currentPage() === "nodes" && renderNodes() });
   dr.body.innerHTML = `<span class="c-skeleton"></span>`;
   let nodes;
   try { nodes = (await api("/api/admin/nodes")).filter((n) => !n.owner && n.id !== from); }
   catch (err) { dr.body.innerHTML = `<p class="c-msg c-msg--danger">${esc(err.message)}</p>`; return; }
   if (!nodes.length) { dr.body.innerHTML = empty({ iconName: "cpu", title: "沒有其他平臺節點", body: "先加入另一個 Runner 節點才能遷移。" }); return; }
-  const free = (n) => `${n.allocatable.cpu_millis - n.allocated.cpu_millis}m · ${((n.allocatable.memory_bytes - n.allocated.memory_bytes) / GB).toFixed(1)} GB 可配置`;
+  const free = (n) => `${coresText(n.allocatable.cpu_millis - n.allocated.cpu_millis)} · ${gbText(n.allocatable.memory_bytes - n.allocated.memory_bytes)} 可配置`;
   dr.body.innerHTML = `<div class="l-stack">
-    <label class="c-field"><span class="c-field__label">目標節點</span><select class="c-select" id="mg-node">${nodes.map((n) => `<option value="${esc(n.id)}">${esc(n.name)}（${esc(n.status === "active" ? free(n) : n.status)}）</option>`).join("")}</select></label>
+    <label class="c-field"><span class="c-field__label">目標節點</span><select class="c-select" id="mg-node">${nodes.map((n) => `<option value="${esc(n.id)}" ${n.id === preset ? "selected" : ""}>${esc(n.name)}（${esc(n.status === "active" ? free(n) : n.status)}）</option>`).join("")}</select></label>
     <div class="l-stack" id="mg-check"><span class="c-skeleton"></span></div>
     <span class="c-field__error" id="mg-err" role="alert"></span>
     <div class="l-row"><span class="l-spacer"></span><button class="c-btn c-btn--primary" id="mg-go" disabled>${icon("refresh")}<span>遷移</span></button></div></div>`;
   let check = null;
+  const short = (v) => v.replace(/^caloud-env-[a-z0-9]+_/, "");
   const run = async () => {
     const node = $("#mg-node", dr.el).value;
     check = null; $("#mg-go", dr.el).disabled = true; showMsg($("#mg-err", dr.el), null);
@@ -2515,9 +2553,14 @@ async function openMigrate(sub, host, from) {
       if (node !== $("#mg-node", dr.el).value) return;
       check = c;
       const lines = (list) => list.map((x) => esc(x.text)).join("<br>");
-      const gpus = c.gpus.length ? `<p class="u-small">GPU：${c.gpus.map((g) => `<span class="u-mono">${esc(g.service)}</span> → GPU ${g.index}（${+(g.memory_mb / 1024).toFixed(1)} GB）`).join("、")}</p>` : "";
+      const rows = c.volumes.map((v) => `<tr><td class="c-table__primary u-mono">${esc(short(v.name))}</td><td data-label="種類">volume</td><td data-label="大小" class="u-nowrap">${gbText(v.bytes)}</td></tr>`)
+        .concat(c.images.map((i) => `<tr><td class="c-table__primary u-mono">${esc(i.name.replace(/^caloud-env\/[^/]+\//, ""))}</td><td data-label="種類">建置映像</td><td data-label="大小" class="u-nowrap">${gbText(i.bytes)}</td></tr>`)).join("");
+      const data = c.blockers.length && !rows ? "" : `<h3 class="c-section-title">要搬的資料</h3>${rows ? `<div class="c-table-wrap"><table class="c-table c-table--stack"><thead><tr><th>名稱</th><th>種類</th><th>大小</th></tr></thead><tbody>${rows}</tbody></table></div>
+          <p class="u-small u-muted">合計 ${gbText(c.total_bytes)}，${c.direct ? "兩台節點在同一個網段群組，直接傳輸" : "經控制面轉送"}；搬完後兩端逐一比對檔案清單，一致才切換。</p>` : `<p class="u-small u-muted">這個環境沒有 volume，只需在新節點啟動。</p>`}
+        ${c.volumes.length ? UI.switchHtml({ id: "mg-presync", label: "服務運作中先預同步", hint: "先複製一次完整資料，停機時只傳變更，縮短停機。volume 合計 1 GB 以下預設直接停機複製。", checked: c.presync }) : ""}`;
+      const gpus = c.gpus.length ? `<p class="u-small">GPU：${c.gpus.map((g) => `<span class="u-mono">${esc(g.service)}</span> → GPU ${g.index}（${vramText(g.memory_mb)}）`).join("、")}</p>` : "";
       $("#mg-check", dr.el).innerHTML = (c.blockers.length ? banner("danger", "x", "不能遷移到這個節點", lines(c.blockers)) : "")
-        + banner("warning", "alert", c.blockers.length ? "其他提醒" : "遷移前請確認", lines(c.warnings)) + gpus;
+        + banner("warning", "alert", c.blockers.length ? "其他提醒" : "遷移前請確認", lines(c.warnings)) + data + gpus;
       $("#mg-go", dr.el).disabled = c.blockers.length > 0;
     } catch (err) { $("#mg-check", dr.el).innerHTML = ""; showMsg($("#mg-err", dr.el), err); }
   };
@@ -2530,14 +2573,57 @@ async function openMigrate(sub, host, from) {
     const ok = await confirmDialog({
       title: `把 ${host} 遷移到 ${name}？`,
       html: `${risks.length ? `<p>這次遷移有下列風險：</p>${banner("warning", "alert", `${risks.length} 項需要確認`, risks.map((w) => esc(w.text)).join("<br>"))}` : ""}<p class="u-muted">${esc(check.warnings.find((w) => w.code === "downtime")?.text || "")}</p>`,
-      confirmText: risks.length ? "仍要遷移" : "遷移", tone: risks.length ? "danger" : "primary",
+      confirmText: risks.length ? "仍要遷移" : "開始遷移", tone: risks.length ? "danger" : "primary",
     });
     if (!ok) return;
+    const presync = $("#mg-presync", dr.el)?.checked;
     try {
-      await busy(e.currentTarget, api(`/api/admin/environments/${encodeURIComponent(sub)}/migrate`, { method: "POST", body: { node: $("#mg-node", dr.el).value, confirm: true } }));
-      toast("已開始遷移"); dr.close();
+      const m = await busy(e.currentTarget, api(`/api/admin/environments/${encodeURIComponent(sub)}/migrate`, { method: "POST", body: { node: $("#mg-node", dr.el).value, confirm: true, presync: presync ?? null } }));
+      toast("已開始遷移");
+      showMigration(dr, sub, m, name);
     } catch (err) { showMsg($("#mg-err", dr.el), err); }
   });
+}
+const MIGRATION_PHASES = [["prepare", "傳送映像"], ["presync", "預同步"], ["freeze", "停止原節點"], ["sync", "同步資料"], ["verify", "比對"], ["start", "在新節點啟動"]];
+/** 在抽屜中顯示遷移進度，每 2 秒更新，凍結前可取消（ADR 0049） */
+function showMigration(dr, sub, m, toName) {
+  dr.body.innerHTML = `<div class="l-stack" id="mg-progress"></div>`;
+  const box = $("#mg-progress", dr.el);
+  const draw = (m) => {
+    const phases = MIGRATION_PHASES.filter(([k]) => k !== "presync" || m.presync);
+    const cur = m.status === "done" ? phases.length : phases.findIndex(([k]) => k === m.phase);
+    const steps = phases.map(([, label], i) => {
+      const cls = i < cur ? "is-done" : i === cur ? (m.status === "running" ? "is-current" : "is-failed") : "";
+      return `<li class="c-flow__step ${cls}" ${i === cur && m.status === "running" ? 'aria-current="step"' : ""}><span class="c-flow__label">${label}</span></li>`;
+    }).join("");
+    const down = m.frozen_at ? Math.max(0, (m.finished_at || Date.now() / 1000) - m.frozen_at) : null;
+    const head = m.status === "done" ? banner("success", "check", `已遷移到 ${esc(toName || "新節點")}`, `停機 ${Math.max(1, Math.round(down / 60))} 分鐘。原節點的資料保留 7 天，期間可以「回到原節點」。`)
+      : m.status === "failed" ? banner("danger", "x", "遷移未完成", `${esc(m.error || "")}${m.frozen_at ? "<br>服務已回到原節點。" : "<br>原節點的服務沒有受到影響。"}`)
+      : m.status === "canceled" ? banner("warning", "alert", "已取消", "原節點的服務沒有受到影響。")
+      : m.frozen_at ? banner("warning", "alert", "停機中", `網址顯示「服務遷移中」頁。已停機 ${Math.max(1, Math.round(down / 60))} 分鐘。`)
+      : banner("", "info", "服務照常運作中", "正在把資料與映像傳到目標節點，停機前都可以取消。");
+    const bytes = m.bytes_total ? `<p class="u-small u-muted">${m.direct ? "直接傳輸" : "經控制面轉送"} · 這一項已傳 ${gbText(m.bytes_done)}，全部約 ${gbText(m.bytes_total)}${m.note ? ` · ${esc(m.note)}` : ""}</p>` : "";
+    box.innerHTML = `${head}<ol class="c-flow" aria-label="遷移階段">${steps}</ol>${bytes}
+      <p class="u-small u-muted">開始於 ${relTime(m.started_at)}。關閉抽屜不會中斷遷移。</p>
+      <span class="c-field__error" id="mg-cancel-err" role="alert"></span>
+      <div class="l-row"><span class="l-spacer"></span>${m.status === "running" && !m.frozen_at ? `<button class="c-btn" id="mg-cancel">${icon("x")}<span>取消遷移</span></button>` : ""}${m.status !== "running" ? `<button class="c-btn" id="mg-close">關閉</button>` : ""}</div>`;
+    $("#mg-cancel", box)?.addEventListener("click", async (e) => {
+      try { await busy(e.currentTarget, api(`/api/admin/migrations/${encodeURIComponent(m.id)}/cancel`, { method: "POST" })); toast("會在目前這一項傳完後停止"); }
+      catch (err) { showMsg($("#mg-cancel-err", box), err); }
+    });
+    $("#mg-close", box)?.addEventListener("click", () => dr.close());
+  };
+  draw(m);
+  const timer = setInterval(async () => {
+    if (!document.body.contains(box)) return clearInterval(timer);
+    try {
+      const list = await api(`/api/admin/environments/${encodeURIComponent(sub)}/migrations`);
+      const cur = list.find((x) => x.id === m.id);
+      if (!cur || !document.body.contains(box)) return;
+      draw(cur);
+      if (cur.status !== "running") clearInterval(timer);
+    } catch { /* 下一次再試 */ }
+  }, 2000);
 }
 /** 節點的網段群組（FR-OPS-19，ADR 0042） */
 function openNodeSegment(id, name, segment) {

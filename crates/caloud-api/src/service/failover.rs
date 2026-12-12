@@ -79,8 +79,26 @@ pub async fn annotate(s: &AppState, deployment: &mut Value) -> ApiResult<()> {
         deployment["failover_note"] = json!(r.failover_note);
         deployment["moving"] = json!(r.moving && r.status == "deploying");
     }
+    // FR-OPS-23（ADR 0049）：進行中或最近 7 天的遷移，給擁有者看狀態與停機時間（不含節點資訊）
+    let m: Option<MigrationRow> = sqlx::query_as(
+        "SELECT status, phase, started_at, frozen_at, finished_at FROM env_migrations WHERE env = ? AND (status = 'running' OR finished_at > ?) \
+         ORDER BY started_at DESC, rowid DESC LIMIT 1",
+    )
+    .bind(&sub)
+    .bind(now() - 7 * 86_400)
+    .fetch_optional(&s.db)
+    .await?;
+    deployment["migration"] = match m {
+        Some((status, phase, started_at, frozen_at, finished_at)) => json!({
+            "status": status, "phase": phase, "started_at": started_at, "frozen_at": frozen_at, "finished_at": finished_at,
+        }),
+        None => Value::Null,
+    };
     Ok(())
 }
+
+/// env_migrations 摘要列：status, phase, started_at, frozen_at, finished_at
+type MigrationRow = (String, String, i64, Option<i64>, Option<i64>);
 
 // ───────────────────────── 後台設定 ─────────────────────────
 

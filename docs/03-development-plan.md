@@ -195,7 +195,7 @@
 | M7-64 | 帶資料遷移的 agent 端：`specs.lan_addr`；`transfer`／`cancel_transfer`／`inspect`／`manifest` 訊息與 `XFER <id>` stream；輔助容器（`--network none`、`runner-setup.sh` 以 digest 固定）以 GNU tar `--listed-incremental` 匯出／匯入（level 0 先清空、level 1 套用刪除）；映像 `docker save`／`load`（只接受預期標籤）；同網段直傳（暫時接收埠、只收指定來源一次、TLS 1.3 自簽憑證指紋核對、暫時防火牆規則）；兩端資料流 SHA-256 與檔案清單摘要（[ADR 0049](adr/0049-stateful-migration.md)） | FR-OPS-23 | ✅ |
 | M7-65 | 帶資料遷移的控制面：取代 ADR 0048 的重建式遷移（`source_offline` 改為阻擋、1 GB 門檻、200 GB 上限 `too_large`）、`env_migrations` 與階段狀態機、目標節點「準備不啟動」（載入映像、建立 volume，`prepare`）（預檢、準備、預同步、凍結、最後同步、啟動、切換）、stream 轉送與進度、比對、失敗回退、取消、7 天內回到原節點、控制面重啟後標為失敗並把已凍結的環境回到原節點（暫停）、稽核；整合測試以兩台 fake Runner 驗證資料一致與回退（[ADR 0049](adr/0049-stateful-migration.md)） | FR-OPS-23、FR-OPS-22 | ✅ |
 | M7-66 | Edge「服務遷移中」頁：設計稿、`Page::Migrating`、路由帶遷移中旗標與估計時間、自動重新整理（每 15 秒）；`environments.moving_progress`；ADR 0039 自動搬移改用此頁（[ADR 0049](adr/0049-stateful-migration.md)） | FR-OPS-24 | ✅ |
-| M7-67 | 遷移介面：遷移抽屜的「帶資料遷移／重建」、volume 大小與估計停機時間、未保留狀態清單；節點頁與專案頁的遷移進度、取消、回到原節點（[ADR 0049](adr/0049-stateful-migration.md)） | FR-OPS-23、FR-OPS-24 | ⬜ |
+| M7-67 | 遷移介面：遷移抽屜列出要搬的 volume 與映像、大小、傳輸路徑、估計停機與未保留狀態，可選預同步；送出後在抽屜顯示階段與進度、凍結前可取消；節點頁環境表顯示遷移中狀態、「查看進度」與 7 天內「回到原節點」；專案概況顯示遷移中／已完成（停機時間）／未完成已回原節點；部署紀錄觸發者「遷移」（[ADR 0049](adr/0049-stateful-migration.md)） | FR-OPS-23、FR-OPS-24 | ✅ |
 
 ### M8 訂閱與上線
 

@@ -6145,6 +6145,9 @@ async fn admin_migrates_environment_with_data() {
     let (_, v) = env.call("GET", &format!("/api/projects/{id}"), &member, None).await;
     let logs = v["deployment"]["logs"].to_string();
     assert!(logs.contains("遷移完成"), "{logs}");
+    // 擁有者看到遷移結果（不含節點資訊）
+    assert_eq!(v["deployment"]["migration"]["status"], "done", "{v}");
+    assert!(v["deployment"]["migration"].get("to_node").is_none());
     let actions: Vec<String> = sqlx::query_scalar("SELECT action FROM audit_log WHERE action LIKE 'env_migrate%' ORDER BY rowid")
         .fetch_all(&env.db)
         .await

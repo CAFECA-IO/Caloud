@@ -679,7 +679,7 @@ Caloud 是 `/mcp` 的 OAuth 2.1 授權伺服器（FR-MCP-14）。`<origin>` 為 
 - `confirmed_via`：`user`（用戶確認）或 `auto`（設定相同，沿用上一份確認，ADR 0024）。
 - 回應另有 `confirmed_diff`：最新解析未自動沿用確認時（設定有變動），最新與確認版本有效 compose 的差異 `{ "before", "after" }`；相同或沒有確認時為 null。
 
-**PATCH /api/projects/{id}** `{ "name"?, "git_ref"?, "root"?, "commit_header"?, "deploy_strategy"?, "failover"? }` → `200 Project`；`failover`（FR-ENV-18）：`auto`｜`restore`｜`manual`，或 null 回到預設（沒有 volume 為 `auto`，有 volume 為 `restore`；還原式搬移完成前 `restore` 的行為等同 `manual`）。`GET /api/projects/{id}` 另回 `failover: { "mode": "auto" | "restore" | "manual" | null, "effective": "auto", "has_volumes": false }`；`deployment` 另有 `failover_at`、`failover_from`、`failover_note`（最近一次自動搬移或未搬移的說明）與 `moving`。`deploy_strategy`：`auto`（預設藍綠，必要時改先停後啟）或 `recreate`（一律先停後啟，ADR 0031）；`commit_header`（布林，預設 true）控制專案環境的回應是否帶 `X-Caloud-Commit`（ADR 0023）；`git_ref` 或 `root` 改變時重新解析（`git_ref` 給空字串表示預設分支）。
+**PATCH /api/projects/{id}** `{ "name"?, "git_ref"?, "root"?, "commit_header"?, "deploy_strategy"?, "failover"? }` → `200 Project`；`failover`（FR-ENV-18）：`auto`｜`restore`｜`manual`，或 null 回到預設（沒有 volume 為 `auto`，有 volume 為 `restore`；還原式搬移完成前 `restore` 的行為等同 `manual`）。`GET /api/projects/{id}` 另回 `failover: { "mode": "auto" | "restore" | "manual" | null, "effective": "auto", "has_volumes": false }`；`deployment` 另有 `failover_at`、`failover_from`、`failover_note`（最近一次自動搬移或未搬移的說明）與 `moving`；`migration`（ADR 0049）為進行中或最近 7 天的 Admin 遷移 `{ status, phase, started_at, frozen_at, finished_at }`，沒有時為 null（不含節點資訊）。`deploy_strategy`：`auto`（預設藍綠，必要時改先停後啟）或 `recreate`（一律先停後啟，ADR 0031）；`commit_header`（布林，預設 true）控制專案環境的回應是否帶 `X-Caloud-Commit`（ADR 0023）；`git_ref` 或 `root` 改變時重新解析（`git_ref` 給空字串表示預設分支）。
 
 **DELETE /api/projects/{id}** → `204`；同時刪除解析紀錄與取得的原始碼。
 

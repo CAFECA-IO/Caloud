@@ -105,7 +105,7 @@ pub fn render(page: Page, host: &str) -> String {
             .replace("%TONE%", "move")
             .replace("%BADGE_ICON%", ICON_MOVE)
             .replace("%BADGE%", "服務遷移中 · 503")
-            .replace("%LEDE%", "資料會完整保留。搬完後網站會自動恢復，這個頁面也會自己重新整理。")
+            .replace("%LEDE%", "資料會完整保留。搬完後服務會自動恢復，這個頁面也會自己重新整理。")
             .replace(
                 "%EN%",
                 "This site is moving to a new server. Your data is safe, and the site will be back automatically.",
