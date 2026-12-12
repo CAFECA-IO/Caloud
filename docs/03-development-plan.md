@@ -192,6 +192,10 @@
 | M7-61 | GPU 顯示記憶體需求與依卡排程：`x-caloud.gpu_memory` 解析與解析器提示、`environments.gpus`、依卡 best-fit 排程（部署、驗證、搬移、系統服務）、`EnvSpec.gpus` 與 Runner 掛單卡 CDI、`CALOUD_GPU_MEMORY_MB`、專案設定頁「GPU 顯示記憶體」卡片、後台節點頁每張卡的配置量（[ADR 0047](adr/0047-gpu-memory.md)）；已有整合測試，待在 GPU 節點實測 `caloud.dev/gpu=<index>` 掛載 | FR-ENV-21、FR-ENV-13 | 🚧 |
 | M7-62 | Admin 遷移環境：預檢（阻擋／警示）、確認後執行、原節點 `stop`＋`release`（標為殘留環境）、部署 log 與稽核；後台節點頁「環境」抽屜與遷移抽屜、警示確認對話框（[ADR 0048](adr/0048-admin-migrate.md)） | FR-OPS-22 | ✅ |
 | M7-63 | Runner 節點頁改為主從版面（設計稿方案 C2）：摘要數字、需要處理的節點排前並說明原因、篩選、三欄等寬量表；詳情含提示、已配置／實際用量雙層量表、每張 GPU、環境表（遷移）、自我檢查、可收合的主機資訊；`Environment.project_name`；新元件 MasterDetail、NodeList、Meter、Resource、Tile（docs/04 §3、docs/05） | FR-OPS-04、FR-ENV-21、FR-OPS-22 | ✅ |
+| M7-64 | 帶資料遷移的 agent 端：`specs.lan_addr`、同網段直傳（暫時接收埠、一次性憑證、自簽 TLS 指紋、暫時防火牆規則、失敗改走轉送）、volume 大小查詢、輔助容器（固定 digest、`--network none`）以 GNU tar `--listed-incremental` 匯出／匯入、`EXPORT`／`IMPORT` stream 與授權、兩端檔案清單、映像 `docker save`／`load`、`prepare`（準備不啟動）（[ADR 0049](adr/0049-stateful-migration.md)） | FR-OPS-23 | ⬜ |
+| M7-65 | 帶資料遷移的控制面：取代 ADR 0048 的重建式遷移（`source_offline` 改為阻擋、1 GB 門檻、200 GB 上限 `too_large`）、`env_migrations` 與階段狀態機（預檢、準備、預同步、凍結、最後同步、啟動、切換）、stream 轉送與進度、比對、失敗回退、取消、7 天內回到原節點、控制面重啟後接續、稽核；整合測試以兩台 fake Runner 驗證資料一致與回退（[ADR 0049](adr/0049-stateful-migration.md)） | FR-OPS-23、FR-OPS-22 | ⬜ |
+| M7-66 | Edge「服務遷移中」頁：設計稿、`Page::Migrating`、路由帶遷移中旗標與估計時間、自動重新整理（每 15 秒）；`environments.moving_progress`；ADR 0039 自動搬移改用此頁（[ADR 0049](adr/0049-stateful-migration.md)） | FR-OPS-24 | ✅ |
+| M7-67 | 遷移介面：遷移抽屜的「帶資料遷移／重建」、volume 大小與估計停機時間、未保留狀態清單；節點頁與專案頁的遷移進度、取消、回到原節點（[ADR 0049](adr/0049-stateful-migration.md)） | FR-OPS-23、FR-OPS-24 | ⬜ |
 
 ### M8 訂閱與上線
 

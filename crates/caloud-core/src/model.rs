@@ -216,6 +216,19 @@ pub struct Route {
     pub sleeping: bool,
     /// 節點離線、正在其他節點重建：Edge 回 503「服務搬移中」（ADR 0039）
     pub moving: bool,
+    /// 遷移進度（FR-OPS-24，ADR 0049）；None＝沒有估計時間
+    pub moving_progress: Option<MoveProgress>,
+}
+
+/// 遷移進度（FR-OPS-24，ADR 0049）：`environments.moving_progress` 的 JSON
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct MoveProgress {
+    /// 0 停止舊主機、1 同步資料、2 在新主機啟動
+    pub stage: u8,
+    /// 0–100
+    pub percent: u8,
+    /// 預計完成時間（Unix 秒）
+    pub eta_at: i64,
 }
 
 /// 專屬 IP 的一筆 TCP port 轉發（FR-OPS-18，ADR 0041）

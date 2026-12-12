@@ -79,6 +79,7 @@ pub async fn load_routes(db: &Db) -> anyhow::Result<Vec<Route>> {
                 paused: false,
                 sleeping: false,
                 moving: false,
+                moving_progress: None,
             }
         })
         .chain(load_env_routes(db).await?)
@@ -105,11 +106,12 @@ async fn load_user_routes(db: &Db) -> anyhow::Result<Vec<Route>> {
         commit: Option<String>,
         status: String,
         moving: bool,
+        moving_progress: Option<String>,
     }
     let rows: Vec<Row> = sqlx::query_as(
         "SELECT d.hostname, d.service, d.port, d.tls_mode, d.tls_port, e.public_service, e.public_ip, e.public_port, e.services, e.node, \
                 CASE WHEN p.commit_header = 1 THEN e.running_commit END AS \"commit\", e.status, \
-                (e.moving = 1 AND e.status = 'deploying') AS moving \
+                (e.moving = 1 AND e.status = 'deploying') AS moving, e.moving_progress \
          FROM domains d \
          JOIN domains r ON r.hostname = COALESCE(d.parent, d.hostname) \
          JOIN users u ON u.account = d.owner \
@@ -143,9 +145,15 @@ async fn load_user_routes(db: &Db) -> anyhow::Result<Vec<Route>> {
                 paused: matches!(r.status.as_str(), "paused" | "resuming"),
                 sleeping: matches!(r.status.as_str(), "sleeping" | "waking"),
                 moving: r.moving,
+                moving_progress: progress(r.moving, r.moving_progress.as_deref()),
             })
         })
         .collect())
+}
+
+/// 遷移中才帶進度（FR-OPS-24）；格式錯誤視為沒有估計時間
+fn progress(moving: bool, json: Option<&str>) -> Option<crate::model::MoveProgress> {
+    json.filter(|_| moving).and_then(|j| serde_json::from_str(j).ok())
 }
 
 /// `environments.services`（`[{name, ip}]`）中某個服務的固定 IP
@@ -173,10 +181,11 @@ async fn load_env_routes(db: &Db) -> anyhow::Result<Vec<Route>> {
         commit: Option<String>,
         status: String,
         moving: bool,
+        moving_progress: Option<String>,
     }
     let rows: Vec<Row> = sqlx::query_as(
         "SELECT e.hostname, e.public_ip, e.public_port, e.node, CASE WHEN p.commit_header = 1 THEN e.running_commit END AS \"commit\", e.status, \
-                (e.moving = 1 AND e.status = 'deploying') AS moving \
+                (e.moving = 1 AND e.status = 'deploying') AS moving, e.moving_progress \
          FROM environments e LEFT JOIN projects p ON p.id = e.project \
          WHERE (e.status IN ('running', 'paused', 'resuming', 'sleeping', 'waking') AND e.public_ip IS NOT NULL) \
             OR (e.moving = 1 AND e.status = 'deploying')",
@@ -194,6 +203,7 @@ async fn load_env_routes(db: &Db) -> anyhow::Result<Vec<Route>> {
             paused: matches!(r.status.as_str(), "paused" | "resuming"),
             sleeping: matches!(r.status.as_str(), "sleeping" | "waking"),
             moving: r.moving,
+            moving_progress: progress(r.moving, r.moving_progress.as_deref()),
         })
         .collect())
 }

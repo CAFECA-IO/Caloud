@@ -268,7 +268,7 @@ pub async fn migrate(s: &AppState, me: &CurrentUser, sub: &str, input: MigrateIn
             // 新節點沒有開始部署：回到原節點，原本的容器沒有動過
             sqlx::query(
                 "UPDATE environments SET node = ?, subnet_index = ?, status = ?, stage = ?, error = ?, public_ip = ?, services = ?, \
-                 running_commit = ?, moving = 0, gpus = ?, updated_at = ? WHERE subdomain = ?",
+                 running_commit = ?, moving = 0, moving_progress = NULL, gpus = ?, updated_at = ? WHERE subdomain = ?",
             )
             .bind(&e.node)
             .bind(e.subnet_index)

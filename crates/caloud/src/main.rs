@@ -53,6 +53,7 @@ async fn main() -> anyhow::Result<()> {
             paused: false,
             sleeping: false,
             moving: false,
+            moving_progress: None,
         }]);
     }
     routes.reload(&db).await?;

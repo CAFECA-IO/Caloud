@@ -151,7 +151,7 @@ MCP 用戶端 ──POST /mcp (Bearer cld_…)──► mcp.rs ──► service
 3. `POST /api/domains/{hostname}/verify` → 以 DNS-over-HTTPS 查 TXT，成功則 `verified=1`。
 4. `PUT /api/domains/{hostname}/bind {app_id, service, port}` → 檢查 service 存在於 compose。
 5. 路由表 = `verified=1 AND app.status='running'` 的網域；任何變動後 `RouteTable::reload()`，以 `ArcSwap` 原子替換，進行中的請求不受影響。
-6. 代理加上 `X-Forwarded-For/Host/Proto`；找不到路由回 404，upstream 無回應回 502（`Retry-After: 30`）。瀏覽器（`Accept` 含 `text/html`）收到 `caloud-proxy::pages` 的狀態頁（404 找不到服務、502 服務異常、503 服務暫停），其他用戶端維持純文字；App 自己回的 502 不替換（M7-52）。
+6. 代理加上 `X-Forwarded-For/Host/Proto`；找不到路由回 404，upstream 無回應回 502（`Retry-After: 30`）。瀏覽器（`Accept` 含 `text/html`）收到 `caloud-proxy::pages` 的狀態頁（404 找不到服務、502 服務異常、503 服務暫停、503 服務遷移中），其他用戶端維持純文字；App 自己回的 502 不替換（M7-52、M7-66）。
 
 ### TLS（M4-08，[ADR 0016](adr/0016-edge-tls.md)）
 
@@ -218,7 +218,7 @@ MCP 用戶端 ──POST /mcp (Bearer cld_…)──► mcp.rs ──► service
    - `auto`：以執行中的 commit 與當時的設定呼叫 `deploy::start_target`（觸發為 `failover`）。原節點離線，所以走 ADR 0035 的重建：子網域不變、改排到其他節點、先停後啟。成功後標記 `moving = 1`，寫入 `failover_at`、`failover_from`、`failover_note`。
    - `manual`，以及 `restore`（還原式搬移是 M7-47）：不搬移，只寫 `failover_note` 與稽核 `env_failover_skip`。
    - 排不進去或其他錯誤：寫 `failover_note`、稽核 `env_failover_wait`，5 分鐘後重試。
-6. **搬移中的路由**：`moving = 1` 且 `deploying` 的環境保留路由並標示 `moving`，Edge 回 503「服務搬移中」與 `Retry-After: 30`（平臺子網域與用戶主機名稱都一樣）。部署結束（成功或失敗）時清除 `moving`。
+6. **搬移中的路由**：`moving = 1` 且 `deploying` 的環境保留路由並標示 `moving`，Edge 回 503 與 `Retry-After: 15`：瀏覽器看到「服務遷移中」狀態頁（每 15 秒自動重新整理），其他用戶端為純文字「服務搬移中」（平臺子網域與用戶主機名稱都一樣）。`environments.moving_progress`（JSON：`stage` 0 停止舊主機／1 同步資料／2 在新主機啟動、`percent`、預計完成時間 `eta_at`）有值時狀態頁顯示進度條、三個步驟與剩餘分鐘數，由帶資料遷移（ADR 0049）寫入；自動搬移沒有估計時間，只顯示「通常在幾分鐘內完成」（FR-OPS-24，M7-66）。部署結束（成功或失敗）時清除 `moving` 與 `moving_progress`。
 7. **隔離原節點**：agent 註冊時，`ack` 帶這個節點在 `environments` 表中的全部環境 ID。agent 停止清單以外的環境（有驗證標記的除外），在環境目錄留下 `fenced` 標記（內容為時間），並以 `orphans` 回報；控制面存入 `node_orphans`。之後同一個環境再被派到這個節點時，部署會移除標記。超過 7 天的殘留由 agent 每小時清除。
 
 ## 7. 資料模型
@@ -260,7 +260,7 @@ MCP 用戶端 ──POST /mcp (Bearer cld_…)──► mcp.rs ──► service
 | `github_installation_members` | `(installation, account)` | 安裝的成員：GitHub 帳號、可匯入的儲存庫（JSON；NULL＝安裝內全部）、連結時間（ADR 0027） | FR-GH-01 |
 | `github_deliveries` | `delivery_id` | webhook 去重：事件類型、收到時間（保留 7 天） | FR-GH-02 |
 | `analyses` | `id`（UUID） | 專案、ref、commit、解析結果（`caloud_analyzer::Analysis` JSON）、用戶編輯的 compose、對外服務、已確認的低信心項目、確認者與時間、確認方式（user／auto，ADR 0024） | FR-AN-03、FR-AN-04、FR-AN-10 |
-| `environments` | `subdomain` | 環境：所屬專案、本次部署的目標 commit 與階段（fetch／build／release／start／health／done）、執行中的 commit 與上線時間（健康檢查通過才更新，ADR 0023）、主機名稱、用途（production／staging／verify）、所在節點、節點內網段索引、compose、對外服務與 port、狀態（deploying／running／failed／destroying；專案環境另有 paused／resuming，ADR 0026；staging 另有 sleeping／waking 與最後請求時間 `last_request_at`，ADR 0032）、錯誤、服務 IP、建立者；自動搬移紀錄 `failover_at`、`failover_from`、`failover_note` 與搬移中標記 `moving`（ADR 0039）；用戶指定的主要主機名稱 `primary_host` 與上次改寫變數所用的 `origin_host`（ADR 0045）；GPU 服務分到的卡 `gpus`（JSON `[{service, index, memory_mb}]`，ADR 0047） | FR-OPS-13 |
+| `environments` | `subdomain` | 環境：所屬專案、本次部署的目標 commit 與階段（fetch／build／release／start／health／done）、執行中的 commit 與上線時間（健康檢查通過才更新，ADR 0023）、主機名稱、用途（production／staging／verify）、所在節點、節點內網段索引、compose、對外服務與 port、狀態（deploying／running／failed／destroying；專案環境另有 paused／resuming，ADR 0026；staging 另有 sleeping／waking 與最後請求時間 `last_request_at`，ADR 0032）、錯誤、服務 IP、建立者；自動搬移紀錄 `failover_at`、`failover_from`、`failover_note` 與搬移中標記 `moving`（ADR 0039）及遷移進度 `moving_progress`（ADR 0049）；用戶指定的主要主機名稱 `primary_host` 與上次改寫變數所用的 `origin_host`（ADR 0045）；GPU 服務分到的卡 `gpus`（JSON `[{service, index, memory_mb}]`，ADR 0047） | FR-OPS-13 |
 | `deployments` | `id`（UUID） | 部署紀錄：專案、環境、commit、使用的解析（回滾依據，ADR 0024）、觸發（manual／forced／push）、狀態（in_progress／success／failure）、失敗階段、錯誤、GitHub deployment ID、建立者、開始與結束時間（ADR 0023）、策略（blue_green／recreate）與改用先停後啟的原因（ADR 0031） | FR-ENV-14、FR-ENV-15、FR-GH-06 |
 | `deploy_logs` | 自增 `id` | 部署 log：環境、階段、內容、時間；每個環境保留最近 2000 行（ADR 0018） | FR-ENV-12 |
 | `project_vars` | `(project, env, name)` | 秘密變數：值以主金鑰加密、提示（末 4 碼）、是否平臺產生（`CALOUD_DB_PASSWORD` 與 compose 引用的 `CALOUD_GEN_*`，ADR 0044）、更新者與時間；`projects.vars_rev` 每次變更加 1，`environments.vars_rev` 記錄部署時的版本（ADR 0019） | FR-ENV-05、FR-APP-11 |

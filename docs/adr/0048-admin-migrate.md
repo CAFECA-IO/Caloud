@@ -1,6 +1,6 @@
 # ADR 0048：Admin 把環境遷移到指定的 Runner 節點
 
-- 狀態：Accepted
+- 狀態：Accepted；遷移方式由 [ADR 0049](0049-stateful-migration.md) 取代（預檢、權限、介面沿用）
 - 日期：2026-12-12
 - 相關需求：FR-OPS-22、FR-OPS-20、FR-OPS-21
 - 相關：[ADR 0035](0035-relocate-offline-envs.md)（原節點離線時改在其他節點重建）、[ADR 0039](0039-auto-failover.md)（自動搬移與隔離）、[ADR 0042](0042-runner-direct-ip.md)（直連的專屬 IP）、[ADR 0047](0047-gpu-memory.md)（GPU 顯示記憶體）
@@ -76,4 +76,4 @@ Admin 以上可以把**專案的 production 或 staging 環境**遷移到指定�
 ## 影響
 
 - 遷移一定有停機（先停舊、再建新）。不做雙節點同時執行：volume 不共用、GPU 與直連 IP 也不能兩邊同時佔用；
-- 有 volume 的環境遷移等於「在新節點以空資料重建」，介面以警示與確認對話框明確告知；未來的資料搬移另立 ADR。
+- 有 volume 的環境遷移等於「在新節點以空資料重建」，介面以警示與確認對話框明確告知；保留資料的遷移見 [ADR 0049](0049-stateful-migration.md)：實作後 Admin 遷移一律帶資料，本 ADR 的重建式遷移由其取代（`volume_data` 警示移除、`source_offline` 改為阻擋）。

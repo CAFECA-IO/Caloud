@@ -19,6 +19,8 @@ pub struct Upstream {
     pub sleeping: bool,
     /// 正在其他節點重建：回 503「服務搬移中」（ADR 0039）
     pub moving: bool,
+    /// 遷移進度（FR-OPS-24）
+    pub moving_progress: Option<caloud_core::model::MoveProgress>,
 }
 
 /// 同一個主機名稱多久內只通知一次喚醒（ADR 0032）
@@ -97,6 +99,7 @@ impl RouteTable {
                             paused: r.paused,
                             sleeping: r.sleeping,
                             moving: r.moving,
+                            moving_progress: r.moving_progress,
                         },
                     )
                 })
@@ -114,6 +117,7 @@ impl RouteTable {
                         paused: r.paused,
                         sleeping: r.sleeping,
                         moving: r.moving,
+                        moving_progress: r.moving_progress,
                     },
                 )
             })
@@ -276,6 +280,7 @@ mod tests {
             paused: false,
             sleeping: false,
             moving: false,
+            moving_progress: None,
         }]);
         assert_eq!(t.lookup("App.Example.com:443").as_deref(), Some("http://x:80"));
         assert_eq!(t.lookup("app.example.com.").as_deref(), Some("http://x:80"));
@@ -297,6 +302,7 @@ mod tests {
             paused: false,
             sleeping: false,
             moving: false,
+            moving_progress: None,
         }]);
         t.replace(vec![]);
         assert_eq!(t.lookup("caloud.cafeca.io").as_deref(), Some("http://127.0.0.1:8080"));
@@ -309,6 +315,7 @@ mod tests {
             paused: false,
             sleeping: false,
             moving: false,
+            moving_progress: None,
         }]);
         assert!(t.lookup("caloud.cafeca.io").is_some() && t.lookup("a.example.com").is_some());
     }

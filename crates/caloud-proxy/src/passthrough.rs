@@ -317,6 +317,7 @@ mod tests {
             paused: false,
             sleeping: false,
             moving: false,
+            moving_progress: None,
         }]);
         let front = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let front_addr = front.local_addr().unwrap();
@@ -364,6 +365,7 @@ mod tests {
             paused: false,
             sleeping: false,
             moving: false,
+            moving_progress: None,
         }]);
         routes.set_ip_rules(vec![
             ("203.0.113.9".into(), vec!["db.example.com".into(), "other.example.com".into()]),
@@ -477,6 +479,7 @@ mod tests {
             paused: false,
             sleeping: false,
             moving: false,
+            moving_progress: None,
         }]);
         let certs = CertStore::default();
         let (cert, key) = self_signed(&["caloud.tw", "*.caloud.tw"]);

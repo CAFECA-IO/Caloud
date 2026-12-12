@@ -133,11 +133,12 @@ async fn handle(
         return Ok(page_or(html, Page::NotFound, &host, plain));
     };
     // ADR 0039：節點離線、正在其他節點重建
+    // FR-OPS-24：瀏覽器看到「服務遷移中」頁（ADR 0049）
     if up.moving {
         let mut r = text(StatusCode::SERVICE_UNAVAILABLE, "服務搬移中，請稍後再試。".into());
         r.headers_mut()
-            .insert(hyper::header::RETRY_AFTER, hyper::header::HeaderValue::from_static("30"));
-        return Ok(r);
+            .insert(hyper::header::RETRY_AFTER, hyper::header::HeaderValue::from_static("15"));
+        return Ok(page_or(html, Page::Migrating(up.moving_progress), &host, r));
     }
     p.routes.touch(&host);
     // ADR 0032：休眠中的 staging——通知喚醒，最多等 25 秒
@@ -376,6 +377,7 @@ mod tests {
             paused: false,
             sleeping: false,
             moving: false,
+            moving_progress: None,
             target: "http://x:80".into(),
             node: None,
             commit: commit.map(Into::into),

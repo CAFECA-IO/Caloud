@@ -2407,6 +2407,7 @@ async fn edge_forwards_through_runner_tunnel_and_upgrades() {
         paused: host.starts_with("paused."),
         sleeping: host.starts_with("sleepy."),
         moving: false,
+        moving_progress: None,
     };
     routes.replace(vec![
         route("tun.test", format!("http://{app}"), Some(id.clone())),
@@ -2430,6 +2431,7 @@ async fn edge_forwards_through_runner_tunnel_and_upgrades() {
             Route {
                 sleeping: false,
                 moving: false,
+                moving_progress: None,
                 ..route("sleepy.test", format!("http://{app}"), Some(node2))
             },
         ]);
@@ -6452,6 +6454,29 @@ async fn moving_route_and_volume_projects_stay_put() {
     env.routes.reload(&env.db).await.unwrap();
     assert!(env.routes.lookup_route("mo7ing3k.caloud.tw").unwrap().moving);
     assert!(env.routes.lookup_route("moving.dev").unwrap().moving, "用戶主機名稱同樣標示搬移中");
+    assert_eq!(
+        env.routes.lookup_route("mo7ing3k.caloud.tw").unwrap().moving_progress,
+        None,
+        "自動搬移沒有估計時間"
+    );
+    // FR-OPS-24：遷移進度帶到 Edge；格式錯誤視為沒有估計時間
+    sqlx::query(
+        "UPDATE environments SET moving_progress = '{\"stage\":1,\"percent\":40,\"eta_at\":1900000000}' WHERE subdomain = 'mo7ing3k'",
+    )
+    .execute(&env.db)
+    .await
+    .unwrap();
+    env.routes.reload(&env.db).await.unwrap();
+    for host in ["mo7ing3k.caloud.tw", "moving.dev"] {
+        let p = env.routes.lookup_route(host).unwrap().moving_progress.unwrap();
+        assert_eq!((p.stage, p.percent, p.eta_at), (1, 40, 1_900_000_000), "{host}");
+    }
+    sqlx::query("UPDATE environments SET moving_progress = 'nope' WHERE subdomain = 'mo7ing3k'")
+        .execute(&env.db)
+        .await
+        .unwrap();
+    env.routes.reload(&env.db).await.unwrap();
+    assert_eq!(env.routes.lookup_route("mo7ing3k.caloud.tw").unwrap().moving_progress, None);
     // 一般的部署中（不是搬移）沒有路由
     sqlx::query("UPDATE environments SET moving = 0 WHERE subdomain = 'mo7ing3k'")
         .execute(&env.db)
@@ -6479,6 +6504,7 @@ async fn relay_carries_destination_ip_and_dedicated_ip_filters_hosts() {
         paused: false,
         sleeping: false,
         moving: false,
+        moving_progress: None,
     };
     routes.replace(vec![route("mine.test"), route("other.test")]);
     // 本體的內部 port：只信任 127.0.0.1 送來的 PROXY 標頭

@@ -774,7 +774,7 @@ async fn relocate(
 /// `kept_old`：失敗時舊版仍在執行（取得原始碼、建置、發布前任務）
 pub(crate) async fn finish(s: &AppState, env_id: &str, ok: bool, stage: Option<&str>, error: Option<&str>, kept_old: bool) {
     // ADR 0039：搬移結束（成功或失敗），不再回 503「服務搬移中」
-    if let Err(e) = sqlx::query("UPDATE environments SET moving = 0 WHERE subdomain = ? AND moving = 1")
+    if let Err(e) = sqlx::query("UPDATE environments SET moving = 0, moving_progress = NULL WHERE subdomain = ? AND moving = 1")
         .bind(env_id)
         .execute(&s.db)
         .await

@@ -1,8 +1,9 @@
-//! Edge 給訪客看的狀態頁：服務暫停（503，ADR 0026）、服務異常（502）與找不到服務（404，FR-DOM-07）。
+//! Edge 給訪客看的狀態頁：服務暫停（503，ADR 0026）、服務異常（502）、找不到服務（404，FR-DOM-07）與服務遷移中（503，FR-OPS-24）。
 //!
 //! 整頁自含（內嵌 CSS 與 SVG、系統字體），不載入任何外部資源；深淺色跟隨 `prefers-color-scheme`。
 //! 不含專案或擁有者的資訊，只顯示訪客自己帶來的 Host（經 HTML 跳脫）與伺服器時間。
-//! 設計稿：Caloud 服務暫停畫面（Design 畫布，2026-12-11）。
+//! 設計稿：Caloud 服務暫停畫面（Design 畫布，2026-12-11；遷移中 2026-12-13）。
+use caloud_core::model::MoveProgress;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// 頁面種類
@@ -14,6 +15,8 @@ pub enum Page {
     BadGateway,
     /// 網域沒有綁定運作中的服務，或專屬 IP 不服務此網域（404）
     NotFound,
+    /// 遷移或自動搬移中（503）；有進度時顯示進度條與剩餘時間（FR-OPS-24）
+    Migrating(Option<MoveProgress>),
 }
 
 /// 訪客是瀏覽器（Accept 含 text/html）才回 HTML；API 與 curl 維持純文字
@@ -57,8 +60,61 @@ fn fmt_utc(secs: i64) -> String {
     format!("{y:04}-{m:02}-{d:02} {:02}:{:02} UTC", rem / 3600, rem % 3600 / 60)
 }
 
+/// 遷移中的進度卡片，或沒有估計時間時的一行說明
+fn progress_html(p: Option<MoveProgress>, now: i64) -> String {
+    let refresh = r##"<span class="retry"><svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M13.5 8A5.5 5.5 0 1 1 11.9 4.1M12 1.5v3h-3" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>每 15 秒自動檢查一次</span>"##;
+    let Some(p) = p else {
+        return format!(r##"<span class="retry"><i aria-hidden="true"></i>通常在幾分鐘內完成</span>{refresh}"##);
+    };
+    let percent = p.percent.min(100);
+    let left = (p.eta_at - now).max(0);
+    let eta = if left < 60 {
+        "即將完成".to_string()
+    } else {
+        format!("預計約 {} 分鐘", (left + 59) / 60)
+    };
+    const STEPS: [&str; 3] = ["停止舊主機", "同步資料", "在新主機啟動"];
+    let stage = usize::from(p.stage.min(2));
+    let steps: String = STEPS
+        .iter()
+        .enumerate()
+        .map(|(i, s)| match i.cmp(&stage) {
+            std::cmp::Ordering::Less => format!(r##"<li class="done">✓ {s}</li>"##),
+            std::cmp::Ordering::Equal => format!(r##"<li class="now" aria-current="step">● {s}</li>"##),
+            std::cmp::Ordering::Greater => format!("<li>○ {s}</li>"),
+        })
+        .collect();
+    format!(
+        r##"<div class="prog"><div class="prog-head"><strong>{}</strong><span>{eta}</span></div><div class="bar" role="progressbar" aria-label="遷移進度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="{percent}"><i style="width:{percent}%"></i></div><ol class="steps">{steps}</ol></div>{refresh}"##,
+        ["正在停止舊主機", "正在同步資料", "正在新主機啟動"][stage]
+    )
+}
+
+fn now_secs() -> i64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
+}
+
+const REFRESH_BUTTON: &str = r##"<a class="btn" href=""><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M13.5 8A5.5 5.5 0 1 1 11.9 4.1M12 1.5v3h-3" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>%BUTTON%</a>"##;
+
 /// 組出整頁 HTML
 pub fn render(page: Page, host: &str) -> String {
+    if let Page::Migrating(p) = page {
+        return TEMPLATE
+            .replace("%HEAD%", r##"<meta http-equiv="refresh" content="15">"##)
+            .replace("%TITLE%", "服務正在搬到新的主機")
+            .replace("%TONE%", "move")
+            .replace("%BADGE_ICON%", ICON_MOVE)
+            .replace("%BADGE%", "服務遷移中 · 503")
+            .replace("%LEDE%", "資料會完整保留。搬完後網站會自動恢復，這個頁面也會自己重新整理。")
+            .replace(
+                "%EN%",
+                "This site is moving to a new server. Your data is safe, and the site will be back automatically.",
+            )
+            .replace("%ACTIONS%", &progress_html(p, now_secs()))
+            .replace("%META%", &format!("503 Service Unavailable · {} · {}", escape(host), utc_now()))
+            .replace("%OWNER%", "網站擁有者：遷移由平臺管理員進行，進度可在 Caloud 主控台的專案頁查看。")
+            .replace("%ART%", ART_MIGRATING);
+    }
     let (title, tone, badge, badge_icon, lede, en, button, extra, meta, owner, art, head) = match page {
         Page::Paused => (
             "這個服務暫停中",
@@ -88,6 +144,7 @@ pub fn render(page: Page, host: &str) -> String {
             ART_ERROR,
             r##"<meta http-equiv="refresh" content="30">"##,
         ),
+        Page::Migrating(_) => unreachable!("handled above"),
         Page::NotFound => (
             "找不到這個服務",
             "info",
@@ -111,8 +168,7 @@ pub fn render(page: Page, host: &str) -> String {
         .replace("%BADGE%", badge)
         .replace("%LEDE%", lede)
         .replace("%EN%", en)
-        .replace("%BUTTON%", button)
-        .replace("%EXTRA%", extra)
+        .replace("%ACTIONS%", &format!("{}{extra}", REFRESH_BUTTON.replace("%BUTTON%", button)))
         .replace("%META%", &meta)
         .replace("%OWNER%", owner)
         .replace("%ART%", art)
@@ -120,6 +176,7 @@ pub fn render(page: Page, host: &str) -> String {
 
 const ICON_PAUSE: &str = r##"<svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true"><rect x="3" y="2" width="3.5" height="12" rx="1.5" fill="currentColor"/><rect x="9.5" y="2" width="3.5" height="12" rx="1.5" fill="currentColor"/></svg>"##;
 const ICON_SEARCH: &str = r##"<svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true"><circle cx="7" cy="7" r="4.5" fill="none" stroke="currentColor" stroke-width="1.8"/><path d="M10.5 10.5l3.5 3.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>"##;
+const ICON_MOVE: &str = r##"<svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true"><path d="M2 6h10l-3-3M14 10H4l3 3" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>"##;
 const ICON_ALERT: &str = r##"<svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true"><path d="M8 1.5 15 14H1z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/><path d="M8 6v3.5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/><circle cx="8" cy="11.8" r="1" fill="currentColor"/></svg>"##;
 
 const ART_PAUSED: &str = concat!(
@@ -137,6 +194,16 @@ const ART_ERROR: &str = concat!(
     r##"<circle class="badge" cx="304" cy="66" r="22"/><path class="mark" d="M304 56v13"/><circle class="markf" cx="304" cy="76" r="2"/><path class="spark" d="M84 96h14M91 89v14"/><circle class="dot" cx="102" cy="206" r="3.5"/><circle class="dot" cx="96" cy="150" r="2.5"/></svg>"##
 );
 
+const ART_MIGRATING: &str = concat!(
+    r##"<svg class="art" viewBox="0 0 400 300" role="img" aria-label="服務遷移中的插圖：雲朵帶著資料包裹，沿著虛線從左邊的伺服器移到右邊的新伺服器"><defs><linearGradient id="cloud" gradientUnits="userSpaceOnUse" x1="150" y1="40" x2="250" y2="130"><stop offset="0" stop-color="#3b82f6"/><stop offset="1" stop-color="#1e40af"/></linearGradient><radialGradient id="glow"><stop offset="0" class="g0"/><stop offset="1" class="g1"/></radialGradient></defs>"##,
+    r##"<circle cx="200" cy="140" r="140" fill="url(#glow)"/><ellipse class="orbit" cx="200" cy="146" rx="172" ry="106"/><ellipse class="shadow" cx="96" cy="270" rx="66" ry="7"/><ellipse class="shadow" cx="304" cy="270" rx="66" ry="7"/>"##,
+    r##"<rect class="slab" x="44" y="176" width="104" height="38" rx="9"/><rect class="slab" x="44" y="220" width="104" height="38" rx="9"/><path class="ln" d="M58 190h30M58 201h18M58 234h30M58 245h18"/><circle class="off" cx="132" cy="195" r="4.5"/><circle class="off" cx="132" cy="239" r="4.5"/>"##,
+    r##"<rect class="slab-new" x="252" y="176" width="104" height="38" rx="9"/><rect class="slab-new" x="252" y="220" width="104" height="38" rx="9"/><path class="ln" d="M266 190h30M266 201h18M266 234h30M266 245h18"/><circle class="led" cx="340" cy="195" r="4.5"/><circle class="led" cx="340" cy="239" r="4.5"/>"##,
+    r##"<path class="arc" d="M96 168C110 70 290 70 304 168"/><path class="arrow" d="M294 156l10 13 7-15"/><rect class="parcel" x="118" y="112" width="18" height="18" rx="4" transform="rotate(-18 127 121)"/><rect class="parcel" x="258" y="98" width="14" height="14" rx="3.5" opacity=".7" transform="rotate(14 265 105)"/>"##,
+    r##"<g fill="url(#cloud)"><circle cx="176" cy="88" r="22"/><circle cx="206" cy="70" r="32"/><circle cx="236" cy="88" r="22"/><rect x="154" y="84" width="104" height="30" rx="15"/></g><rect class="parcel" x="190" y="100" width="32" height="26" rx="5" stroke-width="2.5"/><path class="parcel-l" d="M190 109h32M206 100v9" stroke-width="2.5"/>"##,
+    r##"<path class="spark" d="M84 104h12M90 98v12"/><circle class="dot" cx="330" cy="70" r="3"/><circle class="dot" cx="352" cy="120" r="2.5"/></svg>"##
+);
+
 const ART_NOT_FOUND: &str = concat!(
     r##"<svg class="art" viewBox="0 0 400 300" role="img" aria-label="找不到服務的插圖：雲朵中間是問號，下方伺服器只剩虛線輪廓，旁邊有放大鏡"><defs><linearGradient id="cloud" gradientUnits="userSpaceOnUse" x1="136" y1="48" x2="282" y2="150"><stop offset="0" stop-color="#3b82f6"/><stop offset="1" stop-color="#1e40af"/></linearGradient><radialGradient id="glow"><stop offset="0" class="g0"/><stop offset="1" class="g1"/></radialGradient></defs>"##,
     r##"<circle cx="200" cy="140" r="140" fill="url(#glow)"/><ellipse class="orbit" cx="200" cy="146" rx="172" ry="106"/><ellipse class="shadow" cx="200" cy="270" rx="118" ry="9"/><path class="ln dash2" d="M176 150v18M224 150v18"/><rect class="ghost" x="118" y="168" width="164" height="42" rx="10"/><rect class="ghost" x="118" y="216" width="164" height="42" rx="10"/>"##,
@@ -148,11 +215,12 @@ const TEMPLATE: &str = r##"<!doctype html>
 <html lang="zh-Hant"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex">%HEAD%<title>%TITLE%</title>
 <style>
 :root{--bg:#f6f7f9;--text:#111827;--muted:#4b5563;--subtle:#5f6774;--border:#d9dee6;--surface:#fff;--accent:#1d4ed8;--on-accent:#fff;--line:#b8c4da;--shadow:rgba(16,24,40,.08);
---warn:#a15c07;--warn-bg:#fef6e7;--warn-led:#f59e0b;--warn-glow:#e6edff;--danger:#b42318;--danger-bg:#fef3f2;--danger-led:#ef4444;--danger-glow:#fdecea;--spark:#f59e0b;--cloud0:#94a3b8;--cloud1:#64748b;--line-err:#c3cad6;--info-bg:#eef3ff;--ghost:#c9d0db;color-scheme:light dark}
+--warn:#a15c07;--warn-bg:#fef6e7;--warn-led:#f59e0b;--warn-glow:#e6edff;--danger:#b42318;--danger-bg:#fef3f2;--danger-led:#ef4444;--danger-glow:#fdecea;--spark:#f59e0b;--cloud0:#94a3b8;--cloud1:#64748b;--line-err:#c3cad6;--info-bg:#eef3ff;--ghost:#c9d0db;--ok-led:#16a34a;--track:#e4e7ec;color-scheme:light dark}
 @media (prefers-color-scheme:dark){:root{--bg:#0b0f17;--text:#e8ecf2;--muted:#a3adbd;--subtle:#8a95a7;--border:#2a3443;--surface:#18202d;--accent:#7aa2ff;--on-accent:#0b0f17;--line:#2c3a55;--shadow:rgba(0,0,0,.45);
---warn:#f5b04a;--warn-bg:#2a2112;--warn-led:#f5a524;--warn-glow:#14203a;--danger:#ff8a80;--danger-bg:#2c1517;--danger-led:#f05252;--danger-glow:#2a1518;--spark:#f5a524;--cloud0:#64748b;--cloud1:#334155;--line-err:#2c3a55;--info-bg:#16213a;--ghost:#36425a}}
+--warn:#f5b04a;--warn-bg:#2a2112;--warn-led:#f5a524;--warn-glow:#14203a;--danger:#ff8a80;--danger-bg:#2c1517;--danger-led:#f05252;--danger-glow:#2a1518;--spark:#f5a524;--cloud0:#64748b;--cloud1:#334155;--line-err:#2c3a55;--info-bg:#16213a;--ghost:#36425a;--ok-led:#4ade80;--track:#2a3443}}
 .warn{--tone:var(--warn);--tone-bg:var(--warn-bg);--tone-led:var(--warn-led);--glow:var(--warn-glow);--deco:var(--accent)}
 .info{--tone:var(--accent);--tone-bg:var(--info-bg);--tone-led:var(--accent);--glow:var(--warn-glow);--deco:var(--accent)}
+.move{--tone:var(--accent);--tone-bg:var(--info-bg);--tone-led:var(--ok-led);--glow:var(--warn-glow);--deco:var(--accent)}
 .danger{--tone:var(--danger);--tone-bg:var(--danger-bg);--tone-led:var(--danger-led);--glow:var(--danger-glow);--deco:var(--line-err)}
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font-family:system-ui,-apple-system,"Segoe UI","Noto Sans TC","PingFang TC",sans-serif}
 .page{min-height:100vh;display:flex;flex-direction:column;align-items:center;padding:clamp(24px,5vw,48px) clamp(20px,5vw,48px) 24px}
@@ -177,12 +245,17 @@ h1{margin:0;font-size:clamp(26px,4vw,34px);line-height:1.25;font-weight:600;lett
 .more{display:inline-flex;align-items:center;min-height:44px;font-size:14px;color:var(--accent);text-decoration:none}.more:focus-visible{outline:2px solid var(--accent);outline-offset:3px}
 .info-row{display:flex;flex-direction:column;align-items:center;gap:8px;padding-top:20px;border-top:1px solid var(--border);width:100%}
 .meta{margin:0;font-family:ui-monospace,"SF Mono",Menlo,Consolas,monospace;font-size:12px;color:var(--subtle);overflow-wrap:anywhere}.owner{margin:0;font-size:13px;line-height:1.5;color:var(--subtle)}
+.slab-new{fill:var(--surface);stroke:var(--accent);stroke-width:2}.arc{fill:none;stroke:var(--accent);stroke-width:2.5;stroke-dasharray:2 8;stroke-linecap:round}.arrow{fill:none;stroke:var(--accent);stroke-width:2.5;stroke-linecap:round;stroke-linejoin:round}.parcel{fill:var(--surface);stroke:var(--accent);stroke-width:2}.parcel-l{stroke:var(--accent);stroke-width:2}
+.prog{width:100%;max-width:420px;padding:16px 18px;border-radius:12px;background:var(--surface);border:1px solid var(--border);display:flex;flex-direction:column;gap:10px;text-align:left}
+.prog-head{display:flex;justify-content:space-between;align-items:baseline;gap:12px;font-size:14px}.prog-head span{color:var(--muted);font-variant-numeric:tabular-nums}
+.bar{height:8px;border-radius:4px;background:var(--track);overflow:hidden}.bar i{display:block;height:8px;border-radius:4px;background:var(--accent)}
+.steps{margin:0;padding:0;list-style:none;display:flex;justify-content:space-between;gap:8px;font-size:13px;color:var(--subtle)}.steps .done{color:var(--text)}.steps .now{color:var(--accent);font-weight:600}
 .foot{padding-top:24px}.foot a{display:inline-flex;align-items:center;gap:8px;color:var(--subtle);font-size:12px;text-decoration:none}
 </style></head>
 <body><div class="page %TONE%"><main>
 %ART%
 <div class="copy"><span class="pill">%BADGE_ICON%%BADGE%</span><h1>%TITLE%</h1><p class="lede">%LEDE%</p><p class="en" lang="en">%EN%</p></div>
-<div class="actions"><a class="btn" href=""><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M13.5 8A5.5 5.5 0 1 1 11.9 4.1M12 1.5v3h-3" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>%BUTTON%</a>%EXTRA%</div>
+<div class="actions">%ACTIONS%</div>
 <div class="info-row"><p class="meta">%META%</p><p class="owner">%OWNER%</p></div>
 </main>
 <footer class="foot"><a href="https://caloud.tw"><svg viewBox="5 0 64 64" width="16" height="16" aria-hidden="true"><defs><mask id="caloud-gap-16" maskUnits="userSpaceOnUse" x="-20" y="-20" width="110" height="110"><rect x="-20" y="-20" width="110" height="110" fill="#fff"/><g stroke="#000" stroke-width="5" stroke-linejoin="round"><circle cx="19" cy="40" r="11"/><circle cx="32" cy="33" r="13"/><rect x="8" y="38" width="36" height="14" rx="7"/></g></mask></defs><g fill="#2555d5" mask="url(#caloud-gap-16)"><path d="M38 48C48 46 51 36 50 25" fill="none" stroke="#2555d5" stroke-width="9" stroke-linecap="round"/><path transform="translate(50 22) rotate(8) scale(1.2)" d="M0 6C-7 6-13 1-15-8C-9-6-4-4 0-1C4-4 9-6 15-8C13 1 7 6 0 6Z"/></g><g fill="#99bbfb"><circle cx="19" cy="40" r="11"/><circle cx="32" cy="33" r="13"/><rect x="8" y="38" width="36" height="14" rx="7"/></g></svg>由 Caloud 托管</a></footer>
@@ -205,12 +278,33 @@ mod tests {
     // FR-ENV-17、FR-DOM-07：Host 來自訪客，必須跳脫；不留未替換的欄位
     #[test]
     fn escapes_host_and_fills_every_slot() {
-        for page in [Page::Paused, Page::BadGateway, Page::NotFound] {
+        let prog = Some(MoveProgress {
+            stage: 1,
+            percent: 62,
+            eta_at: now_secs() + 230,
+        });
+        for page in [
+            Page::Paused,
+            Page::BadGateway,
+            Page::NotFound,
+            Page::Migrating(None),
+            Page::Migrating(prog),
+        ] {
             let html = render(page, "<script>x</script>.caloud.tw");
             assert!(!html.contains("<script>x"), "{page:?}");
             assert!(html.contains("&lt;script&gt;x&lt;/script&gt;.caloud.tw"));
             for slot in [
-                "%HEAD%", "%TITLE%", "%TONE%", "%BADGE", "%LEDE%", "%EN%", "%BUTTON%", "%EXTRA%", "%META%", "%OWNER%", "%ART%",
+                "%HEAD%",
+                "%TITLE%",
+                "%TONE%",
+                "%BADGE",
+                "%LEDE%",
+                "%EN%",
+                "%BUTTON%",
+                "%ACTIONS%",
+                "%META%",
+                "%OWNER%",
+                "%ART%",
             ] {
                 assert!(!html.contains(slot), "{page:?} 沒有替換 {slot}");
             }
@@ -221,6 +315,36 @@ mod tests {
         assert!(render(Page::Paused, "a.tw").contains("這個服務暫停中"));
         let err = render(Page::BadGateway, "a.tw");
         assert!(err.contains("服務暫時無法回應") && err.contains("http-equiv=\"refresh\" content=\"30\""));
+    }
+
+    // FR-OPS-24：遷移中頁——有進度時顯示步驟、進度與剩餘分鐘；沒有估計時間時只有一行說明；15 秒自動重新整理
+    #[test]
+    fn migrating_page_shows_progress_when_known() {
+        let p = MoveProgress {
+            stage: 1,
+            percent: 62,
+            eta_at: 1_000 + 230,
+        };
+        let card = progress_html(Some(p), 1_000);
+        assert!(
+            card.contains("正在同步資料") && card.contains("預計約 4 分鐘") && card.contains("width:62%"),
+            "{card}"
+        );
+        assert!(card.contains(r#"<li class="done">✓ 停止舊主機</li>"#) && card.contains("<li>○ 在新主機啟動</li>"));
+        assert!(progress_html(Some(MoveProgress { eta_at: 1_010, ..p }), 1_000).contains("即將完成"));
+        assert!(progress_html(
+            Some(MoveProgress {
+                percent: 250,
+                stage: 9,
+                ..p
+            }),
+            1_000
+        )
+        .contains("width:100%"));
+        let none = progress_html(None, 1_000);
+        assert!(none.contains("通常在幾分鐘內完成") && !none.contains("progressbar"));
+        let html = render(Page::Migrating(None), "a.tw");
+        assert!(html.contains("服務正在搬到新的主機") && html.contains("content=\"15\"") && !html.contains("class=\"btn\""));
     }
 
     #[test]
