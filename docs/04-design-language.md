@@ -161,23 +161,24 @@ Member 看不到任何 Admin 區域。Admin 區域內的卡片、表格維持一
 
 ### 4.1 品牌標誌
 
-2026-12-11 改用「節點雲」（取代 2026-11-19 的「六角雲」）：雲朵輪廓中，一串以線相連的節點從左上延伸到右下，代表 Caloud 把服務連成網路、部署到雲端。左側與下緣為深藍，右側為淺藍；左下方的弧帶由淺藍漸層到深藍。
+2026-12-12 改用「鯨尾雲」（取代 2026-12-11 的「節點雲」）：一條深藍鯨尾從淺藍雲海後方揚起。雲海代表 Caloud 托管的雲端，雲上的白線是水面；鯨尾代表在水面下承載一切的主機與 Runner，建置與調度藏在水面下，露出來的只有上線的服務。三個方案候選與比較見 Design 畫布「Caloud 標誌與 favicon 三個方案」（方案 G）。
 
 | 檔案 | 用途 |
 | --- | --- |
-| `docs/images/brand/caloud-mark.svg` | 標誌圖形原始檔（完整細節，正方形 560 單位），由提供的點陣標誌描圖向量化 |
+| `docs/images/brand/caloud-mark.svg` | 標誌圖形原始檔（64 單位格線，`viewBox="5 0 64 64"` 讓圖形置中） |
 | `docs/images/brand/caloud-logo-light.svg`、`caloud-logo-dark.svg` | 橫式標誌（圖形＋字樣），分別用於淺色、深色背景；字樣已轉外框，不依賴字型 |
-| `docs/images/brand/caloud-favicon-32.svg` | 小尺寸簡化版（32 格線）：加粗白色間隙、節點放大，用於 24～48px |
-| `docs/images/brand/caloud-favicon-16.svg` | 16px 專用版（16 格線、對齊像素），只用於 favicon 的 16px |
-| `docs/images/brand/build.sh` | 由上列原始檔產生 `web/ds/logo.svg`、`logo-512.png`、`favicon.ico` |
+| `docs/images/brand/caloud-favicon-32.svg` | 小尺寸版：鯨尾與間隙加粗、尾鰭放大，用於 24～48px |
+| `docs/images/brand/caloud-favicon-16.svg` | 16px 專用版：再加粗、拿掉水面白線，只用於 favicon 的 16px |
+| `docs/images/brand/build.sh` | 由上列原始檔產生 `web/ds/logo.svg`、`logo-small.svg`、`logo-512.png`、`favicon.ico` |
 | `web/ds/logo.svg` | 完整標誌（同 `caloud-mark.svg`）；登入畫面（48px）與 MCP 圖示，經 `/assets/ds/logo.svg` 提供 |
-| `web/ds/logo-small.svg` | 簡化標誌（同 `caloud-favicon-32.svg`）；側欄（24px） |
-| `web/ds/favicon.ico` | 瀏覽器分頁圖示：16px 用 16 格線版，32／48px 用 32 格線版 |
+| `web/ds/logo-small.svg` | 小尺寸版（同 `caloud-favicon-32.svg`）；側欄（24px） |
+| `web/ds/favicon.ico` | 瀏覽器分頁圖示：16px 用 16px 專用版，32／48px 用小尺寸版 |
 
-- 顏色：深藍 `#2555D5`、淺藍 `#99BBFB`；左下弧帶為 `#99BBFB` 透明度 60% → 0% 疊在深藍上；字樣淺色背景用 `#141C2F`，深色背景用白色。標誌本身不隨深淺色主題改色。
-- 尺寸：32px 以上用完整標誌；32px 以下改用簡化版，16px 用 16px 專用版。橫式標誌高度至少 24px；周圍留白至少為圖形高度的 1/4。
-- 不可拉伸、旋轉、改色、加陰影，或把節點從雲朵中取出單獨使用。
-- 形象頁（`deploy/site/`）以內嵌 SVG 使用完整標誌，分頁圖示用簡化版；Edge 狀態頁的頁尾用簡化版。
+- 顏色：雲海淺藍 `#99BBFB`、鯨尾深藍 `#2555D5`、水面白線為白色 70% 透明度；字樣淺色背景用 `#141C2F`，深色背景用白色。標誌本身不隨深淺色主題改色。
+- 雲與鯨尾之間的間隙以遮罩（`<mask>`）挖空，不是畫白邊，因此放在深色背景上不會出現白框。內嵌多個標誌的頁面，遮罩 `id` 沿用原始檔（`caloud-gap`、`caloud-gap-32`、`caloud-gap-16`、`caloud-gap-l`、`caloud-gap-d`），同一頁不可放兩個不同尺寸版本卻共用同一 `id`。
+- 尺寸：32px 以上用完整標誌；24～32px 用小尺寸版，16px 用 16px 專用版。橫式標誌高度至少 24px；周圍留白至少為圖形高度的 1/4。
+- 不可拉伸、旋轉、改色、加陰影，或把鯨尾從雲海中取出單獨使用；不可加上貨櫃或畫成完整的側面鯨魚，以免與 Docker 的鯨魚標誌混淆。
+- 形象頁（`deploy/site/`）以內嵌 SVG 使用完整標誌，分頁圖示用小尺寸版；Edge 狀態頁的頁尾用 16px 專用版。
 
 ## 5. 狀態與回饋
 
