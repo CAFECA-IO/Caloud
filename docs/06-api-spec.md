@@ -468,7 +468,7 @@ Caloud 是 `/mcp` 的 OAuth 2.1 授權伺服器（FR-MCP-14）。`<origin>` 為 
 { "id": "uuid", "name": "runner-tky-01", "owner": null, "status": "active",
   "specs": { "cpu_cores": 16, "arch": "x86_64", "memory_bytes": 68719476736, "disk_free_bytes": 1932735283200,
              "os": "Ubuntu 24.04", "gvisor": true, "buildkit": true, "isolation": true, "self_check": null, "agent_version": "0.1.0", "agent_commit": "4b8aadd",
-             "gpus": [ { "name": "NVIDIA GeForce RTX 4060 Ti", "memory_mb": 16380 } ], "gpu_driver": "580.178.04", "gpu_ready": true, "gpu_check": null },
+             "gpus": [ { "name": "NVIDIA GeForce RTX 4060 Ti", "memory_mb": 16380 } ], "gpu_driver": "580.178.04", "gpu_ready": true, "gpu_check": null, "lan_addr": "192.168.1.21" },
   "allocatable": { "cpu_millis": 14400, "memory_bytes": 61847529062 },
   "allocated": { "cpu_millis": 0, "memory_bytes": 0 },
   "used": { "cpu_millis": 820, "memory_bytes": 2147483648 },
@@ -973,6 +973,11 @@ Caloud 是 `/mcp` 的 OAuth 2.1 授權伺服器（FR-MCP-14）。`<origin>` 為 
 | `verify_done` | `id`、`error`?、`kept` | 驗證結束；`kept` 表示環境保留未銷毀 |
 | `build_usage` | `kind`（`deploy`／`verify`）、`id`（環境或驗證 ID）、`secs` | 建置與沙箱累計秒數（ADR 0021）；在部署切換前與驗證結束時送出 |
 | `ip_status` | `ips`：`[{ address, ok, error? }]` | 套用 `ips` 清單後每個位址的結果（FR-OPS-19，ADR 0042）；控制面據此更新 IP 的狀態 |
+| `transfer_listening` | `id`、`addr`（`ip:port`）、`fingerprint`（自簽憑證 SHA-256 hex） | 同網段直傳的接收端已開始監聽（FR-OPS-23，ADR 0049）；控制面把 `addr` 與 `fingerprint` 交給送出端 |
+| `transfer_progress` | `id`、`bytes` | 傳輸進度，約每 2 秒 |
+| `transfer_done` | `id`、`bytes`、`sha256`、`error`? | 傳輸結束；兩端的 `bytes` 與 `sha256` 由控制面比對 |
+| `inspected` | `req`、`env_id`、`volumes`、`images`（`[{ name, bytes }]`）、`error`? | `inspect` 的回應：環境的 volume（`caloud-env-<環境>_*`）與建置映像（`caloud-env/<環境>/*`）大小 |
+| `manifest_done` | `req`、`volume`、`files`、`bytes`、`digest`、`error`? | `manifest` 的回應：檔案清單（類型、權限、擁有者；一般檔案另有大小、修改時間與 SHA-256；連結的目標）排序後的 SHA-256 |
 | `orphans` | `envs`：`[{ env_id, stopped_at }]` | 節點上被停下的殘留環境清單（FR-OPS-21）；在處理 `ack` 的 `envs` 之後與每小時清理後送出。超過 7 天的由 agent 自行刪除（含 volume） |
 
 **控制面 → Agent**
@@ -984,6 +989,10 @@ Caloud 是 `/mcp` 的 OAuth 2.1 授權伺服器（FR-MCP-14）。`<origin>` 為 
 | `status` | `status` | 維運者排空或恢復節點時通知 |
 | `deploy` | `env`（`id`、`kind`、`compose`、`subnet_index`、`public_service`、`source`?、`vars`?、`build`?、`release`?、`platform_vars`?） | 部署或重新部署環境（FR-OPS-13）；agent 以平臺政策再檢查 compose。`source`（ADR 0018）：`repo_url`、`commit`、`git_ref`?、`compose_dir`、`auth_header`?；有 source 時 compose 可含 `build`（只限儲存庫內路徑與 `dockerfile_inline`），agent 先取得原始碼、在 gVisor BuildKit 建置後改寫為 image。`vars`（ADR 0019）：`[{name, value, user}]`，`docker compose up` 時放進行程環境變數；`user: true` 的名稱列入建置服務的 `environment`；build args 的 `${NAME}` 以此內插；log 與錯誤中的值遮蔽為 `***`。`build`（ADR 0021）：`{cpus, memory_mb}` 建置與沙箱資源；`release`：`[{service, command?}]` 發布前任務，以新設定 `docker compose run` 成功後才 `up`，失敗時回報 `stage: release` 並保留舊版。`platform_vars`（ADR 0023）：`[{name, value}]` 平臺提供的非秘密變數（`CALOUD_COMMIT` 等；`CALOUD_HOST`、`CALOUD_ORIGIN` 為主要網址，ADR 0045），對建置的服務同時作為執行期環境變數與 build arg，不遮蔽。`gpus`（ADR 0047）：`[{service, index, memory_mb}]` GPU 服務分到的卡；agent 為該服務掛 CDI 裝置 `caloud.dev/gpu=<index>` 並注入 `CALOUD_GPU_MEMORY_MB`，沒有列出的 GPU 服務掛 `caloud.dev/gpu=all` |
 | `destroy` | `env_id` | 停止並刪除環境與其 volume |
+| `transfer` | `spec`：`{ id, env_id, item, role, expires_at }`；`item` 為 `{ kind: "volume", name, level }`（0 完整、1 變更含刪除）或 `{ kind: "image", image }`；`role` 為 `send`、`receive`（經控制面轉送）、`send_direct`（`addr`、`fingerprint`）、`receive_direct`（`allow_from`） | 登記一次傳輸（FR-OPS-23，ADR 0049）。`id` 為 32–64 位 hex，同時是一次性憑證；只接受 `caloud-env-<環境>_*` 的 volume 與 `caloud-env/<環境>/<服務>:<標籤>` 的映像；逾時或格式錯誤回 `transfer_done` 帶 `error` |
+| `cancel_transfer` | `id` | 取消尚未完成的傳輸 |
+| `inspect` | `req`、`env_id` | 查詢 volume 與建置映像大小，回 `inspected` |
+| `manifest` | `req`、`env_id`、`volume` | 計算檔案清單摘要，回 `manifest_done` |
 | `release` | `env_id` | 環境已遷移到其他節點（FR-OPS-22，ADR 0048）：停止並標為殘留環境（保留 volume，7 天後刪除，同 FR-OPS-21），接著回報 `orphans`；舊版 agent 忽略 |
 | `stop` | `env_id` | 暫停：`docker compose stop`，保留容器與 volume；成功回報 `paused`，失敗回報 `failed`、`stage: pause`（ADR 0026） |
 | `start` | `env_id` | 恢復：`docker compose start`（不重建容器）；成功回報 `resumed`（附 `services`），失敗回報 `failed`、`stage: resume` |
@@ -1005,6 +1014,8 @@ Caloud 是 `/mcp` 的 OAuth 2.1 授權伺服器（FR-MCP-14）。`<origin>` 為 
 | 1 | 控制面 → agent | 開新 stream，送 `CONNECT <host>:<port>\n`（host 為環境的服務別名或 IP） |
 | 2 | agent → 控制面 | `OK\n`，或 `ERR <原因>\n` 後關閉 stream |
 | 3 | 雙向 | 原始位元組（HTTP、WebSocket、TLS 直通皆同） |
+
+帶資料遷移（ADR 0049）的資料流也走通道：控制面開 stream 送 `XFER <id>\n`；agent 找到已登記、角色為 `send`／`receive` 的傳輸才回 `OK\n`（每個 `id` 只能用一次），否則 `ERR …`。之後送出端寫入資料、接收端讀到 EOF 為止，資料為 tar 串流（volume）或 `docker save` 輸出（映像）；結束後兩端各回報 `transfer_done`。
 
 - agent 拒絕：雲端 metadata（`169.254.0.0/16`）、迴圈位址以外的控制面主機、格式錯誤的目標。
 - 同一節點重連時以新通道取代舊通道；節點被移除時通道立即中斷，Edge 對其路由回 `502`。

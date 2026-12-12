@@ -40,7 +40,20 @@ pub fn detect() -> NodeSpecs {
         // 由自我檢查填入（ADR 0022）
         gpu_ready: false,
         gpu_check: None,
+        // ADR 0049：同網段直傳用
+        lan_addr: lan_addr(),
     }
+}
+
+/// 對外的網段位址（ADR 0049）：`CALOUD_LAN_ADDR` 優先，否則取預設路由的來源位址（UDP connect 不送出封包）
+pub fn lan_addr() -> Option<String> {
+    if let Ok(v) = std::env::var("CALOUD_LAN_ADDR") {
+        return v.parse::<std::net::IpAddr>().ok().map(|ip| ip.to_string());
+    }
+    let s = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
+    s.connect("1.1.1.1:53").ok()?;
+    let ip = s.local_addr().ok()?.ip();
+    (!ip.is_unspecified() && !ip.is_loopback()).then(|| ip.to_string())
 }
 
 /// ADR 0022：以 `nvidia-smi` 偵測 NVIDIA GPU；沒有 nvidia-smi 或執行失敗時視為沒有 GPU

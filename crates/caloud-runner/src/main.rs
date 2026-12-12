@@ -77,6 +77,14 @@ async fn main() -> anyhow::Result<()> {
         envs.work_dir = Some(w);
     }
     let sp = specs::detect();
+    // ADR 0049：帶資料遷移的傳輸（同網段直傳需要網段位址與防火牆）
+    envs.transfers = caloud_runner::transfer::Transfers::new(caloud_runner::transfer::TransferConfig {
+        docker_bin: envs.docker_bin.clone(),
+        iptables_bin: iptables.clone(),
+        helper_image: std::env::var("CALOUD_HELPER_IMAGE").unwrap_or_else(|_| caloud_runner::transfer::HELPER_IMAGE.into()),
+        state_dir: state_dir.join("xfer"),
+        lan_addr: sp.lan_addr.as_deref().and_then(|a| a.parse().ok()),
+    });
     let mut check = selfcheck::check(&envs, &iptables, sp.disk_free_bytes).await;
     match &check.reason {
         None => tracing::info!("self-check passed: gVisor and environment isolation verified"),

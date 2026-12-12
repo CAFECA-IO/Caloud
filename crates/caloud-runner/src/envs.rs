@@ -47,6 +47,8 @@ pub struct EnvRunner {
     pub switch_grace: Duration,
     /// 藍綠：新 slot 最多等多久接受連線
     pub switch_probe: Duration,
+    /// 帶資料遷移的傳輸（FR-OPS-23，ADR 0049）
+    pub transfers: crate::transfer::Transfers,
 }
 
 impl Default for EnvRunner {
@@ -130,7 +132,15 @@ pub(crate) fn container_images(out: &str) -> std::collections::HashMap<String, S
 
 impl EnvRunner {
     pub fn new(docker_bin: String, state_dir: PathBuf, dns: Vec<String>) -> Self {
+        let transfers = crate::transfer::Transfers::new(crate::transfer::TransferConfig {
+            docker_bin: docker_bin.clone(),
+            iptables_bin: "iptables".into(),
+            helper_image: crate::transfer::HELPER_IMAGE.into(),
+            state_dir: state_dir.join("xfer"),
+            lan_addr: None,
+        });
         Self {
+            transfers,
             docker_bin,
             dir: state_dir.join("envs"),
             dns,

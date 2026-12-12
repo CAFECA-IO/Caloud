@@ -46,6 +46,9 @@ pub struct NodeSpecs {
     /// GPU 未就緒的原因（有 GPU 時才有意義）
     #[serde(default)]
     pub gpu_check: Option<String>,
+    /// 節點在網段內的位址（同網段群組直傳，FR-OPS-23，ADR 0049）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lan_addr: Option<String>,
 }
 
 /// 一張 GPU（ADR 0022）
@@ -94,6 +97,54 @@ pub struct EnvSpec {
     /// GPU 服務分到的卡（FR-ENV-21，ADR 0047）；沒有列出的 GPU 服務掛全部的卡
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub gpus: Vec<GpuAssign>,
+}
+
+/// 大小已知的 volume 或映像（ADR 0049）
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SizedItem {
+    pub name: String,
+    pub bytes: u64,
+}
+
+/// 一次傳輸（FR-OPS-23，ADR 0049）：`id` 同時是一次性憑證
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TransferSpec {
+    pub id: String,
+    pub env_id: String,
+    pub item: TransferItem,
+    pub role: TransferRole,
+    /// 逾時（Unix 秒）：之後不再接受連線
+    pub expires_at: i64,
+}
+
+/// 傳什麼
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum TransferItem {
+    /// 具名 volume；`level` 0 為完整快照、1 為上次之後的變更（含刪除）
+    Volume { name: String, level: u8 },
+    /// 從儲存庫建置的映像（`caloud-env/<環境>/…`）
+    Image { image: String },
+}
+
+/// 這個節點在傳輸中的角色
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "role", rename_all = "snake_case")]
+pub enum TransferRole {
+    /// 經控制面轉送：等 `XFER <id>` stream，送出資料
+    Send,
+    /// 經控制面轉送：等 `XFER <id>` stream，收下資料
+    Receive,
+    /// 同網段直傳：連到接收端（`ip:port`），核對憑證指紋後送出資料
+    SendDirect { addr: String, fingerprint: String },
+    /// 同網段直傳：在 `lan_addr` 開暫時的埠，只接受 `allow_from` 的一次連線
+    ReceiveDirect { allow_from: String },
+}
+
+impl TransferRole {
+    pub fn sends(&self) -> bool {
+        matches!(self, Self::Send | Self::SendDirect { .. })
+    }
 }
 
 /// GPU 服務分到的卡（ADR 0047）；`index` 為節點 `specs.gpus` 的順序（即 CDI 裝置名稱）
@@ -233,6 +284,47 @@ pub enum AgentMsg {
     /// 套用 `ips` 清單後每個位址的結果（FR-OPS-19，ADR 0042）
     IpStatus {
         ips: Vec<IpReport>,
+    },
+    /// 帶資料遷移（FR-OPS-23，ADR 0049）：直傳的接收端已開始監聽
+    TransferListening {
+        id: String,
+        /// `ip:port`
+        addr: String,
+        /// 這次傳輸的自簽憑證 SHA-256（hex）
+        fingerprint: String,
+    },
+    /// 傳輸進度（約每 2 秒）
+    TransferProgress {
+        id: String,
+        bytes: u64,
+    },
+    /// 傳輸結束：位元組數與資料流的 SHA-256；`error` 有值表示失敗
+    TransferDone {
+        id: String,
+        bytes: u64,
+        sha256: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
+    /// 環境的 volume 與建置映像（`inspect` 的回應）
+    Inspected {
+        req: String,
+        env_id: String,
+        volumes: Vec<SizedItem>,
+        images: Vec<SizedItem>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
+    /// volume 的檔案清單摘要（`manifest` 的回應）
+    ManifestDone {
+        req: String,
+        volume: String,
+        files: u64,
+        bytes: u64,
+        /// 排序後清單（類型、權限、擁有者、大小、修改時間、路徑、連結目標、內容 SHA-256）的 SHA-256
+        digest: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
     },
     /// 節點上被停下的殘留環境（FR-OPS-21，ADR 0039）
     Orphans {
@@ -418,6 +510,25 @@ pub enum ServerMsg {
     /// 環境已遷移到其他節點：停止並標為殘留環境（保留 volume，FR-OPS-22，ADR 0048）
     Release {
         env_id: String,
+    },
+    /// 帶資料遷移（FR-OPS-23，ADR 0049）：登記一次傳輸；之後由 `XFER <id>` stream 或直傳執行
+    Transfer {
+        spec: Box<TransferSpec>,
+    },
+    /// 取消尚未完成的傳輸
+    CancelTransfer {
+        id: String,
+    },
+    /// 查詢環境的 volume 與建置映像大小
+    Inspect {
+        req: String,
+        env_id: String,
+    },
+    /// 計算 volume 的檔案清單摘要
+    Manifest {
+        req: String,
+        env_id: String,
+        volume: String,
     },
     /// 暫停：停止容器，保留容器與 volume（ADR 0026）
     Stop {

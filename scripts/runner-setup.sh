@@ -34,6 +34,9 @@ BUILD_SUBNET=10.239.0.0/24
 BUILDKIT_IMAGE="moby/buildkit@sha256:5987568f92dafbfb679879de59c1cd8d26597f5f6635c314e166164e2615870c"
 # 驗證的相依套件漏洞掃描（ADR 0020）：osv-scanner v2.3.0
 OSV_IMAGE="ghcr.io/google/osv-scanner@sha256:6421cdd773a54fad5fd991895b4f3840beba55a2f30a8182185919e13979a2c8"
+# 帶資料遷移的輔助容器（ADR 0049）：GNU tar／findutils；安裝時拉取並以 digest 固定給 agent
+HELPER_TAG="debian:bookworm-slim"
+HELPER=""
 # 環境網段介面（ADR 0015：bridge 名稱 cld<索引>）
 IFACE="cld+"
 BLOCKED="10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 169.254.0.0/16 100.64.0.0/10"
@@ -223,6 +226,8 @@ UNIT
     || docker network create --driver bridge --subnet "$BUILD_SUBNET" -o com.docker.network.bridge.name=cldbuild "$BUILD_NET" >/dev/null
   docker pull -q "$BUILDKIT_IMAGE" >/dev/null
   docker pull -q "$OSV_IMAGE" >/dev/null
+  docker pull -q "$HELPER_TAG" >/dev/null
+  HELPER=$(docker image inspect --format '{{index .RepoDigests 0}}' "$HELPER_TAG" 2>/dev/null || true)
   agent_install
   echo "✓ 完成。用 $PREFIX/bin/caloud-agent --self-check --state-dir $AGENT_STATE 驗證。"
 }
@@ -239,7 +244,7 @@ agent_install() {
   mkdir -p "$(dirname "$AGENT_ENV")" "$AGENT_STATE"
   chmod 700 "$AGENT_STATE"
   ( umask 077
-    { echo "CALOUD_AGENT_SERVER=$SERVER"; [ -n "$JOIN" ] && echo "CALOUD_AGENT_JOIN=$JOIN"; [ -n "$WORK" ] && echo "CALOUD_AGENT_WORK_DIR=$WORK"; } > "$AGENT_ENV" )
+    { echo "CALOUD_AGENT_SERVER=$SERVER"; [ -n "$JOIN" ] && echo "CALOUD_AGENT_JOIN=$JOIN"; [ -n "$WORK" ] && echo "CALOUD_AGENT_WORK_DIR=$WORK"; [ -n "$HELPER" ] && echo "CALOUD_HELPER_IMAGE=$HELPER"; } > "$AGENT_ENV" )
   cat > "$AGENT_UNIT" <<UNIT
 [Unit]
 Description=Caloud Runner agent (ADR 0012, ADR 0018)

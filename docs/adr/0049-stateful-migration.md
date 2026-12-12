@@ -68,7 +68,7 @@ ADR 0048 的遷移只在新節點以上線版本**重建**：volume 從空的開
 共通：
 - 兩端以 zstd 壓縮；
 - 快照用 GNU tar 的 `--listed-incremental`：level 0 為完整快照，level 1 只含變更並記錄刪除，解開時以 `--incremental` 套用刪除；
-- tar 在一次性的輔助容器中執行：`--network none`、只掛這個 volume（原節點唯讀）、固定 digest 的映像；agent 不直接讀寫 `/var/lib/docker`；
+- tar 在一次性的輔助容器中執行：`--network none`、只掛這個 volume（原節點唯讀）、固定 digest 的映像（`runner-setup.sh` 拉取 `debian:bookworm-slim` 後把 digest 寫入 `CALOUD_HELPER_IMAGE`）；agent 不直接讀寫 `/var/lib/docker`；level 0 匯入前先清空目標 volume；
 - agent 只接受屬於這次遷移環境的 volume（compose 專案標籤 `caloud-env-<id>`），stream 帶控制面簽發、只能用一次的遷移 ID；
 - 進度以位元組回報，控制面據此估計剩餘時間。
 

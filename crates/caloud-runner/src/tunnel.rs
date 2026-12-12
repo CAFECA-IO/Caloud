@@ -38,7 +38,7 @@ async fn control_plane_ips(server: &str) -> Vec<IpAddr> {
 }
 
 /// 連上通道並服務到中斷為止
-pub async fn run(server: &str, node_token: &str) -> anyhow::Result<()> {
+pub async fn run(server: &str, node_token: &str, transfers: crate::transfer::Transfers) -> anyhow::Result<()> {
     let mut req = tunnel_url(server)?.into_client_request()?;
     req.headers_mut().insert(AUTHORIZATION, format!("Bearer {node_token}").parse()?);
     let (ws, _) = tokio_tungstenite::connect_async(req).await?;
@@ -62,8 +62,9 @@ pub async fn run(server: &str, node_token: &str) -> anyhow::Result<()> {
     while let Some(s) = session.next().await {
         let s = s?;
         let blocked = blocked.clone();
+        let transfers = transfers.clone();
         tokio::spawn(async move {
-            if let Err(e) = serve_stream(s, &blocked).await {
+            if let Err(e) = serve_stream(s, &blocked, &transfers).await {
                 tracing::debug!(error = %e, "tunnel stream closed");
             }
         });
@@ -71,8 +72,12 @@ pub async fn run(server: &str, node_token: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
-async fn serve_stream(mut s: StreamHandle, blocked: &[IpAddr]) -> io::Result<()> {
+async fn serve_stream(mut s: StreamHandle, blocked: &[IpAddr], transfers: &crate::transfer::Transfers) -> io::Result<()> {
     let line = read_line(&mut s).await?;
+    // ADR 0049：帶資料遷移的資料流
+    if let Some(id) = line.strip_prefix("XFER ") {
+        return transfers.serve_stream(id.trim(), s).await;
+    }
     let mut upstream = match connect_target(&line, blocked).await {
         Ok(u) => u,
         Err(reason) => {

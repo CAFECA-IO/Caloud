@@ -153,7 +153,10 @@ pub async fn run_session(opts: &Options, reports: &mut Reports) -> anyhow::Resul
 
     // 通道與控制連線同生共死：任一條斷線就整個重連（docs/06 §6.1）
     let server = opts.server.clone();
-    let mut tunnel = AbortOnDrop(tokio::spawn(async move { crate::tunnel::run(&server, &node_token).await }));
+    let transfers = opts.envs.transfers.clone();
+    let mut tunnel = AbortOnDrop(tokio::spawn(
+        async move { crate::tunnel::run(&server, &node_token, transfers).await },
+    ));
 
     // 環境部署的結果經這個通道送回控制面；先補送上次連線沒送出的回報
     let results_tx = reports.tx.clone();
@@ -242,6 +245,29 @@ pub async fn run_session(opts: &Options, reports: &mut Reports) -> anyhow::Resul
                         let (runner, tx) = (opts.envs.clone(), results_tx.clone());
                         tokio::spawn(async move {
                             let _ = tx.send(runner.start(&env_id).await);
+                        });
+                    }
+                    // ADR 0049：帶資料遷移
+                    Ok(ServerMsg::Transfer { spec }) => opts.envs.transfers.register(*spec, results_tx.clone()),
+                    Ok(ServerMsg::CancelTransfer { id }) => opts.envs.transfers.cancel(&id),
+                    Ok(ServerMsg::Inspect { req, env_id }) => {
+                        let (t, tx) = (opts.envs.transfers.clone(), results_tx.clone());
+                        tokio::spawn(async move {
+                            let msg = match t.inspect(&env_id).await {
+                                Ok((volumes, images)) => AgentMsg::Inspected { req, env_id, volumes, images, error: None },
+                                Err(e) => AgentMsg::Inspected { req, env_id, volumes: vec![], images: vec![], error: Some(e) },
+                            };
+                            let _ = tx.send(msg);
+                        });
+                    }
+                    Ok(ServerMsg::Manifest { req, env_id, volume }) => {
+                        let (t, tx) = (opts.envs.transfers.clone(), results_tx.clone());
+                        tokio::spawn(async move {
+                            let msg = match t.manifest(&env_id, &volume).await {
+                                Ok((files, bytes, digest)) => AgentMsg::ManifestDone { req, volume, files, bytes, digest, error: None },
+                                Err(e) => AgentMsg::ManifestDone { req, volume, files: 0, bytes: 0, digest: String::new(), error: Some(e) },
+                            };
+                            let _ = tx.send(msg);
                         });
                     }
                     Ok(ServerMsg::Release { env_id }) => {

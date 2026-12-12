@@ -199,6 +199,14 @@ PR 驗證（[ADR 0021](adr/0021-checks-quota-release.md)）的程式碼可能來
 
 驗證（[ADR 0020](adr/0020-verification.md)）的專案測試、lint 與漏洞掃描同樣在 gVisor（runsc）臨時容器中執行，接在 `caloud-build` 網路（可連外網，封鎖內網、metadata 與主機），限 4 CPU、8 GB、4096 pids，逾時 15 分鐘；測試沙箱不注入任何秘密變數。osv-scanner 映像以 digest 固定。秘密外洩掃描在 agent 內以規則比對，回報只含規則、位置與遮蔽後的片段（前 4 與後 4 字元）。
 
+帶資料遷移（[ADR 0049](adr/0049-stateful-migration.md)，FR-OPS-23）的資料傳輸：
+
+- **授權**：每次傳輸由控制面以 `transfer` 登記，`id`（≥ 128 位元隨機 hex）同時是一次性憑證、有逾時；agent 只接受 `caloud-env-<環境>_*` 且 compose 標籤相符的 volume、`caloud-env/<環境>/<服務>:<標籤>` 的映像，不接受任意路徑或其他映像；`docker load` 載入的標籤與預期不同時移除並視為失敗。
+- **輔助容器**：tar 與清單在一次性容器中執行（`--network none`、只掛這個 volume，送出端唯讀、不記 log），映像由 `runner-setup.sh` 拉取後以 digest 固定（`CALOUD_HELPER_IMAGE`）；agent 不直接讀寫 Docker 的資料目錄。
+- **經控制面轉送**：走既有的 TLS 通道（`XFER <id>` stream），控制面只轉送、不落地。
+- **同網段直傳**：接收端只在網段位址開一個暫時的埠，只接受 `allow_from` 的連線、只接受一次、10 分鐘逾時；TLS 1.3，自簽憑證的指紋經控制面交給送出端核對（不依賴網段內的信任），送出端再出示 `id`；`INPUT` 暫時放行規則加註 `caloud-xfer-*`，結束即移除。
+- **完整性**：兩端各算資料流 SHA-256 與檔案清單摘要，由控制面比對，不一致不切換。
+
 ## 4. 機密處理
 
 | 項目 | 規則 |
