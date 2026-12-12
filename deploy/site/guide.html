@@ -99,8 +99,10 @@
       <li><a href="#analysis">確認解析結果</a></li>
       <li><a href="#vars">環境變數與秘密</a></li>
       <li><a href="#deploy">驗證與部署</a></li>
+      <li><a href="#gpu">GPU 服務</a></li>
       <li><a href="#domains">網址與網域</a></li>
       <li><a href="#pause">暫停與狀態頁</a></li>
+      <li><a href="#migrate">服務遷移</a></li>
       <li><a href="#mcp">AI 助手（MCP）</a></li>
       <li><a href="#faq">常見問題</a></li>
     </ol>
@@ -188,6 +190,28 @@ services:
       <li>可以用 <code>.caloud/verify.yml</code> 指定測試、lint、煙霧測試的路徑與發布前任務。</li>
     </ul>
 
+    <h2 id="gpu">GPU 服務</h2>
+    <p>需要 NVIDIA GPU 的服務（模型推論、影像處理等），在 compose 的服務加上 GPU 宣告與需要的顯示記憶體：</p>
+<pre><code>services:
+  inference:
+    build: .
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - capabilities: [gpu]
+    x-caloud:
+      gpu_memory: 12g   # 需要的顯示記憶體；不寫＝獨占一張卡</code></pre>
+    <ul>
+      <li><code>gpu_memory</code> 的寫法同 <code>mem_limit</code>：<code>12g</code>、<code>8192m</code>、<code>1.5G</code> 或位元組數，最少 256 MB。Docker Compose 會略過 <code>x-</code> 開頭的欄位，同一份 compose 在本機照常可用。</li>
+      <li>也可以不改 compose：在專案「設定」分頁的「GPU 顯示記憶體」填寫（GB），下次部署生效；清空即恢復獨占一張卡。</li>
+      <li>每個 GPU 服務分到一張<b>放得下</b>的卡，只看得到那一張。宣告量<b>剛好等於</b>卡的容量也可以，例如 16 GB 的卡宣告 <code>16g</code>。</li>
+      <li>沒有宣告的服務獨占一張卡；有宣告的服務可能和其他服務共用同一張卡。</li>
+      <li>服務會收到 <code>CALOUD_GPU_MEMORY_MB</code>（配到的 MB 數），請依它限制自己的用量，例如 vLLM 的 <code>--gpu-memory-utilization</code>、PyTorch 的 <code>torch.cuda.set_per_process_memory_fraction()</code>。</li>
+      <li>專案「設定」分頁會顯示每個服務分到哪一張卡。</li>
+    </ul>
+    <div class="note"><b>宣告不是硬性隔離。</b>用超過宣告值時，會擠到同一張卡上的其他服務；請限制用量，並在 <code>CUDA out of memory</code> 時回錯誤或重試。建置過程（Dockerfile 的 <code>RUN</code>）沒有 GPU，需要 GPU 的步驟請改在服務啟動時執行。請使用 CUDA runtime 映像，版本不可高於節點驅動支援的版本。</div>
+
     <h2 id="domains">網址與網域</h2>
     <h3>平臺網址</h3>
     <p>部署完成就有 HTTPS 網址，代碼長度代表用途：production 8 字元（例如 <code>q7v2m4kx.caloud.tw</code>）、staging 12 字元、驗證環境 16 字元。</p>
@@ -225,22 +249,35 @@ services:
       <thead><tr><th>狀態頁</th><th>何時出現</th><th>你可以做什麼</th></tr></thead>
       <tbody>
         <tr><td>這個服務暫停中（503）</td><td>專案暫停中</td><td>在專案頁按「恢復」</td></tr>
+        <tr><td>服務正在搬到新的主機（503）</td><td>平臺正在把服務搬到另一台主機（見<a href="#migrate">服務遷移</a>）</td><td>不需要做什麼；頁面顯示進度並每 15 秒自動重新整理，搬完直接看到網站</td></tr>
         <tr><td>服務暫時無法回應（502）</td><td>Caloud 連不到你的服務，例如正在重啟或已當機</td><td>到專案頁查看服務狀態與 log；頁面每 30 秒自動重試</td></tr>
         <tr><td>找不到這個服務（404）</td><td>網址沒有指到運作中的服務</td><td>確認網域已指到專案環境，或專案已部署</td></tr>
       </tbody>
     </table></div>
     <p>程式呼叫（非瀏覽器）收到的是純文字訊息與相同的狀態碼。</p>
 
+    <h2 id="migrate">服務遷移</h2>
+    <p>平臺管理員有時會把服務搬到另一台主機，例如主機維護或更換硬體。搬移會完整保留：</p>
+    <ul>
+      <li>volume 裡的資料（搬完逐檔比對，一致才切換）；</li>
+      <li>上線中的版本（不重新建置）、環境變數與自動產生的秘密值、GPU 宣告；</li>
+      <li>網址、自訂網域與專屬 IP。</li>
+    </ul>
+    <p>搬移期間服務會停機一段時間，通常是幾分鐘，資料越多越久。這段時間訪客看到「服務正在搬到新的主機」頁，你在專案「概況」會看到「服務遷移中」與已停機的時間。部署紀錄會多一筆「遷移」。</p>
+    <p>搬移中任何一步失敗，服務會自動回到原本的主機，資料不受影響。</p>
+    <div class="note"><b>沒有掛 volume 的檔案不會搬過去。</b>容器內直接寫入的檔案、<code>tmpfs</code> 與記憶體中的狀態都不保留。上傳檔案、資料庫等需要保存的目錄，請在 compose 掛具名 volume；解析結果提示「需要保存的目錄」時請照做。</div>
+
     <h2 id="mcp">AI 助手（MCP）</h2>
-    <ol>
-      <li>在主控台「API 權杖」建立權杖。權杖只顯示一次。</li>
-      <li>加入 MCP 用戶端，例如 Claude Code：
-<pre><code>claude mcp add --transport http caloud https://caloud.cafeca.io/mcp \
-  --header "Authorization: Bearer cld_…"</code></pre>
-      </li>
-      <li>直接請 AI 助手操作，例如「查看我的專案最新的驗證問題」或「申請 aquamind.caloud.tw 並指到我的專案」。</li>
-    </ol>
-    <p>權杖代表你本人，權限等於你目前的角色；每個操作都會留下稽核紀錄。不用的權杖請隨時撤銷。</p>
+    <p>完整步驟在主控台的「連接 AI 助理」頁。</p>
+    <ul>
+      <li><b>Claude（網頁、桌面、手機）</b>：在 Claude「設定 › 連接器」新增自訂連接器，名稱填「Caloud MCP」，網址填 <code>https://caloud.cafeca.io/mcp</code>。Claude 會開啟 Caloud 授權頁，以 CAFECA 登入、確認範圍後按「允許」。</li>
+      <li><b>Claude Code</b>：
+<pre><code>claude mcp add --transport http caloud https://caloud.cafeca.io/mcp</code></pre>
+        再在 Claude Code 輸入 <code>/mcp</code> 選擇 caloud，瀏覽器會開啟同一個授權頁。</li>
+      <li><b>其他用戶端、CI、腳本</b>：在「連接 AI 助理」頁建立權杖並勾選範圍（權杖只顯示一次），以 <code>Authorization: Bearer cld_…</code> 連線。</li>
+    </ul>
+    <p>接著直接請 AI 助手操作，例如「查看我的專案最新的驗證問題」或「申請 aquamind.caloud.tw 並指到我的專案」。</p>
+    <p>授權與權杖都有範圍：讀取（必選）、部署與設定、刪除。助手代表你本人，權限不會超過你授權的範圍與目前的角色；每個操作都會留下稽核紀錄。授權 30 天沒有使用會自動失效，不用的授權與權杖請在「連接 AI 助理」頁撤銷。</p>
 
     <h2 id="faq">常見問題</h2>
     <h3>改了環境變數，服務沒有變？</h3>
@@ -249,6 +286,12 @@ services:
     <p>確認名稱是 <code>CALOUD_GEN_</code> 之後接大寫英文、數字或底線，並且出現在已確認的 compose 中；部署時才會產生。</p>
     <h3>為什麼名稱不能申請？</h3>
     <p>可能已經有人使用、包含平臺保留字，或該字數的等級沒有開放給你、配額已用完。申請畫面會顯示原因。</p>
+    <h3>部署 GPU 專案時說「超過平臺上最大的一張 GPU」？</h3>
+    <p><code>x-caloud.gpu_memory</code> 比平臺上最大的一張卡還大。把它降到不超過卡的容量即可，剛好等於也可以（16 GB 的卡宣告 <code>16g</code>）。也可以在專案「設定」分頁的「GPU 顯示記憶體」調整。</p>
+    <h3>部署 GPU 專案時說「沒有足夠 GPU 顯示記憶體的 Runner 節點」？</h3>
+    <p>每張卡剩下的顯示記憶體都放不下你的需求。降低 <code>gpu_memory</code>，或聯絡管理員。</p>
+    <h3>網址一直顯示「服務正在搬到新的主機」？</h3>
+    <p>服務正在搬移，資料越多停機越久。專案「概況」會顯示進度；若超過預期很久，請聯絡管理員。</p>
     <h3>網域一直顯示「等待 DNS」？</h3>
     <p>DNS 生效可能要幾分鐘，按「重新檢查」即可。若使用 Cloudflare，請把紀錄設為「僅 DNS」（灰色雲）。</p>
   </article>

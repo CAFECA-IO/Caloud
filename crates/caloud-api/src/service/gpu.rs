@@ -89,18 +89,17 @@ pub(crate) async fn cards(s: &AppState, node: &str, specs: &NodeSpecs, ex: Exclu
         .filter(|(_, _, kind, _, of)| !(ex.verify_of.is_some() && kind == "verify" && of.as_deref() == ex.verify_of))
         .flat_map(|(_, _, _, g, _)| parse(&g))
         .collect();
-    let capacity: Vec<u64> = specs.gpus.iter().map(|g| g.memory_mb).collect();
+    let capacity: Vec<u64> = specs.gpus.iter().map(|g| g.capacity_mb()).collect();
     Ok(gpu_cards(&capacity, &assigned))
 }
 
 fn gb(mb: u64) -> String {
-    let g = mb as f64 / 1024.0;
-    if g.fract() == 0.0 {
-        format!("{g:.0} GB")
-    } else {
-        format!("{g:.1} GB")
-    }
+    let s = format!("{:.1}", mb as f64 / 1024.0);
+    format!("{} GB", s.strip_suffix(".0").unwrap_or(&s))
 }
+
+/// 宣告方式的說明（錯誤訊息共用）
+pub(crate) const HOW_TO_DECLARE: &str = "宣告方式：在 compose 的服務加上 `x-caloud: { gpu_memory: 12g }`（也可寫 8192m），或在專案「設定」分頁的「GPU 顯示記憶體」填寫；不宣告的服務獨占一張卡。";
 
 /// 需求的說明：「`llm` 12 GB、`tts` 獨占一張卡」
 pub(crate) fn describe(needs: &[GpuNeed]) -> String {
@@ -120,15 +119,16 @@ pub(crate) fn no_fit(needs: &[GpuNeed], largest: Option<u64>) -> String {
         let m = n.memory_mb.unwrap_or_default();
         if m > max {
             return format!(
-                "`{}` 需要 {} 顯示記憶體，超過平臺上最大的一張 GPU（{}）。請降低 x-caloud.gpu_memory 或聯絡 Admin。",
+                "`{}` 需要 {} 顯示記憶體，超過平臺上最大的一張 GPU（{}）。請把需求降到 {} 以內（等於卡的容量可以）或聯絡 Admin。{HOW_TO_DECLARE}",
                 n.service,
                 gb(m),
+                gb(max),
                 gb(max)
             );
         }
     }
     format!(
-        "沒有足夠 GPU 顯示記憶體的 Runner 節點：需要 {}，目前沒有一個 GPU 節點的卡放得下（沒有宣告 x-caloud.gpu_memory 的服務獨占一張卡）。",
+        "沒有足夠 GPU 顯示記憶體的 Runner 節點：需要 {}，目前沒有一個 GPU 節點的卡放得下。{HOW_TO_DECLARE}",
         describe(needs)
     )
 }
@@ -181,7 +181,7 @@ pub(crate) async fn largest_card(s: &AppState) -> ApiResult<Option<u64>> {
         .iter()
         .filter_map(|j| serde_json::from_str::<NodeSpecs>(j).ok())
         .filter(|sp| sp.gpu_ready)
-        .flat_map(|sp| sp.gpus.into_iter().map(|g| g.memory_mb))
+        .flat_map(|sp| sp.gpus.into_iter().map(|g| g.capacity_mb()))
         .max())
 }
 
@@ -211,7 +211,7 @@ pub(crate) async fn usage(s: &AppState, node: &str, specs: &NodeSpecs) -> ApiRes
                 })
                 .collect();
             let allocated: u64 = envs.iter().filter_map(|e| e["memory_mb"].as_u64()).sum();
-            json!({ "index": i, "name": g.name, "memory_mb": g.memory_mb, "allocated_mb": allocated, "envs": envs })
+            json!({ "index": i, "name": g.name, "memory_mb": g.capacity_mb(), "allocated_mb": allocated, "envs": envs })
         })
         .collect())
 }
@@ -355,6 +355,10 @@ mod tests {
             memory_mb: m,
         };
         assert!(no_fit(&[n("llm", Some(40_960))], Some(24_576)).contains("超過平臺上最大的一張 GPU（24 GB）"));
+        let m = no_fit(&[n("llm", Some(40_960))], Some(24_576));
+        assert!(m.contains("降到 24 GB 以內") && m.contains("x-caloud: { gpu_memory: 12g }"), "{m}");
+        assert_eq!(gb(16_376), "16 GB");
+        assert_eq!(gb(12_800), "12.5 GB");
         let m = no_fit(&[n("llm", Some(12_288)), n("tts", None)], Some(24_576));
         assert!(
             m.contains("沒有足夠 GPU 顯示記憶體") && m.contains("`llm` 12 GB、`tts` 獨占一張卡"),

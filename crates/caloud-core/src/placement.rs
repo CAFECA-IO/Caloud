@@ -182,6 +182,18 @@ pub fn assign_gpus_forced(cards: &[GpuCard], needs: &[GpuNeed]) -> Option<(Vec<G
     Some((out, true))
 }
 
+/// 卡的標稱容量（MB，ADR 0047 §2）：`nvidia-smi` 回報的總量會扣掉驅動與 ECC 保留的少量記憶體
+/// （例如 16 GB 的卡回報 16376 MiB、80 GB 的卡回報 81251 MiB）。回報值比上一個整數 GiB 少不到 2% 時，
+/// 以那個整數 GiB 計，讓「宣告量等於卡的容量」（`gpu_memory: 16g` 對 16 GB 的卡）放得進去。
+pub fn card_capacity_mb(reported_mb: u64) -> u64 {
+    let nominal = reported_mb.div_ceil(1024) * 1024;
+    if (nominal - reported_mb) * 50 <= nominal {
+        nominal
+    } else {
+        reported_mb
+    }
+}
+
 /// 各卡的已配置量：把這些環境的分卡結果加總（索引超出範圍的忽略）
 pub fn gpu_cards(capacity_mb: &[u64], assigned: &[GpuAssign]) -> Vec<GpuCard> {
     capacity_mb
@@ -197,6 +209,38 @@ pub fn gpu_cards(capacity_mb: &[u64], assigned: &[GpuAssign]) -> Vec<GpuCard> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn card_capacity_rounds_reported_total_to_nominal() {
+        // 驅動保留的少量記憶體不算：16 GB、24 GB、40 GB、80 GB 的卡
+        assert_eq!(card_capacity_mb(16_376), 16_384);
+        assert_eq!(card_capacity_mb(24_564), 24_576);
+        assert_eq!(card_capacity_mb(40_536), 40_960);
+        assert_eq!(card_capacity_mb(81_251), 81_920);
+        assert_eq!(card_capacity_mb(16_384), 16_384);
+        // 差距超過 2%：照回報值（例如 L4 回報 23034 MiB，不當成 24 GB）
+        assert_eq!(card_capacity_mb(23_034), 23_034);
+        assert_eq!(card_capacity_mb(15_360), 15_360);
+        assert_eq!(card_capacity_mb(0), 0);
+        // 宣告 16g 放得進回報 16376 MiB 的卡；多 1 MB 就放不下
+        let c = gpu_cards(&[card_capacity_mb(16_376)], &[]);
+        assert!(assign_gpus(
+            &c,
+            &[GpuNeed {
+                service: "inference".into(),
+                memory_mb: Some(16_384)
+            }]
+        )
+        .is_some());
+        assert!(assign_gpus(
+            &c,
+            &[GpuNeed {
+                service: "inference".into(),
+                memory_mb: Some(16_385)
+            }]
+        )
+        .is_none());
+    }
 
     const GB: u64 = 1 << 30;
 

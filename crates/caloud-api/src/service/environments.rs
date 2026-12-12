@@ -228,7 +228,7 @@ pub(crate) async fn place_in(
         }
     }
     if gpu.any() && !all.is_empty() && fits.is_empty() {
-        let largest = all.iter().flat_map(|(_, n)| n.specs.gpus.iter().map(|g| g.memory_mb)).max();
+        let largest = all.iter().flat_map(|(_, n)| n.specs.gpus.iter().map(|g| g.capacity_mb())).max();
         return Err(ApiError::Conflict(super::gpu::no_fit(&gpu.needs, largest)));
     }
     let nodes: Vec<Candidate> = fits.iter().map(|(c, _)| c.clone()).collect();

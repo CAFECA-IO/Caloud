@@ -561,9 +561,10 @@ pub(crate) async fn start_target_kind(
                     None if trigger == "migrate" && !e.gpus.is_empty() => e.gpus.clone(),
                     None => {
                         return Err(conflict(format!(
-                            "這個環境所在的 Runner 節點 {} 的 GPU 顯示記憶體不足：需要 {}。請 Admin 把環境遷移到其他節點，或降低 x-caloud.gpu_memory。",
+                            "這個環境所在的 Runner 節點 {} 的 GPU 顯示記憶體不足：需要 {}。請 Admin 把環境遷移到其他節點，或降低需求。{}",
                             n.name,
-                            super::gpu::describe(&t.gpu)
+                            super::gpu::describe(&t.gpu),
+                            super::gpu::HOW_TO_DECLARE
                         )))
                     }
                 }

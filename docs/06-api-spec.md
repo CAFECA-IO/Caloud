@@ -494,14 +494,14 @@ Caloud 是 `/mcp` 的 OAuth 2.1 授權伺服器（FR-MCP-14）。`<origin>` 為 
   "allocatable": { "cpu_millis": 14400, "memory_bytes": 61847529062 },
   "allocated": { "cpu_millis": 0, "memory_bytes": 0 },
   "used": { "cpu_millis": 820, "memory_bytes": 2147483648 },
-  "gpu_usage": [ { "index": 0, "name": "NVIDIA GeForce RTX 4060 Ti", "memory_mb": 16380, "allocated_mb": 12288,
+  "gpu_usage": [ { "index": 0, "name": "NVIDIA GeForce RTX 4060 Ti", "memory_mb": 16384, "allocated_mb": 12288,
                    "envs": [ { "env": "k2m9xq7a", "hostname": "k2m9xq7a.caloud.tw", "service": "llm", "memory_mb": 12288 } ] } ],
   "env_count": 3, "last_seen": 0, "created_at": 0 }
 ```
 
 - `status`：`active` | `draining` | `offline`。`owner` 為 null 表示平臺節點（自有設備見 M7）。
 - `allocatable` 為偵測規格保留 10% 給主機後的可配置量，由控制面計算（FR-OPS-08）；`allocated` 為調度已配置量；`used` 為最近一次心跳回報的主機用量。
-- `gpu_usage`（ADR 0047）：每張卡的顯示記憶體總量、已配置量與分到這張卡的環境服務；`env_count`：節點上的環境數。
+- `gpu_usage`（ADR 0047）：每張卡的顯示記憶體總量（標稱容量，`nvidia-smi` 回報值扣掉驅動保留的部分補回整數 GiB，ADR 0047 §2）、已配置量與分到這張卡的環境服務；`env_count`：節點上的環境數。
 
 **POST /api/admin/nodes/join-tokens** `{ "expires_in_minutes": 60 }` → `201 { "token": "caloud_join_…", "expires_at": 0 }`：一次性加入權杖，只在此回應出現；`expires_in_minutes` 1–60，預設 60。
 
@@ -837,7 +837,7 @@ Caloud 是 `/mcp` 的 OAuth 2.1 授權伺服器（FR-MCP-14）。`<origin>` 為 
 ```
 
 - `services` 依確認的有效 compose 的 GPU 服務列出；`memory_mb` 為 `x-caloud.gpu_memory`（null＝獨占一張卡）；`error` 為格式錯誤的說明。沒有 GPU 服務時為空陣列。
-- `assigned`：production／staging 目前分到的卡；`largest_card_mb`：平臺 GPU 節點上最大一張卡（沒有時 null）。
+- `assigned`：production／staging 目前分到的卡；`largest_card_mb`：平臺 GPU 節點上最大一張卡的標稱容量（沒有時 null；宣告量等於它時放得下）。
 - **PUT /api/projects/{id}/gpu** `{ "services": [ { "service": "llm", "memory_mb": 12288 | null } ] }` → `200`（同 `gpu`）：寫進確認的 compose（`x-caloud.gpu_memory: <MB>m`；null 移除），下次部署生效；服務不存在或不是 GPU 服務、`memory_mb` 不在 256–262144 → `400`；未確認 → `409`。稽核 `project_gpu`（`服務=需求…`）。
 - 部署、驗證時沒有節點放得下 → `409`（「沒有足夠 GPU 顯示記憶體的 Runner 節點」或「超過平臺上最大的一張 GPU」）；既有環境的節點放不下 → `409`，請 Admin 遷移（FR-OPS-22）。
 

@@ -5693,8 +5693,8 @@ async fn gpu_projects_only_go_to_gpu_ready_nodes() {
 
     // GPU 就緒的節點 → 驗證與部署都排到它，服務以 runsc-gpu 執行
     let gpu = start("runner-gpu", true).await;
-    // 測試主機沒有 nvidia-smi：補上一張 16 GB 的卡（ADR 0047）
-    sqlx::query("UPDATE nodes SET specs = json_set(specs, '$.gpus', json('[{\"name\":\"NVIDIA L4\",\"memory_mb\":16384}]')) WHERE name = 'runner-gpu'")
+    // 測試主機沒有 nvidia-smi：補上一張 16 GB 的卡；nvidia-smi 回報的總量扣掉驅動保留，以 16 GB 計（ADR 0047）
+    sqlx::query("UPDATE nodes SET specs = json_set(specs, '$.gpus', json('[{\"name\":\"NVIDIA L4\",\"memory_mb\":16376}]')) WHERE name = 'runner-gpu'")
         .execute(&env.db)
         .await
         .unwrap();
@@ -5761,6 +5761,24 @@ async fn gpu_projects_only_go_to_gpu_ready_nodes() {
     let (st, e) = env.call("POST", &deploy, &admin, Some(json!({ "force": true }))).await;
     assert_eq!(st, StatusCode::CONFLICT, "{e}");
     assert!(e["error"].as_str().unwrap().contains("GPU 顯示記憶體不足"), "{e}");
+    assert!(e["error"].as_str().unwrap().contains("gpu_memory: 12g"), "{e}");
+    // 宣告量剛好等於卡的容量（16 GB）→ 放得下
+    let (st, g) = env
+        .call(
+            "PUT",
+            &gpu_url,
+            &member,
+            Some(json!({ "services": [{ "service": public, "memory_mb": 16384 }] })),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK, "{g}");
+    let (st, d) = env.call("POST", &deploy, &admin, Some(json!({ "force": true }))).await;
+    assert_eq!(st, StatusCode::ACCEPTED, "{d}");
+    wait_deploy(&env, &member, &id, |d| d["stage"] == "done").await;
+    let (_, nodes) = env.call("GET", "/api/admin/nodes", &admin, None).await;
+    let n = nodes.as_array().unwrap().iter().find(|n| n["name"] == "runner-gpu").unwrap();
+    assert_eq!(n["gpu_usage"][0]["memory_mb"], 16384, "{n}");
+    assert_eq!(n["gpu_usage"][0]["allocated_mb"], 16384, "{n}");
     let (st, g) = env
         .call(
             "PUT",
@@ -5774,7 +5792,7 @@ async fn gpu_projects_only_go_to_gpu_ready_nodes() {
         .fetch_one(&env.db)
         .await
         .unwrap();
-    assert_eq!(audits, 2);
+    assert_eq!(audits, 3);
     cpu.abort();
     gpu.abort();
 }

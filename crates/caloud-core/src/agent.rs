@@ -55,7 +55,15 @@ pub struct NodeSpecs {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GpuInfo {
     pub name: String,
+    /// `nvidia-smi` 回報的總量（MiB）
     pub memory_mb: u64,
+}
+
+impl GpuInfo {
+    /// 排程與顯示用的標稱容量（ADR 0047 §2，見 [`crate::placement::card_capacity_mb`]）
+    pub fn capacity_mb(&self) -> u64 {
+        crate::placement::card_capacity_mb(self.memory_mb)
+    }
 }
 
 /// 控制面送給 agent 的環境（FR-OPS-13，ADR 0015）
