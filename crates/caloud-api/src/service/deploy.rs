@@ -62,8 +62,8 @@ pub(crate) struct Target {
     pub settings: String,
     /// 驗證計畫（ADR 0020）
     pub verify: caloud_analyzer::VerifyPlan,
-    /// 有服務宣告 GPU（ADR 0022）
-    pub gpu: bool,
+    /// GPU 服務的顯示記憶體需求（ADR 0022、ADR 0047）；空＝沒有 GPU 服務
+    pub gpu: Vec<caloud_core::placement::GpuNeed>,
     /// 各服務的資源上限與排程預留量（ADR 0025）
     pub limits: Vec<caloud_core::agent::ServiceLimit>,
     pub need: caloud_core::placement::Resources,
@@ -169,7 +169,7 @@ pub(crate) fn target_for(p: &Project, c: &AnalysisRow, commit: String, pending_c
         compose_dir: ca.compose_dir,
         public_service,
         public_port: i64::from(public_port),
-        gpu: caloud_orchestrator::sandbox::needs_gpu(&v),
+        gpu: super::gpu::needs(&v).map_err(conflict)?,
         commit,
         pending_changes,
     })
@@ -509,7 +509,7 @@ pub(crate) async fn start_target_kind(
                 .fetch_optional(&s.db)
                 .await?;
             if st.as_deref().is_none_or(|x| x == "offline") {
-                let (env, line) = relocate(s, e, t.need, t.gpu, by).await?;
+                let (env, line) = relocate(s, e, t.need, &t.gpu, by).await?;
                 existing = Some(env);
                 moved = Some(line);
             }
@@ -535,13 +535,36 @@ pub(crate) async fn start_target_kind(
             if !s.agents.is_connected(&e.node) {
                 return Err(conflict("環境所在的 Runner 節點離線，請稍後再試。"));
             }
-            if t.gpu && !envs::gpu_ready(s, &e.node).await? {
+            if !t.gpu.is_empty() && !envs::gpu_ready(s, &e.node).await? {
                 return Err(conflict("服務宣告了 GPU，但這個環境所在的 Runner 節點沒有可用的 GPU。"));
             }
+            // ADR 0047：留在原節點重新分卡（扣掉自己原本的配置）；Admin 遷移時允許沿用超額的分卡（ADR 0048）
+            let gpus = if t.gpu.is_empty() {
+                vec![]
+            } else {
+                let n = super::admin::get_node(s, &e.node).await?;
+                let ex = super::gpu::Exclude {
+                    env: Some(&e.subdomain),
+                    project: None,
+                    verify_of: Some(&p.id),
+                };
+                let cards = super::gpu::cards(s, &e.node, &n.specs, ex).await?;
+                match caloud_core::placement::assign_gpus(&cards, &t.gpu) {
+                    Some(a) => a,
+                    None if trigger == "migrate" && !e.gpus.is_empty() => e.gpus.clone(),
+                    None => {
+                        return Err(conflict(format!(
+                            "這個環境所在的 Runner 節點 {} 的 GPU 顯示記憶體不足：需要 {}。請 Admin 把環境遷移到其他節點，或降低 x-caloud.gpu_memory。",
+                            n.name,
+                            super::gpu::describe(&t.gpu)
+                        )))
+                    }
+                }
+            };
             sqlx::query(
                 "UPDATE environments SET compose = ?, public_service = ?, public_port = ?, cpu_millis = ?, memory_bytes = ?, commit_sha = ?, \
-                 stage = 'fetch', error = NULL, status = CASE WHEN status = 'running' THEN 'running' ELSE 'deploying' END, updated_at = ?, vars_rev = ? \
-                 WHERE subdomain = ?",
+                 stage = 'fetch', error = NULL, status = CASE WHEN status = 'running' THEN 'running' ELSE 'deploying' END, updated_at = ?, vars_rev = ?, \
+                 gpus = ? WHERE subdomain = ?",
             )
             .bind(&t.compose)
             .bind(&t.public_service)
@@ -551,18 +574,20 @@ pub(crate) async fn start_target_kind(
             .bind(&t.commit)
             .bind(ts)
             .bind(vars_rev)
+            .bind(super::gpu::to_json(&gpus))
             .bind(&e.subdomain)
             .execute(&s.db)
             .await?;
             e
         }
         None => {
-            let (node, index) = envs::place(s, need, None, true, t.gpu).await?;
+            let gpu = envs_gpu(&t.gpu, &p.id, false);
+            let envs::Placed { node, index, gpus } = envs::place(s, need, None, true, &gpu).await?;
             let (subdomain, hostname) = super::admin::new_env_id(s, kind).await?;
             sqlx::query(
                 "INSERT INTO environments (subdomain, hostname, kind, node, subnet_index, compose, public_service, public_port, cpu_millis, memory_bytes, \
-                 status, created_by, created_at, updated_at, project, commit_sha, stage, vars_rev) \
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'deploying', ?, ?, ?, ?, ?, 'fetch', ?)",
+                 status, created_by, created_at, updated_at, project, commit_sha, stage, vars_rev, gpus) \
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'deploying', ?, ?, ?, ?, ?, 'fetch', ?, ?)",
             )
             .bind(&subdomain)
             .bind(&hostname)
@@ -580,6 +605,7 @@ pub(crate) async fn start_target_kind(
             .bind(&p.id)
             .bind(&t.commit)
             .bind(vars_rev)
+            .bind(super::gpu::to_json(&gpus))
             .execute(&s.db)
             .await?;
             envs::get(s, &subdomain).await?
@@ -632,6 +658,7 @@ pub(crate) async fn start_target_kind(
     }
     let branch = p.git_ref.clone().or_else(|| p.branch.clone()).unwrap_or_default();
     let platform_vars = platform_vars(&t.commit, &branch, kind.as_str(), &public);
+    let gpus = super::gpu::of_env(s, &env.subdomain).await?;
 
     // ADR 0018 §3：installation token 只在 Deploy 訊息中
     let auth_header = match p.installation_id {
@@ -674,10 +701,23 @@ pub(crate) async fn start_target_kind(
                 limits: t.limits.clone(),
                 strategy: strat.mode.to_string(),
                 public_port: u16::try_from(t.public_port).unwrap_or(0),
+                gpus,
             }),
         },
     );
     envs::get(s, &env.subdomain).await
+}
+
+/// 排程的 GPU 需求（ADR 0047）：同一個專案的驗證與 production／staging 互不計入（`verify`：為驗證排程）
+pub(crate) fn envs_gpu<'a>(needs: &[caloud_core::placement::GpuNeed], project: &'a str, verify: bool) -> super::gpu::GpuReq<'a> {
+    super::gpu::GpuReq {
+        needs: needs.to_vec(),
+        exclude: super::gpu::Exclude {
+            env: None,
+            project: verify.then_some(project),
+            verify_of: (!verify).then_some(project),
+        },
+    }
 }
 
 /// ADR 0035：把離線節點上的環境改排到其他節點；子網域不變，volume 資料不搬移
@@ -685,12 +725,20 @@ async fn relocate(
     s: &AppState,
     e: &Environment,
     need: caloud_core::placement::Resources,
-    gpu: bool,
+    gpu: &[caloud_core::placement::GpuNeed],
     by: Option<&str>,
 ) -> ApiResult<(Environment, String)> {
     // FR-OPS-19：有直連 IP 的環境只能搬到同一個網段群組的節點
     let segment = super::ips::segment_for_env(s, &e.subdomain).await?;
-    let (node, index) = envs::place_in(s, need, None, true, gpu, segment.as_deref()).await?;
+    let envs::Placed { node, index, gpus } = envs::place_in(
+        s,
+        need,
+        None,
+        true,
+        &envs_gpu(gpu, e.project.as_deref().unwrap_or_default(), false),
+        segment.as_deref(),
+    )
+    .await?;
     let name: String = sqlx::query_scalar("SELECT name FROM nodes WHERE id = ?")
         .bind(&node)
         .fetch_one(&s.db)
@@ -698,11 +746,12 @@ async fn relocate(
     let ts = now();
     sqlx::query(
         "UPDATE environments SET node = ?, subnet_index = ?, status = 'deploying', stage = NULL, error = NULL, public_ip = NULL, \
-         services = '[]', running_commit = NULL, updated_at = ? WHERE subdomain = ?",
+         services = '[]', running_commit = NULL, updated_at = ?, gpus = ? WHERE subdomain = ?",
     )
     .bind(&node)
     .bind(index)
     .bind(ts)
+    .bind(super::gpu::to_json(&gpus))
     .bind(&e.subdomain)
     .execute(&s.db)
     .await?;

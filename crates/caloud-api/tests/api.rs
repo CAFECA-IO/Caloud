@@ -5691,6 +5691,11 @@ async fn gpu_projects_only_go_to_gpu_ready_nodes() {
 
     // GPU 就緒的節點 → 驗證與部署都排到它，服務以 runsc-gpu 執行
     let gpu = start("runner-gpu", true).await;
+    // 測試主機沒有 nvidia-smi：補上一張 16 GB 的卡（ADR 0047）
+    sqlx::query("UPDATE nodes SET specs = json_set(specs, '$.gpus', json('[{\"name\":\"NVIDIA L4\",\"memory_mb\":16384}]')) WHERE name = 'runner-gpu'")
+        .execute(&env.db)
+        .await
+        .unwrap();
     let (st, d) = env.call("POST", &deploy, &member, None).await;
     assert_eq!(st, StatusCode::ACCEPTED, "{d}");
     let vid = d["verification"]["id"].as_str().unwrap().to_string();
@@ -5705,10 +5710,69 @@ async fn gpu_projects_only_go_to_gpu_ready_nodes() {
         .unwrap();
     assert_eq!(node, "runner-gpu");
     let o = std::fs::read_to_string(env.dir.join(format!("runner-gpu/envs/{sub}/caloud.override.yml"))).unwrap();
+    // FR-ENV-21：沒有宣告顯示記憶體 → 獨占第 0 張卡，只掛這張並注入配置量
     assert!(
-        o.contains("runtime: runsc-gpu") && o.contains("caloud.dev/gpu=all") && o.contains("devices: !reset []"),
+        o.contains("runtime: runsc-gpu") && o.contains("caloud.dev/gpu=0") && o.contains("devices: !reset []"),
         "{o}"
     );
+    assert!(o.contains("CALOUD_GPU_MEMORY_MB=16384"), "{o}");
+    let (_, nodes) = env.call("GET", "/api/admin/nodes", &admin, None).await;
+    let n = nodes.as_array().unwrap().iter().find(|n| n["name"] == "runner-gpu").unwrap();
+    assert_eq!(n["gpu_usage"][0]["allocated_mb"], 16384, "{n}");
+    assert_eq!(n["gpu_usage"][0]["envs"][0]["env"], sub, "{n}");
+    let (_, v) = env.call("GET", &format!("/api/projects/{id}"), &member, None).await;
+    assert_eq!(v["gpu"]["services"][0]["memory_mb"], Value::Null, "{v}");
+    assert_eq!(v["gpu"]["assigned"][0]["card"], "NVIDIA L4", "{v}");
+    assert_eq!(v["gpu"]["largest_card_mb"], 16384, "{v}");
+
+    // 設定頁宣告需求：寫進確認的 compose；格式與服務檢查
+    let gpu_url = format!("/api/projects/{id}/gpu");
+    let (st, e) = env
+        .call(
+            "PUT",
+            &gpu_url,
+            &member,
+            Some(json!({ "services": [{ "service": public, "memory_mb": 100 }] })),
+        )
+        .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{e}");
+    let (st, e) = env
+        .call(
+            "PUT",
+            &gpu_url,
+            &member,
+            Some(json!({ "services": [{ "service": "nope", "memory_mb": 1024 }] })),
+        )
+        .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{e}");
+    let (st, g) = env
+        .call(
+            "PUT",
+            &gpu_url,
+            &member,
+            Some(json!({ "services": [{ "service": public, "memory_mb": 32768 }] })),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK, "{g}");
+    assert_eq!(g["services"][0]["memory_mb"], 32768, "{g}");
+    // 超過平臺上最大的一張卡 → 部署回 409
+    let (st, e) = env.call("POST", &deploy, &admin, Some(json!({ "force": true }))).await;
+    assert_eq!(st, StatusCode::CONFLICT, "{e}");
+    assert!(e["error"].as_str().unwrap().contains("GPU 顯示記憶體不足"), "{e}");
+    let (st, g) = env
+        .call(
+            "PUT",
+            &gpu_url,
+            &member,
+            Some(json!({ "services": [{ "service": public, "memory_mb": 4096 }] })),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK, "{g}");
+    let audits: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM audit_log WHERE action = 'project_gpu'")
+        .fetch_one(&env.db)
+        .await
+        .unwrap();
+    assert_eq!(audits, 2);
     cpu.abort();
     gpu.abort();
 }
@@ -5899,6 +5963,166 @@ async fn offline_node_envs_are_rebuilt_elsewhere() {
     assert_eq!(n, 1);
     let (st, _) = env.call("DELETE", &format!("/api/admin/nodes/{node_a}"), &admin, None).await;
     assert_eq!(st, StatusCode::NO_CONTENT);
+}
+
+// FR-OPS-22（ADR 0048）：Admin 預檢、確認後把環境遷移到指定節點；原節點停止並標為殘留環境
+#[tokio::test]
+async fn admin_migrates_environment_to_chosen_node() {
+    use caloud_runner::client::{run_once, Options};
+    use caloud_runner::envs::EnvRunner;
+    use caloud_runner::selfcheck::SelfCheck;
+    let env = Env::new().await;
+    let (admin, member) = admin_and_member(&env).await;
+    env.call(
+        "POST",
+        "/api/admin/domain-pools",
+        &admin,
+        Some(json!({ "root": "caloud.tw", "purposes": ["production", "staging", "verify"] })),
+    )
+    .await;
+    set_repo(
+        &env,
+        &[(
+            "package.json",
+            "{\n  \"scripts\": { \"build\": \"next build\", \"start\": \"next start\" },\n  \"dependencies\": { \"next\": \"15\" }\n}\n",
+        )],
+    );
+    let (_, p) = env
+        .call(
+            "POST",
+            "/api/projects",
+            &member,
+            Some(json!({ "repo_url": "https://github.com/CAFECA-IO/SwarmStorage" })),
+        )
+        .await;
+    let id = p["id"].as_str().unwrap().to_string();
+    wait_project(&env, &member, &id).await;
+    env.call(
+        "PUT",
+        &format!("/api/projects/{id}/analysis"),
+        &member,
+        Some(json!({ "public_service": "web" })),
+    )
+    .await;
+    let smoke = smoke_server().await;
+    let start = |name: &'static str| {
+        let env = &env;
+        let admin = admin.clone();
+        let smoke = smoke.clone();
+        async move {
+            let (_, jt) = env.call("POST", "/api/admin/nodes/join-tokens", &admin, Some(json!({}))).await;
+            let mut runner = EnvRunner::new(
+                env.dir.join("fake-docker.sh").display().to_string(),
+                env.dir.join(name),
+                vec!["1.1.1.1".into()],
+            );
+            runner.git_bin = env.dir.join("fake-git.sh").display().to_string();
+            runner.smoke_target = Some(smoke);
+            let opts = Options {
+                server: env.base.clone(),
+                join_token: Some(jt["token"].as_str().unwrap().to_string()),
+                name: name.into(),
+                state_dir: env.dir.join(name),
+                envs: runner,
+                check: SelfCheck {
+                    gvisor: true,
+                    isolation: true,
+                    buildkit: true,
+                    reason: None,
+                    ..Default::default()
+                },
+                ips: Default::default(),
+            };
+            let agent = tokio::spawn(async move { run_once(&opts).await });
+            let node = wait_node(env, &admin, name, "active").await;
+            (agent, node["id"].as_str().unwrap().to_string())
+        }
+    };
+    let (_agent_a, node_a) = start("runner-a").await;
+    let deploy = format!("/api/projects/{id}/deploy");
+    env.call("POST", &deploy, &admin, Some(json!({ "force": true }))).await;
+    let d = wait_deploy(&env, &member, &id, |d| d["status"] == "running" && d["stage"] == "done").await;
+    let sub = d["subdomain"].as_str().unwrap().to_string();
+    assert_eq!(d["node"], node_a.as_str());
+    let (_agent_b, node_b) = start("runner-b").await;
+
+    // 環境數顯示在節點列表
+    let (_, nodes) = env.call("GET", "/api/admin/nodes", &admin, None).await;
+    let a = nodes.as_array().unwrap().iter().find(|n| n["id"] == node_a.as_str()).unwrap();
+    assert_eq!(a["env_count"], 1, "{a}");
+
+    let url = format!("/api/admin/environments/{sub}/migrate");
+    // 只有 Admin
+    let (st, _) = env.call("GET", &format!("{url}?node={node_b}"), &member, None).await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+    // 同一個節點：阻擋
+    let (st, c) = env.call("GET", &format!("{url}?node={node_a}"), &admin, None).await;
+    assert_eq!(st, StatusCode::OK, "{c}");
+    assert_eq!(c["blockers"][0]["code"], "same_node", "{c}");
+    let (st, e) = env
+        .call("POST", &url, &admin, Some(json!({ "node": node_a, "confirm": true })))
+        .await;
+    assert_eq!(st, StatusCode::CONFLICT, "{e}");
+    // 不存在的節點：404
+    let (st, _) = env.call("GET", &format!("{url}?node=nope"), &admin, None).await;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+    // 沒有 volume：只有停機提示
+    let (_, c) = env.call("GET", &format!("{url}?node={node_b}"), &admin, None).await;
+    assert_eq!(c["blockers"], json!([]), "{c}");
+    let codes: Vec<&str> = c["warnings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|w| w["code"].as_str().unwrap())
+        .collect();
+    assert_eq!(codes, ["downtime"], "{c}");
+
+    // 加上 volume：資料不搬移 → 需要確認
+    let (st, v) = env
+        .call(
+            "POST",
+            &format!("/api/projects/{id}/volume-fix"),
+            &member,
+            Some(json!({ "service": "web", "target": "/app/.data" })),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK, "{v}");
+    let (_, c) = env.call("GET", &format!("{url}?node={node_b}"), &admin, None).await;
+    assert!(c["warnings"].as_array().unwrap().iter().any(|w| w["code"] == "volume_data"), "{c}");
+    let (st, e) = env.call("POST", &url, &admin, Some(json!({ "node": node_b }))).await;
+    assert_eq!(st, StatusCode::CONFLICT, "{e}");
+    assert!(e["error"].as_str().unwrap().contains("需要確認"), "{e}");
+
+    let (st, moved) = env
+        .call("POST", &url, &admin, Some(json!({ "node": node_b, "confirm": true })))
+        .await;
+    assert_eq!(st, StatusCode::ACCEPTED, "{moved}");
+    assert_eq!(moved["node"], node_b.as_str());
+    let d = wait_deploy(&env, &member, &id, |d| {
+        d["status"] == "running" && d["stage"] == "done" && d["node"] == node_b.as_str()
+    })
+    .await;
+    assert_eq!(d["subdomain"], sub.as_str(), "子網域不變");
+    let (_, v) = env.call("GET", &format!("/api/projects/{id}"), &member, None).await;
+    let logs = v["deployment"]["logs"].to_string();
+    assert!(logs.contains("Admin 遷移") && logs.contains("runner-b"), "{logs}");
+    let detail: String = sqlx::query_scalar("SELECT detail FROM audit_log WHERE action = 'env_migrate'")
+        .fetch_one(&env.db)
+        .await
+        .unwrap();
+    assert!(
+        detail.contains("runner-a → runner-b") && detail.contains("warnings=volume_data"),
+        "{detail}"
+    );
+    // 原節點：停止並標為殘留環境（保留 volume）
+    let fenced = env.dir.join(format!("runner-a/envs/{sub}/fenced"));
+    for _ in 0..200 {
+        if fenced.exists() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert!(fenced.exists(), "原節點應標為殘留環境");
 }
 
 // FR-OPS-20、FR-OPS-21、FR-ENV-18：節點離線超過門檻後自動搬移、誤判防護、原節點重新連線時停止已搬走的環境

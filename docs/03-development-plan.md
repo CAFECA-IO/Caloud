@@ -189,6 +189,9 @@
 | M7-58 | MCP OAuth 2.1 授權伺服器：中繼資料、CIMD 抓取（防 SSRF）、伺服器輸出的授權頁（CSP、CSRF）、授權碼與 PKCE、token 發放與輪替、撤銷、閒置失效、稽核；`/mcp` 接受 `cld_at_`；claude.ai／Claude Desktop／Claude Code 實機測試（[ADR 0046](adr/0046-mcp-oauth.md)）；伺服器端已完成並有整合測試，待實機測試 | FR-MCP-03、FR-MCP-14 | 🚧 |
 | M7-59 | MCP 範圍：工具歸屬範圍、`tools/list` 篩選、範圍外錯誤訊息；個人權杖加 `scopes`（既有權杖設為全部範圍）；`check-docs.sh` 檢查 §5.3 每個工具都有範圍（[ADR 0046](adr/0046-mcp-oauth.md)）；`GET /api/oauth/scopes` 提供範圍與工具清單 | FR-MCP-09 | ✅ |
 | M7-60 | 「連接 AI 助理」頁：用戶端分頁、可用工具、我授權的應用程式、自動化用的權杖（含範圍）（[ADR 0046](adr/0046-mcp-oauth.md)） | FR-MCP-08、FR-MCP-12、FR-MCP-15 | ✅ |
+| M7-61 | GPU 顯示記憶體需求與依卡排程：`x-caloud.gpu_memory` 解析與解析器提示、`environments.gpus`、依卡 best-fit 排程（部署、驗證、搬移、系統服務）、`EnvSpec.gpus` 與 Runner 掛單卡 CDI、`CALOUD_GPU_MEMORY_MB`、專案設定頁「GPU 顯示記憶體」卡片、後台節點頁每張卡的配置量（[ADR 0047](adr/0047-gpu-memory.md)）；已有整合測試，待在 GPU 節點實測 `caloud.dev/gpu=<index>` 掛載 | FR-ENV-21、FR-ENV-13 | 🚧 |
+| M7-62 | Admin 遷移環境：預檢（阻擋／警示）、確認後執行、原節點 `stop`＋`release`（標為殘留環境）、部署 log 與稽核；後台節點頁「環境」抽屜與遷移抽屜、警示確認對話框（[ADR 0048](adr/0048-admin-migrate.md)） | FR-OPS-22 | ✅ |
+| M7-63 | Runner 節點頁改為主從版面（設計稿方案 C2）：摘要數字、需要處理的節點排前並說明原因、篩選、三欄等寬量表；詳情含提示、已配置／實際用量雙層量表、每張 GPU、環境表（遷移）、自我檢查、可收合的主機資訊；`Environment.project_name`；新元件 MasterDetail、NodeList、Meter、Resource、Tile（docs/04 §3、docs/05） | FR-OPS-04、FR-ENV-21、FR-OPS-22 | ✅ |
 
 ### M8 訂閱與上線
 

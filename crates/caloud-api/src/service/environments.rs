@@ -2,13 +2,14 @@
 //!
 //! 控制面配置子網域 ID、節點與網段索引，經 agent 連線送出 `deploy`／`destroy`；
 //! agent 以 `env_status` 回報，running 的環境由 Edge 經通道轉發（M4-07）。
-use super::admin::{get_node, new_env_id};
+use super::admin::{get_node, new_env_id, Node};
+use super::gpu::GpuReq;
 use crate::error::{ApiError, ApiResult};
 use crate::{AppState, CurrentUser};
-use caloud_core::agent::{EnvService, EnvSpec, ServerMsg, STAGES, STRATEGY_BLUE_GREEN};
+use caloud_core::agent::{EnvService, EnvSpec, GpuAssign, ServerMsg, STAGES, STRATEGY_BLUE_GREEN};
 use caloud_core::db::audit;
 use caloud_core::now;
-use caloud_core::placement::{choose_node, Candidate, NodeStatus, Resources, Target};
+use caloud_core::placement::{assign_gpus, choose_node, Candidate, NodeStatus, Resources, Target};
 use caloud_core::subdomain::EnvKind;
 use caloud_orchestrator::sandbox::{self, MAX_ALLOC_INDEX};
 use caloud_orchestrator::{validate_with, Policy};
@@ -45,6 +46,10 @@ pub struct Environment {
     pub public_service: String,
     pub public_port: i64,
     pub services: Vec<EnvService>,
+    /// GPU 服務分到的卡（ADR 0047）
+    pub gpus: Vec<GpuAssign>,
+    /// 所屬專案的名稱（M7-63，後台節點頁）
+    pub project_name: Option<String>,
     pub created_by: String,
     pub created_at: i64,
     pub updated_at: i64,
@@ -67,6 +72,8 @@ struct Row {
     public_service: String,
     public_port: i64,
     services: String,
+    gpus: String,
+    project_name: Option<String>,
     created_by: String,
     created_at: i64,
     updated_at: i64,
@@ -76,6 +83,8 @@ impl From<Row> for Environment {
     fn from(r: Row) -> Self {
         Self {
             services: serde_json::from_str(&r.services).unwrap_or_default(),
+            gpus: serde_json::from_str(&r.gpus).unwrap_or_default(),
+            project_name: r.project_name,
             subdomain: r.subdomain,
             project: r.project,
             commit_sha: r.commit_sha,
@@ -97,7 +106,8 @@ impl From<Row> for Environment {
     }
 }
 
-const COLUMNS: &str = "subdomain, project, commit_sha, running_commit, deployed_at, stage, hostname, kind, node, subnet_index, status, error, public_service, public_port, services, created_by, created_at, updated_at";
+const COLUMNS: &str = "subdomain, project, commit_sha, running_commit, deployed_at, stage, hostname, kind, node, subnet_index, status, error, public_service, public_port, services, gpus, \
+     (SELECT name FROM projects WHERE projects.id = environments.project) AS project_name, created_by, created_at, updated_at";
 
 pub(crate) async fn get(s: &AppState, subdomain: &str) -> ApiResult<Environment> {
     let row: Option<Row> = sqlx::query_as(&format!("SELECT {COLUMNS} FROM environments WHERE subdomain = ?"))
@@ -137,7 +147,7 @@ pub(crate) async fn refresh_assigned(s: &AppState, node: &str) -> ApiResult<()> 
 }
 
 /// 平臺節點中通過自我檢查者（FR-OPS-12）；可限定節點；`build` 時另需建置環境（ADR 0018）
-async fn candidates(s: &AppState, only: Option<&str>, build: bool, gpu: bool, segment: Option<&str>) -> ApiResult<Vec<Candidate>> {
+async fn candidates(s: &AppState, only: Option<&str>, build: bool, gpu: bool, segment: Option<&str>) -> ApiResult<Vec<(Candidate, Node)>> {
     let rows: Vec<(String,)> = sqlx::query_as("SELECT id FROM nodes WHERE owner IS NULL ORDER BY id")
         .fetch_all(&s.db)
         .await?;
@@ -154,13 +164,16 @@ async fn candidates(s: &AppState, only: Option<&str>, build: bool, gpu: bool, se
         if !n.specs.isolation || (build && !n.specs.buildkit) || (gpu && !n.specs.gpu_ready) || !s.agents.is_connected(&n.id) {
             continue;
         }
-        out.push(Candidate {
-            id: n.id,
-            owner: n.owner,
-            status: NodeStatus::parse(&n.status).unwrap_or(NodeStatus::Offline),
-            allocatable: n.allocatable,
-            allocated: n.allocated,
-        });
+        out.push((
+            Candidate {
+                id: n.id.clone(),
+                owner: n.owner.clone(),
+                status: NodeStatus::parse(&n.status).unwrap_or(NodeStatus::Offline),
+                allocatable: n.allocatable,
+                allocated: n.allocated,
+            },
+            n,
+        ));
     }
     Ok(out)
 }
@@ -179,8 +192,16 @@ pub(crate) async fn gpu_ready(s: &AppState, node: &str) -> ApiResult<bool> {
     Ok(get_node(s, node).await?.specs.gpu_ready)
 }
 
-/// 選節點並配置網段索引（M4-10）；`gpu`：只選 GPU 就緒的節點（ADR 0022）
-pub(crate) async fn place(s: &AppState, need: Resources, only: Option<&str>, build: bool, gpu: bool) -> ApiResult<(String, i64)> {
+/// 排程結果：節點、網段索引、GPU 服務分到的卡（ADR 0047）
+#[derive(Debug, Clone)]
+pub(crate) struct Placed {
+    pub node: String,
+    pub index: i64,
+    pub gpus: Vec<GpuAssign>,
+}
+
+/// 選節點並配置網段索引（M4-10）；有 GPU 服務時只選 GPU 就緒、每個服務都放得進某一張卡的節點（ADR 0022、0047）
+pub(crate) async fn place(s: &AppState, need: Resources, only: Option<&str>, build: bool, gpu: &GpuReq<'_>) -> ApiResult<Placed> {
     place_in(s, need, only, build, gpu, None).await
 }
 
@@ -190,16 +211,33 @@ pub(crate) async fn place_in(
     need: Resources,
     only: Option<&str>,
     build: bool,
-    gpu: bool,
+    gpu: &GpuReq<'_>,
     segment: Option<&str>,
-) -> ApiResult<(String, i64)> {
-    let nodes = candidates(s, only, build, gpu, segment).await?;
+) -> ApiResult<Placed> {
+    let all = candidates(s, only, build, gpu.any(), segment).await?;
+    // ADR 0047：每個 GPU 服務都要放得進某一張卡
+    let mut fits: Vec<(Candidate, Vec<GpuAssign>)> = Vec::new();
+    for (c, n) in &all {
+        if !gpu.any() {
+            fits.push((c.clone(), vec![]));
+            continue;
+        }
+        let cards = super::gpu::cards(s, &n.id, &n.specs, gpu.exclude).await?;
+        if let Some(a) = assign_gpus(&cards, &gpu.needs) {
+            fits.push((c.clone(), a));
+        }
+    }
+    if gpu.any() && !all.is_empty() && fits.is_empty() {
+        let largest = all.iter().flat_map(|(_, n)| n.specs.gpus.iter().map(|g| g.memory_mb)).max();
+        return Err(ApiError::Conflict(super::gpu::no_fit(&gpu.needs, largest)));
+    }
+    let nodes: Vec<Candidate> = fits.iter().map(|(c, _)| c.clone()).collect();
     let node = choose_node(&nodes, need, Target::Platform)
         .ok_or_else(|| {
             ApiError::Conflict(if let Some(g) = segment {
                 format!("網段群組「{g}」沒有可用的 Runner 節點：這個環境有直連的專屬 IP，只能排在同一個群組中在線、通過自我檢查且容量足夠的節點。")
-            } else if gpu {
-                "沒有可用 GPU 的 Runner 節點：需要在線、通過自我檢查（含 GPU 檢查）且容量足夠的平臺節點。".into()
+            } else if gpu.any() {
+                "沒有可用 GPU 的 Runner 節點：需要在線、通過自我檢查（含 GPU 檢查）、顯示記憶體與容量足夠的平臺節點。".into()
             } else if build {
                 "沒有可用的 Runner 節點：需要在線、通過自我檢查、已安裝建置環境且容量足夠的平臺節點。".into()
             } else {
@@ -208,14 +246,20 @@ pub(crate) async fn place_in(
         })?
         .id
         .clone();
+    let gpus = fits.into_iter().find(|(c, _)| c.id == node).map(|(_, a)| a).unwrap_or_default();
+    let index = free_index(s, &node).await?;
+    Ok(Placed { node, index, gpus })
+}
+
+/// 節點上第一個未使用的環境網段索引
+pub(crate) async fn free_index(s: &AppState, node: &str) -> ApiResult<i64> {
     let used: Vec<i64> = sqlx::query_scalar("SELECT subnet_index FROM environments WHERE node = ? ORDER BY subnet_index")
-        .bind(&node)
+        .bind(node)
         .fetch_all(&s.db)
         .await?;
-    let index = (0..=i64::from(MAX_ALLOC_INDEX))
+    (0..=i64::from(MAX_ALLOC_INDEX))
         .find(|i| used.binary_search(i).is_err())
-        .ok_or_else(|| ApiError::Conflict("這個節點的環境網段已用完。".into()))?;
-    Ok((node, index))
+        .ok_or_else(|| ApiError::Conflict("這個節點的環境網段已用完。".into()))
 }
 
 /// FR-OPS-13：開出環境
@@ -234,12 +278,16 @@ pub async fn create(s: &AppState, me: &CurrentUser, input: EnvInput) -> ApiResul
         return Err(bad("public_port 需介於 1 到 65535。"));
     }
     let need = need_for(compose.services.len());
-    let (node, index) = place(s, need, input.node_id.as_deref(), false, sandbox::needs_gpu(&compose)).await?;
+    let gpu = GpuReq {
+        needs: super::gpu::needs(&compose).map_err(bad)?,
+        ..GpuReq::default()
+    };
+    let Placed { node, index, gpus } = place(s, need, input.node_id.as_deref(), false, &gpu).await?;
     let (subdomain, hostname) = new_env_id(s, kind).await?;
     let t = now();
     sqlx::query(
-        "INSERT INTO environments (subdomain, hostname, kind, node, subnet_index, compose, public_service, public_port, cpu_millis, memory_bytes, status, created_by, created_at, updated_at) \
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'deploying', ?, ?, ?)",
+        "INSERT INTO environments (subdomain, hostname, kind, node, subnet_index, compose, public_service, public_port, cpu_millis, memory_bytes, status, created_by, created_at, updated_at, gpus) \
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'deploying', ?, ?, ?, ?)",
     )
     .bind(&subdomain)
     .bind(&hostname)
@@ -254,6 +302,7 @@ pub async fn create(s: &AppState, me: &CurrentUser, input: EnvInput) -> ApiResul
     .bind(&me.0.account)
     .bind(t)
     .bind(t)
+    .bind(super::gpu::to_json(&gpus))
     .execute(&s.db)
     .await?;
     refresh_assigned(s, &node).await?;
@@ -274,6 +323,7 @@ pub async fn create(s: &AppState, me: &CurrentUser, input: EnvInput) -> ApiResul
                 limits: vec![],
                 strategy: String::new(),
                 public_port: 0,
+                gpus,
             }),
         },
     );

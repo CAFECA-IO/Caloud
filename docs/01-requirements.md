@@ -204,7 +204,7 @@ Caloud 是自架的容器托管平台。管理者以 CAFECA 身分登入 Web 介
 | FR-ENV-10 | 部署策略：預設藍綠；有以檔案為資料庫的 volume、GPU 服務、非建置服務依賴建置服務、節點資源不足或用戶指定時，改為「先停舊版再啟新版」，並在部署紀錄寫明原因（ADR 0031） | P1 | M7 |
 | FR-ENV-11 | 建置時變數隨環境不同時，依環境分別建置；發布記錄每個環境的映像 digest，報告註明 | P1 | M7 |
 | FR-ENV-12 | 專案確認後可一鍵部署到 production 環境（8 字元子網域）：在 Runner 以 gVisor 隔離的 BuildKit 建置、gVisor 執行、健康檢查通過後對外；顯示階段（取得原始碼、建置、啟動、健康檢查）與 log；以 GitHub 安裝匯入的專案 push 到該分支時自動重新部署。部署前須通過驗證（未驗證時先驗證再部署；admin 可強制並留稽核，ADR 0020）。M6／M7 完成前的簡化流程（[ADR 0018](adr/0018-minimal-deploy.md)） | P0 | M7 |
-| FR-ENV-13 | GPU 服務：compose 以 `deploy.resources.reservations.devices`（`capabilities: [gpu]`）宣告，或由解析器依 CUDA 基底映像與 GPU 依賴產生（低信心、須確認）；在 `gpu_ready` 的平臺節點以 gVisor nvproxy（runtime `runsc-gpu`）執行，多個環境分時共用、不隔離顯示記憶體；執行期與驗證（含測試沙箱）可用，建置不給（[ADR 0022](adr/0022-gpu.md)） | P1 | M7 |
+| FR-ENV-13 | GPU 服務：compose 以 `deploy.resources.reservations.devices`（`capabilities: [gpu]`）宣告，或由解析器依 CUDA 基底映像與 GPU 依賴產生（低信心、須確認）；在 `gpu_ready` 的平臺節點以 gVisor nvproxy（runtime `runsc-gpu`）執行，依顯示記憶體需求分卡（FR-ENV-21），不硬性隔離顯示記憶體；執行期與驗證（含測試沙箱）可用，建置不給（[ADR 0022](adr/0022-gpu.md)） | P1 | M7 |
 | FR-ENV-14 | 專案的版本可見性：分開「執行中」與「目標」版本（只在健康檢查通過後更新執行中版本）、以容器實際映像核對、注入 `CALOUD_COMMIT` 等平臺變數、Edge 回應帶 `X-Caloud-Commit`（可依專案關閉）、部署紀錄（[ADR 0023](adr/0023-versions.md)） | P0 | M7 |
 | FR-ENV-15 | 部署指定版本與回滾：已通過驗證的 commit 可直接部署，曾成功上線的 commit 可「回到這個版本」（以當時的設定，不還原資料與秘密變數）；持久化目錄未掛 volume 時，可預覽 compose 修改後一鍵加上具名 volume（[ADR 0024](adr/0024-project-page.md)） | P0 | M7 |
 | FR-ENV-16 | 專案資源上限：Admin 為專案設定記憶體與 CPU 的合計上限；服務在 compose 以 `mem_limit`／`cpus`（或 `deploy.resources.limits`）宣告用量，合計不超過上限即採用；未設定上限時每個服務最多 1 GB、1 核（[ADR 0025](adr/0025-project-limits.md)） | P1 | M7 |
@@ -212,6 +212,7 @@ Caloud 是自架的容器托管平台。管理者以 CAFECA 身分登入 Web 介
 | FR-ENV-18 | 專案可設定節點離線時的搬移方式：`auto`（直接重建，沒有 volume 的專案預設）、`restore`（以最近一次備份還原後啟動，有 volume 的專案預設）、`manual`（只通知）；`restore` 沒有可用備份時視為 `manual`；有 volume 的專案改為 `auto` 須二次確認。搬移期間網址回 503「服務搬移中」與 `Retry-After`；結果通知擁有者，部署紀錄與稽核寫明原因、原節點、新節點與資料時間點（ADR 0039） | P1 | M7 |
 | FR-ENV-19 | 備援副本：沒有 volume 的 production 可開啟第二份，排在不同節點；Edge 對兩份做健康檢查並分送，一份失敗時只送另一份；配置量以兩份計；發布時依序藍綠切換（ADR 0039） | P2 | M7 |
 | FR-ENV-20 | 自動產生秘密變數的值：compose 以 `${CALOUD_GEN_<名稱>}` 引用的變數，第一次部署時依環境以 CSPRNG 產生（同資料庫密碼，可明確重新產生）；任一變數可在專案頁「產生隨機值」（16～128 字元英數），只寫不讀；不依名稱猜測（[ADR 0044](adr/0044-generated-secrets.md)） | P1 | M7 |
+| FR-ENV-21 | GPU 顯示記憶體需求：GPU 服務以 compose 的 `x-caloud.gpu_memory` 或專案設定頁宣告需要的顯示記憶體（未宣告＝獨占一張卡）；排程只選每個 GPU 服務都放得進某一張卡的節點，每個服務只掛分到的那張卡並注入 `CALOUD_GPU_MEMORY_MB`；放不下時部署回「沒有足夠 GPU 顯示記憶體的 Runner 節點」；後台節點頁顯示每張卡的已配置量（[ADR 0047](adr/0047-gpu-memory.md)） | P1 | M7 |
 | FR-ENV-07 | 子網域 ID 由 a-z、0-9 組成，以字母開頭且同時含字母與數字；長度即環境種類（預設 8／12／16，後台可調）；以 CSPRNG 產生，排除使用中、保留字（含包含保留字者）與封鎖清單 | P0 | M4 |
 
 ### 2.12 平臺：驗證與報告 CI、RPT
@@ -263,6 +264,7 @@ Caloud 是自架的容器托管平台。管理者以 CAFECA 身分登入 Web 介
 | FR-OPS-19 | Runner 直連的專屬 IP：位於 Runner 網段群組的 IP 由 agent 綁到環境所在節點，以 DNAT 把指定的 TCP／UDP port 轉給環境，出站可用該 IP；環境只能排在同群組的節點；agent 與控制面失聯超過搬移門檻時自行釋放該 IP；不接管主機原有的位址，沒有列在轉發表的 port 一律不通（ADR 0037、[ADR 0042](adr/0042-runner-direct-ip.md)） | P2 | M7 |
 | FR-OPS-20 | 自動搬移：平臺節點持續離線超過搬移門檻（預設 5 分鐘，後台可調 1～60 分鐘，可整體或依節點關閉）時，其上的 production 依專案的搬移方式（FR-ENV-18）自動在其他平臺節點重建，子網域、用戶主機名稱與 Edge 上的專屬 IP 不變；容量不足時等待並告警；staging 於下次喚醒時重建，驗證重新排隊，用戶自有設備上的環境不自動搬移（ADR 0039） | P1 | M7 |
 | FR-OPS-21 | 搬移的誤判防護與隔離：同時離線的平臺節點超過半數時暫停自動搬移並告警；同一環境 30 分鐘內最多自動搬移一次；原節點重新連線時 agent 依控制面的清單先停止已搬走的環境才接新工作，其 volume 保留 7 天並列在後台（ADR 0039） | P1 | M7 |
+| FR-OPS-22 | Admin 遷移環境：Admin 可把專案的 production／staging 環境遷移到指定的平臺節點（子網域與網址不變，以上線版本重建）；先預檢，有阻擋（目標離線、GPU 未就緒、網段群組不符等）時不能執行，有資源問題（CPU／記憶體或顯示記憶體不足、volume 資料不搬移、原節點離線）時列出警示，Admin 確認後才執行；原節點的環境停止並保留 volume 7 天（[ADR 0048](adr/0048-admin-migrate.md)） | P1 | M7 |
 
 ### 2.15 平臺：既有服務遷移 MIG
 

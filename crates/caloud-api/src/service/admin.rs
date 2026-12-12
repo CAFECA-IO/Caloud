@@ -471,6 +471,12 @@ pub struct Node {
     pub created_at: i64,
     /// 網段群組（ADR 0042）
     pub segment: Option<String>,
+    /// 每張卡的顯示記憶體配置（ADR 0047）；只在節點列表提供
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gpu_usage: Option<Vec<serde_json::Value>>,
+    /// 節點上的環境數（ADR 0048）；只在節點列表提供
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub env_count: Option<i64>,
 }
 
 #[derive(sqlx::FromRow)]
@@ -513,6 +519,8 @@ impl TryFrom<NodeRow> for Node {
             last_seen: r.last_seen,
             created_at: r.created_at,
             segment: r.segment,
+            gpu_usage: None,
+            env_count: None,
         })
     }
 }
@@ -531,7 +539,17 @@ pub async fn list_nodes(s: &AppState, me: &CurrentUser) -> ApiResult<Vec<Node>> 
     let rows: Vec<NodeRow> = sqlx::query_as("SELECT * FROM nodes ORDER BY owner IS NOT NULL, name")
         .fetch_all(&s.db)
         .await?;
-    rows.into_iter().map(TryInto::try_into).collect()
+    let mut out: Vec<Node> = rows.into_iter().map(TryInto::try_into).collect::<ApiResult<_>>()?;
+    for n in &mut out {
+        n.gpu_usage = Some(super::gpu::usage(s, &n.id, &n.specs).await?);
+        n.env_count = Some(
+            sqlx::query_scalar("SELECT COUNT(*) FROM environments WHERE node = ?")
+                .bind(&n.id)
+                .fetch_one(&s.db)
+                .await?,
+        );
+    }
+    Ok(out)
 }
 
 /// FR-OPS-04：一次性加入權杖（平臺節點），只在此回傳一次；回傳 `(token, expires_at)`

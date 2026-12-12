@@ -244,6 +244,12 @@ pub async fn run_session(opts: &Options, reports: &mut Reports) -> anyhow::Resul
                             let _ = tx.send(runner.start(&env_id).await);
                         });
                     }
+                    Ok(ServerMsg::Release { env_id }) => {
+                        let (runner, tx) = (opts.envs.clone(), results_tx.clone());
+                        tokio::spawn(async move {
+                            let _ = tx.send(AgentMsg::Orphans { envs: runner.release(&env_id).await });
+                        });
+                    }
                     Ok(ServerMsg::Destroy { env_id }) => {
                         let (runner, tx) = (opts.envs.clone(), results_tx.clone());
                         tokio::spawn(async move {

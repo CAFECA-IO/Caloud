@@ -890,7 +890,7 @@ impl EnvRunner {
         }
         let net = EnvNet::new(env.subnet_index).ok_or_else(|| anyhow::anyhow!("網段索引超出範圍"))?;
         // ADR 0025：控制面依專案上限決定的各服務資源
-        let per: Vec<(String, Limits)> = env
+        let mut per: Vec<(String, Limits)> = env
             .limits
             .iter()
             .map(|l| {
@@ -899,11 +899,23 @@ impl EnvRunner {
                     Limits {
                         memory_mb: l.memory_mb.max(64),
                         cpus: (l.cpu_millis.max(100) as f64) / 1000.0,
+                        gpu: gpu_of(env, &l.service),
                         ..Limits::default()
                     },
                 )
             })
             .collect();
+        // ADR 0047：分到卡、但沒有列在 limits 的 GPU 服務
+        let missing: Vec<_> = env.gpus.iter().filter(|g| !per.iter().any(|(s, _)| *s == g.service)).collect();
+        for g in missing {
+            per.push((
+                g.service.clone(),
+                Limits {
+                    gpu: Some((g.index, g.memory_mb)),
+                    ..Limits::default()
+                },
+            ));
+        }
         let overlay =
             sandbox::env_override_slot(&env.id, &compose, &net, Limits::default(), &per, inject, slot_b).map_err(|e| anyhow::anyhow!(e))?;
         let dir = self.dir.join(&env.id);
@@ -960,20 +972,37 @@ impl EnvRunner {
             {
                 continue;
             }
-            let lock = self.lock(&id);
-            let _guard = lock.lock().await;
-            let mut res = self.compose(&id, &["stop"], DEPLOY_TIMEOUT).await;
-            if res.is_ok() && self.has_slot_b(&id) {
-                res = self.compose_b(&id, &["stop"], DEPLOY_TIMEOUT, &[]).await;
+            self.fence_one(&id).await;
+        }
+        self.orphans().await
+    }
+
+    /// 停止一個不再屬於這個節點的環境並記下時間；沒停成功就不標記，下次連線再試
+    async fn fence_one(&self, id: &str) {
+        let lock = self.lock(id);
+        let _guard = lock.lock().await;
+        let mut res = self.compose(id, &["stop"], DEPLOY_TIMEOUT).await;
+        if res.is_ok() && self.has_slot_b(id) {
+            res = self.compose_b(id, &["stop"], DEPLOY_TIMEOUT, &[]).await;
+        }
+        match res {
+            Ok(_) => {
+                tracing::warn!(env = %id, "environment no longer belongs to this node; stopped");
+                let _ = tokio::fs::write(self.fenced_marker(id), caloud_core::now().to_string()).await;
             }
-            match res {
-                Ok(_) => {
-                    tracing::warn!(env = %id, "environment no longer belongs to this node; stopped");
-                    let _ = tokio::fs::write(self.fenced_marker(&id), caloud_core::now().to_string()).await;
-                }
-                // 沒停成功就不標記，下次連線再試
-                Err(e) => tracing::error!(env = %id, error = %e, "failed to stop orphan environment"),
-            }
+            Err(e) => tracing::error!(env = %id, error = %e, "failed to stop orphan environment"),
+        }
+    }
+
+    /// FR-OPS-22：環境已遷移到其他節點（ADR 0048）：停止並標為殘留環境（保留 volume），回傳目前所有殘留環境
+    pub async fn release(&self, env_id: &str) -> Vec<Orphan> {
+        if valid_env_id(env_id)
+            && tokio::fs::try_exists(self.dir.join(env_id).join("compose.yml"))
+                .await
+                .unwrap_or(false)
+            && !tokio::fs::try_exists(self.fenced_marker(env_id)).await.unwrap_or(false)
+        {
+            self.fence_one(env_id).await;
         }
         self.orphans().await
     }
@@ -1106,6 +1135,11 @@ async fn set_mode(p: &std::path::Path, mode: u32) {
     let _ = (p, mode);
 }
 
+/// GPU 服務分到的卡與配置量（FR-ENV-21，ADR 0047）
+fn gpu_of(env: &EnvSpec, service: &str) -> Option<(u32, u64)> {
+    env.gpus.iter().find(|g| g.service == service).map(|g| (g.index, g.memory_mb))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1206,6 +1240,7 @@ mod tests {
             vars: vec![],
             strategy: String::new(),
             public_port: 0,
+            gpus: vec![],
         };
         let ok = "services:\n  web:\n    image: nginx:1.27\n  db:\n    image: postgres:16\n";
         match r.deploy(&spec(ok, 3)).await {
@@ -1340,6 +1375,7 @@ mod tests {
             }),
             strategy: String::new(),
             public_port: 0,
+            gpus: vec![],
         };
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         let res = r.deploy_with(&spec, Some(&tx)).await;
@@ -1532,6 +1568,7 @@ mod tests {
             }],
             strategy: String::new(),
             public_port: 0,
+            gpus: vec![],
         };
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         let res = r.deploy_with(&spec, Some(&tx)).await;

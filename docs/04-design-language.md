@@ -119,6 +119,7 @@ Caloud 是給維運者用的工具。設計目標是**專業、清楚、好上�
 | `--brand-mark` | `linear-gradient(135deg, #2563eb, #1d4ed8)` | 品牌標誌與頭像底色 |
 | `--shadow-card` | 淺 `0 1px 2px rgb(16 24 40 / 0.06)`；深 `none` | 卡片 |
 | `--shadow-overlay` | 淺 `0 16px 40px rgb(16 24 40 / 0.18)`；深 `0 16px 40px rgb(0 0 0 / 0.5)` | 浮層 |
+| `--meter` / `--meter-used` | 0%–100%（由 JS 依資料設定，不寫在 HTML） | Meter 的已配置量與實際用量長度（[05](05-components.md) Meter）；已配置量為強調色的淡色層、實際用量為實色，≥ 90% 改用 warning 色 |
 
 ### 2.4 對比驗證
 
@@ -131,6 +132,7 @@ Caloud 是給維運者用的工具。設計目標是**專業、清楚、好上�
 - **Drawer**：右側滑出，寬 `--drawer-width`，手機為全寬；Header（標題＋狀態）／Body（可捲動）／Footer（操作，破壞性在左、主要在右）。
 - 頁面不得橫向捲動；表格在 `c-table-wrap` 內捲動。寬度 ≤ 640px 時，欄位多或含長文字的表格加 `c-table--stack`，每列改為一張卡片、欄名放在值的左側（[05](05-components.md) Table）。
 - 間距用 `gap`，不靠元素外距。
+- **主從版面**（MasterDetail）：資源多、每筆細節也多的管理頁（Runner 節點）左側為摘要列表、右側為選取項目的詳情；需要處理的項目排在最前並以一行文字說明原因；寬度不足時詳情移到列表下方。
 
 ### 3.1 Admin 區域
 

@@ -121,6 +121,7 @@ pub fn router(state: AppState) -> Router {
             get(projects::volume_preview).post(projects::volume_apply),
         )
         .route("/api/projects/{id}/limits", put(projects::set_limits))
+        .route("/api/projects/{id}/gpu", put(projects::set_gpu))
         .route("/api/projects/{id}/pause", post(projects::pause))
         .route("/api/projects/{id}/resume", post(projects::resume))
         .route(
@@ -193,6 +194,10 @@ pub fn router(state: AppState) -> Router {
         .route("/api/admin/nodes/{id}/activate", post(admin::activate_node))
         .route("/api/admin/environments", get(admin::list_envs).post(admin::create_env))
         .route("/api/admin/environments/{subdomain}", delete(admin::delete_env))
+        .route(
+            "/api/admin/environments/{subdomain}/migrate",
+            get(admin::migrate_check).post(admin::migrate_env),
+        )
         .route("/api/admin/certificates", get(admin::list_certs))
         .route("/api/admin/github-app", get(github::admin_get).put(github::admin_put))
         // GitHub App（docs/06 §3.8，ADR 0017）

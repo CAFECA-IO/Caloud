@@ -143,6 +143,34 @@ pub async fn delete_env(State(s): State<AppState>, me: CurrentUser, Path(sub): P
     Ok(StatusCode::ACCEPTED)
 }
 
+#[derive(Debug, Deserialize)]
+pub struct MigrateQuery {
+    pub node: String,
+}
+
+/// FR-OPS-22（ADR 0048）：遷移預檢
+pub async fn migrate_check(
+    State(s): State<AppState>,
+    me: CurrentUser,
+    Path(sub): Path<String>,
+    axum::extract::Query(q): axum::extract::Query<MigrateQuery>,
+) -> ApiResult<Json<crate::service::migrate::Check>> {
+    Ok(Json(crate::service::migrate::check(&s, &me, &sub, &q.node).await?))
+}
+
+/// FR-OPS-22（ADR 0048）：遷移環境到指定節點
+pub async fn migrate_env(
+    State(s): State<AppState>,
+    me: CurrentUser,
+    Path(sub): Path<String>,
+    Json(b): Json<crate::service::migrate::MigrateInput>,
+) -> ApiResult<(StatusCode, Json<envs::Environment>)> {
+    Ok((
+        StatusCode::ACCEPTED,
+        Json(crate::service::migrate::migrate(&s, &me, &sub, b).await?),
+    ))
+}
+
 /// FR-CI-06（ADR 0021）：建置資源與每月建置分鐘
 pub async fn build_settings(State(s): State<AppState>, me: CurrentUser) -> ApiResult<Json<serde_json::Value>> {
     Ok(Json(crate::service::build::get(&s, &me).await?))

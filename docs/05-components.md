@@ -67,7 +67,12 @@
 | CommitList | `c-commits`、`c-commits__item`、`c-commits__sha`、`c-commits__status`、`c-commits__time` | 以 commit 為單位的最近版本 | FR-UI-15 |
 | Menu | `c-menu`、`c-menu__list`、`c-menu__item`、`c-menu__item--danger` | 「更多」選單（`<details>`） | FR-UI-14 |
 | Card | `c-card`、`c-card__header`、`c-card__title`、`c-card__body`、`c-card__body--flush` | 內容分區；`--flush` 給表格 | — |
-| Stat | `c-stat`、`c-stat__label`、`c-stat__value`、`c-stat__meta` | 總覽數字卡，可為連結 | FR-UI-09 |
+| Stat | `c-stat`、`c-stat__label`、`c-stat__value`、`c-stat__meta`、`c-stat--danger` | 總覽數字卡，可為連結；`--danger` 為需要處理的數量 | FR-UI-09 |
+| MasterDetail | `c-master`、`c-master__list`、`c-master__detail` | 左側列表、右側詳情（04 §3）；寬度不足時上下排列 | FR-OPS-04 |
+| NodeList | `c-nodelist`、`c-nodelist__toolbar`、`c-nodelist__head`、`c-nodelist__item`、`c-nodelist__title`、`c-nodelist__dot`、`c-nodelist__dot--warning`、`c-nodelist__dot--danger`、`c-nodelist__note`、`c-nodelist__note--warning`、`c-nodelist__note--danger`、`c-nodelist__meters` | Runner 節點摘要列表：`__head` 為三欄量表的欄名（只出現一次），每列為 `<button>`（選取中加 `is-active`、`aria-pressed`），`__note` 固定一行（正常時顯示「正常」，否則為需要處理的原因，過長截斷），`__meters` 三欄等寬 | FR-OPS-04 |
+| Meter | `c-meter`、`c-meter__bar`、`c-meter__fill`、`c-meter__used`、`c-meter__value`、`c-meter--warning`、`c-meter--none`、`c-meter--stacked` | 用量條＋靠右的數值；長度由 `--meter`（`--stacked` 另有實際用量 `--meter-used`）以 JS 設定；`--none` 為不適用（顯示「—」） | FR-OPS-04、FR-ENV-21 |
+| Resource | `c-resource`、`c-resource__label`、`c-resource__value` | 詳情中的資源列：名稱、`c-meter--stacked`、已配置與實際用量文字 | FR-OPS-04 |
+| Tile | `c-tile`、`c-tile__head`、`c-tile--warning`、`c-tile--success`、`c-tile--danger` | 詳情中的小區塊（每張 GPU、每項自我檢查） | FR-OPS-04、FR-ENV-21 |
 | Table | `c-table-wrap`、`c-table`、`c-table--stack`、`c-table__primary`、`c-table__secondary`、`c-table__actions` | 資料列表；可點擊列加 `is-clickable`。`--stack`：寬度 ≤ 640px 時表頭隱藏、每列堆疊成一張卡片，欄名取自 `td` 的 `data-label` 顯示在值的左側；沒有 `data-label` 的格佔滿整列（列標題、長文字、操作），空的格隱藏；在 `c-card__body--flush` 內時列自帶左右內距 | FR-UI-11 |
 | Badge | `c-badge`、`c-badge__dot`、`c-badge--success`、`c-badge--warning`、`c-badge--danger`、`c-badge--accent`、`c-badge--admin`、`c-badge--pulse`、`c-badge--icon` | 狀態（StatusPill）與分類標籤（`UI.tag`）；`--icon` 只顯示圖示，文字在 `aria-label` 與浮動 Tooltip（ADR 0029 §5）；數字類維持文字 | FR-UI-04、FR-UI-15 |
 | Banner | `c-banner`、`c-banner__body`、`c-banner--success`、`c-banner--warning`、`c-banner--danger` | 頁面層級提示、待處理事項；`--success` 為「沒有需要處理的事項」 | FR-UI-09 |

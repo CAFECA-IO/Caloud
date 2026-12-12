@@ -1237,6 +1237,21 @@ function drawSettings(id, box) {
         <div class="l-row"><span class="c-field__error" id="pl-err" role="alert"></span><span class="l-spacer"></span><span class="u-small u-muted">只有 Admin 能調整；留空恢復預設。</span><button class="c-btn" id="pl-save" disabled>儲存資源上限</button></div></div>` : ""}`));
   }
 
+  // ADR 0047：GPU 顯示記憶體（只有 GPU 服務的專案）
+  const gpu = pj.data.gpu;
+  if (gpu?.services.length) {
+    const gbText = (mb) => `${+(mb / 1024).toFixed(1)} GB`;
+    const where = (svc) => gpu.assigned.filter((a) => a.service === svc)
+      .map((a) => `${esc(a.env)}：${esc(a.node)} · GPU ${a.index}${a.card ? ` ${esc(a.card)}` : ""} · ${gbText(a.memory_mb)}`).join("<br>") || '<span class="u-muted">尚未部署</span>';
+    const rows = gpu.services.map((x) => `<tr><td class="c-table__primary u-mono">${esc(x.service)}</td>
+      <td data-label="需要（GB）"><input class="c-input" type="number" min="0.25" max="256" step="0.25" data-gpu-svc="${esc(x.service)}" value="${x.memory_mb ? +(x.memory_mb / 1024).toFixed(2) : ""}" placeholder="獨占一張卡" aria-label="${esc(x.service)} 需要的顯示記憶體（GB）">${x.error ? `<span class="c-field__error">${esc(x.error)}</span>` : ""}</td>
+      <td class="u-small" data-label="目前分到">${where(x.service)}</td></tr>`).join("");
+    out.push(card("GPU 顯示記憶體", `<p class="u-small u-muted">每個 GPU 服務分到一張放得下的卡，只掛那一張，並以 <code class="c-code">CALOUD_GPU_MEMORY_MB</code> 告訴服務配到多少。留空表示獨占一張卡；填寫用量才能和其他服務共用同一張卡。也可以在 compose 的服務加上 <code class="c-code">x-caloud: { gpu_memory: 12g }</code>。${gpu.largest_card_mb ? `平臺上最大的一張卡是 ${gbText(gpu.largest_card_mb)}。` : ""}</p>
+      <div class="c-table-wrap"><table class="c-table c-table--stack"><thead><tr><th>服務</th><th>需要（GB）</th><th>目前分到</th></tr></thead><tbody>${rows}</tbody></table></div>
+      <p class="u-small u-muted">顯示記憶體不會硬性隔離：服務用超過宣告值時，會擠到同一張卡上的其他服務。儲存後下次部署生效。</p>
+      <div class="l-row"><span class="c-field__error" id="pg-err" role="alert"></span><span class="l-spacer"></span><button class="c-btn" id="pg-save" disabled>儲存 GPU 顯示記憶體</button></div>`));
+  }
+
   // ADR 0031：部署策略
   const strat = pj.data.deployment?.strategy;
   const auto = (p.deploy_strategy || "auto") === "auto";
@@ -1329,6 +1344,20 @@ function drawSettings(id, box) {
     els.forEach((x) => x.addEventListener("input", () => { btn.disabled = snap() === start; }));
   };
   watchDirty(["#pl-mem", "#pl-cpu"], $("#pl-save"));
+  // ADR 0047：GPU 顯示記憶體
+  const gpuInputs = [...document.querySelectorAll("[data-gpu-svc]")];
+  const gpuSnap = () => gpuInputs.map((x) => x.value.trim()).join("\u0000");
+  const gpuStart = gpuSnap();
+  gpuInputs.forEach((x) => x.addEventListener("input", () => { $("#pg-save").disabled = gpuSnap() === gpuStart; }));
+  $("#pg-save")?.addEventListener("click", async (e) => {
+    showMsg($("#pg-err"), null);
+    const services = gpuInputs.map((x) => ({ service: x.dataset.gpuSvc, memory_mb: x.value.trim() === "" ? null : Math.round(Number(x.value) * 1024) }));
+    try {
+      await busy(e.currentTarget, api(`/api/projects/${encodeURIComponent(id)}/gpu`, { method: "PUT", body: { services } }));
+      toast("已更新 GPU 顯示記憶體，下次部署生效"); renderProject(id);
+    } catch (err) { showMsg($("#pg-err"), err); }
+  });
+
   watchDirty(["#ps-ref", "#ps-root"], $("#ps-save"));
   $("#pl-save")?.addEventListener("click", async (e) => {
     showMsg($("#pl-err"), null);
@@ -2295,48 +2324,221 @@ document.addEventListener("change", async (e) => {
 const PURPOSE_LABEL = { production: "Production", staging: "Staging", verify: "驗證", system: "系統", claim: "開放申請子網域" };
 // ─────────────── Runner 節點 FR-OPS-04 / FR-OPS-06 / FR-OPS-12（M4-11） ───────────────
 const GB = 1024 * 1024 * 1024;
+// M7-63：主從版面（設計稿方案 C2）。左側摘要列表（需要處理的排前、三欄等寬量表），右側選取節點的詳情
+const nodeView = { sel: null, filter: "all", nodes: [], envs: [] };
+const pct = (a, b) => (b > 0 ? Math.min(999, Math.round((a / b) * 100)) : 0);
+const gbText = (bytes) => `${+(bytes / GB).toFixed(1)} GB`;
+const vramText = (mb) => `${+(mb / 1024).toFixed(1)} GB`;
+const coresText = (m) => `${+(m / 1000).toFixed(2)} 核`;
+/** 節點需要處理的事項（嚴重的在前） */
+function nodeIssues(n) {
+  const sp = n.specs, out = [];
+  if (n.status === "offline") out.push({ tone: "danger", short: `離線（最後回報 ${relTimeText(n.last_seen)}）`, title: "節點離線", body: n.env_count ? `節點上的 ${n.env_count} 個環境依各專案的搬移方式處理：沒有 volume 的 production 會在其他節點重建，其他的可在下方手動遷移。` : "沒有環境受影響。" });
+  if (!sp.isolation) out.push({ tone: "danger", short: "自我檢查未通過", title: "自我檢查未通過，不會接新環境", body: sp.self_check || "" });
+  if (sp.gpus?.length && !sp.gpu_ready) out.push({ tone: "warning", short: "GPU 未就緒", title: "GPU 未就緒", body: sp.gpu_check || "" });
+  for (const g of n.gpu_usage || []) if (g.allocated_mb >= g.memory_mb && g.memory_mb) out.push({ tone: "warning", short: `GPU ${g.index} ${g.allocated_mb > g.memory_mb ? "超額配置" : "已配置滿"}`, title: `GPU ${g.index} 的顯示記憶體${g.allocated_mb > g.memory_mb ? "超額配置" : "已配置滿"}`, body: "沒有宣告顯示記憶體的服務會獨占整張卡；宣告用量後可以與其他服務共用。" });
+  if (sp.agent_commit && sp.agent_commit !== "dev" && BUILD !== "dev" && sp.agent_commit !== BUILD) out.push({ tone: "warning", short: "agent 需要更新", title: "agent 版本與控制面不同", body: `目前 ${sp.agent_commit}，控制面為 ${BUILD}。請在 Runner 主機重新執行 runner-setup.sh install。` });
+  if (n.status === "draining") out.push({ tone: "info", short: "排空中，不接新環境", title: "", body: "" });
+  for (const [label, a, b] of [["CPU", n.allocated.cpu_millis, n.allocatable.cpu_millis], ["記憶體", n.allocated.memory_bytes, n.allocatable.memory_bytes]]) {
+    const p = pct(a, b);
+    if (p >= 90) out.push({ tone: "warning", short: `${label}已配置 ${p}%`, title: `${label}已配置 ${p}%`, body: "新環境可能排不進這個節點。" });
+  }
+  return out.sort((a, b) => (a.tone === "info") - (b.tone === "info"));
+}
+const relTimeText = (t) => { const d = document.createElement("div"); d.innerHTML = relTime(t); return d.textContent; };
+const realIssues = (n) => nodeIssues(n).filter((i) => i.tone !== "info");
+const nodeRank = (n) => { const i = realIssues(n); return i.some((x) => x.tone === "danger") ? 0 : i.length ? 1 : 2; };
+/** 量表 HTML；長度以 data 屬性帶入，由 applyMeters 設定（不寫 style 屬性，docs/05 Meter） */
+const meterHtml = (p, text, { none = false, stacked = false, used = 0, warn } = {}) =>
+  `<span class="c-meter${none ? " c-meter--none" : ""}${stacked ? " c-meter--stacked" : ""}${(warn ?? p >= 90) && !none ? " c-meter--warning" : ""}"><span class="c-meter__bar"><span class="c-meter__fill" data-meter="${none ? 0 : Math.min(p, 100)}"></span>${stacked ? `<span class="c-meter__used" data-meter-used="${Math.min(used, 100)}"></span>` : ""}</span>${text === null ? "" : `<span class="c-meter__value">${none ? "—" : esc(text)}</span>`}</span>`;
+function applyMeters(root) {
+  $$("[data-meter]", root).forEach((x) => x.closest(".c-meter__bar").style.setProperty("--meter", `${x.dataset.meter}%`));
+  $$("[data-meter-used]", root).forEach((x) => x.closest(".c-meter__bar").style.setProperty("--meter-used", `${x.dataset.meterUsed}%`));
+}
+function nodeGpuTotals(n) {
+  const u = n.gpu_usage || [];
+  return { total: u.reduce((s, g) => s + g.memory_mb, 0), alloc: u.reduce((s, g) => s + g.allocated_mb, 0), cards: u.length };
+}
 async function renderNodes() {
   $("#page").innerHTML = pageHeader("Runner 節點", "平臺環境在 Runner 上以 gVisor 執行。節點通過自我檢查（gVisor、防火牆、磁碟、探測環境）才會接環境；從原始碼部署還需要建置環境。",
     `<button class="c-btn c-btn--primary" id="new-node">${icon("plus")}<span>加入節點</span></button>`) +
-    `<section class="c-card"><div class="c-card__body c-card__body--flush"><div class="c-table-wrap"><table class="c-table">
-      <thead><tr><th>節點</th><th>狀態</th><th>自我檢查</th><th>已配置／可配置</th><th>最後回報</th><th><span class="u-sr-only">操作</span></th></tr></thead>
-      <tbody id="nodes">${skeletonRows(6)}</tbody></table></div></div></section>
+    `<div class="l-grid" id="node-stats">${Array(4).fill('<div class="c-stat"><span class="c-skeleton"></span><span class="c-skeleton"></span></div>').join("")}</div>
     <p class="c-msg c-msg--danger" id="nodes-msg" role="alert"></p>
+    <div class="c-master"><div class="c-master__list c-nodelist" id="node-list"><div class="c-nodelist__item"><span class="c-skeleton"></span></div></div>
+      <section class="c-master__detail c-card" id="node-detail" aria-live="polite"><div class="c-card__body"><span class="c-skeleton"></span></div></section></div>
     <section class="c-card"><div class="c-card__header"><h2 class="c-card__title">自動搬移</h2></div><div class="c-card__body l-stack" id="failover-settings"><span class="c-skeleton"></span></div></section>
     <section class="c-card"><div class="c-card__header"><h2 class="c-card__title">建置資源</h2></div><div class="c-card__body l-stack" id="build-settings"><span class="c-skeleton"></span></div></section>`;
   $("#new-node").addEventListener("click", openJoin);
   drawFailoverSettings();
   drawBuildSettings();
-  let nodes;
-  try { nodes = await api("/api/admin/nodes"); showMsg($("#nodes-msg"), null); }
-  catch (err) { return showMsg($("#nodes-msg"), err); }
-  $("#nodes").innerHTML = nodes.map((n) => {
-    const sp = n.specs;
-    const check = sp.isolation
-      ? `${tag("shield", "success", "隔離通過（gVisor、防火牆）")} ${sp.buildkit ? tag("box", "success", "可建置") : tag("box", "warning", "未安裝建置環境")}`
-      : `${tag("x", "danger", "自我檢查未通過")}<div class="c-table__secondary">${esc(sp.self_check || "")}</div>`;
-    // ADR 0022：GPU
-    const gpus = sp.gpus || [];
-    const gpu = !gpus.length ? ""
-      : sp.gpu_ready
-        ? ` ${tag("cpu", "success", `GPU 就緒：驅動 ${sp.gpu_driver || ""}，以 gVisor nvproxy 執行`)}<div class="c-table__secondary">${gpus.map((g) => `${esc(g.name)} · ${Math.round(g.memory_mb / 1024)} GB`).join("、")}</div>`
-        : ` ${tag("cpu", "warning", "GPU 未就緒")}<div class="c-table__secondary">${esc(gpus.map((g) => g.name).join("、"))}：${esc(sp.gpu_check || "")}</div>`;
-    return `<tr data-node="${esc(n.id)}">
-      <td><div class="c-table__primary">${esc(n.name)}</div><div class="c-table__secondary u-mono">${esc(n.id)} · ${sp.cpu_cores} 核 · ${(sp.memory_bytes / GB).toFixed(0)} GB · 磁碟剩 ${(sp.disk_free_bytes / GB).toFixed(0)} GB · agent ${esc(sp.agent_version)}${sp.agent_commit ? ` ${esc(sp.agent_commit)}` : ""}${sp.agent_commit && sp.agent_commit !== "dev" && BUILD !== "dev" && sp.agent_commit !== BUILD ? ` ${tag("refresh", "warning", `需要更新：控制面為 ${BUILD}`)}` : ""}</div>${n.segment ? `<div class="c-table__secondary">網段群組：${esc(n.segment)}</div>` : ""}</td>
-      <td>${statusPill("node", n.status)}</td>
-      <td class="u-small">${check}${gpu}</td>
-      <td class="u-small u-nowrap u-mono">${n.allocated.cpu_millis}m / ${n.allocatable.cpu_millis}m<br>${(n.allocated.memory_bytes / GB).toFixed(1)} / ${(n.allocatable.memory_bytes / GB).toFixed(1)} GB</td>
-      <td class="u-small u-nowrap">${relTime(n.last_seen)}</td>
-      <td><div class="c-table__actions">${n.owner ? "" : `<button class="c-btn c-btn--sm" data-node-act="segment" data-segment="${esc(n.segment || "")}" data-name="${esc(n.name)}">群組</button>`}${n.status === "draining" ? `<button class="c-btn c-btn--sm" data-node-act="activate">${icon("play")}<span>啟用</span></button>` : `<button class="c-btn c-btn--sm" data-node-act="drain">${icon("stop")}<span>排空</span></button>`}</div></td></tr>`;
-  }).join("") || `<tr><td colspan="6">${empty({ iconName: "box", title: "還沒有 Runner 節點", body: "按「加入節點」產生一次性加入權杖，在 Runner 主機上執行安裝指令。" })}</td></tr>`;
+  try {
+    [nodeView.nodes, nodeView.envs] = await Promise.all([api("/api/admin/nodes"), api("/api/admin/environments")]);
+    showMsg($("#nodes-msg"), null);
+  } catch (err) { return showMsg($("#nodes-msg"), err); }
+  nodeView.nodes.sort((a, b) => nodeRank(a) - nodeRank(b) || a.name.localeCompare(b.name));
+  if (!nodeView.nodes.some((n) => n.id === nodeView.sel)) nodeView.sel = nodeView.nodes[0]?.id || null;
+  drawNodeStats();
+  drawNodeList();
+  drawNodeDetail();
+}
+function drawNodeStats() {
+  const nodes = nodeView.nodes;
+  const online = nodes.filter((n) => n.status !== "offline").length;
+  const g = nodes.map(nodeGpuTotals).reduce((s, x) => ({ total: s.total + x.total, alloc: s.alloc + x.alloc, cards: s.cards + x.cards }), { total: 0, alloc: 0, cards: 0 });
+  const issues = nodes.flatMap(realIssues);
+  const stat = (label, value, meta, cls = "") => `<div class="c-stat${cls}"><span class="c-stat__label">${label}</span><span class="c-stat__value">${value}</span><span class="c-stat__meta">${meta}</span></div>`;
+  $("#node-stats").innerHTML = stat("節點", nodes.length, `${online} 台在線`)
+    + stat("環境", nodeView.envs.length, "所有節點合計")
+    + stat("GPU 顯示記憶體已配置", g.cards ? vramText(g.alloc) : "—", g.cards ? `共 ${vramText(g.total)} · ${g.cards} 張卡` : "沒有 GPU 節點")
+    + stat("需要處理", issues.length, issues.length ? [...new Set(issues.map((i) => i.short.replace(/（.*$/, "")))].slice(0, 3).join("、") : "沒有需要處理的事項", issues.length ? " c-stat--danger" : "");
+}
+const NODE_FILTERS = [["all", "全部", () => true], ["issues", "需要處理", (n) => realIssues(n).length > 0], ["gpu", "GPU", (n) => (n.specs.gpus || []).length > 0]];
+function drawNodeList() {
+  const box = $("#node-list");
+  if (!nodeView.nodes.length) {
+    box.innerHTML = empty({ iconName: "box", title: "還沒有 Runner 節點", body: "按「加入節點」產生一次性加入權杖，在 Runner 主機上執行安裝指令。" });
+    return;
+  }
+  const test = NODE_FILTERS.find((f) => f[0] === nodeView.filter)[2];
+  const list = nodeView.nodes.filter(test);
+  const STATUS_TEXT = { active: "運作中", draining: "排空中", offline: "離線" };
+  box.innerHTML = `<div class="c-nodelist__toolbar"><div class="c-segmented" role="group" aria-label="節點篩選">${NODE_FILTERS.map(([v, l, f]) => `<button class="c-segmented__item ${nodeView.filter === v ? "is-active" : ""}" data-filter="${v}" aria-pressed="${nodeView.filter === v}">${l} ${nodeView.nodes.filter(f).length}</button>`).join("")}</div></div>
+    <div class="c-nodelist__head" aria-hidden="true"><span>CPU 已配置</span><span>記憶體已配置</span><span>GPU 已配置</span></div>
+    ${list.map((n) => {
+      const issues = nodeIssues(n), top = issues[0], count = realIssues(n).length;
+      const tone = n.status === "offline" || top?.tone === "danger" ? "danger" : top ? "warning" : "";
+      const g = nodeGpuTotals(n);
+      const cpu = pct(n.allocated.cpu_millis, n.allocatable.cpu_millis), mem = pct(n.allocated.memory_bytes, n.allocatable.memory_bytes), gpu = pct(g.alloc, g.total);
+      return `<button class="c-nodelist__item ${n.id === nodeView.sel ? "is-active" : ""}" data-node="${esc(n.id)}" aria-pressed="${n.id === nodeView.sel}">
+        <span class="c-nodelist__title"><span class="c-nodelist__dot${tone ? ` c-nodelist__dot--${tone}` : ""}"></span><strong>${esc(n.name)}</strong><span class="u-small">${STATUS_TEXT[n.status] || esc(n.status)}</span></span>
+        <span class="c-nodelist__note${top && top.tone !== "info" ? ` c-nodelist__note--${top.tone}` : ""}">${top ? esc(top.short) + (count > 1 ? ` 等 ${count} 項` : "") : "正常"}</span>
+        <span class="c-nodelist__meters">${meterHtml(cpu, `${cpu}%`)}${meterHtml(mem, `${mem}%`)}${meterHtml(gpu, `${gpu}%`, { none: !g.cards })}</span></button>`;
+    }).join("") || `<div class="c-nodelist__toolbar u-small u-muted">沒有符合的節點。</div>`}`;
+  applyMeters(box);
+}
+function drawNodeDetail() {
+  const box = $("#node-detail");
+  const n = nodeView.nodes.find((x) => x.id === nodeView.sel);
+  if (!n) { box.innerHTML = `<div class="c-card__body">${empty({ iconName: "cpu", title: "選擇一台節點", body: "" })}</div>`; return; }
+  const sp = n.specs, envs = nodeView.envs.filter((e) => e.node === n.id);
+  const STATUS = { active: ["運作中", "success"], draining: ["排空中", "warning"], offline: ["離線", "danger"] };
+  const [sLabel, sTone] = STATUS[n.status] || [n.status, ""];
+  const issues = realIssues(n);
+  const cpu = pct(n.allocated.cpu_millis, n.allocatable.cpu_millis), mem = pct(n.allocated.memory_bytes, n.allocatable.memory_bytes);
+  const live = n.status !== "offline";
+  const res = (label, p, usedP, alloc, used) => `<div class="c-resource"><span class="c-resource__label">${label}</span>${meterHtml(p, null, { stacked: true, used: usedP })}<span class="c-resource__value"><span>${alloc}</span><span class="u-small u-muted">${used}</span></span></div>`;
+  const envName = (sub) => { const e = nodeView.envs.find((x) => x.subdomain === sub); return e?.project_name || sub; };
+  const KIND = { production: "Production", staging: "Staging", verify: "驗證", system: "系統" };
+  const check = (ok, label, detail) => `<div class="c-tile ${ok ? "c-tile--success" : "c-tile--danger"}"><span class="c-tile__head">${ok ? "✓" : "✕"} ${label}</span><span class="u-small u-muted">${esc(detail)}</span></div>`;
+  const canRemove = n.status !== "active";
+  box.innerHTML = `<div class="c-card__header"><div class="l-stack"><div class="l-row"><h2 class="c-card__title">${esc(n.name)}</h2><span class="c-badge ${sTone ? `c-badge--${sTone}` : ""}"><span class="c-badge__dot"></span>${sLabel}</span></div>
+      <span class="u-small u-muted">最後回報 ${relTime(n.last_seen)}${n.segment ? ` · 網段群組 ${esc(n.segment)}` : ""}${n.owner ? " · 用戶自有設備" : ""}</span></div><span class="l-spacer"></span>
+      ${n.status === "draining" ? `<button class="c-btn" data-node-act="activate">${icon("play")}<span>啟用</span></button>` : `<button class="c-btn" data-node-act="drain">${icon("stop")}<span>排空</span></button>`}
+      <details class="c-menu"><summary class="c-btn c-btn--icon" aria-label="更多操作">⋯</summary><div class="c-menu__list" role="menu">
+        ${n.owner ? "" : `<button class="c-menu__item" role="menuitem" data-node-act="segment">網段群組…</button>`}
+        ${canRemove ? `<button class="c-menu__item c-menu__item--danger" role="menuitem" data-node-act="remove">移除節點…</button>` : ""}</div></details></div>
+    <div class="c-card__body l-stack">
+      ${issues.map((i) => banner(i.tone, "alert", esc(i.title), esc(i.body))).join("")}
+      <h3 class="c-section-title">資源</h3>
+      ${res("CPU", cpu, live ? pct(n.used.cpu_millis, n.allocatable.cpu_millis) : 0, `已配置 ${coresText(n.allocated.cpu_millis)} / ${coresText(n.allocatable.cpu_millis)}`, live ? `實際 ${coresText(n.used.cpu_millis)}` : "實際用量：無資料")}
+      ${res("記憶體", mem, live ? pct(n.used.memory_bytes, n.allocatable.memory_bytes) : 0, `已配置 ${gbText(n.allocated.memory_bytes)} / ${gbText(n.allocatable.memory_bytes)}`, live ? `實際 ${gbText(n.used.memory_bytes)}` : "實際用量：無資料")}
+      <p class="u-small u-muted">淺色為已配置給環境的量（調度依據），深色為主機實際用量（最近一次心跳）。磁碟可用 ${gbText(sp.disk_free_bytes)}。</p>
+      ${(n.gpu_usage || []).length ? `<h3 class="c-section-title">GPU 顯示記憶體</h3><div class="l-grid">${n.gpu_usage.map((g) => {
+        const p = pct(g.allocated_mb, g.memory_mb), full = g.allocated_mb >= g.memory_mb;
+        return `<div class="c-tile ${full ? "c-tile--warning" : ""}"><span class="c-tile__head"><span>GPU ${g.index} · ${esc(g.name)}</span><span>${full ? (g.allocated_mb > g.memory_mb ? "超額 " : "已滿 ") : ""}${vramText(g.allocated_mb)} / ${vramText(g.memory_mb)}</span></span>${meterHtml(p, null, { warn: full })}
+          <span class="u-small u-muted">${g.envs.length ? g.envs.map((e) => `${esc(envName(e.env))}／${esc(e.service)} ${vramText(e.memory_mb)}`).join("、") : "空閒"}</span></div>`;
+      }).join("")}</div>` : ""}
+      <h3 class="c-section-title">環境（${envs.length}）</h3>
+      ${envs.length ? `<div class="c-table-wrap"><table class="c-table c-table--stack"><thead><tr><th>專案</th><th>狀態</th><th>GPU</th><th><span class="u-sr-only">操作</span></th></tr></thead><tbody>${envs.map((e) => `<tr>
+          <td><div class="c-table__primary">${esc(e.project_name || "系統服務")} · ${esc(KIND[e.kind] || e.kind)}</div><div class="c-table__secondary u-mono">${esc(e.hostname)}</div></td>
+          <td data-label="狀態">${statusPill("deploy", e.status)}</td>
+          <td data-label="GPU" class="u-small">${e.gpus.length ? e.gpus.map((g) => `GPU ${g.index}（${esc(g.service)}）`).join("、") : "—"}</td>
+          <td><div class="c-table__actions">${e.project && (e.kind === "production" || e.kind === "staging") ? `<button class="c-btn c-btn--sm" data-migrate="${esc(e.subdomain)}" data-host="${esc(e.hostname)}">遷移</button>` : ""}</div></td></tr>`).join("")}</tbody></table></div>` : `<p class="u-small u-muted">這個節點目前沒有環境。</p>`}
+      <h3 class="c-section-title">自我檢查</h3>
+      <div class="l-grid">${check(sp.isolation, "隔離", sp.isolation ? "gVisor、防火牆、磁碟、探測環境" : sp.self_check || "未通過")}${check(sp.buildkit, "建置環境", sp.buildkit ? "BuildKit 與建置網路就緒" : "未安裝，不能從原始碼部署")}${(sp.gpus || []).length ? check(sp.gpu_ready, "GPU", sp.gpu_ready ? `驅動 ${sp.gpu_driver || ""}，以 gVisor nvproxy 執行` : sp.gpu_check || "未就緒") : ""}</div>
+      <details><summary class="c-section-title">主機資訊</summary><dl class="c-kv">
+        <dt class="c-kv__key">節點 ID</dt><dd class="c-kv__value u-mono">${esc(n.id)}</dd>
+        <dt class="c-kv__key">作業系統</dt><dd class="c-kv__value">${esc(sp.os)} · ${esc(sp.arch)}</dd>
+        <dt class="c-kv__key">主機規格</dt><dd class="c-kv__value">${sp.cpu_cores} 核 · ${(sp.memory_bytes / GB).toFixed(0)} GB</dd>
+        <dt class="c-kv__key">agent</dt><dd class="c-kv__value u-mono">${esc(sp.agent_version)}${sp.agent_commit ? ` (${esc(sp.agent_commit)})` : ""}</dd>
+        ${sp.gpu_driver ? `<dt class="c-kv__key">GPU 驅動</dt><dd class="c-kv__value u-mono">${esc(sp.gpu_driver)}</dd>` : ""}
+        <dt class="c-kv__key">加入時間</dt><dd class="c-kv__value">${esc(UI.ts(n.created_at))}</dd></dl></details>
+    </div>`;
+  applyMeters(box);
 }
 document.addEventListener("click", async (e) => {
-  const b = e.target.closest("#nodes [data-node-act]"); if (!b) return;
-  const id = b.closest("tr").dataset.node;
-  if (b.dataset.nodeAct === "segment") return openNodeSegment(id, b.dataset.name, b.dataset.segment);
-  try { await busy(b, api(`/api/admin/nodes/${encodeURIComponent(id)}/${b.dataset.nodeAct}`, { method: "POST" })); toast(b.dataset.nodeAct === "drain" ? "已排空，不再接新環境" : "已啟用"); renderNodes(); }
-  catch (err) { toast(err.message, "danger"); }
+  if (currentPage() !== "nodes") return;
+  const f = e.target.closest("#node-list [data-filter]");
+  if (f) { nodeView.filter = f.dataset.filter; drawNodeList(); return; }
+  const item = e.target.closest("#node-list [data-node]");
+  if (item) { nodeView.sel = item.dataset.node; drawNodeList(); drawNodeDetail(); $("#node-detail").scrollIntoView({ block: "nearest", behavior: "smooth" }); return; }
+  const mg = e.target.closest("#node-detail [data-migrate]");
+  if (mg) return openMigrate(mg.dataset.migrate, mg.dataset.host, nodeView.sel);
+  const b = e.target.closest("#node-detail [data-node-act]"); if (!b) return;
+  const n = nodeView.nodes.find((x) => x.id === nodeView.sel); if (!n) return;
+  b.closest("details")?.removeAttribute("open");
+  const act = b.dataset.nodeAct;
+  if (act === "segment") return openNodeSegment(n.id, n.name, n.segment || "");
+  try {
+    if (act === "remove") {
+      if (!(await confirmDialog({ title: `移除 ${n.name}？`, body: "節點權杖會失效，主機上的 agent 無法再連線。節點上還有環境時不能移除。", confirmText: "移除節點" }))) return;
+      await api(`/api/admin/nodes/${encodeURIComponent(n.id)}`, { method: "DELETE" });
+      toast("已移除節點"); nodeView.sel = null;
+    } else {
+      await busy(b, api(`/api/admin/nodes/${encodeURIComponent(n.id)}/${act}`, { method: "POST" }));
+      toast(act === "drain" ? "已排空，不再接新環境" : "已啟用");
+    }
+    renderNodes();
+  } catch (err) { toast(err.message, "danger"); }
 });
+/** 遷移抽屜：選目標節點 → 預檢（阻擋／警示）→ 有警示時確認後執行（FR-OPS-22，ADR 0048） */
+async function openMigrate(sub, host, from) {
+  const dr = drawer({ title: `遷移 ${host}`, subtitle: "以目前上線的版本在目標節點重建；子網域、用戶網域與專屬 IP 不變。", onClose: () => currentPage() === "nodes" && renderNodes() });
+  dr.body.innerHTML = `<span class="c-skeleton"></span>`;
+  let nodes;
+  try { nodes = (await api("/api/admin/nodes")).filter((n) => !n.owner && n.id !== from); }
+  catch (err) { dr.body.innerHTML = `<p class="c-msg c-msg--danger">${esc(err.message)}</p>`; return; }
+  if (!nodes.length) { dr.body.innerHTML = empty({ iconName: "cpu", title: "沒有其他平臺節點", body: "先加入另一個 Runner 節點才能遷移。" }); return; }
+  const free = (n) => `${n.allocatable.cpu_millis - n.allocated.cpu_millis}m · ${((n.allocatable.memory_bytes - n.allocated.memory_bytes) / GB).toFixed(1)} GB 可配置`;
+  dr.body.innerHTML = `<div class="l-stack">
+    <label class="c-field"><span class="c-field__label">目標節點</span><select class="c-select" id="mg-node">${nodes.map((n) => `<option value="${esc(n.id)}">${esc(n.name)}（${esc(n.status === "active" ? free(n) : n.status)}）</option>`).join("")}</select></label>
+    <div class="l-stack" id="mg-check"><span class="c-skeleton"></span></div>
+    <span class="c-field__error" id="mg-err" role="alert"></span>
+    <div class="l-row"><span class="l-spacer"></span><button class="c-btn c-btn--primary" id="mg-go" disabled>${icon("refresh")}<span>遷移</span></button></div></div>`;
+  let check = null;
+  const run = async () => {
+    const node = $("#mg-node", dr.el).value;
+    check = null; $("#mg-go", dr.el).disabled = true; showMsg($("#mg-err", dr.el), null);
+    $("#mg-check", dr.el).innerHTML = `<span class="c-skeleton"></span>`;
+    try {
+      const c = await api(`/api/admin/environments/${encodeURIComponent(sub)}/migrate?node=${encodeURIComponent(node)}`);
+      if (node !== $("#mg-node", dr.el).value) return;
+      check = c;
+      const lines = (list) => list.map((x) => esc(x.text)).join("<br>");
+      const gpus = c.gpus.length ? `<p class="u-small">GPU：${c.gpus.map((g) => `<span class="u-mono">${esc(g.service)}</span> → GPU ${g.index}（${+(g.memory_mb / 1024).toFixed(1)} GB）`).join("、")}</p>` : "";
+      $("#mg-check", dr.el).innerHTML = (c.blockers.length ? banner("danger", "x", "不能遷移到這個節點", lines(c.blockers)) : "")
+        + banner("warning", "alert", c.blockers.length ? "其他提醒" : "遷移前請確認", lines(c.warnings)) + gpus;
+      $("#mg-go", dr.el).disabled = c.blockers.length > 0;
+    } catch (err) { $("#mg-check", dr.el).innerHTML = ""; showMsg($("#mg-err", dr.el), err); }
+  };
+  $("#mg-node", dr.el).addEventListener("change", run);
+  run();
+  $("#mg-go", dr.el).addEventListener("click", async (e) => {
+    if (!check) return;
+    const risks = check.warnings.filter((w) => w.code !== "downtime");
+    const name = $("#mg-node", dr.el).selectedOptions[0].textContent.replace(/（.*$/, "");
+    const ok = await confirmDialog({
+      title: `把 ${host} 遷移到 ${name}？`,
+      html: `${risks.length ? `<p>這次遷移有下列風險：</p>${banner("warning", "alert", `${risks.length} 項需要確認`, risks.map((w) => esc(w.text)).join("<br>"))}` : ""}<p class="u-muted">${esc(check.warnings.find((w) => w.code === "downtime")?.text || "")}</p>`,
+      confirmText: risks.length ? "仍要遷移" : "遷移", tone: risks.length ? "danger" : "primary",
+    });
+    if (!ok) return;
+    try {
+      await busy(e.currentTarget, api(`/api/admin/environments/${encodeURIComponent(sub)}/migrate`, { method: "POST", body: { node: $("#mg-node", dr.el).value, confirm: true } }));
+      toast("已開始遷移"); dr.close();
+    } catch (err) { showMsg($("#mg-err", dr.el), err); }
+  });
+}
 /** 節點的網段群組（FR-OPS-19，ADR 0042） */
 function openNodeSegment(id, name, segment) {
   const dr = drawer({ title: `${name} 的網段群組`, subtitle: "同一個群組的節點必須在同一個網段。群組內的專屬 IP 會掛在環境所在的節點上，流量不經 Edge。", onClose: () => currentPage() === "nodes" && renderNodes() });

@@ -251,7 +251,8 @@ pub(crate) async fn start(
     }
 
     let need = t.need;
-    let (node, index) = envs::place(s, need, None, true, t.gpu).await?;
+    // ADR 0047：驗證略過同專案 production／staging 的 GPU 配置
+    let envs::Placed { node, index, gpus } = envs::place(s, need, None, true, &deploy::envs_gpu(&t.gpu, &p.id, true)).await?;
     let (subdomain, hostname) = super::admin::new_env_id(s, EnvKind::Verify).await?;
     let vars = super::vars::for_verify(s, &p.id, &t.compose, pr.is_none()).await?;
     let auth_header = match p.installation_id {
@@ -278,7 +279,7 @@ pub(crate) async fn start(
     // 驗證環境：不屬於專案（不受 production 唯一限制）、不進路由
     sqlx::query(
         "INSERT INTO environments (subdomain, hostname, kind, node, subnet_index, compose, public_service, public_port, cpu_millis, memory_bytes, \
-         status, created_by, created_at, updated_at, commit_sha) VALUES (?, ?, 'verify', ?, ?, ?, ?, ?, ?, ?, 'deploying', ?, ?, ?, ?)",
+         status, created_by, created_at, updated_at, commit_sha, gpus) VALUES (?, ?, 'verify', ?, ?, ?, ?, ?, ?, ?, 'deploying', ?, ?, ?, ?, ?)",
     )
     .bind(&subdomain)
     .bind(&hostname)
@@ -293,6 +294,7 @@ pub(crate) async fn start(
     .bind(ts)
     .bind(ts)
     .bind(&t.commit)
+    .bind(super::gpu::to_json(&gpus))
     .execute(&mut *tx)
     .await?;
     sqlx::query(
@@ -376,6 +378,7 @@ pub(crate) async fn start(
                     limits: t.limits.clone(),
                     strategy: String::new(),
                     public_port: 0,
+                    gpus,
                 },
                 public_port: t.public_port as u16,
                 test: t.verify.test.as_ref().map(cmd),

@@ -13,6 +13,42 @@ pub const RUNTIME: &str = "runsc";
 pub const RUNTIME_GPU: &str = "runsc-gpu";
 /// GPU 以 CDI 裝置掛入（`runner-setup.sh` 產生 `/etc/cdi/caloud-gpu.json`，ADR 0022）
 pub const GPU_DEVICE: &str = "caloud.dev/gpu=all";
+/// 注入 GPU 服務的配置量（MB，ADR 0047）
+pub const GPU_MEMORY_VAR: &str = "CALOUD_GPU_MEMORY_MB";
+/// `x-caloud.gpu_memory` 的下限（MB，ADR 0047）
+pub const MIN_GPU_MEMORY_MB: u64 = 256;
+
+/// 分到第 `index` 張卡時的 CDI 裝置（`nvidia-ctk cdi generate` 預設以索引命名，ADR 0047）
+pub fn gpu_device(index: Option<u32>) -> String {
+    match index {
+        Some(i) => format!("caloud.dev/gpu={i}"),
+        None => GPU_DEVICE.into(),
+    }
+}
+
+/// 服務宣告的顯示記憶體（`x-caloud.gpu_memory`，FR-ENV-21，ADR 0047）：沒有宣告為 None，格式錯誤回傳說明
+pub fn gpu_memory_mb(name: &str, svc: &Value) -> Result<Option<u64>, String> {
+    let Some(v) = svc.get("x-caloud").and_then(|x| x.get("gpu_memory")) else {
+        return Ok(None);
+    };
+    match parse_memory_mb(v) {
+        Some(mb) if mb >= MIN_GPU_MEMORY_MB => Ok(Some(mb)),
+        Some(_) => Err(format!("`{name}` 的 x-caloud.gpu_memory 至少要 {MIN_GPU_MEMORY_MB} MB。")),
+        None => Err(format!(
+            "`{name}` 的 x-caloud.gpu_memory 格式不正確，請寫成 12g 或 8192m 這類寫法。"
+        )),
+    }
+}
+
+/// 每個 GPU 服務宣告的顯示記憶體（依 compose 順序，ADR 0047）
+pub fn gpu_memory(compose: &ValidatedCompose) -> Result<Vec<(String, Option<u64>)>, String> {
+    compose
+        .services
+        .iter()
+        .filter(|s| compose.gpu_services.contains(s))
+        .map(|name| Ok((name.clone(), gpu_memory_mb(name, &compose.doc["services"][name.as_str()])?)))
+        .collect()
+}
 
 /// 是否有服務宣告 GPU（ADR 0022）
 pub fn needs_gpu(compose: &ValidatedCompose) -> bool {
@@ -127,6 +163,8 @@ pub struct Limits {
     pub cpus: f64,
     pub memory_mb: u64,
     pub pids: u32,
+    /// GPU 服務分到的卡與配置量（ADR 0047）；None 掛全部的卡
+    pub gpu: Option<(u32, u64)>,
 }
 
 impl Default for Limits {
@@ -135,6 +173,7 @@ impl Default for Limits {
             cpus: 1.0,
             memory_mb: 1024,
             pids: 512,
+            gpu: None,
         }
     }
 }
@@ -322,7 +361,11 @@ pub fn env_override_slot(
         }
         if gpu {
             svc.insert("runtime".into(), RUNTIME_GPU.into());
-            svc.insert("devices".into(), Value::Sequence(vec![GPU_DEVICE.into()]));
+            // ADR 0047：只掛分到的那張卡
+            svc.insert(
+                "devices".into(),
+                Value::Sequence(vec![gpu_device(limits.gpu.map(|(i, _)| i)).into()]),
+            );
         } else {
             svc.insert("runtime".into(), RUNTIME.into());
         }
@@ -347,11 +390,16 @@ pub fn env_override_slot(
             labels.insert("io.caloud.slot".into(), "b".into());
         }
         svc.insert("labels".into(), Value::Mapping(labels));
-        if let Some((_, names)) = inject.iter().find(|(s, _)| s == name).filter(|(_, n)| !n.is_empty()) {
-            svc.insert(
-                "environment".into(),
-                Value::Sequence(names.iter().map(|n| Value::String(n.clone())).collect()),
-            );
+        let mut env: Vec<Value> = inject
+            .iter()
+            .find(|(s, _)| s == name)
+            .map(|(_, n)| n.iter().map(|n| Value::String(n.clone())).collect())
+            .unwrap_or_default();
+        if let Some((_, mb)) = limits.gpu.filter(|_| gpu) {
+            env.push(Value::String(format!("{GPU_MEMORY_VAR}={mb}")));
+        }
+        if !env.is_empty() {
+            svc.insert("environment".into(), Value::Sequence(env));
         }
         services.insert(name.as_str().into(), Value::Mapping(svc));
     }
@@ -571,6 +619,57 @@ mod tests {
         assert!(declares_gpu(y) && !declares_gpu("services: {web: {image: y}}") && !declares_gpu("::"));
     }
 
+    // FR-ENV-21：顯示記憶體宣告、只掛分到的卡並注入配置量
+    #[test]
+    fn gpu_memory_declaration_and_single_card() {
+        let y = "services:\n  llm:\n    image: x\n    environment: [A=1]\n    deploy: {resources: {reservations: {devices: [{capabilities: [gpu]}]}}}\n    x-caloud: {gpu_memory: 12g}\n  tts:\n    image: x\n    deploy: {resources: {reservations: {devices: [{capabilities: [gpu]}]}}}\n  web:\n    image: y\n    x-caloud: {gpu_memory: 4g}\n";
+        let c = validate_with(y, Policy::platform(0)).unwrap();
+        assert_eq!(gpu_memory(&c).unwrap(), vec![("llm".into(), Some(12_288)), ("tts".into(), None)]);
+        let bad = y.replace("12g", "lots");
+        assert!(gpu_memory(&validate_with(&bad, Policy::platform(0)).unwrap())
+            .unwrap_err()
+            .contains("llm"));
+        let small = y.replace("12g", "100m");
+        assert!(gpu_memory(&validate_with(&small, Policy::platform(0)).unwrap())
+            .unwrap_err()
+            .contains("256"));
+        let per = vec![(
+            "llm".to_string(),
+            Limits {
+                gpu: Some((1, 12_288)),
+                ..Limits::default()
+            },
+        )];
+        let o = env_override_slot(
+            "g1g1g1g1",
+            &c,
+            &EnvNet::new(1).unwrap(),
+            Limits::default(),
+            &per,
+            &[("llm".into(), vec!["SECRET".into()])],
+            None,
+        )
+        .unwrap();
+        let d: Value = serde_yaml::from_str(&o).unwrap();
+        assert_eq!(d["services"]["llm"]["devices"][0], "caloud.dev/gpu=1");
+        assert_eq!(d["services"]["llm"]["environment"][0], "SECRET");
+        assert_eq!(d["services"]["llm"]["environment"][1], "CALOUD_GPU_MEMORY_MB=12288");
+        // 沒有分卡資訊的 GPU 服務維持全部的卡、不注入
+        assert_eq!(d["services"]["tts"]["devices"][0], GPU_DEVICE);
+        assert!(d["services"]["tts"].get("environment").is_none());
+        // 非 GPU 服務即使有分卡資訊也不掛
+        let per = vec![(
+            "web".to_string(),
+            Limits {
+                gpu: Some((0, 1)),
+                ..Limits::default()
+            },
+        )];
+        let o = env_override_slot("g1g1g1g1", &c, &EnvNet::new(1).unwrap(), Limits::default(), &per, &[], None).unwrap();
+        let d: Value = serde_yaml::from_str(&o).unwrap();
+        assert!(d["services"]["web"].get("devices").is_none() && d["services"]["web"].get("environment").is_none());
+    }
+
     // ADR 0025：compose 宣告的資源、各服務的上限
     #[test]
     fn declared_and_per_service_limits() {
@@ -606,6 +705,7 @@ mod tests {
             cpus: 4.0,
             memory_mb: 8192,
             pids: 512,
+            gpu: None,
         };
         let o = env_override_limits(
             "l1l1l1l1",

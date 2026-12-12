@@ -91,6 +91,18 @@ pub struct EnvSpec {
     /// 對外服務的 port：藍綠時探測新 slot（ADR 0031）；0＝不探測
     #[serde(default, skip_serializing_if = "is_zero")]
     pub public_port: u16,
+    /// GPU 服務分到的卡（FR-ENV-21，ADR 0047）；沒有列出的 GPU 服務掛全部的卡
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub gpus: Vec<GpuAssign>,
+}
+
+/// GPU 服務分到的卡（ADR 0047）；`index` 為節點 `specs.gpus` 的順序（即 CDI 裝置名稱）
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GpuAssign {
+    pub service: String,
+    pub index: u32,
+    /// 配置的顯示記憶體；沒有宣告的服務為整張卡
+    pub memory_mb: u64,
 }
 
 fn is_zero(n: &u16) -> bool {
@@ -401,6 +413,10 @@ pub enum ServerMsg {
         env: Box<EnvSpec>,
     },
     Destroy {
+        env_id: String,
+    },
+    /// 環境已遷移到其他節點：停止並標為殘留環境（保留 volume，FR-OPS-22，ADR 0048）
+    Release {
         env_id: String,
     },
     /// 暫停：停止容器，保留容器與 volume（ADR 0026）

@@ -877,6 +877,27 @@ fn gpu_detection() {
     assert!(a.compose.as_deref().unwrap().contains("capabilities"));
     assert!(a.findings.iter().any(|f| f.key == "gpu" && f.confidence == Confidence::High));
 
+    // FR-ENV-21：x-caloud.gpu_memory 保留在 compose，並說明需求
+    let declared = compose.replace(
+        "capabilities: [gpu]}]}}}\n",
+        "capabilities: [gpu]}]}}}\n    x-caloud: {gpu_memory: 12g}\n",
+    );
+    let r = Repo::new(
+        "gpu-memory",
+        &[
+            ("docker-compose.yml", declared.as_str()),
+            ("Dockerfile", "FROM nvidia/cuda:12.4.1-runtime-ubuntu22.04\nEXPOSE 8000\n"),
+        ],
+    );
+    let a = r.analyze("");
+    assert!(a.errors.is_empty(), "{:?}", a.errors);
+    assert!(a.compose.as_deref().unwrap().contains("gpu_memory: 12g"), "{:?}", a.compose);
+    assert!(
+        a.findings.iter().any(|f| f.key == "gpu" && f.message.contains("12.0 GB")),
+        "{:?}",
+        a.findings
+    );
+
     // 只有 Dockerfile：CUDA 基底映像 → 自動加上宣告，低信心待確認
     let r = Repo::new(
         "gpu-dockerfile",

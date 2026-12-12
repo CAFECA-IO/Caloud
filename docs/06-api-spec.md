@@ -404,9 +404,29 @@ Caloud 是 `/mcp` 的 OAuth 2.1 授權伺服器（FR-MCP-14）。`<origin>` 為 
 | GET | `/api/admin/environments` | admin+ | FR-OPS-13 |
 | POST | `/api/admin/environments` | admin+ | FR-OPS-13 |
 | DELETE | `/api/admin/environments/{subdomain}` | admin+ | FR-OPS-13 |
+| GET | `/api/admin/environments/{subdomain}/migrate` | admin+ | FR-OPS-22 |
+| POST | `/api/admin/environments/{subdomain}/migrate` | admin+ | FR-OPS-22 |
 | GET | `/api/admin/certificates` | admin+ | FR-OPS-10、FR-DOM-05 |
 | GET | `/api/admin/github-app` | admin+ | FR-GH-05 |
 | PUT | `/api/admin/github-app` | admin+ | FR-GH-05 |
+
+**遷移環境**（FR-OPS-22，[ADR 0048](adr/0048-admin-migrate.md)）
+
+**GET /api/admin/environments/{subdomain}/migrate?node=<id>** → `200`：預檢，不做變更。
+
+```json
+{ "env": "k2m9xq7a", "from": "node-a", "to": "node-b",
+  "blockers": [{ "code": "target_gpu", "text": "目標節點的 GPU 沒有就緒。" }],
+  "warnings": [{ "code": "volume_data", "text": "…" }, { "code": "downtime", "text": "…" }],
+  "gpus": [{ "service": "llm", "index": 0, "memory_mb": 12288 }] }
+```
+
+- `blockers` 代碼：`same_node`、`kind`、`target_owner`、`target_offline`、`target_check`、`target_gpu`、`busy`、`segment`、`subnet`、`config`；有任何一項不能遷移。
+- `warnings` 代碼：`volume_data`、`capacity`、`gpu_memory`、`source_offline`、`downtime`（一律出現）。
+- `gpus`：在目標節點預計分到的卡（ADR 0047）；沒有 GPU 服務時為空。
+- 環境或節點不存在 → `404`。
+
+**POST /api/admin/environments/{subdomain}/migrate** `{ "node": "<id>", "confirm": true }` → `202 Environment`：重新預檢；有阻擋 → `409`（訊息為第一項阻擋）；有 `downtime` 以外的警示而 `confirm` 不是 `true` → `409`（訊息列出警示）。通過後改到目標節點、原節點在線時送 `stop` 與 `release`、以觸發者 `migrate` 部署。稽核 `env_migrate`（`環境 來源 → 目標; warnings=代碼…`）。
 
 **DomainPool**
 
@@ -452,11 +472,14 @@ Caloud 是 `/mcp` 的 OAuth 2.1 授權伺服器（FR-MCP-14）。`<origin>` 為 
   "allocatable": { "cpu_millis": 14400, "memory_bytes": 61847529062 },
   "allocated": { "cpu_millis": 0, "memory_bytes": 0 },
   "used": { "cpu_millis": 820, "memory_bytes": 2147483648 },
-  "last_seen": 0, "created_at": 0 }
+  "gpu_usage": [ { "index": 0, "name": "NVIDIA GeForce RTX 4060 Ti", "memory_mb": 16380, "allocated_mb": 12288,
+                   "envs": [ { "env": "k2m9xq7a", "hostname": "k2m9xq7a.caloud.tw", "service": "llm", "memory_mb": 12288 } ] } ],
+  "env_count": 3, "last_seen": 0, "created_at": 0 }
 ```
 
 - `status`：`active` | `draining` | `offline`。`owner` 為 null 表示平臺節點（自有設備見 M7）。
 - `allocatable` 為偵測規格保留 10% 給主機後的可配置量，由控制面計算（FR-OPS-08）；`allocated` 為調度已配置量；`used` 為最近一次心跳回報的主機用量。
+- `gpu_usage`（ADR 0047）：每張卡的顯示記憶體總量、已配置量與分到這張卡的環境服務；`env_count`：節點上的環境數。
 
 **POST /api/admin/nodes/join-tokens** `{ "expires_in_minutes": 60 }` → `201 { "token": "caloud_join_…", "expires_at": 0 }`：一次性加入權杖，只在此回應出現；`expires_in_minutes` 1–60，預設 60。
 
@@ -547,8 +570,11 @@ Caloud 是 `/mcp` 的 OAuth 2.1 授權伺服器（FR-MCP-14）。`<origin>` 為 
 { "subdomain": "k2m9xq7a4tz1ab3c", "hostname": "k2m9xq7a4tz1ab3c.caloud.tw", "kind": "verify",
   "node": "uuid", "subnet_index": 0, "status": "running", "error": null,
   "public_service": "web", "public_port": 80, "services": [ { "name": "web", "ip": "10.240.0.10" } ],
+  "project": "uuid", "project_name": "LLM Studio", "gpus": [ { "service": "llm", "index": 0, "memory_mb": 12288 } ],
   "created_by": "0x…", "created_at": 0, "updated_at": 0 }
 ```
+
+- `project`、`project_name`：所屬專案與名稱（M7-63，後台節點頁顯示用）；維運者開的環境為 null。`gpus`：GPU 服務分到的卡（ADR 0047）。
 
 - `status`：`deploying` → `running` | `failed`；刪除時 `destroying`，agent 回報後紀錄移除。
 - **POST** `{ "kind", "compose_yaml", "public_service", "public_port", "node_id"? }` → `201 Environment`（`deploying`）：
@@ -586,6 +612,7 @@ Caloud 是 `/mcp` 的 OAuth 2.1 授權伺服器（FR-MCP-14）。`<origin>` 為 
 | PUT | `/api/projects/{id}/analysis` | 擁有者 | FR-AN-03、FR-AN-04 |
 | GET | `/api/projects/{id}/volume-fix` | 擁有者 | FR-ENV-15 |
 | PUT | `/api/projects/{id}/limits` | admin+ | FR-ENV-16 |
+| PUT | `/api/projects/{id}/gpu` | 擁有者 | FR-ENV-21 |
 | POST | `/api/projects/{id}/pause` | 擁有者 | FR-ENV-17 |
 | POST | `/api/projects/{id}/resume` | 擁有者 | FR-ENV-17 |
 | POST | `/api/projects/{id}/staging` | 擁有者 | FR-ENV-02 |
@@ -779,6 +806,19 @@ Caloud 是 `/mcp` 的 OAuth 2.1 授權伺服器（FR-MCP-14）。`<origin>` 為 
 - **PUT /api/projects/{id}/limits** `{ "memory_mb": 16384 | null, "cpus": 8 | null }` → `200`（同 `limits`）：admin+（member `403`）；範圍：記憶體 1024–131072、CPU 1–64（`400`）；稽核 `project_limits`。
 - 確認設定、加上 volume 時宣告超過上限回 `400`；部署、驗證時回 `409`。部署給 agent 的 `EnvSpec` 帶 `limits: [ { "service", "memory_mb", "cpu_millis" } ]`。
 
+**GPU 顯示記憶體**（FR-ENV-21，[ADR 0047](adr/0047-gpu-memory.md)）：`GET /api/projects/{id}` 另回 `gpu`：
+
+```json
+{ "services": [ { "service": "llm", "memory_mb": 12288, "error": null } ],
+  "assigned": [ { "env": "production", "node": "gpu-1", "service": "llm", "index": 0, "card": "NVIDIA L4", "memory_mb": 12288 } ],
+  "largest_card_mb": 24576 }
+```
+
+- `services` 依確認的有效 compose 的 GPU 服務列出；`memory_mb` 為 `x-caloud.gpu_memory`（null＝獨占一張卡）；`error` 為格式錯誤的說明。沒有 GPU 服務時為空陣列。
+- `assigned`：production／staging 目前分到的卡；`largest_card_mb`：平臺 GPU 節點上最大一張卡（沒有時 null）。
+- **PUT /api/projects/{id}/gpu** `{ "services": [ { "service": "llm", "memory_mb": 12288 | null } ] }` → `200`（同 `gpu`）：寫進確認的 compose（`x-caloud.gpu_memory: <MB>m`；null 移除），下次部署生效；服務不存在或不是 GPU 服務、`memory_mb` 不在 256–262144 → `400`；未確認 → `409`。稽核 `project_gpu`（`服務=需求…`）。
+- 部署、驗證時沒有節點放得下 → `409`（「沒有足夠 GPU 顯示記憶體的 Runner 節點」或「超過平臺上最大的一張 GPU」）；既有環境的節點放不下 → `409`，請 Admin 遷移（FR-OPS-22）。
+
 **GET /api/projects/{id}/volume-fix?service=web&target=/app/.data** → `200 { "volume": "web-data", "before": "services: …", "after": "services: …" }`（FR-ENV-15，ADR 0024）：以確認的有效 compose 產生加上具名 volume 的修改；服務不存在、目標不是絕對路徑或已有掛載回 `400`；未確認回 `409`。
 
 **POST /api/projects/{id}/volume-fix** `{ "service": "web", "target": "/app/.data", "deploy": false }` → `200 { "volume": "web-data", "deployment": Deployment | null, "verification": Verification | null }`：以平臺政策檢查後寫入確認的解析（成為編輯過的 compose），稽核 `project_volume_fix`；`deploy: true` 時接著部署（與 `POST deploy` 相同，未驗證時先驗證）。不搬移現有資料。
@@ -942,8 +982,9 @@ Caloud 是 `/mcp` 的 OAuth 2.1 授權伺服器（FR-MCP-14）。`<origin>` 為 
 | `ack` | `node_id`、`node_token`（只在以加入權杖註冊時出現）、`status`、`heartbeat_secs`、`envs`?（這個節點應該有的環境 ID） | 註冊成功。帶 `envs` 時，agent 先停止清單以外的環境（進行中的驗證除外；保留 volume 並記下時間），再開始心跳與接收工作（FR-OPS-21） |
 | `ips` | `release_after_secs`、`ips`：`[{ address, env_id, egress_subnet?, ports: [{ protocol, port, target_ip, target_port }] }]` | 這個節點應該有的直連 IP 完整清單（FR-OPS-19，ADR 0042）。agent 把對外介面的位址與 `CALOUD-IP-*` 規則調整成與清單一致並回報 `ip_status`；與控制面失聯超過 `release_after_secs` 時自行移除。在註冊後、分配或轉發表變更後、路由重新載入時送出；只送給有網段群組的節點 |
 | `status` | `status` | 維運者排空或恢復節點時通知 |
-| `deploy` | `env`（`id`、`kind`、`compose`、`subnet_index`、`public_service`、`source`?、`vars`?、`build`?、`release`?、`platform_vars`?） | 部署或重新部署環境（FR-OPS-13）；agent 以平臺政策再檢查 compose。`source`（ADR 0018）：`repo_url`、`commit`、`git_ref`?、`compose_dir`、`auth_header`?；有 source 時 compose 可含 `build`（只限儲存庫內路徑與 `dockerfile_inline`），agent 先取得原始碼、在 gVisor BuildKit 建置後改寫為 image。`vars`（ADR 0019）：`[{name, value, user}]`，`docker compose up` 時放進行程環境變數；`user: true` 的名稱列入建置服務的 `environment`；build args 的 `${NAME}` 以此內插；log 與錯誤中的值遮蔽為 `***`。`build`（ADR 0021）：`{cpus, memory_mb}` 建置與沙箱資源；`release`：`[{service, command?}]` 發布前任務，以新設定 `docker compose run` 成功後才 `up`，失敗時回報 `stage: release` 並保留舊版。`platform_vars`（ADR 0023）：`[{name, value}]` 平臺提供的非秘密變數（`CALOUD_COMMIT` 等；`CALOUD_HOST`、`CALOUD_ORIGIN` 為主要網址，ADR 0045），對建置的服務同時作為執行期環境變數與 build arg，不遮蔽 |
+| `deploy` | `env`（`id`、`kind`、`compose`、`subnet_index`、`public_service`、`source`?、`vars`?、`build`?、`release`?、`platform_vars`?） | 部署或重新部署環境（FR-OPS-13）；agent 以平臺政策再檢查 compose。`source`（ADR 0018）：`repo_url`、`commit`、`git_ref`?、`compose_dir`、`auth_header`?；有 source 時 compose 可含 `build`（只限儲存庫內路徑與 `dockerfile_inline`），agent 先取得原始碼、在 gVisor BuildKit 建置後改寫為 image。`vars`（ADR 0019）：`[{name, value, user}]`，`docker compose up` 時放進行程環境變數；`user: true` 的名稱列入建置服務的 `environment`；build args 的 `${NAME}` 以此內插；log 與錯誤中的值遮蔽為 `***`。`build`（ADR 0021）：`{cpus, memory_mb}` 建置與沙箱資源；`release`：`[{service, command?}]` 發布前任務，以新設定 `docker compose run` 成功後才 `up`，失敗時回報 `stage: release` 並保留舊版。`platform_vars`（ADR 0023）：`[{name, value}]` 平臺提供的非秘密變數（`CALOUD_COMMIT` 等；`CALOUD_HOST`、`CALOUD_ORIGIN` 為主要網址，ADR 0045），對建置的服務同時作為執行期環境變數與 build arg，不遮蔽。`gpus`（ADR 0047）：`[{service, index, memory_mb}]` GPU 服務分到的卡；agent 為該服務掛 CDI 裝置 `caloud.dev/gpu=<index>` 並注入 `CALOUD_GPU_MEMORY_MB`，沒有列出的 GPU 服務掛 `caloud.dev/gpu=all` |
 | `destroy` | `env_id` | 停止並刪除環境與其 volume |
+| `release` | `env_id` | 環境已遷移到其他節點（FR-OPS-22，ADR 0048）：停止並標為殘留環境（保留 volume，7 天後刪除，同 FR-OPS-21），接著回報 `orphans`；舊版 agent 忽略 |
 | `stop` | `env_id` | 暫停：`docker compose stop`，保留容器與 volume；成功回報 `paused`，失敗回報 `failed`、`stage: pause`（ADR 0026） |
 | `start` | `env_id` | 恢復：`docker compose start`（不重建容器）；成功回報 `resumed`（附 `services`），失敗回報 `failed`、`stage: resume` |
 | `verify` | `run`（`id`、`env`（同 `deploy`，kind `verify`）、`public_port`、`test`?、`lint`?（`image`、`setup`、`command`）、`smoke`（路徑）、`keep_on_failure`） | 執行驗證的十個階段中由 agent 負責的部分並逐步回報（ADR 0020） |

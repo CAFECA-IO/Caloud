@@ -165,6 +165,16 @@ pub async fn set_limits(
     Ok(Json(crate::service::limits::set(&s, &me, &id, b).await?))
 }
 
+/// ADR 0047：GPU 顯示記憶體需求
+pub async fn set_gpu(
+    State(s): State<AppState>,
+    me: CurrentUser,
+    Path(id): Path<String>,
+    Json(b): Json<crate::service::gpu::GpuInput>,
+) -> ApiResult<Json<Value>> {
+    Ok(Json(crate::service::gpu::set(&s, &me, &id, b).await?))
+}
+
 /// ADR 0024：加上 volume 的預覽
 pub async fn volume_preview(
     State(s): State<AppState>,

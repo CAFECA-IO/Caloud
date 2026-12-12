@@ -1,6 +1,6 @@
 //! GPU 偵測（FR-ENV-13，ADR 0022）
 //!
-//! - compose 已宣告 GPU：說明分時共用；
+//! - compose 已宣告 GPU：說明顯示記憶體需求或獨占一張卡（ADR 0047）；
 //! - 解析器產生的 compose（Dockerfile、語言範本）：依 CUDA 基底映像與 GPU 依賴加上 GPU 宣告，列為低信心待確認；
 //! - 用戶自己的 compose 沒宣告但有訊號：建議自行加上，不修改用戶檔案。
 use crate::{build_dockerfile, runtime, Confidence, Ctx, Evidence, Source};
@@ -42,7 +42,7 @@ fn reservation() -> Value {
     Value::Mapping(d)
 }
 
-const SHARED: &str = "GPU 由同一節點上的環境分時共用，顯示記憶體不隔離。";
+const SHARED: &str = "沒有宣告顯示記憶體時獨占一張 GPU；可在 compose 的服務加上 `x-caloud: { gpu_memory: 12g }` 或在專案設定宣告，與其他服務共用同一張卡（ADR 0047）。";
 
 pub(crate) fn apply(cx: &mut Ctx, doc: &mut Value, source: &Source, compose_dir: &str) {
     let Some(svcs) = doc.get_mut("services").and_then(Value::as_mapping_mut) else {
@@ -60,14 +60,30 @@ pub(crate) fn apply(cx: &mut Ctx, doc: &mut Value, source: &Source, compose_dir:
     for (name, svc) in svcs.iter_mut() {
         let name = name.as_str().unwrap_or_default().to_string();
         let Some(svc) = svc.as_mapping_mut() else { continue };
+        // FR-ENV-21：顯示記憶體宣告（ADR 0047）
+        let memory = caloud_orchestrator::sandbox::gpu_memory_mb(&name, &Value::Mapping(svc.clone()));
         if declared(svc) {
+            let text = match &memory {
+                Ok(Some(mb)) => format!(
+                    "`{name}` 宣告使用 GPU、需要 {:.1} GB 顯示記憶體，會排到有一張卡放得下的 GPU 節點，以 gVisor nvproxy 執行，並注入 `CALOUD_GPU_MEMORY_MB`。",
+                    *mb as f64 / 1024.0
+                ),
+                Ok(None) => format!("`{name}` 宣告使用 GPU，會排到 GPU 節點以 gVisor nvproxy 執行。{SHARED}"),
+                Err(e) => format!("{e}部署前請修正。"),
+            };
+            let conf = if memory.is_err() { Confidence::Medium } else { Confidence::High };
+            cx.note("gpu", conf, text, vec![]);
+            continue;
+        }
+        if matches!(memory, Ok(Some(_))) {
             cx.note(
                 "gpu",
-                Confidence::High,
-                format!("`{name}` 宣告使用 GPU，會排到 GPU 節點以 gVisor nvproxy 執行。{SHARED}"),
+                Confidence::Medium,
+                format!(
+                    "`{name}` 宣告了 `x-caloud.gpu_memory` 但沒有宣告 GPU（`deploy.resources.reservations.devices`），這個宣告不會生效。"
+                ),
                 vec![],
             );
-            continue;
         }
         if !svc.contains_key("build") || svc.contains_key("profiles") {
             continue;

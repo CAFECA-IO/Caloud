@@ -48,8 +48,8 @@
 | 秘密變數 | 依環境加密保存、只寫不讀、log 遮蔽；資料庫密碼與 `${CALOUD_GEN_*}` 自動產生，任何變數都能一鍵產生隨機值（見[自動產生秘密值](#自動產生秘密值)） | ✅ |
 | 發布前任務 | migration、seed 在切換前執行，失敗保留舊版 | ✅ |
 | 建置資源與配額 | 後台設定建置 CPU、記憶體與每月建置分鐘 | ✅ |
-| GPU 服務 | 從 GitHub 匯入的專案可使用 NVIDIA GPU，在 gVisor 中以 nvproxy 執行，多個環境分時共用（見 [GPU 支援](#gpu-支援)） | ✅ |
-| Runner 節點 | 一次性權杖加入、自我檢查（隔離、防火牆、GPU）、依容量調度、排空 | ✅ |
+| GPU 服務 | 從 GitHub 匯入的專案可使用 NVIDIA GPU，在 gVisor 中以 nvproxy 執行；依宣告的顯示記憶體分配到放得下的卡（見 [GPU 支援](#gpu-支援)） | ✅ |
+| Runner 節點 | 一次性權杖加入、自我檢查（隔離、防火牆、GPU）、依容量與顯示記憶體調度、排空；Admin 可把環境遷移到指定節點（預檢後確認） | ✅ |
 | CAFECA 登入 | Passkey 簽署，後端以公開 RPC 驗證；不需 API key、不需向 CAFECA 註冊 | ✅ |
 | 第一位登入者即 Super Admin | 部署後第一個登入的人自動取得最高權限；之後的人預設「待核准」 | ✅ |
 | 切換帳號與 QR 登入 | 側欄「切換帳號」；用手機上的其他 CAFECA 身分掃 QR code 登入這台電腦 | ✅ |
@@ -518,7 +518,7 @@ volumes:
 | 項目 | 狀況 |
 | --- | --- |
 | 可用的 GPU 節點 | `cafeca-dev-004`：1 張 NVIDIA GeForce RTX 4060 Ti 16 GB，驅動 580.178.04 |
-| 執行方式 | gVisor（`runsc --nvproxy`）隔離，GPU 以 CDI 裝置 `caloud.dev/gpu=all` 掛入；已實測 CUDA 範例在 gVisor 中通過 |
+| 執行方式 | gVisor（`runsc --nvproxy`）隔離；每個 GPU 服務分到一張卡，以 CDI 裝置 `caloud.dev/gpu=<編號>` 只掛那一張（[ADR 0047](docs/adr/0047-gpu-memory.md)）；已實測 CUDA 範例在 gVisor 中通過 |
 | 誰可以用 | 所有 Member（之後依方案開放） |
 | 適用範圍 | production、staging、驗證環境，以及驗證的測試與 lint 沙箱 |
 | 不支援 | 上傳 compose 建立的 App、建置過程（Dockerfile 的 `RUN`）、漏洞掃描；graphics 與 video 能力（Vulkan、OpenGL、NVENC／NVDEC） |
@@ -539,7 +539,13 @@ services:
         reservations:
           devices:
             - capabilities: [gpu]
+    x-caloud:
+      gpu_memory: 12g   # 需要的顯示記憶體；不寫＝獨占一張卡
 ```
+
+`x-caloud.gpu_memory` 的寫法同 `mem_limit`（`12g`、`8192m`），最少 256 MB；Docker Compose 會略過 `x-` 開頭的欄位，同一份 compose 在本機照常可用。也可以在專案「設定」分頁的「GPU 顯示記憶體」卡片填寫（GB），下次部署生效。
+
+排程時，每個 GPU 服務會分到一張**放得下**的卡（同一張卡的已配置量加上需求不超過總量），只掛那一張，並注入 `CALOUD_GPU_MEMORY_MB`（配到的 MB 數）。沒有宣告的服務獨占一張卡。沒有節點放得下時，部署回「沒有足夠 GPU 顯示記憶體的 Runner 節點」；需求大於平臺上最大的一張卡時會直接說明。專案設定頁會顯示每個服務目前分到哪個節點的哪一張卡。
 
 儲存庫沒有 compose，只有 Dockerfile 或語言範本時，解析器偵測到下列訊號會自動加上宣告：
 
@@ -552,10 +558,10 @@ services:
 
 1. **只能用標準宣告。**
    - `devices` 每一項都必須是 `capabilities: [gpu]`，`driver` 只能是 `nvidia`。
-   - `count`、`device_ids`、`options` 會被忽略：一律使用節點上所有 GPU。
+   - `count`、`device_ids`、`options` 會被忽略：由平臺分卡，一個服務只用一張卡。
    - 不可使用 `devices:`（主機裝置）、`runtime`、`privileged`。
-2. **GPU 是共用的，顯示記憶體不隔離。** 同一張卡上的其他環境可能把顯示記憶體用完，你的服務也可能看得到別人的用量。請做到：
-   - **限制自己的用量**：例如 PyTorch 的 `torch.cuda.set_per_process_memory_fraction()`、TensorFlow 的 memory growth，或推論伺服器的顯示記憶體上限設定。
+2. **宣告是排程的約定，不是硬性隔離。** 有宣告用量的服務可能和其他服務共用同一張卡；用超過宣告值時，會擠到同一張卡上的其他服務。請做到：
+   - **依 `CALOUD_GPU_MEMORY_MB` 限制自己的用量**：例如 vLLM 的 `--gpu-memory-utilization`、PyTorch 的 `torch.cuda.set_per_process_memory_fraction()`、TensorFlow 的 memory growth，或推論伺服器的顯示記憶體上限設定。
    - **能處理 CUDA OOM**：失敗時回錯誤或重試，不要讓整個服務崩潰。
    - **閒置時釋放顯示記憶體**：不要預先佔滿整張卡。
 3. **只開放 compute 與 utility 能力**：CUDA、cuDNN、`nvidia-smi` 可以用；圖形 API 與硬體影音編解碼不能用。
@@ -578,6 +584,8 @@ services:
   4. 以 reload 生效，不重啟既有容器。
 - **前提**：驅動版本必須在 `runsc nvproxy list-supported-drivers` 中，否則略過 GPU 設定。
 - **更新驅動後**：`sudo /usr/local/lib/caloud/runner-setup.sh gpu-refresh` 重新產生 CDI 規格（開機與重新啟動 caloud-agent 時也會自動執行）。
+- **顯示記憶體配置**：「Runner 節點」頁列出每張卡的已配置量與使用中的環境服務。驗證環境與同專案的 production／staging 互不計入。
+- **遷移環境**（[ADR 0048](docs/adr/0048-admin-migrate.md)）：「Runner 節點」頁按「環境」→「遷移」，選目標節點後先預檢。目標離線、GPU 未就緒、網段群組不符等情況不能遷移；CPU／記憶體或顯示記憶體不足、有 volume（**資料不會搬移**，原節點保留 7 天）、原節點離線時列出警示，確認後才執行。遷移會先停原節點、再於目標節點以上線的版本重建，期間網址回「服務搬移中」。
 - **查看狀態**：`sudo scripts/runner-setup.sh status` 列出 GPU、nvproxy 支援、nvidia-ctk 與 CDI 規格；`caloud-agent --self-check` 會輸出 `gpu_ready` 與原因。
 
 ## 設定

@@ -1,4 +1,5 @@
 //! 依容量選擇節點（FR-OPS-08）。
+use crate::agent::GpuAssign;
 use serde::{Deserialize, Serialize};
 
 /// 偵測規格保留給主機自己的比例（10%）
@@ -11,11 +12,11 @@ pub struct Resources {
 }
 
 impl Resources {
-    fn fits(&self, need: Resources) -> bool {
+    pub fn fits(&self, need: Resources) -> bool {
         self.cpu_millis >= need.cpu_millis && self.memory_bytes >= need.memory_bytes
     }
 
-    fn minus(&self, other: Resources) -> Resources {
+    pub fn minus(&self, other: Resources) -> Resources {
         Resources {
             cpu_millis: self.cpu_millis.saturating_sub(other.cpu_millis),
             memory_bytes: self.memory_bytes.saturating_sub(other.memory_bytes),
@@ -96,6 +97,103 @@ pub fn choose_node<'a>(nodes: &'a [Candidate], need: Resources, target: Target<'
         .map(|(n, _)| n)
 }
 
+/// 一張 GPU 卡的容量與已配置量（ADR 0047）
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct GpuCard {
+    pub memory_mb: u64,
+    pub used_mb: u64,
+}
+
+/// GPU 服務的顯示記憶體需求；`memory_mb` 為 None 表示獨占一張卡（ADR 0047）
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GpuNeed {
+    pub service: String,
+    pub memory_mb: Option<u64>,
+}
+
+/// 放置順序：獨占整張卡的服務先放，其餘依需求由大到小；同需求依服務名稱
+fn gpu_order(needs: &[GpuNeed]) -> Vec<&GpuNeed> {
+    let mut v: Vec<&GpuNeed> = needs.iter().collect();
+    v.sort_by(|a, b| {
+        let key = |n: &GpuNeed| n.memory_mb.map_or(u64::MAX, |m| m);
+        key(b).cmp(&key(a)).then_with(|| a.service.cmp(&b.service))
+    });
+    v
+}
+
+/// FR-ENV-21：把每個 GPU 服務分到一張卡（best fit：放得下且剩餘最少，同分取索引小者）；
+/// 獨占的服務只放進還沒有配置的卡。任何一個放不下時回傳 None
+pub fn assign_gpus(cards: &[GpuCard], needs: &[GpuNeed]) -> Option<Vec<GpuAssign>> {
+    let mut used: Vec<u64> = cards.iter().map(|c| c.used_mb).collect();
+    let mut out = Vec::new();
+    for n in gpu_order(needs) {
+        let pick = cards
+            .iter()
+            .enumerate()
+            .filter_map(|(i, c)| {
+                let need = n.memory_mb.unwrap_or(c.memory_mb);
+                let fits = match n.memory_mb {
+                    None => used[i] == 0 && c.memory_mb > 0,
+                    Some(m) => c.memory_mb.saturating_sub(used[i]) >= m,
+                };
+                fits.then(|| (i, need, c.memory_mb - used[i] - need))
+            })
+            .min_by_key(|(i, _, left)| (*left, *i))?;
+        used[pick.0] += pick.1;
+        out.push(GpuAssign {
+            service: n.service.clone(),
+            index: pick.0 as u32,
+            memory_mb: pick.1,
+        });
+    }
+    out.sort_by(|a, b| a.service.cmp(&b.service));
+    Some(out)
+}
+
+/// Admin 遷移（ADR 0048）：放得下時同 [`assign_gpus`]；放不下時改選剩餘最多的卡並允許超額。
+/// 回傳（分卡結果、是否超額）；節點沒有任何卡時回傳 None
+pub fn assign_gpus_forced(cards: &[GpuCard], needs: &[GpuNeed]) -> Option<(Vec<GpuAssign>, bool)> {
+    if needs.is_empty() {
+        return Some((vec![], false));
+    }
+    if cards.is_empty() {
+        return None;
+    }
+    if let Some(a) = assign_gpus(cards, needs) {
+        return Some((a, false));
+    }
+    let mut used: Vec<i128> = cards.iter().map(|c| i128::from(c.used_mb)).collect();
+    let mut out = Vec::new();
+    for n in gpu_order(needs) {
+        let (i, c) = cards.iter().enumerate().max_by(|(i, a), (j, b)| {
+            (i128::from(a.memory_mb) - used[*i])
+                .cmp(&(i128::from(b.memory_mb) - used[*j]))
+                .then_with(|| j.cmp(i))
+        })?;
+        let need = n.memory_mb.unwrap_or(c.memory_mb);
+        used[i] += i128::from(need);
+        out.push(GpuAssign {
+            service: n.service.clone(),
+            index: i as u32,
+            memory_mb: need,
+        });
+    }
+    out.sort_by(|a, b| a.service.cmp(&b.service));
+    Some((out, true))
+}
+
+/// 各卡的已配置量：把這些環境的分卡結果加總（索引超出範圍的忽略）
+pub fn gpu_cards(capacity_mb: &[u64], assigned: &[GpuAssign]) -> Vec<GpuCard> {
+    capacity_mb
+        .iter()
+        .enumerate()
+        .map(|(i, &m)| GpuCard {
+            memory_mb: m,
+            used_mb: assigned.iter().filter(|a| a.index as usize == i).map(|a| a.memory_mb).sum(),
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -152,5 +250,80 @@ mod tests {
             node("x", None, NodeStatus::Active, 4, 8, 0, 0),
         ];
         assert_eq!(choose_node(&twins, need, Target::Platform).unwrap().id, "x");
+    }
+
+    fn cards(list: &[(u64, u64)]) -> Vec<GpuCard> {
+        list.iter().map(|&(m, u)| GpuCard { memory_mb: m, used_mb: u }).collect()
+    }
+
+    fn need(service: &str, mb: Option<u64>) -> GpuNeed {
+        GpuNeed {
+            service: service.into(),
+            memory_mb: mb,
+        }
+    }
+
+    // FR-ENV-21
+    #[test]
+    fn gpu_best_fit_and_exclusive_cards() {
+        // 兩張 24 GB，第 0 張已用 16 GB：8 GB 的服務放進剩餘最少的第 0 張
+        let c = cards(&[(24_576, 16_384), (24_576, 0)]);
+        let a = assign_gpus(&c, &[need("a", Some(8_192))]).unwrap();
+        assert_eq!((a[0].index, a[0].memory_mb), (0, 8_192));
+        // 沒有宣告的服務獨占一張還沒有配置的卡
+        let a = assign_gpus(&c, &[need("llm", None)]).unwrap();
+        assert_eq!((a[0].index, a[0].memory_mb), (1, 24_576));
+        // 兩個獨占的服務只剩一張空卡 → 放不下
+        assert!(assign_gpus(&c, &[need("x", None), need("y", None)]).is_none());
+        // 大的先放：16 GB 放進空卡、8 GB 放進第 0 張
+        let a = assign_gpus(&c, &[need("s", Some(8_192)), need("b", Some(16_384))]).unwrap();
+        assert_eq!(
+            a.iter().map(|x| (x.service.as_str(), x.index)).collect::<Vec<_>>(),
+            vec![("b", 1), ("s", 0)]
+        );
+        // 單一服務超過一張卡 → 不跨卡
+        assert!(assign_gpus(&c, &[need("huge", Some(30_000))]).is_none());
+        // 沒有 GPU 服務 → 空
+        assert_eq!(assign_gpus(&c, &[]).unwrap(), vec![]);
+    }
+
+    // FR-ENV-21
+    #[test]
+    fn gpu_usage_sums_assignments() {
+        let used = gpu_cards(
+            &[24_576, 16_384],
+            &[
+                GpuAssign {
+                    service: "a".into(),
+                    index: 1,
+                    memory_mb: 4_096,
+                },
+                GpuAssign {
+                    service: "b".into(),
+                    index: 1,
+                    memory_mb: 2_048,
+                },
+                GpuAssign {
+                    service: "c".into(),
+                    index: 7,
+                    memory_mb: 1,
+                },
+            ],
+        );
+        assert_eq!(used, cards(&[(24_576, 0), (16_384, 6_144)]));
+    }
+
+    // FR-OPS-22
+    #[test]
+    fn forced_gpu_assignment_overcommits_emptiest_card() {
+        let c = cards(&[(24_576, 20_000), (16_384, 10_000)]);
+        let (a, over) = assign_gpus_forced(&c, &[need("llm", Some(12_288))]).unwrap();
+        assert!(over);
+        assert_eq!(a[0].index, 1);
+        let (a, over) = assign_gpus_forced(&c, &[need("s", Some(1_024))]).unwrap();
+        assert!(!over);
+        assert_eq!(a[0].index, 0);
+        assert!(assign_gpus_forced(&[], &[need("s", Some(1))]).is_none());
+        assert_eq!(assign_gpus_forced(&[], &[]).unwrap(), (vec![], false));
     }
 }

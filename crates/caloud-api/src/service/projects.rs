@@ -220,7 +220,10 @@ pub async fn get(s: &AppState, me: &CurrentUser, id: &str) -> ApiResult<Value> {
         }
         _ => None,
     };
-    let limits = super::limits::view(&p, super::deploy::confirmed_compose(s, &p).await?.as_ref());
+    let confirmed_compose = super::deploy::confirmed_compose(s, &p).await?;
+    let limits = super::limits::view(&p, confirmed_compose.as_ref());
+    // FR-ENV-21：GPU 顯示記憶體需求與分到的卡
+    let gpu = super::gpu::view(s, &p, confirmed_compose.as_ref()).await?;
     let mut deployment = super::deploy::deployment(s, &p).await?;
     // ADR 0039：最近一次自動搬移的紀錄與專案的搬移方式
     if let Some(d) = deployment.as_mut() {
@@ -243,6 +246,7 @@ pub async fn get(s: &AppState, me: &CurrentUser, id: &str) -> ApiResult<Value> {
         "confirmed": confirmed.as_ref().map(analysis_json),
         "confirmed_diff": confirmed_diff,
         "limits": limits,
+        "gpu": gpu,
         "deployment": deployment,
         "staging": staging,
         "verification": verification,
