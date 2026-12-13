@@ -2347,7 +2347,7 @@ function nodeIssues(n) {
   if (!sp.isolation) out.push({ tone: "danger", short: "自我檢查未通過", title: "自我檢查未通過，不會接新環境", body: sp.self_check || "" });
   if (sp.gpus?.length && !sp.gpu_ready) out.push({ tone: "warning", short: "GPU 未就緒", title: "GPU 未就緒", body: sp.gpu_check || "" });
   for (const g of n.gpu_usage || []) if (g.allocated_mb >= g.memory_mb && g.memory_mb) out.push({ tone: "warning", short: `GPU ${g.index} ${g.allocated_mb > g.memory_mb ? "超額配置" : "已配置滿"}`, title: `GPU ${g.index} 的顯示記憶體${g.allocated_mb > g.memory_mb ? "超額配置" : "已配置滿"}`, body: "沒有宣告顯示記憶體的服務會獨占整張卡；宣告用量後可以與其他服務共用。" });
-  if (sp.agent_commit && sp.agent_commit !== "dev" && BUILD !== "dev" && sp.agent_commit !== BUILD) out.push({ tone: "warning", short: "agent 需要更新", title: "agent 版本與控制面不同", body: `目前 ${sp.agent_commit}，控制面為 ${BUILD}。請在 Runner 主機重新執行 runner-setup.sh install。` });
+  if (sp.agent_commit && sp.agent_commit !== "dev" && BUILD !== "dev" && sp.agent_commit !== BUILD) out.push({ tone: "warning", short: "agent 需要更新", title: "agent 版本與控制面不同", body: `目前 ${sp.agent_commit}，控制面為 ${BUILD}。請在 Runner 主機執行 sudo /usr/local/lib/caloud/runner-setup.sh install --server ${location.origin}（會下載控制面的 agent）。` });
   if (n.status === "draining") out.push({ tone: "info", short: "排空中，不接新環境", title: "", body: "" });
   for (const [label, a, b] of [["CPU", n.allocated.cpu_millis, n.allocatable.cpu_millis], ["記憶體", n.allocated.memory_bytes, n.allocatable.memory_bytes]]) {
     const p = pct(a, b);
@@ -2644,11 +2644,11 @@ async function openJoin() {
   dr.body.innerHTML = `<span class="c-skeleton"></span>`;
   try {
     const res = await api("/api/admin/nodes/join-tokens", { method: "POST", body: {} });
-    const cmd = `sudo ./scripts/runner-setup.sh install --server ${location.origin} --join ${res.token}`;
+    const cmd = `curl -fsSL ${location.origin}/runner-setup.sh -o runner-setup.sh && sudo bash runner-setup.sh install --server ${location.origin} --join ${res.token}`;
     dr.body.innerHTML = `
       <div class="c-field"><span class="c-label">加入權杖</span>${copyField(res.token, "加入權杖")}<span class="c-field__hint">${relTime(res.expires_at)}到期</span></div>
-      <div class="c-field"><span class="c-label">在 Runner 主機上執行（Ubuntu 22.04 以上，需要 Docker）</span>${copyField(cmd, "安裝指令")}
-        <span class="c-field__hint">安裝 gVisor、環境防火牆、建置網路與 BuildKit 映像，並以 systemd 啟動 caloud-agent。節點會在自我檢查後出現在列表。</span></div>`;
+      <div class="c-field"><span class="c-label">在 Runner 主機上執行（Ubuntu 22.04 以上或 Debian，x86_64）</span>${copyField(cmd, "安裝指令")}
+        <span class="c-field__hint">從本控制面下載安裝腳本與同版本的 caloud-agent。缺少的 Docker、NVIDIA 驅動與 container toolkit 會自動安裝（剛裝驅動時需重新開機，開機後自動完成 GPU 設定）；接著安裝 gVisor、環境防火牆、建置網路與 BuildKit 映像，並以 systemd 啟動 caloud-agent。建置目錄放在大磁碟時加上 <code>--work-dir &lt;目錄&gt;</code>。節點會在自我檢查後出現在列表。</span></div>`;
   } catch (err) { dr.body.innerHTML = `<p class="c-msg c-msg--danger" role="alert">${esc(err.message)}</p>`; }
 }
 

@@ -62,6 +62,8 @@ pub fn router(state: AppState) -> Router {
         .route("/styleguide", get(assets::styleguide))
         .route("/assets/{*path}", get(assets::serve))
         .route("/favicon.ico", get(assets::favicon))
+        .route("/runner-setup.sh", get(assets::runner_setup))
+        .route("/runner/caloud-agent", get(assets::runner_agent))
         // 登入
         .route("/api/auth/config", get(auth::config))
         .route("/api/auth/nonce", post(auth::nonce))

@@ -5797,6 +5797,28 @@ async fn gpu_projects_only_go_to_gpu_ready_nodes() {
     gpu.abort();
 }
 
+// FR-OPS-04（ADR 0018 補充）：Runner 安裝腳本與 agent 執行檔由控制面提供，不需登入
+#[tokio::test]
+async fn runner_setup_script_and_agent_are_served() {
+    let env = Env::new().await;
+    let r = env.http.get(env.url("/runner-setup.sh")).send().await.unwrap();
+    assert_eq!(r.status(), StatusCode::OK);
+    assert!(r.headers()["content-type"].to_str().unwrap().starts_with("text/x-shellscript"));
+    let body = r.text().await.unwrap();
+    assert_eq!(body, include_str!("../../../scripts/runner-setup.sh"));
+    assert!(body.starts_with("#!/usr/bin/env bash"));
+    // 測試執行檔旁沒有 caloud-agent：回 404，而非其他檔案
+    let r = env.http.get(env.url("/runner/caloud-agent")).send().await.unwrap();
+    if r.status() == StatusCode::OK {
+        let sum = r.headers()["x-caloud-agent-sha256"].to_str().unwrap().to_string();
+        let bytes = r.bytes().await.unwrap();
+        assert_eq!(sum, hex::encode(ring::digest::digest(&ring::digest::SHA256, &bytes)));
+        assert_eq!(&bytes[..4], b"\x7fELF");
+    } else {
+        assert_eq!(r.status(), StatusCode::NOT_FOUND);
+    }
+}
+
 // FR-OPS-15（ADR 0023）：版本、回應標頭、管理介面快取
 #[tokio::test]
 async fn version_header_and_console_caching() {
