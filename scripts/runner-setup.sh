@@ -50,6 +50,9 @@ HELPER=""
 IFACE="cld+"
 BLOCKED="10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 169.254.0.0/16 100.64.0.0/10"
 
+# apt 安裝後不要詢問或自動重啟服務（Ubuntu needrestart）
+export DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1
+
 need_root() { [ "$(id -u)" = 0 ] || { echo "請以 root 執行（sudo）。" >&2; exit 1; }; }
 
 # ---------------------------------------------------------------- 防火牆
@@ -107,7 +110,12 @@ NV_KEYRING=/usr/share/keyrings/nvidia-container-toolkit-keyring.gpg
 NV_LIST=/etc/apt/sources.list.d/nvidia-container-toolkit.list
 CDI_SPEC=/etc/cdi/caloud-gpu.json
 
-gpu_driver() { nvidia-smi --query-gpu=driver_version --format=csv,noheader 2>/dev/null | head -1 | tr -d ' '; }
+# 驅動版本；驅動未載入時（剛安裝或更新、尚未重新開機）nvidia-smi 會把錯誤印在 stdout 並失敗，視為沒有驅動
+gpu_driver() {
+  local v
+  v=$(nvidia-smi --query-gpu=driver_version --format=csv,noheader 2>/dev/null | head -1 | tr -d ' ') || true
+  case "$v" in [0-9]*.[0-9]*) echo "$v" ;; esac
+}
 
 # CDI 規格 caloud.dev/gpu：去掉 nvidia-persistenced 的 socket 與執行檔（gVisor 無法 bind mount Unix socket）
 gpu_cdi() {
@@ -167,7 +175,7 @@ UNIT
 # 有 NVIDIA GPU 時：安裝 nvidia-container-toolkit、產生 CDI 規格、註冊 runsc-gpu；驅動不在 gVisor 支援清單時略過
 gpu_setup() {
   if ! command -v nvidia-smi >/dev/null || [ -z "$(gpu_driver)" ]; then
-    echo "▸ GPU：未偵測到 NVIDIA GPU，略過"
+    if [ -n "$REBOOT_NEEDED" ]; then echo "▸ GPU：驅動尚未載入，重新開機後自動設定"; else echo "▸ GPU：未偵測到 NVIDIA GPU，略過"; fi
     daemon_json remove-gpu
     rm -f "$CDI_SPEC"
     return 0
@@ -254,7 +262,7 @@ ensure_gpu_driver() {
   nvidia_gpu_present || return 0
   if [ -n "$(gpu_driver)" ]; then return 0; fi
   if command -v nvidia-smi >/dev/null; then
-    echo "▸ GPU：已安裝 NVIDIA 驅動但尚未載入，請重新開機後再執行一次。" >&2
+    echo "▸ GPU：已安裝 NVIDIA 驅動但尚未載入（需要重新開機）"
     REBOOT_NEEDED=1; return 0
   fi
   command -v apt-get >/dev/null || { echo "▸ GPU：偵測到 NVIDIA GPU，但只支援以 apt 安裝驅動，略過" >&2; return 0; }
@@ -491,9 +499,11 @@ do_status() {
   echo "開機還原:      $(systemctl is-enabled caloud-firewall.service 2>/dev/null || echo 未安裝)"
   echo "建置網路:      $(docker network inspect "$BUILD_NET" --format '{{index .Options "com.docker.network.bridge.name"}}' 2>/dev/null || echo 未建立)"
   echo "BuildKit:     $(docker image inspect --format '{{.Id}}' "$BUILDKIT_IMAGE" >/dev/null 2>&1 && echo 已拉取 || echo 未拉取)"
-  echo "agent 服務:    $(systemctl is-active caloud-agent.service 2>/dev/null || echo 未安裝)"
+  echo "agent 服務:    $([ -f "$AGENT_UNIT" ] && { systemctl is-active caloud-agent.service 2>/dev/null || true; } || echo 未安裝)"
   echo "containerd:   $(findmnt -no SOURCE /var/lib/containerd 2>/dev/null || echo "/var/lib/containerd（根分割區）")"
-  if command -v nvidia-smi >/dev/null; then
+  if command -v nvidia-smi >/dev/null && [ -z "$(gpu_driver)" ]; then
+    echo "GPU:          已安裝 NVIDIA 驅動但未載入（需要重新開機）"
+  elif command -v nvidia-smi >/dev/null; then
     echo "GPU:          $(nvidia-smi --query-gpu=name,memory.total --format=csv,noheader 2>/dev/null | paste -sd ';') 驅動 $(gpu_driver)"
     echo "nvproxy 支援:  $("$RUNSC" nvproxy list-supported-drivers 2>/dev/null | grep -qx "$(gpu_driver)" && echo 是 || echo 否)"
     echo "nvidia-ctk:   $(command -v nvidia-ctk >/dev/null && echo 已安裝 || echo 未安裝)"
