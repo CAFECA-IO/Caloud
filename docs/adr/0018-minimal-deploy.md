@@ -97,6 +97,20 @@ docs/07 §3.6 已規定：建置以 rootless BuildKit 執行，不使用主機 D
 
 因此建置與整理快取的臨時容器改加 `--security-opt seccomp=unconfined`。隔離邊界仍是 gVisor：容器內的系統呼叫由 gVisor 的 Sentry 處理，Sentry 本身受 runsc 對主機的 seccomp 限制，並不會因此直接開放主機的系統呼叫。執行期的環境容器維持預設的 seccomp。
 
+**補充（2026-12-13，從控制面遠端安裝）**：加入新 Runner（211.22.118.147，全新的 Ubuntu 26.04，沒有 Docker 與 NVIDIA 驅動）時，原本的指令需要先取得 repo，且腳本要求主機已有 Docker。改為：
+
+- 控制面提供與自己同一版本的安裝腳本與 agent，都不需登入：
+  - `GET /runner-setup.sh`：編譯時內嵌的 `scripts/runner-setup.sh`；
+  - `GET /runner/caloud-agent`：控制面映像內的 `caloud-agent`（與 `caloud` 同目錄，可用 `CALOUD_AGENT_BINARY` 指定），回應帶 `X-Caloud-Agent-Sha256`。
+- 「加入節點」的指令改為 `curl -fsSL <控制面>/runner-setup.sh -o runner-setup.sh && sudo bash runner-setup.sh install --server <控制面> --join <權杖>`。先存成檔案，因為腳本會把自己裝到 `/usr/local/lib/caloud/`；以管線執行時改從 `--server` 下載。
+- `install` 帶 `--server` 而沒有 `--agent` 時，從控制面下載 agent，核對 SHA-256 與 ELF 標頭後安裝。重新執行 `install --server <控制面>` 即可把 agent 更新到控制面的版本，並沿用既有的 `--work-dir`。
+- `install` 先檢查相依套件，缺少才安裝，不升級既有套件（升級 Docker 會重啟主機上所有容器）。版本取套件庫當下的最新穩定版：
+  - 基本套件：`ca-certificates`、`curl`、`gnupg`、`iptables`、`python3`、`pciutils`；
+  - Docker Engine：Docker 官方 apt 套件庫（`docker-ce`、`containerd.io`、buildx 與 compose 外掛），以其簽章金鑰驗證；只支援 Ubuntu 與 Debian，套件庫尚未提供該版本代號時停止並說明。2026-12-13 時為 Docker 29.10；
+  - NVIDIA 驅動（ADR 0022）：`lspci` 偵測到 NVIDIA 顯示卡但沒有驅動時，從 Ubuntu 套件庫挑選 gVisor nvproxy 支援的最新 `server-open` 分支（以 `runsc nvproxy list-supported-drivers` 比對候選版本），安裝無圖形介面的 `nvidia-headless-*`。優先使用 Canonical 簽章的預先建置模組（`linux-modules-nvidia-*`，Secure Boot 可用），沒有時用 DKMS。2026-12-13 時為 R620（LTS）620.70.06，gVisor 20261130.0 支援；
+  - 驅動要重新開機才會載入。安裝程序照常完成（agent 先以無 GPU 上線），並裝上 agent 啟動前的 `gpu-refresh`：開機後偵測到驅動、而 `runsc-gpu` 尚未註冊時，補做 nvidia-container-toolkit、CDI 規格與 `runsc-gpu` 設定。
+- gVisor 維持固定版本與 SHA-256（20261130.0，2026-12-13 為最新版）。
+
 ## 考慮過的方案
 
 | 方案 | 優點 | 缺點 |

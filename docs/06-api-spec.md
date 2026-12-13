@@ -83,8 +83,14 @@
 | Method | Path | 權限 | 需求 |
 | --- | --- | --- | --- |
 | GET | `/api/version` | 公開 | FR-OPS-15 |
+| GET | `/runner-setup.sh` | 公開 | FR-OPS-04 |
+| GET | `/runner/caloud-agent` | 公開 | FR-OPS-04 |
 
 **GET /api/version**（不需登入）→ `200 { "version": "0.1.0", "commit": "4b8aadd", "built_at": "2026-11-25T08:00:00Z" }`。未以 build arg 建置時 `commit` 與 `built_at` 為 `"dev"`。每個回應都帶 `X-Caloud-Build: <commit>`。
+
+**GET /runner-setup.sh**（不需登入，ADR 0018 補充）→ `200 text/x-shellscript`：與控制面同一版本的 Runner 安裝腳本。
+
+**GET /runner/caloud-agent**（不需登入，ADR 0018 補充）→ `200 application/octet-stream`：與控制面同一版本的 agent 執行檔，標頭 `X-Caloud-Agent-Sha256: <hex>`。控制面沒有附帶 agent 時 `404`。
 
 ### 3.1 身分驗證
 

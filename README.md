@@ -210,7 +210,7 @@ ssh -L 8080:localhost:8080 <主機>
 | --- | --- | --- |
 | 1. 主金鑰 | `deploy/.env` 的 `CALOUD_MASTER_KEY` | 加密秘密變數、Cloudflare 權杖與 GitHub App 機密；用 `openssl rand -base64 32` 產生並離線備份 |
 | 2. 網域池 | 「HTTPS 憑證」→「新增網域池」 | 環境網址的根網域（例如 `caloud.example.com`），用途選 production、staging、verify。<br>DNS 加一筆 `*.<根網域>` 的 A 紀錄指向主機。<br>設定 Cloudflare 權杖後以 DNS-01 申請 wildcard 憑證 |
-| 3. Runner 節點 | 「Runner 節點」→「加入節點」 | 在 Runner 主機執行畫面上的指令：`sudo scripts/runner-setup.sh install --server <管理介面網址> --join <權杖>`。<br>權杖只顯示一次，60 分鐘內有效。<br>腳本會安裝 gVisor、環境防火牆、建置環境與 agent 服務；以 reload 生效，不重啟主機上既有的容器。<br>根磁碟較小時，加上 `--work-dir <較大磁碟上的目錄>`，建置目錄與建置快取會放在那裡。映像（containerd）預設在根磁碟，可另外執行 `sudo scripts/runner-setup.sh containerd-dir --dir <較大磁碟上的目錄>` 搬過去（會停止 Docker，主機上的容器暫停數十秒）。<br>節點通過自我檢查後才會接工作 |
+| 3. Runner 節點 | 「Runner 節點」→「加入節點」 | 在 Runner 主機（Ubuntu 22.04 以上或 Debian，x86_64）執行畫面上的指令：`curl -fsSL <管理介面網址>/runner-setup.sh -o runner-setup.sh && sudo bash runner-setup.sh install --server <管理介面網址> --join <權杖>`。<br>權杖只顯示一次，60 分鐘內有效。<br>腳本與 agent 都從控制面下載，與控制面同一版本。缺少的基本套件、Docker Engine（Docker 官方套件庫）與 NVIDIA 驅動（gVisor 支援的最新 server-open 分支）會自動安裝，不升級既有套件；剛裝驅動時需重新開機，開機後自動完成 GPU 設定。<br>接著安裝 gVisor、環境防火牆、建置環境與 agent 服務；以 reload 生效，不重啟主機上既有的容器。<br>更新 agent：`sudo /usr/local/lib/caloud/runner-setup.sh install --server <管理介面網址>`。<br>根磁碟較小時，加上 `--work-dir <較大磁碟上的目錄>`，建置目錄與建置快取會放在那裡。映像（containerd）預設在根磁碟，可另外執行 `sudo scripts/runner-setup.sh containerd-dir --dir <較大磁碟上的目錄>` 搬過去（會停止 Docker，主機上的容器暫停數十秒）。<br>節點通過自我檢查後才會接工作 |
 | 4. 開放申請子網域（選填） | 「網域」→「開放申請平臺子網域」 | 打開網域池的開關後，用戶可在「我的網域」申請 `<名稱>.<網域池>`；同頁設定依字數的等級、預設配額與個別用戶的上限 |
 | 5. GitHub App（私有儲存庫才需要） | 「GitHub App」 | 在 GitHub 建立 App，把畫面上的 Callback URL 與 Webhook URL 填入；再把 App ID、Client ID、Client secret、Webhook secret、私鑰填回 Caloud，見下方說明 |
 
@@ -604,10 +604,11 @@ services:
 ### 管理者
 
 - **啟用 GPU**：Runner 主機執行 `sudo scripts/runner-setup.sh install`。偵測到 NVIDIA GPU 時，腳本會：
-  1. 安裝 NVIDIA 官方的 nvidia-container-toolkit；
-  2. 產生 `/etc/cdi/caloud-gpu.json`；
-  3. 註冊 Docker runtime `runsc-gpu`；
-  4. 以 reload 生效，不重啟既有容器。
+  1. 沒有驅動時，安裝 gVisor 支援的最新 Ubuntu `server-open` 驅動並提示重新開機；開機後 agent 啟動前自動完成以下步驟；
+  2. 安裝 NVIDIA 官方的 nvidia-container-toolkit；
+  3. 產生 `/etc/cdi/caloud-gpu.json`；
+  4. 註冊 Docker runtime `runsc-gpu`；
+  5. 以 reload 生效，不重啟既有容器。
 - **前提**：驅動版本必須在 `runsc nvproxy list-supported-drivers` 中，否則略過 GPU 設定。
 - **更新驅動後**：`sudo /usr/local/lib/caloud/runner-setup.sh gpu-refresh` 重新產生 CDI 規格（開機與重新啟動 caloud-agent 時也會自動執行）。
 - **顯示記憶體配置**：「Runner 節點」頁列出每張卡的已配置量與使用中的環境服務。驗證環境與同專案的 production／staging 互不計入。
