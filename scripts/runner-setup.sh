@@ -167,6 +167,8 @@ gpu_dropin() {
   mkdir -p "$(dirname "$AGENT_DROPIN")"
   cat > "$AGENT_DROPIN" <<UNIT
 [Service]
+# 開機後第一次可能要等網路並安裝 toolkit
+TimeoutStartSec=300
 ExecStartPre=-$PREFIX/runner-setup.sh gpu-refresh
 UNIT
   systemctl daemon-reload
@@ -190,13 +192,15 @@ gpu_setup() {
   if ! command -v nvidia-ctk >/dev/null; then
     echo "▸ GPU：安裝 nvidia-container-toolkit（NVIDIA 官方 apt 套件庫，以其簽章金鑰驗證）"
     command -v apt-get >/dev/null || { echo "只支援以 apt 安裝 nvidia-container-toolkit。" >&2; exit 1; }
+    # 開機時（agent 啟動前的 gpu-refresh）網路可能還沒通：最多等 120 秒
+    for _ in $(seq 60); do curl -fsI --max-time 5 https://nvidia.github.io/libnvidia-container/gpgkey >/dev/null 2>&1 && break; sleep 2; done
     curl -fsSL https://nvidia.github.io/libnvidia-container/gpgkey | gpg --dearmor --yes -o "$NV_KEYRING"
     chmod 644 "$NV_KEYRING"   # apt 以 _apt 讀取，不受呼叫端 umask 影響
     curl -fsSL https://nvidia.github.io/libnvidia-container/stable/deb/nvidia-container-toolkit.list \
       | sed "s#deb https://#deb [signed-by=$NV_KEYRING] https://#g" > "$NV_LIST"
     chmod 644 "$NV_LIST"
     apt-get update -q -o Dir::Etc::sourcelist="$NV_LIST" -o Dir::Etc::sourceparts=- -o APT::Get::List-Cleanup=0 >/dev/null
-    DEBIAN_FRONTEND=noninteractive apt-get install -y -q nvidia-container-toolkit >/dev/null
+    DEBIAN_FRONTEND=noninteractive apt-get install -y -q -o Acquire::Retries=5 nvidia-container-toolkit >/dev/null
   fi
   echo "▸ GPU：產生 CDI 規格 $CDI_SPEC（caloud.dev/gpu）"
   gpu_cdi
