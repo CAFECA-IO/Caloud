@@ -42,6 +42,9 @@ pub fn detect() -> NodeSpecs {
         gpu_check: None,
         // ADR 0049：同網段直傳用
         lan_addr: lan_addr(),
+        // client 註冊時填入（ADR 0051）
+        capabilities: vec![],
+        upgrade: None,
     }
 }
 

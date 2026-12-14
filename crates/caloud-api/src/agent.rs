@@ -153,6 +153,10 @@ async fn session(s: AppState, mut sock: WebSocket) {
 
     let (tx, mut rx) = mpsc::unbounded_channel();
     s.agents.insert(&node.id, tx.clone());
+    // ADR 0051：更新後重新連線的結果
+    if let Err(e) = crate::service::upgrade::on_register(&s, &node.id, &specs).await {
+        tracing::warn!(error = %e, "node upgrade check failed");
+    }
     // FR-OPS-19：這個節點應該有的直連 IP（ADR 0042）
     if let Err(e) = crate::service::ips::push_node(&s, &node.id).await {
         tracing::warn!(error = ?e, "dedicated IP push failed");
@@ -208,6 +212,11 @@ async fn session(s: AppState, mut sock: WebSocket) {
                     Ok(AgentMsg::IpStatus { ips }) => {
                         if let Err(e) = crate::service::ips::on_status(&s, &node.id, ips).await {
                             tracing::warn!(error = ?e, "dedicated IP status failed");
+                        }
+                    }
+                    Ok(AgentMsg::UpgradeStatus { id, status, error }) => {
+                        if let Err(e) = crate::service::upgrade::on_status(&s, &node.id, &id, &status, error).await {
+                            tracing::warn!(error = %e, "node upgrade status failed");
                         }
                     }
                     Ok(AgentMsg::Orphans { envs }) => {

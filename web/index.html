@@ -2347,7 +2347,11 @@ function nodeIssues(n) {
   if (!sp.isolation) out.push({ tone: "danger", short: "自我檢查未通過", title: "自我檢查未通過，不會接新環境", body: sp.self_check || "" });
   if (sp.gpus?.length && !sp.gpu_ready) out.push({ tone: "warning", short: "GPU 未就緒", title: "GPU 未就緒", body: sp.gpu_check || "" });
   for (const g of n.gpu_usage || []) if (g.allocated_mb >= g.memory_mb && g.memory_mb) out.push({ tone: "warning", short: `GPU ${g.index} ${g.allocated_mb > g.memory_mb ? "超額配置" : "已配置滿"}`, title: `GPU ${g.index} 的顯示記憶體${g.allocated_mb > g.memory_mb ? "超額配置" : "已配置滿"}`, body: "沒有宣告顯示記憶體的服務會獨占整張卡；宣告用量後可以與其他服務共用。" });
-  if (sp.agent_commit && sp.agent_commit !== "dev" && BUILD !== "dev" && sp.agent_commit !== BUILD) out.push({ tone: "warning", short: "agent 需要更新", title: "agent 版本與控制面不同", body: `目前 ${sp.agent_commit}，控制面為 ${BUILD}。請在 Runner 主機執行 sudo /usr/local/lib/caloud/runner-setup.sh install --server ${location.origin}（會下載控制面的 agent）。` });
+  const up = upgradeActive(n);
+  if (up) out.push({ tone: "info", short: UPGRADE_SHORT[up.status], title: "", body: "", upgrade: true });
+  else if (agentOutdated(n)) out.push({ tone: "warning", short: "agent 需要更新", title: "agent 版本與控制面不同", outdated: true,
+    body: canUpgrade(n) ? `目前 ${sp.agent_commit}，控制面為 ${BUILD}。更新會換 agent 並套用主機設定，期間節點不接新工作，環境照常執行；有進行中的部署、驗證或遷移時，等它們完成才更新。`
+      : `目前 ${sp.agent_commit}，控制面為 ${BUILD}。這台的 agent 還不支援從管理介面更新，請在主機上執行一次：sudo /usr/local/lib/caloud/runner-setup.sh install --server ${location.origin}` });
   if (n.status === "draining") out.push({ tone: "info", short: "排空中，不接新環境", title: "", body: "" });
   for (const [label, a, b] of [["CPU", n.allocated.cpu_millis, n.allocatable.cpu_millis], ["記憶體", n.allocated.memory_bytes, n.allocatable.memory_bytes]]) {
     const p = pct(a, b);
@@ -2355,6 +2359,14 @@ function nodeIssues(n) {
   }
   return out.sort((a, b) => (a.tone === "info") - (b.tone === "info"));
 }
+/** Runner 遠端更新（FR-OPS-28，ADR 0051） */
+const UPGRADE_SHORT = { queued: "排隊更新", waiting: "排定更新，等待工作完成", running: "更新中" };
+const UPGRADE_TEXT = { queued: "排隊中", waiting: "等待工作完成", running: "更新中", done: "完成", failed: "失敗", rolled_back: "已換回舊版", canceled: "已取消" };
+const UPGRADE_TONE = { done: "success", failed: "danger", rolled_back: "danger", canceled: "", queued: "accent", waiting: "accent", running: "accent" };
+const agentOutdated = (n) => !!n.specs.agent_commit && n.specs.agent_commit !== "dev" && BUILD !== "dev" && n.specs.agent_commit !== BUILD;
+const canUpgrade = (n) => (n.specs.capabilities || []).includes("upgrade");
+const upgradeActive = (n) => (n.upgrade && ["queued", "waiting", "running"].includes(n.upgrade.status) ? n.upgrade : null);
+const upgradable = (n) => !n.owner && n.status !== "offline" && agentOutdated(n) && canUpgrade(n) && !upgradeActive(n);
 const relTimeText = (t) => { const d = document.createElement("div"); d.innerHTML = relTime(t); return d.textContent; };
 const realIssues = (n) => nodeIssues(n).filter((i) => i.tone !== "info");
 const nodeRank = (n) => { const i = realIssues(n); return i.some((x) => x.tone === "danger") ? 0 : i.length ? 1 : 2; };
@@ -2371,14 +2383,16 @@ function nodeGpuTotals(n) {
 }
 async function renderNodes() {
   $("#page").innerHTML = pageHeader("Runner 節點", "平臺環境在 Runner 上以 gVisor 執行。節點通過自我檢查（gVisor、防火牆、磁碟、探測環境）才會接環境；從原始碼部署還需要建置環境。",
-    `<button class="c-btn c-btn--primary" id="new-node">${icon("plus")}<span>加入節點</span></button>`) +
+    `<button class="c-btn" id="upgrade-all" hidden>${icon("refresh")}<span>全部更新</span></button><button class="c-btn c-btn--primary" id="new-node">${icon("plus")}<span>加入節點</span></button>`) +
     `<div class="l-grid" id="node-stats">${Array(4).fill('<div class="c-stat"><span class="c-skeleton"></span><span class="c-skeleton"></span></div>').join("")}</div>
     <p class="c-msg c-msg--danger" id="nodes-msg" role="alert"></p>
     <div class="c-master"><div class="c-master__list c-nodelist" id="node-list"><div class="c-nodelist__item"><span class="c-skeleton"></span></div></div>
       <section class="c-master__detail c-card" id="node-detail" aria-live="polite"><div class="c-card__body"><span class="c-skeleton"></span></div></section></div>
+    <section class="c-card"><div class="c-card__header"><h2 class="c-card__title">Runner 更新</h2></div><div class="c-card__body l-stack" id="upgrade-settings"><span class="c-skeleton"></span></div></section>
     <section class="c-card"><div class="c-card__header"><h2 class="c-card__title">自動搬移</h2></div><div class="c-card__body l-stack" id="failover-settings"><span class="c-skeleton"></span></div></section>
     <section class="c-card"><div class="c-card__header"><h2 class="c-card__title">建置資源</h2></div><div class="c-card__body l-stack" id="build-settings"><span class="c-skeleton"></span></div></section>`;
   $("#new-node").addEventListener("click", openJoin);
+  $("#upgrade-all").addEventListener("click", upgradeAll);
   drawFailoverSettings();
   drawBuildSettings();
   try {
@@ -2390,6 +2404,13 @@ async function renderNodes() {
   drawNodeStats();
   drawNodeList();
   drawNodeDetail();
+  drawUpgradeSettings();
+  const n = nodeView.nodes.filter(upgradable).length;
+  $("#upgrade-all").hidden = n === 0;
+  $("#upgrade-all span").textContent = `全部更新（${n}）`;
+  // 更新進行中：每 5 秒重新整理
+  clearTimeout(nodeView.upgradeTimer);
+  if (nodeView.nodes.some(upgradeActive)) nodeView.upgradeTimer = setTimeout(() => currentPage() === "nodes" && !document.querySelector(".c-drawer") && renderNodes(), 5000);
 }
 function drawNodeStats() {
   const nodes = nodeView.nodes;
@@ -2416,7 +2437,7 @@ function drawNodeList() {
     <div class="c-nodelist__head" aria-hidden="true"><span>CPU 已配置</span><span>記憶體已配置</span><span>GPU 已配置</span></div>
     ${list.map((n) => {
       const issues = nodeIssues(n), top = issues[0], count = realIssues(n).length;
-      const tone = n.status === "offline" || top?.tone === "danger" ? "danger" : top ? "warning" : "";
+      const tone = n.status === "offline" || top?.tone === "danger" ? "danger" : top && top.tone !== "info" ? "warning" : "";
       const g = nodeGpuTotals(n);
       const cpu = pct(n.allocated.cpu_millis, n.allocatable.cpu_millis), mem = pct(n.allocated.memory_bytes, n.allocatable.memory_bytes), gpu = pct(g.alloc, g.total);
       return `<button class="c-nodelist__item ${n.id === nodeView.sel ? "is-active" : ""}" data-node="${esc(n.id)}" aria-pressed="${n.id === nodeView.sel}">
@@ -2443,12 +2464,14 @@ function drawNodeDetail() {
   const canRemove = n.status !== "active";
   box.innerHTML = `<div class="c-card__header"><div class="l-stack"><div class="l-row"><h2 class="c-card__title">${esc(n.name)}</h2><span class="c-badge ${sTone ? `c-badge--${sTone}` : ""}"><span class="c-badge__dot"></span>${sLabel}</span></div>
       <span class="u-small u-muted">最後回報 ${relTime(n.last_seen)}${n.segment ? ` · 網段群組 ${esc(n.segment)}` : ""}${n.owner ? " · 用戶自有設備" : ""}</span></div><span class="l-spacer"></span>
+      ${upgradable(n) ? `<button class="c-btn" data-node-act="upgrade">${icon("refresh")}<span>更新 agent</span></button>` : ""}
       ${n.status === "draining" ? `<button class="c-btn" data-node-act="activate">${icon("play")}<span>啟用</span></button>` : `<button class="c-btn" data-node-act="drain">${icon("stop")}<span>排空</span></button>`}
       <details class="c-menu"><summary class="c-btn c-btn--icon" aria-label="更多操作">⋯</summary><div class="c-menu__list" role="menu">
         ${n.owner ? "" : `<button class="c-menu__item" role="menuitem" data-node-act="segment">網段群組…</button>`}
         ${canRemove ? `<button class="c-menu__item c-menu__item--danger" role="menuitem" data-node-act="remove">移除節點…</button>` : ""}</div></details></div>
     <div class="c-card__body l-stack">
-      ${issues.map((i) => banner(i.tone, "alert", esc(i.title), esc(i.body))).join("")}
+      ${upgradeBanner(n)}
+      ${issues.map((i) => banner(i.tone, "alert", esc(i.title), esc(i.body), i.outdated && upgradable(n) ? `<button class="c-btn c-btn--sm" data-node-act="upgrade">${icon("refresh")}<span>更新 agent</span></button>` : "")).join("")}
       <h3 class="c-section-title">資源</h3>
       ${res("CPU", cpu, live ? pct(n.used.cpu_millis, n.allocatable.cpu_millis) : 0, `已配置 ${coresText(n.allocated.cpu_millis)} / ${coresText(n.allocatable.cpu_millis)}`, live ? `實際 ${coresText(n.used.cpu_millis)}` : "實際用量：無資料")}
       ${res("記憶體", mem, live ? pct(n.used.memory_bytes, n.allocatable.memory_bytes) : 0, `已配置 ${gbText(n.allocated.memory_bytes)} / ${gbText(n.allocatable.memory_bytes)}`, live ? `實際 ${gbText(n.used.memory_bytes)}` : "實際用量：無資料")}
@@ -2516,6 +2539,12 @@ document.addEventListener("click", async (e) => {
   b.closest("details")?.removeAttribute("open");
   const act = b.dataset.nodeAct;
   if (act === "segment") return openNodeSegment(n.id, n.name, n.segment || "");
+  if (act === "upgrade") return upgradeNode(n, b);
+  if (act === "upgrade-cancel") {
+    try { await busy(b, api(`/api/admin/node-upgrades/${encodeURIComponent(n.upgrade.id)}/cancel`, { method: "POST" })); toast("已取消更新"); renderNodes(); }
+    catch (err) { toast(err.message, "danger"); }
+    return;
+  }
   try {
     if (act === "remove") {
       if (!(await confirmDialog({ title: `移除 ${n.name}？`, body: "節點權杖會失效，主機上的 agent 無法再連線。節點上還有環境時不能移除。", confirmText: "移除節點" }))) return;
@@ -2528,6 +2557,72 @@ document.addEventListener("click", async (e) => {
     renderNodes();
   } catch (err) { toast(err.message, "danger"); }
 });
+/** 節點的更新狀態（ADR 0051）：進行中、等待原因，或 24 小時內沒有完成的結果 */
+function upgradeBanner(n) {
+  const u = n.upgrade;
+  if (!u) return "";
+  const ver = `${esc(u.from_commit || "?")} → ${esc(u.to_commit)}`;
+  if (u.status === "running") return banner("", "refresh", "agent 更新中", `${ver}。正在下載、套用主機設定並重新啟動 agent，新版連上並通過自我檢查後完成；失敗時自動換回舊版。開始於 ${relTime(u.started_at)}。`);
+  if (u.status === "waiting" || u.status === "queued") return banner("", "clock", u.status === "waiting" ? "已排定更新" : "排隊更新中", `${ver}。${esc(u.waiting_reason || (u.status === "queued" ? "同一批次一次更新一台，等前面的節點完成。" : "即將開始。"))}`,
+    `<button class="c-btn c-btn--sm" data-node-act="upgrade-cancel">${icon("x")}<span>取消更新</span></button>`);
+  if (u.status === "failed" || u.status === "rolled_back") return banner("danger", "x", u.status === "rolled_back" ? "更新沒有完成，已換回舊版" : "更新失敗", `${ver}。${esc(u.error || "")}`);
+  return "";
+}
+async function upgradeNode(n, btn) {
+  let p;
+  try { p = await busy(btn, api(`/api/admin/nodes/${encodeURIComponent(n.id)}/upgrade`)); } catch (err) { return toast(err.message, "danger"); }
+  if (p.blockers.length) return toast(p.blockers[0].message, "danger");
+  const ok = await confirmDialog({
+    title: `更新 ${n.name} 的 agent？`,
+    html: `<p>${esc(p.current || "?")} → ${esc(p.target)}。會下載控制面的 agent 與安裝腳本、套用主機設定（不安裝或升級套件）並重新啟動 agent。節點上的 ${n.env_count || 0} 個環境照常執行，更新期間約 1 分鐘不接新工作。新版沒有連上或自我檢查未通過時自動換回舊版。</p>
+      ${p.busy.length ? banner("warning", "clock", "節點上有進行中的工作", `${p.busy.map(esc).join("、")}。會等它們完成後才更新。`) : ""}`,
+    confirmText: "更新 agent", tone: "primary",
+  });
+  if (!ok) return;
+  try { await api(`/api/admin/nodes/${encodeURIComponent(n.id)}/upgrade`, { method: "POST" }); toast(p.busy.length ? "已排定，工作完成後更新" : "已開始更新"); renderNodes(); }
+  catch (err) { toast(err.message, "danger"); }
+}
+async function upgradeAll() {
+  const list = nodeView.nodes.filter(upgradable);
+  const ok = await confirmDialog({
+    title: `更新 ${list.length} 台節點的 agent？`,
+    html: `<p>依序更新：${list.map((n) => esc(n.name)).join("、")}。一次一台，每台等新版連上並通過自我檢查才換下一台；有進行中的工作時等它們完成。任一台失敗就停止，其餘維持原版本。環境不會停止。</p>`,
+    confirmText: "全部更新", tone: "primary",
+  });
+  if (!ok) return;
+  try { const r = await busy($("#upgrade-all"), api("/api/admin/nodes/upgrade", { method: "POST" })); toast(`已排定 ${r.length} 台依序更新`); renderNodes(); }
+  catch (err) { toast(err.message, "danger"); }
+}
+/** 自動更新設定與更新紀錄（FR-OPS-28、FR-OPS-29，ADR 0051） */
+async function drawUpgradeSettings(data) {
+  const box = $("#upgrade-settings"); if (!box) return;
+  let st = data, list;
+  try { [st, list] = await Promise.all([st || api("/api/admin/upgrade-settings"), api("/api/admin/node-upgrades")]); } catch (err) { return showMsg(box, err); }
+  const off = st.utc_offset_minutes, tz = `UTC${off >= 0 ? "+" : "−"}${Math.abs(off) / 60}`;
+  const name = (id) => nodeView.nodes?.find((n) => n.id === id)?.name || id.slice(0, 8);
+  const TRIGGER = { manual: "手動", batch: "全部更新", auto: "自動" };
+  box.innerHTML = `<p class="u-small u-muted">控制面部署新版後，Runner 的 agent 要更新到相同版本。更新會換 agent 並套用主機設定（gVisor、防火牆、建置環境），不安裝或升級 Docker、驅動等套件；環境照常執行。一次只更新一台，節點上有進行中的部署、驗證或遷移時等它們完成。</p>
+    ${UI.switchHtml({ id: "up-auto", label: "每天自動更新", hint: `每天在指定時間（${tz}）把版本與控制面不同的節點依序更新。切換後立即生效。`, checked: st.auto_enabled })}
+    <div class="c-field"><label class="c-field__label" for="up-time">執行時間（${tz}）</label>
+      <input class="c-input u-mono" id="up-time" type="time" value="${esc(st.auto_time)}">
+      <span class="c-field__hint">${st.last_auto_date ? `上次自動更新：${esc(st.last_auto_date)}。` : ""}控制面在這個時間停機時，3 小時內恢復仍會執行。</span><span class="c-field__error" id="up-err" role="alert"></span>
+      <div><button class="c-btn" id="up-save" disabled>儲存時間</button></div></div>
+    ${list.length ? `<div class="c-table-wrap"><table class="c-table c-table--stack"><thead><tr><th>節點</th><th>版本</th><th>狀態</th><th>方式</th><th>時間</th></tr></thead><tbody>${list.slice(0, 10).map((u) => `<tr>
+      <td class="c-table__primary">${esc(name(u.node))}</td><td data-label="版本" class="u-mono u-small">${esc(u.from_commit || "?")} → ${esc(u.to_commit)}</td>
+      <td data-label="狀態"><span class="c-badge ${UPGRADE_TONE[u.status] ? `c-badge--${UPGRADE_TONE[u.status]}` : ""}">${UPGRADE_TEXT[u.status] || esc(u.status)}</span>${u.error || u.waiting_reason ? `<div class="u-small u-muted">${esc(u.error || u.waiting_reason)}</div>` : ""}</td>
+      <td data-label="方式">${TRIGGER[u.trigger] || esc(u.trigger)}</td><td data-label="時間" class="u-nowrap">${relTime(u.finished_at || u.started_at || u.created_at)}</td></tr>`).join("")}</tbody></table></div>` : '<p class="u-small u-muted">還沒有更新紀錄。</p>'}`;
+  const save = (body) => api("/api/admin/upgrade-settings", { method: "PUT", body: { auto_enabled: st.auto_enabled, auto_time: st.auto_time, ...body } });
+  $("#up-auto").addEventListener("change", async (e) => {
+    try { drawUpgradeSettings(await save({ auto_enabled: e.currentTarget.checked })); toast(e.currentTarget.checked ? "已啟用自動更新" : "已關閉自動更新"); }
+    catch (err) { toast(err.message, "danger"); drawUpgradeSettings(); }
+  });
+  $("#up-time").addEventListener("input", (e) => { $("#up-save").disabled = e.currentTarget.value === st.auto_time; });
+  $("#up-save").addEventListener("click", async (e) => {
+    showMsg($("#up-err"), null);
+    try { drawUpgradeSettings(await busy(e.currentTarget, save({ auto_time: $("#up-time").value }))); toast("已儲存自動更新時間"); }
+    catch (err) { showMsg($("#up-err"), err); }
+  });
+}
 /** 遷移抽屜：選目標節點 → 預檢（阻擋／警示、要搬的資料、估計停機）→ 確認後帶資料遷移並顯示進度（FR-OPS-22、FR-OPS-23，ADR 0048、0049） */
 async function openMigrate(sub, host, from, preset) {
   const dr = drawer({ title: `遷移 ${host}`, subtitle: "連同 volume 與建置映像搬到目標節點，以目前上線的版本啟動；子網域、用戶網域與專屬 IP 不變。", onClose: () => currentPage() === "nodes" && renderNodes() });

@@ -54,6 +54,8 @@ pub struct Config {
     pub app_deploy_timeout_secs: u64,
     /// Staging 閒置多久後休眠（ADR 0032）
     pub staging_idle_secs: u64,
+    /// 提供給 Runner 的 agent 執行檔（ADR 0018 補充、ADR 0051）；None 時用與 `caloud` 同目錄的 `caloud-agent`
+    pub agent_binary: Option<PathBuf>,
 }
 
 impl Config {
@@ -117,6 +119,7 @@ impl Config {
             deploy_health_secs: get("DEPLOY_HEALTH_SECS", "60").parse().unwrap_or(60),
             app_deploy_timeout_secs: get("APP_DEPLOY_TIMEOUT_SECS", "1800").parse().unwrap_or(1800).max(60),
             staging_idle_secs: get("STAGING_IDLE_SECS", "7200").parse().unwrap_or(7200),
+            agent_binary: opt("AGENT_BINARY").map(PathBuf::from),
         })
     }
 }

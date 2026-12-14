@@ -93,30 +93,25 @@ pub async fn version() -> Json<serde_json::Value> {
     Json(serde_json::json!({ "version": build::VERSION, "commit": build::COMMIT, "built_at": build::BUILT_AT }))
 }
 
-/// `GET /runner-setup.sh`（不需登入，ADR 0018 補充）：Runner 主機的安裝腳本，與控制面同一版本
+/// Runner 安裝腳本（ADR 0018 補充、ADR 0051），與控制面同一版本
+pub const RUNNER_SETUP: &str = include_str!("../../../scripts/runner-setup.sh");
+
+/// `GET /runner-setup.sh`（不需登入，ADR 0018 補充）
 pub async fn runner_setup() -> Response {
     (
         [
             (header::CONTENT_TYPE, "text/x-shellscript; charset=utf-8"),
             (header::CACHE_CONTROL, "no-cache"),
         ],
-        include_str!("../../../scripts/runner-setup.sh"),
+        RUNNER_SETUP,
     )
         .into_response()
 }
 
-/// 控制面映像內的 agent 執行檔：`CALOUD_AGENT_BINARY`，否則與控制面執行檔同目錄的 `caloud-agent`
-fn agent_binary() -> Option<std::path::PathBuf> {
-    if let Some(p) = std::env::var_os("CALOUD_AGENT_BINARY").filter(|p| !p.is_empty()) {
-        return Some(p.into());
-    }
-    Some(std::env::current_exe().ok()?.parent()?.join("caloud-agent"))
-}
-
 /// `GET /runner/caloud-agent`（不需登入，ADR 0018 補充）：與控制面同一版本的 agent 執行檔；
 /// `X-Caloud-Agent-Sha256` 供安裝腳本核對
-pub async fn runner_agent() -> Response {
-    let Some(path) = agent_binary() else {
+pub async fn runner_agent(axum::extract::State(s): axum::extract::State<crate::AppState>) -> Response {
+    let Some(path) = crate::service::upgrade::agent_binary(&s) else {
         return StatusCode::NOT_FOUND.into_response();
     };
     match tokio::fs::read(&path).await {

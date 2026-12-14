@@ -49,6 +49,28 @@ pub struct NodeSpecs {
     /// 節點在網段內的位址（同網段群組直傳，FR-OPS-23，ADR 0049）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lan_addr: Option<String>,
+    /// agent 支援的功能（ADR 0051）：`upgrade`
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub capabilities: Vec<String>,
+    /// 最近一次遠端更新的結果（ADR 0051）：由 `runner-setup.sh upgrade` 寫在狀態目錄
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub upgrade: Option<Box<UpgradeReport>>,
+}
+
+/// agent 支援遠端更新（ADR 0051）
+pub const CAP_UPGRADE: &str = "upgrade";
+
+/// 遠端更新的結果（ADR 0051）
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UpgradeReport {
+    pub id: String,
+    /// `done` | `failed` | `rolled_back`
+    pub status: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    /// 完成時間（Unix 秒）
+    #[serde(default)]
+    pub at: i64,
 }
 
 /// 一張 GPU（ADR 0022）
@@ -353,6 +375,13 @@ pub enum AgentMsg {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         error: Option<String>,
     },
+    /// 遠端更新已啟動或無法啟動（ADR 0051）：`status` 為 `started` | `failed`
+    UpgradeStatus {
+        id: String,
+        status: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        error: Option<String>,
+    },
     /// 節點上被停下的殘留環境（FR-OPS-21，ADR 0039）
     Orphans {
         envs: Vec<Orphan>,
@@ -570,6 +599,14 @@ pub enum ServerMsg {
     },
     CancelVerify {
         id: String,
+    },
+    /// 遠端更新（ADR 0051）：下載控制面的 `runner-setup.sh` 與 agent，核對雜湊後交給 `runner-setup.sh upgrade`
+    Upgrade {
+        id: String,
+        /// 控制面的建置 commit；新 agent 重新連線時應回報這個值
+        commit: String,
+        script_sha256: String,
+        agent_sha256: String,
     },
 }
 

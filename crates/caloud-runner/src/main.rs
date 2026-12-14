@@ -133,6 +133,7 @@ async fn main() -> anyhow::Result<()> {
         envs,
         check,
         ips,
+        upgrader: Default::default(),
     })
     .await
 }

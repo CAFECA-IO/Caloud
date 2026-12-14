@@ -26,6 +26,8 @@ pub struct Options {
     pub check: SelfCheck,
     /// 直連的專屬 IP（FR-OPS-19，ADR 0042）
     pub ips: crate::ips::IpManager,
+    /// 遠端更新（FR-OPS-28，ADR 0051）
+    pub upgrader: crate::upgrade::Upgrader,
 }
 
 /// 由控制面網址算出 WebSocket 位址
@@ -107,6 +109,9 @@ pub async fn run_session(opts: &Options, reports: &mut Reports) -> anyhow::Resul
             // ADR 0022
             s.gpu_ready = opts.check.gpu_ready;
             s.gpu_check = opts.check.gpu_check.clone();
+            // ADR 0051
+            s.capabilities = vec![caloud_core::agent::CAP_UPGRADE.to_string()];
+            s.upgrade = crate::upgrade::report(&opts.state_dir).map(Box::new);
             s
         },
     };
@@ -145,6 +150,10 @@ pub async fn run_session(opts: &Options, reports: &mut Reports) -> anyhow::Resul
             };
             tracing::info!(node = %node_id, %status, "registered");
             opts.ips.touch();
+            // ADR 0051：遠端更新的腳本以這個檔案確認新 agent 已連上
+            if let Err(e) = crate::upgrade::write_session(&opts.state_dir, opts.check.isolation) {
+                tracing::warn!(error = %e, "session file write failed");
+            }
             (node_id, heartbeat_secs.max(1), token, envs)
         }
         ServerMsg::Error { message } => return Ok(Outcome::Rejected(message)),
@@ -274,6 +283,23 @@ pub async fn run_session(opts: &Options, reports: &mut Reports) -> anyhow::Resul
                         let (runner, tx) = (opts.envs.clone(), results_tx.clone());
                         tokio::spawn(async move {
                             let _ = tx.send(AgentMsg::Orphans { envs: runner.release(&env_id).await });
+                        });
+                    }
+                    Ok(ServerMsg::Upgrade { id, commit, script_sha256, agent_sha256 }) => {
+                        let (u, server, dir, tx) = (opts.upgrader.clone(), opts.server.clone(), opts.state_dir.clone(), results_tx.clone());
+                        tokio::spawn(async move {
+                            let r = crate::upgrade::Request { id: id.clone(), commit, script_sha256, agent_sha256 };
+                            let msg = match crate::upgrade::start(&u, &server, &dir, &r).await {
+                                Ok(()) => {
+                                    tracing::info!(%id, "upgrade started");
+                                    AgentMsg::UpgradeStatus { id, status: "started".into(), error: None }
+                                }
+                                Err(e) => {
+                                    tracing::warn!(%id, error = %e, "upgrade failed to start");
+                                    AgentMsg::UpgradeStatus { id, status: "failed".into(), error: Some(e) }
+                                }
+                            };
+                            let _ = tx.send(msg);
                         });
                     }
                     Ok(ServerMsg::Destroy { env_id }) => {

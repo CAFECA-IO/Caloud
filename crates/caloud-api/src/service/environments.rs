@@ -164,6 +164,10 @@ async fn candidates(s: &AppState, only: Option<&str>, build: bool, gpu: bool, se
         if !n.specs.isolation || (build && !n.specs.buildkit) || (gpu && !n.specs.gpu_ready) || !s.agents.is_connected(&n.id) {
             continue;
         }
+        // ADR 0051：更新中的節點不接新工作
+        if super::upgrade::upgrading(s, &n.id).await? {
+            continue;
+        }
         out.push((
             Candidate {
                 id: n.id.clone(),

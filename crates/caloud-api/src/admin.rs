@@ -119,6 +119,55 @@ pub async fn delete_node(State(s): State<AppState>, me: CurrentUser, Path(id): P
     Ok(StatusCode::NO_CONTENT)
 }
 
+// ───────────────────────── Runner 更新（ADR 0051） ─────────────────────────
+
+pub async fn upgrade_preflight(
+    State(s): State<AppState>,
+    me: CurrentUser,
+    Path(id): Path<String>,
+) -> ApiResult<Json<crate::service::upgrade::Preflight>> {
+    Ok(Json(crate::service::upgrade::preflight(&s, &me, &id).await?))
+}
+
+pub async fn upgrade_node(
+    State(s): State<AppState>,
+    me: CurrentUser,
+    Path(id): Path<String>,
+) -> ApiResult<(StatusCode, Json<crate::service::upgrade::NodeUpgrade>)> {
+    Ok((StatusCode::ACCEPTED, Json(crate::service::upgrade::request(&s, &me, &id).await?)))
+}
+
+pub async fn upgrade_all(
+    State(s): State<AppState>,
+    me: CurrentUser,
+) -> ApiResult<(StatusCode, Json<Vec<crate::service::upgrade::NodeUpgrade>>)> {
+    Ok((StatusCode::ACCEPTED, Json(crate::service::upgrade::request_all(&s, &me).await?)))
+}
+
+pub async fn list_upgrades(State(s): State<AppState>, me: CurrentUser) -> ApiResult<Json<Vec<crate::service::upgrade::NodeUpgrade>>> {
+    Ok(Json(crate::service::upgrade::list(&s, &me).await?))
+}
+
+pub async fn cancel_upgrade(
+    State(s): State<AppState>,
+    me: CurrentUser,
+    Path(id): Path<String>,
+) -> ApiResult<Json<crate::service::upgrade::NodeUpgrade>> {
+    Ok(Json(crate::service::upgrade::cancel(&s, &me, &id).await?))
+}
+
+pub async fn get_upgrade_settings(State(s): State<AppState>, me: CurrentUser) -> ApiResult<Json<crate::service::upgrade::Settings>> {
+    Ok(Json(crate::service::upgrade::get_settings(&s, &me).await?))
+}
+
+pub async fn set_upgrade_settings(
+    State(s): State<AppState>,
+    me: CurrentUser,
+    Json(b): Json<crate::service::upgrade::SettingsBody>,
+) -> ApiResult<Json<crate::service::upgrade::Settings>> {
+    Ok(Json(crate::service::upgrade::set_settings(&s, &me, b).await?))
+}
+
 /// FR-OPS-10、FR-DOM-05
 pub async fn list_certs(State(s): State<AppState>, me: CurrentUser) -> ApiResult<Json<Vec<crate::certs::Certificate>>> {
     Ok(Json(svc::list_certs(&s, &me).await?))

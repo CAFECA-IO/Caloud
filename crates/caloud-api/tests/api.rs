@@ -414,6 +414,7 @@ impl Env {
             deploy_health_secs: 0,
             app_deploy_timeout_secs: 1800,
             staging_idle_secs: 7200,
+            agent_binary: Some(dir.join("caloud-agent")),
         };
         let db = caloud_core::db::connect(&cfg.data_dir).await.unwrap();
         let routes = RouteTable::default();
@@ -2856,6 +2857,7 @@ async fn admin_opens_environment_on_isolated_runner() {
                 envs: EnvRunner::new(docker, env_ref.dir.join(name), vec!["1.1.1.1".into()]),
                 check,
                 ips: Default::default(),
+                upgrader: Default::default(),
             };
             let agent = tokio::spawn(async move { run_once(&opts).await });
             let node = wait_node(env_ref, &admin, name, "active").await;
@@ -3061,6 +3063,7 @@ async fn project_deploys_to_production_through_runner() {
                     ..Default::default()
                 },
                 ips: Default::default(),
+                upgrader: Default::default(),
             };
             let agent = tokio::spawn(async move { run_once(&opts).await });
             wait_node(env_ref, &admin, name, "active").await;
@@ -3315,6 +3318,7 @@ async fn project_vars_are_encrypted_and_injected() {
             ..Default::default()
         },
         ips: Default::default(),
+        upgrader: Default::default(),
     };
     let agent = tokio::spawn(async move { run_once(&opts).await });
     wait_node(&env, &admin, "runner-vars", "active").await;
@@ -3556,6 +3560,7 @@ async fn verification_reports_gate_and_compare() {
             ..Default::default()
         },
         ips: Default::default(),
+        upgrader: Default::default(),
     };
     let agent = tokio::spawn(async move { run_once(&opts).await });
     wait_node(&env, &admin, "runner-v", "active").await;
@@ -3942,6 +3947,7 @@ async fn settings_carry_over_rollback_vars_and_volume() {
             ..Default::default()
         },
         ips: Default::default(),
+        upgrader: Default::default(),
     };
     let agent = tokio::spawn(async move { run_once(&opts).await });
     wait_node(&env, &admin, "runner-s", "active").await;
@@ -4177,6 +4183,7 @@ async fn project_resource_limits() {
             ..Default::default()
         },
         ips: Default::default(),
+        upgrader: Default::default(),
     };
     let agent = tokio::spawn(async move { run_once(&opts).await });
     wait_node(&env, &admin, "runner-l", "active").await;
@@ -4273,6 +4280,7 @@ async fn project_pause_and_resume() {
             ..Default::default()
         },
         ips: Default::default(),
+        upgrader: Default::default(),
     };
     let agent = tokio::spawn(async move { run_once(&opts).await });
     wait_node(&env, &admin, "runner-p", "active").await;
@@ -4416,6 +4424,7 @@ async fn staging_deploys_sleeps_and_wakes() {
             ..Default::default()
         },
         ips: Default::default(),
+        upgrader: Default::default(),
     };
     let agent = tokio::spawn(async move { run_once(&opts).await });
     wait_node(&env, &admin, "runner-s", "active").await;
@@ -5326,6 +5335,7 @@ async fn checks_pr_quota_and_release_tasks() {
             ..Default::default()
         },
         ips: Default::default(),
+        upgrader: Default::default(),
     };
     let agent = tokio::spawn(async move { run_once(&opts).await });
     wait_node(&env, &admin, "runner-c", "active").await;
@@ -5674,6 +5684,7 @@ async fn gpu_projects_only_go_to_gpu_ready_nodes() {
                     gpu_check: (!gpu_ready).then(|| "Docker 沒有 runsc-gpu runtime".into()),
                 },
                 ips: Default::default(),
+                upgrader: Default::default(),
             };
             let agent = tokio::spawn(async move { run_once(&opts).await });
             wait_node(env_ref, &admin, name, "active").await;
@@ -5953,6 +5964,7 @@ async fn offline_node_envs_are_rebuilt_elsewhere() {
                     ..Default::default()
                 },
                 ips: Default::default(),
+                upgrader: Default::default(),
             };
             let agent = tokio::spawn(async move { run_once(&opts).await });
             let node = wait_node(env, &admin, name, "active").await;
@@ -6107,6 +6119,7 @@ async fn admin_migrates_environment_with_data() {
                     ..Default::default()
                 },
                 ips: Default::default(),
+                upgrader: Default::default(),
             };
             let agent = tokio::spawn(async move { run_once(&opts).await });
             let node = wait_node(env, &admin, name, "active").await;
@@ -6297,6 +6310,7 @@ async fn offline_node_production_fails_over_automatically() {
                     ..Default::default()
                 },
                 ips: Default::default(),
+                upgrader: Default::default(),
             };
             let agent = tokio::spawn(async move { run_once(&opts).await });
             let node = wait_node(env, &admin, name, "active").await;
@@ -9035,4 +9049,275 @@ async fn api_token_scopes() {
         .unwrap()
         .iter()
         .any(|t| t["name"] == "set_user_role"));
+}
+
+// ───────────────────────── Runner 遠端更新（ADR 0051） ─────────────────────────
+
+type AgentWs = tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+
+/// 假 agent：送出 register，回傳連線與 ack
+async fn fake_agent(env: &Env, register: Value) -> (AgentWs, Value) {
+    use futures_util::{SinkExt, StreamExt};
+    use tokio_tungstenite::tungstenite::Message;
+    let url = format!("{}/agent/v1/connect", env.base.replacen("http://", "ws://", 1));
+    let (mut ws, _) = tokio_tungstenite::connect_async(url).await.unwrap();
+    ws.send(Message::Text(register.to_string().into())).await.unwrap();
+    loop {
+        if let Message::Text(t) = ws.next().await.unwrap().unwrap() {
+            return (ws, serde_json::from_str(&t).unwrap());
+        }
+    }
+}
+
+/// 等到某種訊息（略過其他）
+async fn next_of(ws: &mut AgentWs, kind: &str) -> Value {
+    use futures_util::StreamExt;
+    use tokio_tungstenite::tungstenite::Message;
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let Message::Text(t) = ws.next().await.unwrap().unwrap() {
+                let v: Value = serde_json::from_str(&t).unwrap();
+                if v["type"] == kind {
+                    return v;
+                }
+            }
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("沒有收到 {kind}"))
+}
+
+fn agent_specs(commit: &str, capable: bool) -> Value {
+    let mut s = test_specs();
+    s["agent_commit"] = json!(commit);
+    s["isolation"] = json!(true);
+    if capable {
+        s["capabilities"] = json!(["upgrade"]);
+    }
+    s
+}
+
+async fn join_fake(env: &Env, admin: &str, name: &str, commit: &str, capable: bool) -> (AgentWs, String, String) {
+    let (_, jt) = env.call("POST", "/api/admin/nodes/join-tokens", admin, Some(json!({}))).await;
+    let (ws, ack) = fake_agent(
+        env,
+        json!({ "type": "register", "join_token": jt["token"], "name": name, "specs": agent_specs(commit, capable) }),
+    )
+    .await;
+    assert_eq!(ack["type"], "ack", "{ack}");
+    (
+        ws,
+        ack["node_id"].as_str().unwrap().into(),
+        ack["node_token"].as_str().unwrap().into(),
+    )
+}
+
+async fn upgrade_row(env: &Env, id: &str) -> Value {
+    let row: (String, Option<String>, Option<String>) =
+        sqlx::query_as("SELECT status, waiting_reason, error FROM node_upgrades WHERE id = ?")
+            .bind(id)
+            .fetch_one(&env.db)
+            .await
+            .unwrap();
+    json!({ "status": row.0, "waiting_reason": row.1, "error": row.2 })
+}
+
+// FR-OPS-28、FR-OPS-29（ADR 0051）：前置檢查、等待進行中的工作、送出更新、新版連上完成、換回舊版停止批次、自動更新
+#[tokio::test]
+async fn runner_upgrade_from_console() {
+    use caloud_api::service::upgrade;
+    use futures_util::SinkExt;
+    use tokio_tungstenite::tungstenite::Message;
+    let env = Env::new().await;
+    let (admin, member) = admin_and_member(&env).await;
+    let agent_bin = b"\x7fELF fake agent".to_vec();
+    std::fs::write(env.dir.join("caloud-agent"), &agent_bin).unwrap();
+    let target = caloud_core::build::COMMIT;
+
+    let (mut a, a_id, a_token) = join_fake(&env, &admin, "up-a", "old0001", true).await;
+    let (st, _) = env.call("GET", &format!("/api/admin/nodes/{a_id}/upgrade"), &member, None).await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+    let (st, p) = env.call("GET", &format!("/api/admin/nodes/{a_id}/upgrade"), &admin, None).await;
+    assert_eq!(st, StatusCode::OK, "{p}");
+    assert_eq!(p["blockers"], json!([]));
+    assert_eq!(p["current"], "old0001");
+    assert_eq!(p["target"], target);
+
+    // 節點上有進行中的遷移：等它完成才更新
+    sqlx::query("INSERT INTO env_migrations (id, env, from_node, to_node, phase, status, started_at) VALUES ('m1', 'abcdefgh', ?, 'other', 'sync', 'running', 1)")
+        .bind(&a_id)
+        .execute(&env.db)
+        .await
+        .unwrap();
+    let (st, u) = env.call("POST", &format!("/api/admin/nodes/{a_id}/upgrade"), &admin, None).await;
+    assert_eq!(st, StatusCode::ACCEPTED, "{u}");
+    let uid = u["id"].as_str().unwrap().to_string();
+    let (st, _) = env.call("POST", &format!("/api/admin/nodes/{a_id}/upgrade"), &admin, None).await;
+    assert_eq!(st, StatusCode::CONFLICT);
+    upgrade::advance(&env.state, caloud_core::now()).await.unwrap();
+    let row = upgrade_row(&env, &uid).await;
+    assert_eq!(row["status"], "waiting");
+    assert!(row["waiting_reason"].as_str().unwrap().contains("遷移 abcdefgh"), "{row}");
+    sqlx::query("UPDATE env_migrations SET status = 'done'")
+        .execute(&env.db)
+        .await
+        .unwrap();
+    upgrade::advance(&env.state, caloud_core::now()).await.unwrap();
+    assert_eq!(upgrade_row(&env, &uid).await["status"], "running");
+
+    // agent 收到更新：版本與兩個雜湊
+    let msg = next_of(&mut a, "upgrade").await;
+    assert_eq!(msg["id"], uid.as_str());
+    assert_eq!(msg["commit"], target);
+    let sha = |b: &[u8]| hex::encode(ring::digest::digest(&ring::digest::SHA256, b));
+    assert_eq!(msg["agent_sha256"], sha(&agent_bin));
+    let script = env
+        .http
+        .get(env.url("/runner-setup.sh"))
+        .send()
+        .await
+        .unwrap()
+        .bytes()
+        .await
+        .unwrap();
+    assert_eq!(msg["script_sha256"], sha(&script));
+    a.send(Message::Text(
+        json!({ "type": "upgrade_status", "id": uid, "status": "started" })
+            .to_string()
+            .into(),
+    ))
+    .await
+    .unwrap();
+    // 更新中的節點列出更新狀態
+    let (_, nodes) = env.call("GET", "/api/admin/nodes", &admin, None).await;
+    let n = nodes.as_array().unwrap().iter().find(|n| n["id"] == a_id.as_str()).unwrap().clone();
+    assert_eq!(n["upgrade"]["status"], "running");
+
+    // 新版 agent 重新連線、自我檢查通過 → 完成
+    drop(a);
+    let (_a2, ack) = fake_agent(
+        &env,
+        json!({ "type": "register", "node_token": a_token, "name": "up-a", "specs": agent_specs(target, true) }),
+    )
+    .await;
+    assert_eq!(ack["type"], "ack");
+    for _ in 0..50 {
+        if upgrade_row(&env, &uid).await["status"] == "done" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert_eq!(upgrade_row(&env, &uid).await["status"], "done");
+    let (_, p) = env.call("GET", &format!("/api/admin/nodes/{a_id}/upgrade"), &admin, None).await;
+    assert_eq!(p["blockers"][0]["code"], "up_to_date");
+
+    // 舊版 agent 不支援：顯示手動指令
+    let (_old, old_id, _) = join_fake(&env, &admin, "up-old", "old0002", false).await;
+    let (_, p) = env.call("GET", &format!("/api/admin/nodes/{old_id}/upgrade"), &admin, None).await;
+    assert_eq!(p["blockers"][0]["code"], "unsupported");
+    assert!(p["manual_command"].as_str().unwrap().contains("runner-setup.sh install --server"));
+    let (st, _) = env.call("POST", &format!("/api/admin/nodes/{old_id}/upgrade"), &admin, None).await;
+    assert_eq!(st, StatusCode::CONFLICT);
+
+    // 批次：B、C 依序；B 換回舊版 → C 取消
+    let (mut b, b_id, b_token) = join_fake(&env, &admin, "up-b", "old0003", true).await;
+    let (_c, c_id, _) = join_fake(&env, &admin, "up-c", "old0004", true).await;
+    let (st, list) = env.call("POST", "/api/admin/nodes/upgrade", &admin, None).await;
+    assert_eq!(st, StatusCode::ACCEPTED, "{list}");
+    let ids: Vec<String> = list
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|u| u["node"].as_str().unwrap().to_string())
+        .collect();
+    assert_eq!(ids, vec![b_id.clone(), c_id.clone()]);
+    upgrade::advance(&env.state, caloud_core::now()).await.unwrap();
+    let msg = next_of(&mut b, "upgrade").await;
+    let bid = msg["id"].as_str().unwrap().to_string();
+    // 一次一台：C 還在排隊
+    let c_row = upgrade_row(&env, list[1]["id"].as_str().unwrap()).await;
+    assert_eq!(c_row["status"], "queued");
+    drop(b);
+    let mut specs = agent_specs("old0003", true);
+    specs["upgrade"] = json!({ "id": bid, "status": "rolled_back", "error": "新 agent 在 180 秒內沒有連上", "at": 1 });
+    let (_b2, _) = fake_agent(
+        &env,
+        json!({ "type": "register", "node_token": b_token, "name": "up-b", "specs": specs }),
+    )
+    .await;
+    for _ in 0..50 {
+        if upgrade_row(&env, &bid).await["status"] == "rolled_back" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let row = upgrade_row(&env, &bid).await;
+    assert_eq!(row["status"], "rolled_back");
+    assert!(row["error"].as_str().unwrap().contains("180 秒"));
+    let c_row = upgrade_row(&env, list[1]["id"].as_str().unwrap()).await;
+    assert_eq!(c_row["status"], "canceled");
+
+    // 逾時：送出後 10 分鐘沒有完成
+    let (_, u) = env.call("POST", &format!("/api/admin/nodes/{c_id}/upgrade"), &admin, None).await;
+    let cid = u["id"].as_str().unwrap().to_string();
+    let t = caloud_core::now();
+    upgrade::advance(&env.state, t).await.unwrap();
+    assert_eq!(upgrade_row(&env, &cid).await["status"], "running");
+    upgrade::advance(&env.state, t + upgrade::RUNNING_TIMEOUT_SECS + 1).await.unwrap();
+    let row = upgrade_row(&env, &cid).await;
+    assert_eq!(row["status"], "failed");
+    assert!(row["error"].as_str().unwrap().contains("逾時"));
+
+    // 自動更新：預設每天台北 03:00；同一天只做一次
+    let (_, st) = env.call("GET", "/api/admin/upgrade-settings", &admin, None).await;
+    assert_eq!(st["auto_enabled"], true);
+    assert_eq!(st["auto_time"], "03:00");
+    assert_eq!(st["utc_offset_minutes"], 480);
+    let (code, _) = env
+        .call(
+            "PUT",
+            "/api/admin/upgrade-settings",
+            &admin,
+            Some(json!({ "auto_enabled": true, "auto_time": "3:00" })),
+        )
+        .await;
+    assert_eq!(code, StatusCode::BAD_REQUEST);
+    // 2026-12-14 02:59 台北：還沒到
+    let before = 1_797_188_400 - 60;
+    assert_eq!(upgrade::auto(&env.state, before).await.unwrap(), None);
+    let n = upgrade::auto(&env.state, before + 120).await.unwrap();
+    assert_eq!(n, Some(2), "B、C 仍是舊版"); // old 節點不支援，不列入
+    assert_eq!(upgrade::auto(&env.state, before + 600).await.unwrap(), None);
+    let auto_rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM node_upgrades WHERE trigger = 'auto' AND status = 'queued'")
+        .fetch_one(&env.db)
+        .await
+        .unwrap();
+    assert_eq!(auto_rows, 2);
+    // 排隊中的可以取消
+    let (_, list) = env.call("GET", "/api/admin/node-upgrades", &admin, None).await;
+    let q = list.as_array().unwrap().iter().find(|u| u["status"] == "queued").unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let (st, u) = env
+        .call("POST", &format!("/api/admin/node-upgrades/{q}/cancel"), &admin, None)
+        .await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(u["status"], "canceled");
+    // 關閉自動更新
+    let (code, st) = env
+        .call(
+            "PUT",
+            "/api/admin/upgrade-settings",
+            &admin,
+            Some(json!({ "auto_enabled": false, "auto_time": "04:30" })),
+        )
+        .await;
+    assert_eq!(code, StatusCode::OK);
+    assert_eq!(st["auto_time"], "04:30");
+    let audits: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM audit_log WHERE action LIKE 'node_upgrade%' OR action = 'upgrade_settings'")
+        .fetch_one(&env.db)
+        .await
+        .unwrap();
+    assert!(audits >= 6, "{audits}");
 }

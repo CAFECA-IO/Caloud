@@ -194,6 +194,18 @@ pub fn router(state: AppState) -> Router {
         .route("/api/admin/nodes/{id}/segment", put(admin::set_node_segment))
         .route("/api/admin/nodes/{id}/orphans/{env}", delete(admin::delete_orphan))
         .route("/api/admin/nodes/{id}/activate", post(admin::activate_node))
+        // ADR 0051：從管理介面更新 Runner
+        .route("/api/admin/nodes/upgrade", post(admin::upgrade_all))
+        .route(
+            "/api/admin/nodes/{id}/upgrade",
+            get(admin::upgrade_preflight).post(admin::upgrade_node),
+        )
+        .route("/api/admin/node-upgrades", get(admin::list_upgrades))
+        .route("/api/admin/node-upgrades/{id}/cancel", post(admin::cancel_upgrade))
+        .route(
+            "/api/admin/upgrade-settings",
+            get(admin::get_upgrade_settings).put(admin::set_upgrade_settings),
+        )
         .route("/api/admin/environments", get(admin::list_envs).post(admin::create_env))
         .route("/api/admin/environments/{subdomain}", delete(admin::delete_env))
         .route(

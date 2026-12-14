@@ -10,4 +10,5 @@ pub mod specs;
 pub mod state;
 pub mod transfer;
 pub mod tunnel;
+pub mod upgrade;
 pub mod verify;

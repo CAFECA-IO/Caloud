@@ -29,6 +29,7 @@ pub mod primary;
 pub mod projects;
 pub mod staging;
 pub mod strategy;
+pub mod upgrade;
 pub mod user_domains;
 pub mod vars;
 pub mod verify;

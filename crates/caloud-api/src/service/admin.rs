@@ -477,6 +477,9 @@ pub struct Node {
     /// 節點上的環境數（ADR 0048）；只在節點列表提供
     #[serde(skip_serializing_if = "Option::is_none")]
     pub env_count: Option<i64>,
+    /// 進行中或 24 小時內的遠端更新（ADR 0051）；只在節點列表提供
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub upgrade: Option<super::upgrade::NodeUpgrade>,
 }
 
 #[derive(sqlx::FromRow)]
@@ -521,6 +524,7 @@ impl TryFrom<NodeRow> for Node {
             segment: r.segment,
             gpu_usage: None,
             env_count: None,
+            upgrade: None,
         })
     }
 }
@@ -548,6 +552,7 @@ pub async fn list_nodes(s: &AppState, me: &CurrentUser) -> ApiResult<Vec<Node>> 
                 .fetch_one(&s.db)
                 .await?,
         );
+        n.upgrade = super::upgrade::latest_for(s, &n.id).await?;
     }
     Ok(out)
 }

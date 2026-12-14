@@ -7,6 +7,9 @@
 #                                            # agent 從控制面下載（與控制面同一版本），安裝並啟動 agent 服務
 #   sudo scripts/runner-setup.sh install [--agent <caloud-agent 執行檔>]
 #                                            # 只安裝 Runner 環境，或以本機的 agent 執行檔安裝
+#   sudo runner-setup.sh upgrade --server <控制面> --id <更新 id> --commit <版本> --expect <agent SHA-256>
+#                                            # 遠端更新（ADR 0051，由 agent 以 systemd-run 執行）：不安裝套件，
+#                                            # 套用主機設定、換 agent，等新 agent 連上並通過自我檢查，否則換回舊版
 #   sudo scripts/runner-setup.sh status      # 顯示目前狀態
 #   sudo scripts/runner-setup.sh uninstall   # 完整移除（含 agent 服務、節點權杖、建置網路與映像）
 #   sudo scripts/runner-setup.sh containerd-dir --dir <目錄>
@@ -295,12 +298,19 @@ ensure_gpu_driver() {
 
 do_install() {
   need_root
+  do_install_steps
+}
+
+do_install_steps() {
   [ "$(uname -m)" = x86_64 ] || { echo "目前只支援 x86_64。" >&2; exit 1; }
-  ensure_base
-  ensure_docker
+  if [ -z "$UPGRADE" ]; then
+    ensure_base
+    ensure_docker
+  fi
   local tmp; tmp=$(mktemp -d)
+  INSTALL_TMP=$tmp
   # shellcheck disable=SC2064
-  trap "rm -rf '$tmp'" EXIT
+  [ -n "$UPGRADE" ] || trap "rm -rf '$tmp'" EXIT
   echo "▸ 下載 gVisor ${GVISOR_VERSION}"
   curl -fsSL -o "$tmp/runsc.deb" "$GVISOR_URL"
   echo "${GVISOR_SHA256}  $tmp/runsc.deb" | sha256sum -c --quiet
@@ -308,7 +318,7 @@ do_install() {
   mkdir -p "$PREFIX/gvisor"
   install -m 755 "$tmp/x/usr/bin/runsc" "$tmp/x/usr/bin/containerd-shim-runsc-v1" "$PREFIX/gvisor/"
   rm -rf "$PREFIX/gvisor/gvisor-bin"; cp -r "$tmp/x/usr/bin/gvisor-bin" "$PREFIX/gvisor/"; chmod -R a+rx "$PREFIX/gvisor"
-  ensure_gpu_driver
+  [ -n "$UPGRADE" ] || ensure_gpu_driver
   echo "▸ 註冊 Docker runtime runsc（reload，不重啟容器）"
   mkdir -p "$(dirname "$DAEMON_JSON")"
   [ -e "$DAEMON_JSON" ] || touch "$MARKER"
@@ -350,6 +360,86 @@ UNIT
   fi
 }
 
+# ---------------------------------------------------------------- 遠端更新（ADR 0051）
+# 結果寫在 agent 狀態目錄的 upgrade.json，agent 重新連線時回報控制面
+UPGRADE_WAIT=180
+
+upgrade_result() {
+  local status=$1 error=${2:-}
+  python3 - "$AGENT_STATE/upgrade.json" "$UPID" "$status" "$error" <<'PY'
+import json, os, sys, time
+path, uid, status, error = sys.argv[1:5]
+rep = {"id": uid, "status": status, "at": int(time.time())}
+if error:
+    rep["error"] = error
+tmp = path + ".tmp"
+with open(tmp, "w") as f:
+    json.dump(rep, f)
+os.chmod(tmp, 0o600)
+os.replace(tmp, path)
+PY
+}
+
+# 新 agent 連上控制面後寫 session.json（commit、隔離自我檢查）；等它出現且比開始時間新
+upgrade_wait() {
+  local since=$1
+  for _ in $(seq "$UPGRADE_WAIT"); do
+    if [ -f "$AGENT_STATE/session.json" ] && python3 - "$AGENT_STATE/session.json" "$since" "$COMMIT" <<'PY'
+import json, sys
+s = json.load(open(sys.argv[1]))
+ok = s.get("at", 0) >= int(sys.argv[2]) and s.get("commit") == sys.argv[3] and s.get("isolation") is True
+sys.exit(0 if ok else 1)
+PY
+    then return 0; fi
+    sleep 1
+  done
+  return 1
+}
+
+upgrade_rollback() {
+  local why=$1
+  echo "▸ 換回舊版：$why" >&2
+  [ -f "$PREFIX/bin/caloud-agent.prev" ] && install -m 755 "$PREFIX/bin/caloud-agent.prev" "$PREFIX/bin/caloud-agent"
+  [ -f "$PREFIX/runner-setup.sh.prev" ] && install -m 755 "$PREFIX/runner-setup.sh.prev" "$PREFIX/runner-setup.sh"
+  upgrade_result rolled_back "$why"
+  systemctl restart caloud-agent.service || true
+}
+
+# 套用主機設定失敗（agent 尚未更換）：記錄並重新啟動 agent，讓它回報
+upgrade_trap() {
+  local code=$?
+  rm -rf "${INSTALL_TMP:-}"
+  [ "$code" = 0 ] && return 0
+  [ -n "$UPGRADE_SWAPPED" ] && return 0
+  upgrade_result failed "套用主機設定失敗（結束碼 $code），詳見 journalctl -u caloud-upgrade-${UPID:0:8}"
+  systemctl restart caloud-agent.service || true
+}
+
+do_upgrade() {
+  need_root
+  [ -n "$SERVER" ] && [ -n "$UPID" ] && [ -n "$COMMIT" ] && [ -n "$EXPECT" ] \
+    || { echo "upgrade 需要 --server、--id、--commit、--expect。" >&2; exit 2; }
+  [ -x "$PREFIX/bin/caloud-agent" ] || { echo "這台主機尚未安裝 agent，請先執行 install。" >&2; exit 1; }
+  UPGRADE=1
+  echo "▸ 遠端更新 $UPID → $COMMIT"
+  cp -p "$PREFIX/bin/caloud-agent" "$PREFIX/bin/caloud-agent.prev"
+  [ -f "$PREFIX/runner-setup.sh" ] && cp -p "$PREFIX/runner-setup.sh" "$PREFIX/runner-setup.sh.prev"
+  trap upgrade_trap EXIT
+  local started; started=$(date +%s)
+  # 與 install 相同的步驟，但不安裝或升級套件；agent 從控制面下載並核對雜湊，最後重新啟動
+  UPGRADE_SWAPPED=""
+  do_install_steps
+  UPGRADE_SWAPPED=1
+  echo "▸ 等待新 agent 連上控制面並通過自我檢查（最多 ${UPGRADE_WAIT} 秒）"
+  if upgrade_wait "$started"; then
+    upgrade_result "done"
+    echo "✓ 更新完成"
+  else
+    upgrade_rollback "新 agent 在 ${UPGRADE_WAIT} 秒內沒有以 $COMMIT 連上控制面或隔離自我檢查未通過"
+    exit 1
+  fi
+}
+
 # 把腳本本身裝到 $PREFIX（開機還原防火牆、gpu-refresh 使用）；以管線執行時（沒有檔案）從控制面下載
 self_install() {
   [ "$0" -ef "$PREFIX/runner-setup.sh" ] && return 0
@@ -372,7 +462,7 @@ agent_download() {
     || { rm -rf "$dir"; echo "無法從 $SERVER 下載 caloud-agent，請以 --agent 指定執行檔。" >&2; exit 1; }
   hdr=$(tr -d '\r' < "$dir/h" | sed -nE 's/^[Xx]-[Cc]aloud-[Aa]gent-[Ss]ha256: *([0-9a-f]{64})$/\1/p' | tail -1)
   sum=$(sha256sum "$dir/caloud-agent" | cut -d' ' -f1)
-  if [ -z "$hdr" ] || [ "$hdr" != "$sum" ] || [ "$(head -c4 "$dir/caloud-agent" | od -An -tx1 | tr -d ' ')" != 7f454c46 ]; then
+  if [ -z "$hdr" ] || [ "$hdr" != "$sum" ] || { [ -n "$EXPECT" ] && [ "$EXPECT" != "$sum" ]; } || [ "$(head -c4 "$dir/caloud-agent" | od -An -tx1 | tr -d ' ')" != 7f454c46 ]; then
     rm -rf "$dir"; echo "下載的 caloud-agent 校驗失敗。" >&2; exit 1
   fi
   mkdir -p "$PREFIX/bin"
@@ -397,8 +487,11 @@ agent_install() {
   fi
   mkdir -p "$(dirname "$AGENT_ENV")" "$AGENT_STATE"
   chmod 700 "$AGENT_STATE"
+  # 自行加入的設定（例如 CALOUD_LAN_ADDR）原樣保留
   ( umask 077
-    { echo "CALOUD_AGENT_SERVER=$SERVER"; [ -n "$JOIN" ] && echo "CALOUD_AGENT_JOIN=$JOIN"; [ -n "$WORK" ] && echo "CALOUD_AGENT_WORK_DIR=$WORK"; [ -n "$HELPER" ] && echo "CALOUD_HELPER_IMAGE=$HELPER"; } > "$AGENT_ENV" )
+    { [ -f "$AGENT_ENV" ] && grep -vE '^(CALOUD_AGENT_SERVER|CALOUD_AGENT_JOIN|CALOUD_AGENT_WORK_DIR|CALOUD_HELPER_IMAGE)=' "$AGENT_ENV" || true
+      echo "CALOUD_AGENT_SERVER=$SERVER"; [ -n "$JOIN" ] && echo "CALOUD_AGENT_JOIN=$JOIN"; [ -n "$WORK" ] && echo "CALOUD_AGENT_WORK_DIR=$WORK"; [ -n "$HELPER" ] && echo "CALOUD_HELPER_IMAGE=$HELPER"; } > "$AGENT_ENV.tmp"
+    mv -f "$AGENT_ENV.tmp" "$AGENT_ENV" )
   cat > "$AGENT_UNIT" <<UNIT
 [Unit]
 Description=Caloud Runner agent (ADR 0012, ADR 0018)
@@ -515,7 +608,7 @@ do_status() {
   fi
 }
 
-AGENT_BIN="" SERVER="" JOIN="" WORK="" DIR=""
+AGENT_BIN="" SERVER="" JOIN="" WORK="" DIR="" UPID="" COMMIT="" EXPECT="" UPGRADE="" UPGRADE_SWAPPED="" INSTALL_TMP=""
 cmd="${1:-}"; [ $# -gt 0 ] && shift
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -524,20 +617,26 @@ while [ $# -gt 0 ]; do
     --join) JOIN="${2:?}"; shift 2 ;;
     --work-dir) WORK="${2:?}"; shift 2 ;;
     --dir) DIR="${2:?}"; shift 2 ;;
+    --id) UPID="${2:?}"; shift 2 ;;
+    --commit) COMMIT="${2:?}"; shift 2 ;;
+    --expect) EXPECT="${2:?}"; shift 2 ;;
     *) echo "未知參數：$1" >&2; exit 2 ;;
   esac
 done
 case "$SERVER" in ""|https://*) ;; *) echo "--server 需以 https:// 開頭。" >&2; exit 2 ;; esac
 case "$WORK" in ""|/*) ;; *) echo "--work-dir 需為絕對路徑。" >&2; exit 2 ;; esac
 case "$DIR" in ""|/*) ;; *) echo "--dir 需為絕對路徑。" >&2; exit 2 ;; esac
+case "$UPID$COMMIT" in *[!a-zA-Z0-9-]*) echo "--id、--commit 只能包含英數字與 -。" >&2; exit 2 ;; esac
+case "$EXPECT" in ""|[0-9a-f][0-9a-f]*) ;; *) echo "--expect 需為 SHA-256（hex）。" >&2; exit 2 ;; esac
 
 case "$cmd" in
   install) do_install ;;
+  upgrade) do_upgrade ;;
   uninstall) do_uninstall ;;
   status) do_status ;;
   firewall-up) need_root; firewall_up ;;
   firewall-down) need_root; firewall_down ;;
   gpu-refresh) gpu_refresh; [ -f "$AGENT_DROPIN" ] || gpu_dropin ;;
   containerd-dir) do_containerd_dir ;;
-  *) echo "用法：$0 install [--server <網址> --join <權杖>] [--agent <執行檔>] [--work-dir <建置目錄>]|status|gpu-refresh|containerd-dir --dir <目錄>|uninstall" >&2; exit 2 ;;
+  *) echo "用法：$0 install [--server <網址> --join <權杖>] [--agent <執行檔>] [--work-dir <建置目錄>]|upgrade …|status|gpu-refresh|containerd-dir --dir <目錄>|uninstall" >&2; exit 2 ;;
 esac
