@@ -1,6 +1,6 @@
 # ADR 0051：從管理介面更新 Runner
 
-- 狀態：Proposed
+- 狀態：Accepted（2026-12-14 確認：有進行中的工作時等完成後再更新；需要自動更新，每天 03:00（台北）；套件層版本提示不在這次範圍）
 - 日期：2026-12-14
 - 相關需求：FR-OPS-28、FR-OPS-29
 - 相關：[ADR 0018](0018-minimal-deploy.md)（runner-setup.sh 與 2026-12-13「從控制面遠端安裝」補充）、[ADR 0012](0012-runner-crate.md)（agent）、[ADR 0011](0011-runner-websocket.md)（Runner 主動連入）、[ADR 0039](0039-auto-failover.md)（重新連線後的隔離）、[ADR 0049](0049-stateful-migration.md)（遷移）、[ADR 0022](0022-gpu.md)（GPU）
@@ -20,7 +20,7 @@
 - 舊版 agent 不認得新的訊息，第一次只能手動更新。
 - 套件升級（Docker、NVIDIA 驅動）會重啟主機上的容器或需要重開機，不能在更新時順便做。
 
-## 決策（草案，待確認）
+## 決策
 
 ### 1. 更新的範圍
 
@@ -35,8 +35,8 @@
 ### 2. 觸發與執行
 
 - 控制面送 `ServerMsg::Upgrade { id, script_sha256, agent_sha256, commit }`。
-- agent 下載腳本、核對 SHA-256，以 `systemd-run --unit caloud-upgrade-<id> --collect` 執行 `runner-setup.sh upgrade --server <控制面> --expect <commit>`。這是獨立的 transient unit，agent 重新啟動時不會被一起停掉。
-- 進度寫進 journal 與 `<state-dir>/upgrade.json`；agent 重新連線時在 `hello` 帶上結果（`upgrade: { id, status, error }`）。
+- agent 下載腳本、核對 SHA-256，以 `systemd-run --unit caloud-upgrade-<id 前 8 碼> --collect` 執行 `runner-setup.sh upgrade --server <控制面> --id <id> --commit <版本> --expect <agent SHA-256>`，並回報 `upgrade_status`（`started` 或 `failed` 與原因）。這是獨立的 transient unit，agent 重新啟動時不會被一起停掉。
+- 新 agent 註冊後寫 `<state-dir>/session.json`（`commit`、`isolation`、`at`），腳本據此判斷是否成功。進度在 journal；結果寫在 `<state-dir>/upgrade.json`，agent 註冊時放在 `specs.upgrade`（`{ id, status, error }`）。套用主機設定失敗（agent 尚未更換）時腳本記錄 `failed` 並重新啟動 agent，讓它回報。
 - **自動回復**：upgrade 在重啟 agent 後等 3 分鐘。agent 沒有重新連上、或自我檢查（隔離）沒通過時，換回 `.prev` 並重新啟動，回報 `rolled_back`。GPU 自我檢查失敗不回復（GPU 環境本來就不會被排到這台），只顯示警示。
 
 ### 3. 前置檢查（控制面）
@@ -44,22 +44,22 @@
 | 檢查 | 結果 |
 | --- | --- |
 | 節點離線 | 阻擋 |
-| 節點上有進行中的部署、建置、驗證，或遷移傳輸 | 阻擋，列出項目；可勾選「排空後更新」：先停止派新工作，等進行中的完成（最多 30 分鐘）再更新 |
+| 節點上有進行中的部署、建置、驗證，或遷移傳輸 | 不阻擋：更新排定為「等待中」，等它們完成才送出（不限時間；可取消）。等待期間節點照常接工作，送出後才停止派新工作 |
 | agent 不支援 `Upgrade`（舊版） | 阻擋，顯示手動指令 `sudo /usr/local/lib/caloud/runner-setup.sh install --server <控制面>` |
 | 已是目前版本 | 按鈕停用 |
 | 控制面沒有附帶 agent 執行檔 | 阻擋 |
 
-更新期間節點標為「更新中」，排程不派新工作；重新連線後恢復。隔離（ADR 0039）照常在重新連線時進行；更新前控制面會先檢查節點回報的環境清單與資料庫一致，不一致則阻擋並列出差異（避免更新順便停掉環境）。
+更新期間（`running`）排程不派新工作到這台；完成或失敗後恢復。隔離（ADR 0039）照常在重新連線時進行，與一般的 agent 重新啟動相同。（原本規劃的「環境清單與資料庫一致才更新」需要 agent 回報本機環境清單，協定目前沒有，留待之後。）
 
 ### 4. 批次更新
 
 - 「全部更新」：一次一台，依「沒有環境 → 環境少 → 有 GPU」的順序；每台成功（重新連線、自我檢查通過、版本正確）才換下一台；任何一台失敗或回復就停止，其餘維持原版本。
 - 平臺節點至少保留一半在線（同 ADR 0039 的半數規則），所以不會同時更新多台。
 
-### 5. 自動更新（第二階段）
+### 5. 自動更新
 
-- 設定「控制面部署後自動更新 Runner」（預設關閉），可設定允許的時段（例如 02:00–05:00）。
-- 控制面啟動時若有節點的 agent commit 與自己不同，在允許時段內依批次規則逐台更新；遇到前置檢查阻擋的節點跳過並在節點頁提示。
+- 預設啟用，每天 03:00（UTC+8，`upgrade_settings.utc_offset_minutes = 480`）；可在節點頁關閉或改時間。
+- 到了設定時間後 3 小時內（控制面停機錯過時仍會補做），同一天只做一次：把版本與控制面不同、支援遠端更新、在線的平臺節點建立一個批次（`trigger: auto`），規則同「全部更新」。不支援或離線的節點略過。
 
 ### 6. 介面
 
@@ -87,12 +87,10 @@
 
 ## 影響
 
-- 協定：`ServerMsg::Upgrade`、`hello.upgrade`、`hello.capabilities`（`upgrade`）；皆為選用欄位，舊 agent 忽略。
+- 協定：`ServerMsg::Upgrade`、`AgentMsg::UpgradeStatus`、`NodeSpecs.capabilities`（`upgrade`）與 `NodeSpecs.upgrade`；皆為選用欄位，舊 agent 忽略。
 - `runner-setup.sh`：新增 `upgrade` 子指令（不安裝套件、保留 `agent.env`、`.prev` 與回復）。
-- 資料表：`node_upgrades`（id、node、from、to、status、error、時間）；`nodes.upgrading`。
-- API：`GET /api/admin/nodes/{id}/upgrade`（預檢）、`POST /api/admin/nodes/{id}/upgrade`、`POST /api/admin/nodes/upgrade`（全部）、`GET /api/admin/node-upgrades`；第二階段 `GET/PUT /api/admin/upgrade-settings`。
+- 資料表（migration 0034）：`node_upgrades`、`upgrade_settings`。
+- API：`GET /api/admin/nodes/{id}/upgrade`（預檢）、`POST /api/admin/nodes/{id}/upgrade`、`POST /api/admin/nodes/upgrade`（全部）、`GET /api/admin/node-upgrades`、`POST /api/admin/node-upgrades/{id}/cancel`、`GET/PUT /api/admin/upgrade-settings`（docs/06）。
 - 每次控制面部署的手冊改為：部署控制面 → 節點頁「全部更新」。
-- 待確認：
-  1. 批次更新遇到進行中的工作時，預設「阻擋」還是「排空後更新」？
-  2. 第二階段的自動更新是否需要？預設時段？
-  3. 是否在節點頁顯示套件層版本（Docker、驅動、gVisor）與「有新版」提示？
+- 第一次更新仍要在每台主機手動執行一次 `runner-setup.sh install --server <控制面>`，讓 agent 帶有 `upgrade` 能力。
+- 之後再做：套件層版本（Docker、驅動、gVisor）與「有新版」提示；更新前比對節點的環境清單。

@@ -397,6 +397,13 @@ Caloud 是 `/mcp` 的 OAuth 2.1 授權伺服器（FR-MCP-14）。`<origin>` 為 
 | PUT | `/api/admin/nodes/{id}/failover` | admin+ | FR-OPS-20 |
 | PUT | `/api/admin/nodes/{id}/segment` | admin+ | FR-OPS-19 |
 | DELETE | `/api/admin/nodes/{id}/orphans/{env}` | admin+ | FR-OPS-21 |
+| GET | `/api/admin/nodes/{id}/upgrade` | admin+ | FR-OPS-28 |
+| POST | `/api/admin/nodes/{id}/upgrade` | admin+ | FR-OPS-28 |
+| POST | `/api/admin/nodes/upgrade` | admin+ | FR-OPS-28 |
+| GET | `/api/admin/node-upgrades` | admin+ | FR-OPS-28 |
+| POST | `/api/admin/node-upgrades/{id}/cancel` | admin+ | FR-OPS-28 |
+| GET | `/api/admin/upgrade-settings` | admin+ | FR-OPS-29 |
+| PUT | `/api/admin/upgrade-settings` | admin+ | FR-OPS-29 |
 | GET | `/api/admin/ips` | admin+ | FR-OPS-16 |
 | POST | `/api/admin/ips` | admin+ | FR-OPS-16 |
 | PUT | `/api/admin/ips/{address}` | admin+ | FR-OPS-16 |
@@ -530,6 +537,22 @@ Caloud 是 `/mcp` 的 OAuth 2.1 授權伺服器（FR-MCP-14）。`<origin>` 為 
 **PUT /api/admin/nodes/{id}/failover** `{ "enabled": false }` → `200`（同 GET）；關閉後這個節點離線時不自動搬移（例如預定維護）。只適用平臺節點。
 
 **DELETE /api/admin/nodes/{id}/orphans/{env}** → `204`；要求 agent 立即刪除這個殘留環境與其 volume（節點需在線，否則 `409`）。
+
+**Runner 更新**（FR-OPS-28、FR-OPS-29，[ADR 0051](adr/0051-runner-upgrade.md)）
+
+`NodeUpgrade`：`{ "id", "node", "from_commit", "to_commit", "status", "trigger", "batch", "seq", "waiting_reason", "error", "created_by", "created_at", "started_at", "finished_at" }`。`status`：`queued`（批次排隊）→ `waiting`（等節點上的工作完成）→ `running`（已送出 `upgrade`）→ `done`｜`failed`｜`rolled_back`｜`canceled`；`trigger`：`manual`｜`batch`｜`auto`。一次只有一台 `running`，更新中的節點不接新工作。`GET /api/admin/nodes` 的 `Node` 另有 `upgrade`（進行中或 24 小時內最近一筆，沒有時省略）；`specs` 另有 `capabilities`（`["upgrade"]`）與 `upgrade`（agent 回報的上次結果）。
+
+**GET /api/admin/nodes/{id}/upgrade** → `200 { "node", "name", "current", "target", "blockers": [ { "code", "message" } ], "busy": [ "部署 abcd1234（production）", … ], "manual_command"? }`。阻擋代碼：`up_to_date`、`unsupported`（舊版 agent，附 `manual_command`）、`offline`、`no_agent`（控制面沒有附帶 agent）、`active`（已在更新）。`busy` 是節點上進行中的部署、驗證、遷移：不阻擋，更新會等它們完成。
+
+**POST /api/admin/nodes/{id}/upgrade** → `202 NodeUpgrade`（`waiting`）；有阻擋 → `409`（訊息為第一項）。
+
+**POST /api/admin/nodes/upgrade** → `202 [NodeUpgrade]`：所有可以更新的平臺節點依序排隊（沒有環境 → 環境少 → 有 GPU）；沒有 → `409`。任一台 `failed`／`rolled_back` 時同批次其餘的改為 `canceled`。
+
+**GET /api/admin/node-upgrades** → `200 [NodeUpgrade]`：進行中的在前，最多 50 筆。**POST /api/admin/node-upgrades/{id}/cancel** → `200 NodeUpgrade`；只有 `queued`、`waiting` 可取消，否則 `409`。
+
+**GET /api/admin/upgrade-settings** → `200 { "auto_enabled": true, "auto_time": "03:00", "utc_offset_minutes": 480, "last_auto_date": "2026-12-14" | null }`。**PUT** `{ "auto_enabled", "auto_time", "utc_offset_minutes"? }` → `200`（同 GET）；`auto_time` 為 `HH:MM`，位移 −720～840。自動更新每天在當地時間 `auto_time` 之後 3 小時內建立一個批次（`trigger: auto`），同一天只做一次。
+
+稽核動作：`node_upgrade`、`node_upgrade_all`、`node_upgrade_cancel`、`node_upgrade_result`（`done`／`failed: …`／`rolled_back: …`）、`node_upgrade_auto`、`upgrade_settings`。
 
 稽核動作：`failover_settings`、`env_failover`（已搬移）、`env_failover_skip`（依專案設定不搬移）、`env_failover_wait`（搬移失敗，例如容量不足，稍後重試）、`failover_pause`、`failover_resume`、`node_orphan_delete`。
 
@@ -1006,6 +1029,7 @@ Caloud 是 `/mcp` 的 OAuth 2.1 授權伺服器（FR-MCP-14）。`<origin>` 為 
 | `transfer_done` | `id`、`bytes`、`sha256`、`error`? | 傳輸結束；兩端的 `bytes` 與 `sha256` 由控制面比對 |
 | `inspected` | `req`、`env_id`、`volumes`、`images`（`[{ name, bytes }]`）、`error`? | `inspect` 的回應：環境的 volume（`caloud-env-<環境>_*`）與建置映像（`caloud-env/<環境>/*`）大小 |
 | `manifest_done` | `req`、`volume`、`files`、`bytes`、`digest`、`error`? | `manifest` 的回應：檔案清單（類型、權限、擁有者；一般檔案另有大小、修改時間與 SHA-256；連結的目標）排序後的 SHA-256 |
+| `upgrade_status` | `id`、`status`（`started`／`failed`）、`error`? | 回應 `upgrade`（ADR 0051）：腳本已下載並核對、以 `systemd-run` 啟動，或無法啟動的原因 |
 | `orphans` | `envs`：`[{ env_id, stopped_at }]` | 節點上被停下的殘留環境清單（FR-OPS-21）；在處理 `ack` 的 `envs` 之後與每小時清理後送出。超過 7 天的由 agent 自行刪除（含 volume） |
 
 **控制面 → Agent**
@@ -1026,6 +1050,7 @@ Caloud 是 `/mcp` 的 OAuth 2.1 授權伺服器（FR-MCP-14）。`<origin>` 為 
 | `start` | `env_id` | 恢復：`docker compose start`（不重建容器）；成功回報 `resumed`（附 `services`），失敗回報 `failed`、`stage: resume` |
 | `verify` | `run`（`id`、`env`（同 `deploy`，kind `verify`）、`public_port`、`test`?、`lint`?（`image`、`setup`、`command`）、`smoke`（路徑）、`keep_on_failure`） | 執行驗證的十個階段中由 agent 負責的部分並逐步回報（ADR 0020） |
 | `cancel_verify` | `id` | 取消驗證；agent 終止子程序並銷毀環境 |
+| `upgrade` | `id`、`commit`、`script_sha256`、`agent_sha256` | 遠端更新（FR-OPS-28，ADR 0051）：agent 下載 `<控制面>/runner-setup.sh` 並核對 `script_sha256`，以 `systemd-run` 執行 `runner-setup.sh upgrade --server … --id … --commit … --expect <agent_sha256>`（不安裝套件、套用主機設定、下載並核對 agent、重新啟動）。新 agent 註冊後在狀態目錄寫 `session.json`（`commit`、`isolation`、`at`）；腳本 3 分鐘內沒看到以 `commit` 連上且隔離自我檢查通過即換回 `.prev`。結果寫在 `upgrade.json`，agent 註冊時放在 `specs.upgrade`；`specs.capabilities` 含 `upgrade` 才會收到。舊版 agent 忽略 |
 | `error` | `message` | 隨即關閉連線（權杖無效、已使用、已過期、格式錯誤、節點被移除）；agent 收到後不再重連 |
 
 - 加入權杖 `caloud_join_…`：一次性、最長 1 小時、只存 keccak 雜湊；使用後立即作廢，不論成功與否。

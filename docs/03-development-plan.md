@@ -204,8 +204,8 @@
 | M7-73 | 主控節點遷移實測：兩台主機以 ACME staging 完整演練 `ip` 與 `dns` 兩種切換、回退與誤啟動舊主機；README 遷移手冊（[ADR 0050](adr/0050-control-node-takeover.md)） | FR-OPS-25、FR-OPS-26、FR-OPS-27 | ⬜ |
 | M7-74 | Runner 的 containerd 資料目錄搬到大磁碟：`runner-setup.sh containerd-dir --dir <目錄>`（停止 docker／containerd、複製、bind mount、比對容器清單）、`status` 顯示 containerd 位置；兩台 Runner 改用 `/workspace/containerd`（ADR 0018 補充，2026-12-13 cafeca-dev-004 根分割區用滿） | FR-CI-06、FR-OPS-04 | ✅ |
 | M7-75 | Runner 從控制面遠端安裝：`GET /runner-setup.sh`、`GET /runner/caloud-agent`（SHA-256 標頭）；「加入節點」指令改為下載腳本；`install` 缺少時安裝基本套件、Docker 官方套件庫的 Docker Engine、gVisor 支援的最新 NVIDIA server-open 驅動（剛裝時開機後由 `gpu-refresh` 完成 GPU 設定），agent 從控制面下載並沿用既有建置目錄（ADR 0018 補充，2026-12-13 加入 cafeca-aihub-001） | FR-OPS-04、FR-OPS-11 | ✅ |
-| M7-76 | Runner 遠端更新：`runner-setup.sh upgrade`（不裝套件、保留 agent.env、`.prev` 與 3 分鐘回復）、`ServerMsg::Upgrade` 與 transient unit、`hello.upgrade`／`capabilities`、前置檢查（進行中工作、環境清單一致）、`node_upgrades`、單台與依序全部更新的 API、稽核（[ADR 0051](adr/0051-runner-upgrade.md)） | FR-OPS-28 | ⬜ |
-| M7-77 | Runner 更新介面：設計稿；節點頁「更新」與「全部更新（N）」、確認對話框、更新中步驟與結果、舊版 agent 的手動指令；第二階段的自動更新設定與時段（[ADR 0051](adr/0051-runner-upgrade.md)） | FR-OPS-28、FR-OPS-29 | ⬜ |
+| M7-76 | Runner 遠端更新：`runner-setup.sh upgrade`（不裝套件、保留 agent.env、`.prev` 與 3 分鐘回復）、`ServerMsg::Upgrade` 與 transient unit、`hello.upgrade`／`capabilities`、前置檢查與等待（進行中的部署、驗證、遷移）、`node_upgrades`、單台與依序全部更新的 API、稽核（[ADR 0051](adr/0051-runner-upgrade.md)）；有進行中工作時等完成後更新 | FR-OPS-28 | ✅ |
+| M7-77 | Runner 更新介面與自動更新：節點頁「更新 agent」與「全部更新（N）」、確認對話框（進行中的工作）、更新中／等待中／換回舊版的提示與取消、舊版 agent 的手動指令；「Runner 更新」卡（每天自動更新，預設 03:00 UTC+8、更新紀錄）（[ADR 0051](adr/0051-runner-upgrade.md)） | FR-OPS-28、FR-OPS-29 | ✅ |
 
 ### M8 訂閱與上線
 
