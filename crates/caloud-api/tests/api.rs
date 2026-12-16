@@ -9231,7 +9231,21 @@ async fn runner_upgrade_from_console() {
         .map(|u| u["node"].as_str().unwrap().to_string())
         .collect();
     assert_eq!(ids, vec![b_id.clone(), c_id.clone()]);
-    upgrade::advance(&env.state, caloud_core::now()).await.unwrap();
+    // 背景掃描、kick 與這裡可能同時推進：同時呼叫也只能送出一台（曾因競態讓 B、C 同時 running）
+    let t = caloud_core::now();
+    let (r1, r2, r3) = tokio::join!(
+        upgrade::advance(&env.state, t),
+        upgrade::advance(&env.state, t),
+        upgrade::advance(&env.state, t)
+    );
+    r1.unwrap();
+    r2.unwrap();
+    r3.unwrap();
+    let running: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM node_upgrades WHERE status = 'running'")
+        .fetch_one(&env.db)
+        .await
+        .unwrap();
+    assert_eq!(running, 1, "一次只能有一台在更新");
     let msg = next_of(&mut b, "upgrade").await;
     let bid = msg["id"].as_str().unwrap().to_string();
     // 一次一台：C 還在排隊

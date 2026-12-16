@@ -413,8 +413,16 @@ async fn running(s: &AppState) -> ApiResult<Option<NodeUpgrade>> {
     )
 }
 
+/// 同一時間只有一個 `advance`：背景掃描與請求後的推進同時執行時，可能各自把不同的節點送出更新
+static ADVANCE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 /// 推進佇列：一次只有一台在更新；等待中的節點沒有進行中的工作時送出更新
 pub async fn advance(s: &AppState, t: i64) -> ApiResult<()> {
+    let _one = ADVANCE.lock().await;
+    advance_locked(s, t).await
+}
+
+async fn advance_locked(s: &AppState, t: i64) -> ApiResult<()> {
     if let Some(u) = running(s).await? {
         let n = get_node(s, &u.node).await?;
         if s.agents.is_connected(&n.id) && up_to_date(&n.specs) && n.specs.isolation {
