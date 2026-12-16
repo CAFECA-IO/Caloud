@@ -2427,25 +2427,35 @@ const NODE_FILTERS = [["all", "全部", () => true], ["issues", "需要處理", 
 function drawNodeList() {
   const box = $("#node-list");
   if (!nodeView.nodes.length) {
-    box.innerHTML = empty({ iconName: "box", title: "還沒有 Runner 節點", body: "按「加入節點」產生一次性加入權杖，在 Runner 主機上執行安裝指令。" });
+    box.innerHTML = `<p class="c-nodelist__toolbar c-nodelist__empty"><strong>還沒有 Runner 節點</strong>按「加入節點」產生一次性加入權杖，在 Runner 主機上執行安裝指令。</p>`;
     return;
   }
   const test = NODE_FILTERS.find((f) => f[0] === nodeView.filter)[2];
   const list = nodeView.nodes.filter(test);
   const STATUS_TEXT = { active: "運作中", draining: "排空中", offline: "離線" };
-  box.innerHTML = `<div class="c-nodelist__toolbar"><div class="c-segmented" role="group" aria-label="節點篩選">${NODE_FILTERS.map(([v, l, f]) => `<button class="c-segmented__item ${nodeView.filter === v ? "is-active" : ""}" data-filter="${v}" aria-pressed="${nodeView.filter === v}">${l} ${nodeView.nodes.filter(f).length}</button>`).join("")}</div></div>
-    <div class="c-nodelist__head" aria-hidden="true"><span>CPU 已配置</span><span>記憶體已配置</span><span>GPU 已配置</span></div>
+  // 設計稿方案 B（M7-86）：大字百分比＋10 格量表；≥ 90% 為警告色
+  const res = (p, none = false) => {
+    const on = none ? 0 : Math.min(10, Math.round(p / 10));
+    return `<span class="c-nodelist__res${none ? " c-nodelist__res--none" : p >= 90 ? " c-nodelist__res--warning" : ""}"><span class="c-nodelist__value">${none ? "—" : `${p}<span class="c-nodelist__unit">%</span>`}</span><span class="c-nodelist__cells" aria-hidden="true">${Array.from({ length: 10 }, (_, i) => `<span class="c-nodelist__cell${i < on ? " is-on" : ""}"></span>`).join("")}</span></span>`;
+  };
+  box.innerHTML = `<div class="c-nodelist__toolbar" role="group" aria-label="節點篩選">${NODE_FILTERS.map(([v, l, f]) => {
+      const c = nodeView.nodes.filter(f).length;
+      return `<button class="c-nodelist__filter${nodeView.filter === v ? " is-active" : ""}${v === "issues" && c ? " c-nodelist__filter--warning" : ""}" data-filter="${v}" aria-pressed="${nodeView.filter === v}">${l} ${c}</button>`;
+    }).join("")}</div>
+    <div class="c-nodelist__head" aria-hidden="true"><span>節點</span><span>CPU</span><span>記憶體</span><span>GPU</span></div>
     ${list.map((n) => {
       const issues = nodeIssues(n), top = issues[0], count = realIssues(n).length;
       const tone = n.status === "offline" || top?.tone === "danger" ? "danger" : top && top.tone !== "info" ? "warning" : "";
       const g = nodeGpuTotals(n);
       const cpu = pct(n.allocated.cpu_millis, n.allocatable.cpu_millis), mem = pct(n.allocated.memory_bytes, n.allocatable.memory_bytes), gpu = pct(g.alloc, g.total);
-      return `<button class="c-nodelist__item ${n.id === nodeView.sel ? "is-active" : ""}" data-node="${esc(n.id)}" aria-pressed="${n.id === nodeView.sel}">
-        <span class="c-nodelist__title"><span class="c-nodelist__dot${tone ? ` c-nodelist__dot--${tone}` : ""}"></span><strong>${esc(n.name)}</strong><span class="u-small">${STATUS_TEXT[n.status] || esc(n.status)}</span></span>
-        <span class="c-nodelist__note${top && top.tone !== "info" ? ` c-nodelist__note--${top.tone}` : ""}">${top ? esc(top.short) + (count > 1 ? ` 等 ${count} 項` : "") : "正常"}</span>
-        <span class="c-nodelist__meters">${meterHtml(cpu, `${cpu}%`)}${meterHtml(mem, `${mem}%`)}${meterHtml(gpu, `${gpu}%`, { none: !g.cards })}</span></button>`;
-    }).join("") || `<div class="c-nodelist__toolbar u-small u-muted">沒有符合的節點。</div>`}`;
-  applyMeters(box);
+      const status = STATUS_TEXT[n.status] || esc(n.status);
+      const note = top && top.tone !== "info" ? `▲ ${esc(top.short)}${count > 1 ? ` 等 ${count} 項` : ""}` : `${status} · ${top ? esc(top.short) : "正常"}`;
+      const label = `${esc(n.name)}，${status}，CPU 已配置 ${cpu}%，記憶體已配置 ${mem}%，GPU 已配置 ${g.cards ? `${gpu}%` : "不適用"}`;
+      return `<button class="c-nodelist__item${tone ? ` c-nodelist__item--${tone}` : ""}${n.id === nodeView.sel ? " is-active" : ""}" data-node="${esc(n.id)}" aria-pressed="${n.id === nodeView.sel}" aria-label="${label}">
+        <span class="c-nodelist__name"><span class="c-nodelist__title">${esc(n.name)}</span><span class="c-nodelist__note${tone ? ` c-nodelist__note--${tone}` : ""}">${note}</span></span>
+        ${res(cpu)}${res(mem)}${res(gpu, !g.cards)}</button>`;
+    }).join("") || `<p class="c-nodelist__toolbar c-nodelist__empty u-small">沒有符合的節點。</p>`}
+    <div class="c-nodelist__legend" aria-hidden="true"><span class="c-nodelist__key">已配置</span><span class="c-nodelist__key c-nodelist__key--warning">≥ 90%</span><span class="c-nodelist__key c-nodelist__key--free">可用</span></div>`;
 }
 function drawNodeDetail() {
   const box = $("#node-detail");

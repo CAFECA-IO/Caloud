@@ -41,6 +41,7 @@ Caloud 是自架的容器托管平台。管理者以 CAFECA 身分登入 Web 介
 | FR-AUTH-07 | 使用者同意提供代稱時，由錢包 API 查詢確認後顯示；不可信任回應中自稱的代稱 | P1 | M1 |
 | FR-AUTH-08 | 可用 `CALOUD_BOOTSTRAP_ACCOUNT` 預先指定 Super Admin 帳戶，設定後 FR-AUTH-03 不生效 | P1 | M3 |
 | FR-AUTH-09 | 使用者可切換登入帳號：側欄「切換帳號」登出後說明如何換成其他 CAFECA 身分；登入頁提供「用其他裝置登入」，以 QR code 用另一台裝置上的 CAFECA 身分登入（跨裝置，relay 綁定發起的瀏覽器、10 分鐘、一次性；[ADR 0030](adr/0030-switch-account-qr-login.md)） | P1 | M7 |
+| FR-AUTH-10 | 定期清除過期的 session、登入 nonce、OAuth 授權碼與權杖（[ADR 0052](adr/0052-centralize-and-harden.md)） | P2 | M9 |
 
 **驗收條件（FR-AUTH-03）**
 
@@ -78,6 +79,7 @@ Caloud 是自架的容器托管平台。管理者以 CAFECA 身分登入 Web 介
 | FR-APP-15 | App 可指定只啟動 compose 中的部分 service；未指定時啟動全部 | P0 | M2 |
 | FR-APP-16 | Admin 以上可把 App 設為**特權 App**，套用[特權政策](07-security.md#35-特權-app-政策)：允許 `build`、`network_mode: host`、發布主機連接埠（含 UDP）、`env_file`、`tmpfs`；Caloud 保留的主機連接埠（80、443、`CALOUD_API_LISTEN` 的埠）會自動從 `ports` 移除並改由網域轉發 | P0 | M2 |
 | FR-APP-17 | 部署（拉取映像、建置、啟動與等待）有總時限（`CALOUD_APP_DEPLOY_TIMEOUT_SECS`，預設 30 分鐘），逾時中止並改為 `failed`；每次部署的輸出保存下來，可從介面、API 與 MCP 檢視，失敗訊息只保留輸出的最後 20 行（[ADR 0036](adr/0036-deploy-lifecycle.md)） | P0 | M7 |
+| FR-APP-18 | 系統服務容器加固：override 加上 `no-new-privileges` 並收掉用不到的 capabilities（清單依現有系統服務的實測結果決定，列於 07 安全規範）；特權 App 除外（[ADR 0052](adr/0052-centralize-and-harden.md)） | P1 | M9 |
 
 ### 2.4 網域 DOM
 
@@ -123,6 +125,7 @@ Caloud 是自架的容器托管平台。管理者以 CAFECA 身分登入 Web 介
 | FR-MCP-13 | AI Agent 以專案唯讀金鑰（`cld_ro_…`，專案擁有者產生、可撤銷、有效期）連上 MCP，讀取專案狀態、驗證結果、問題（附程式碼片段與修正方向，秘密外洩問題不附片段）、log 與報告，並可等待某個 commit 的驗證結束；不提供任何寫入或部署動作（[ADR 0028](adr/0028-agent-read-keys.md)；FR-MCP-09、10 延後） | P1 | M7 |
 | FR-MCP-14 | Caloud 擔任 MCP 的 OAuth 2.1 授權伺服器：`/mcp` 未授權回 `401` 並指向受保護資源中繼資料；提供授權伺服器中繼資料；用戶端以 Client ID Metadata Document 識別，不開放動態註冊；一律 PKCE S256；授權頁由伺服器輸出、沿用 CAFECA 登入，使用者可取消部分範圍；access token 1 小時，refresh token 每次輪替並偵測重放；授權 30 天未使用即失效；用戶端可撤銷（[ADR 0046](adr/0046-mcp-oauth.md)） | P0 | M7 |
 | FR-MCP-15 | 「連接 AI 助理」頁：Claude／Claude Code／其他 MCP 用戶端分頁、依範圍列出可用工具、「我授權的應用程式」（名稱、主機、範圍、授權與最後使用時間，可撤銷）、自動化用的個人權杖（含範圍）（[ADR 0046](adr/0046-mcp-oauth.md)） | P0 | M7 |
+| FR-MCP-16 | 專案工具：含 `caloud:deploy` 範圍可匯入專案（儲存庫、分支、根目錄）、確認解析結果、設定秘密變數與一般參數（秘密只寫不讀）、暫停與恢復專案；含 `caloud:read` 可讀每個服務的狀態與 log（含所在節點）；行為與權限和 REST API 相同，寫入稽核；production 的發布與回滾見 FR-MCP-11 | P1 | M7 |
 
 ### 2.6 稽核 AUD
 
@@ -130,6 +133,7 @@ Caloud 是自架的容器托管平台。管理者以 CAFECA 身分登入 Web 介
 | --- | --- | --- | --- |
 | FR-AUD-01 | 登入、角色變更、App 建立／更新／刪除、網域建立／綁定／刪除皆寫入稽核紀錄（操作者、動作、對象、時間） | P0 | M1 |
 | FR-AUD-02 | Admin 可在介面查詢稽核紀錄 | P1 | M3 |
+| FR-AUD-03 | 稽核紀錄不可修改或刪除（資料庫層禁止）；角色變更、機密變更、IP 分配與刪除的稽核與動作在同一筆交易，稽核寫入失敗時動作失敗（[ADR 0052](adr/0052-centralize-and-harden.md)） | P1 | M9 |
 
 ### 2.7 Web 介面 UI
 
@@ -188,6 +192,7 @@ Caloud 是自架的容器托管平台。管理者以 CAFECA 身分登入 Web 介
 | FR-AN-10 | 解析在背景執行，每次解析保存為一筆紀錄（ref、commit、結果、時間）；用戶確認的版本（含編輯過的 compose、對外服務、已確認的低信心項目）保留，不被之後的重新解析覆蓋；每位用戶最多 20 個專案 | P0 | M5 |
 | FR-AN-11 | 偵測服務之間的位址：程式或環境變數預設值以 `localhost`／`127.0.0.1` 連到同一份 compose 中其他服務的 port（例：`http://127.0.0.1:5001` 對應 `ipfs_bootstrap` 的 5001），可由環境變數設定時在產生的 compose 自動填入服務名稱位址（`http://ipfs_bootstrap:5001`），列為中信心需確認；寫死無法設定時列為 High 並附依據與修改建議 | P1 | M5 |
 | FR-AN-12 | 環境變數分類：呼叫形式（`os.getenv(`、`env::var(` 等）只接受字串字面量參數；程式中有預設值者為選填；compose `environment` 或 Dockerfile 最終階段 `ENV` 已提供者不需填寫；只分析實際建置的 Rust crate；用戶可標為「不需要」；未設定提示只計算必填者（[ADR 0024](adr/0024-project-page.md)） | P1 | M7 |
+| FR-AN-13 | 每位用戶的專案數上限可調：Admin 設定全站預設（預設 20）與個別用戶的上限；已超過上限時不影響既有專案，只擋新增 | P2 | M7 |
 
 ### 2.11 平臺：環境 ENV
 
@@ -213,6 +218,8 @@ Caloud 是自架的容器托管平台。管理者以 CAFECA 身分登入 Web 介
 | FR-ENV-19 | 備援副本：沒有 volume 的 production 可開啟第二份，排在不同節點；Edge 對兩份做健康檢查並分送，一份失敗時只送另一份；配置量以兩份計；發布時依序藍綠切換（ADR 0039） | P2 | M7 |
 | FR-ENV-20 | 自動產生秘密變數的值：compose 以 `${CALOUD_GEN_<名稱>}` 引用的變數，第一次部署時依環境以 CSPRNG 產生（同資料庫密碼，可明確重新產生）；任一變數可在專案頁「產生隨機值」（16～128 字元英數），只寫不讀；不依名稱猜測（[ADR 0044](adr/0044-generated-secrets.md)） | P1 | M7 |
 | FR-ENV-21 | GPU 顯示記憶體需求：GPU 服務以 compose 的 `x-caloud.gpu_memory` 或專案設定頁宣告需要的顯示記憶體（未宣告＝獨占一張卡）；排程只選每個 GPU 服務都放得進某一張卡的節點（卡以標稱容量計，宣告量等於卡的容量時放得下），每個服務只掛分到的那張卡並注入 `CALOUD_GPU_MEMORY_MB`；放不下時部署回「沒有足夠 GPU 顯示記憶體的 Runner 節點」並附上宣告方式；後台節點頁顯示每張卡的已配置量（[ADR 0047](adr/0047-gpu-memory.md)） | P1 | M7 |
+| FR-ENV-22 | 一般參數（非秘密的專案變數）：專案變數可設為「一般參數」，值可讀、依環境分開（staging 沿用 production、可覆寫），專案頁與 API 顯示目前的值；可用於 compose 的 `${…}`（含現成映像的服務），也注入從儲存庫建置的服務；變更後提示重新部署才生效；既有的秘密變數不能直接改成一般參數，須重新輸入值；日誌與報告不遮蔽一般參數 | P1 | M7 |
+| FR-ENV-23 | 逐一重啟：服務以 compose 的 `x-caloud.rollout: one-by-one` 宣告後，部署改用先停後啟，有變動的宣告服務依 compose 的順序一次重建一個，前一個通過 `healthcheck`（沒有時以容器執行中為準）才換下一個；任一個失敗即停止、其餘維持原版本，並在部署紀錄寫明停在哪個服務；沒有變動的服務不重啟 | P2 | M7 |
 | FR-ENV-07 | 子網域 ID 由 a-z、0-9 組成，以字母開頭且同時含字母與數字；長度即環境種類（預設 8／12／16，後台可調）；以 CSPRNG 產生，排除使用中、保留字（含包含保留字者）與封鎖清單 | P0 | M4 |
 
 ### 2.12 平臺：驗證與報告 CI、RPT
@@ -272,6 +279,15 @@ Caloud 是自架的容器托管平台。管理者以 CAFECA 身分登入 Web 介
 | FR-OPS-27 | 主控世代：切換時世代加 1、舊主機的資料庫標為已交出且不能以一般模式啟動；agent 記錄見過的最大世代，拒絕世代較小的控制面，不執行它的環境清單；新主機接手後在寬限期內不觸發自動搬移（[ADR 0050](adr/0050-control-node-takeover.md)） | P1 | M7 |
 | FR-OPS-28 | 從管理介面更新 Runner：Admin 在「Runner 節點」頁更新單一節點或依序更新全部節點；更新 agent 與主機層設定（不升級套件），重新連線並通過自我檢查才算完成，失敗自動回復舊版；有進行中工作的節點等工作完成後才更新（[ADR 0051](adr/0051-runner-upgrade.md)） | P1 | M7 |
 | FR-OPS-29 | Runner 自動更新：控制面部署後，每天在設定時間（預設 03:00 UTC+8，預設啟用）依序把 agent 版本不同的節點更新到控制面版本（[ADR 0051](adr/0051-runner-upgrade.md)） | P2 | M7 |
+| FR-OPS-30 | 系統服務的 volume 交給專案：Admin 可把系統服務（App）的具名 volume 一次性搬到指定專案 production 環境的具名 volume；先預檢（App 與目標環境都已停止、目標 volume 不存在或為空、目標節點磁碟足夠、合計不超過 200 GB），傳輸與比對沿用帶資料遷移（FR-OPS-23：兩端檔案清單與 SHA-256 一致才算完成）；失敗時清掉目標、來源不動；完成後來源 volume 保留，由 Admin 另行刪除；寫稽核 | P1 | M7 |
+| FR-OPS-31 | 環境得知自己的對外位址：專屬 IP 分配給專案的 production 環境後，下一次部署對所有服務注入 `CALOUD_PUBLIC_IP`；轉發表的每一筆另對目標服務注入 `CALOUD_PUBLIC_PORT_<服務 port>_<TCP｜UDP>`（值為對外 port）；分配或轉發表變更後，專案頁與後台標示「重新部署後生效」；專案頁對擁有者唯讀顯示專屬 IP 與轉發表 | P1 | M7 |
+| FR-OPS-32 | 用戶可見的平臺 GPU 清單：Member 以上可在主控台與 API 看到平臺節點上的 GPU（型號、標稱顯示記憶體、驅動版本、張數、是否就緒），不含節點的位址與其他用戶的用量 | P2 | M7 |
+| FR-OPS-33 | 專案的放置：擁有者可為專案設定分散群組（名稱），排程與自動搬移時，同一位擁有者、同群組的 production 環境優先排在沒有同群組環境的節點；節點不夠時允許同住並在專案頁提示；Admin 可為專案指定節點，指定後只排在該節點，節點不可用時部署回錯誤；專案頁與 API 顯示環境所在的節點名稱 | P1 | M7 |
+| FR-OPS-34 | 控制面資料庫的保護：資料庫檔 0600、資料目錄 0700；定時線上備份（`VACUUM INTO`），以主金鑰加密後送到後台設定的 S3 相容儲存，保留份數可設定；啟動時與每日執行完整性檢查，失敗時告警（[ADR 0052](adr/0052-centralize-and-harden.md)） | P1 | M9 |
+| FR-OPS-35 | 容器對帳：控制面（系統服務）與 agent（環境）定期比對實際容器與應有狀態（runtime、主機 port、標籤、資源上限、映像 digest），不符時只告警並顯示在後台，不自動停止容器（[ADR 0052](adr/0052-centralize-and-harden.md)） | P1 | M9 |
+| FR-OPS-36 | 容器操作紀錄：會改變狀態的容器操作記下觸發者、對象、結果與耗時，Admin 可查（[ADR 0052](adr/0052-centralize-and-harden.md)） | P2 | M9 |
+| FR-OPS-37 | 對外提供服務的控制面行程不持有 docker.sock：控制面主機的系統服務改由本機 agent 以 agent 協定執行；實作前另寫 ADR（[ADR 0052](adr/0052-centralize-and-harden.md)） | P2 | M9 |
+| FR-OPS-38 | agent 降權：systemd 單元限制可寫路徑、家目錄、暫存目錄與 capabilities 範圍（[ADR 0052](adr/0052-centralize-and-harden.md)） | P2 | M9 |
 
 ### 2.15 平臺：既有服務遷移 MIG
 
@@ -297,9 +313,15 @@ Caloud 是自架的容器托管平台。管理者以 CAFECA 身分登入 Web 介
 | NFR-SEC-01 | 安全 | 遵循 [07 安全規範](07-security.md) 全部規則 |
 | NFR-SEC-02 | 安全 | 所有寫入 API 需登入且通過角色檢查；資源類 API 需為擁有者或 Admin |
 | NFR-SEC-03 | 安全 | 錯誤回應不洩漏內部細節（500 只回「伺服器錯誤」，細節寫 log） |
+| NFR-SEC-04 | 安全 | 資料庫存取只經儲存層；讀取租戶資料必須帶操作者，由儲存層檢查擁有者或 Admin；CI 檢查儲存層以外不得出現 SQL（[ADR 0052](adr/0052-centralize-and-harden.md)） |
+| NFR-SEC-05 | 安全 | 加密值與權杖雜湊以專屬型別處理，加解密與雜湊只在儲存層，型別不可序列化或輸出；對外回應的結構與資料列分開（[ADR 0052](adr/0052-centralize-and-harden.md)） |
+| NFR-SEC-06 | 安全 | 容器與主機指令只經執行模組；臨時容器預設無網路、唯讀根檔案系統、不帶 capabilities、`no-new-privileges`、有資源上限、映像以 digest 指定，放寬須明示；操作前核對資源的 `io.caloud.*` 標籤（[ADR 0052](adr/0052-centralize-and-harden.md)） |
+| NFR-SEC-07 | 安全 | 對外提供服務的行程不持有主機的 docker.sock（目標狀態，見 FR-OPS-37）（[ADR 0052](adr/0052-centralize-and-harden.md)） |
 | NFR-PERF-01 | 效能 | 代理額外延遲 p99 < 5 ms（同主機 upstream、1 KB 回應） |
 | NFR-PERF-02 | 效能 | 路由查詢無鎖（ArcSwap），重新載入不阻塞進行中的請求 |
 | NFR-REL-01 | 可靠 | Caloud 重啟不影響已運行容器（容器 `restart: unless-stopped`） |
+| NFR-REL-02 | 可靠 | 跨資料表的寫入在同一筆交易內完成（[ADR 0052](adr/0052-centralize-and-harden.md)） |
+| NFR-REL-03 | 可靠 | 長時間的背景工作登記在資料庫；同一個對象同時只有一個進行中的工作；控制面重啟後依工作種類接續或回復（[ADR 0052](adr/0052-centralize-and-harden.md)） |
 | NFR-OPS-01 | 維運 | 單一執行檔／單一容器部署；全部設定經環境變數（前綴 `CALOUD_`） |
 | NFR-OPS-02 | 維運 | 結構化 log（tracing），層級可由 `RUST_LOG` 調整 |
 | NFR-A11Y-01 | 無障礙 | 文字對比 ≥ WCAG AA（4.5:1）；所有操作可用鍵盤完成；表單欄位有標籤 |
@@ -307,3 +329,4 @@ Caloud 是自架的容器托管平台。管理者以 CAFECA 身分登入 Web 介
 | NFR-COMPAT-01 | 相容 | 支援最新兩版 Chrome、Safari、Firefox、Edge；寬度 ≥ 360px 可用 |
 | NFR-COMPAT-02 | 相容 | Docker Engine ≥ 24、Compose plugin ≥ 2.20（需 `--wait`） |
 | NFR-QA-01 | 品質 | `cargo fmt`、`cargo clippy -D warnings`、`cargo test`、`scripts/check-docs.sh` 於 CI 全數通過 |
+| NFR-QA-02 | 品質 | 權限矩陣測試（每種資源 × 每種角色）；每日在真實 Docker 與 gVisor 上執行政策逃逸案例與自我檢查（[ADR 0052](adr/0052-centralize-and-harden.md)） |

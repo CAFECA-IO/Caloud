@@ -14,6 +14,7 @@
 | **M6 驗證與報告** | 自動驗證、分級報告、GitHub Checks | 連續 100 次驗證無殘留資源；故意放入的錯誤都被正確分級 |
 | **M7 環境、網域、遷移與 MCP** | staging／production、回滾、秘密、發布前任務、worker 與排程、自訂網域、自有設備、既有服務遷移、範圍化 MCP | Claude Code 只用 MCP 把一個壞掉的專案修到驗證通過並部署 staging；iSunFA 由舊主機遷入，帳號與資料比對全數通過 |
 | **M8 訂閱與上線** | 方案、計量、配額、後台畫面、備份 | 第一批外部用戶可自助訂閱並上線 |
+| **M9 集中管理與安全強化** | 控制層 crate、儲存層、容器執行模組、背景工作表、對帳、資料庫備份（[ADR 0052](adr/0052-centralize-and-harden.md)） | `caloud-api` 不含 SQL 與 docker 指令；CI 的儲存層與執行模組檢查白名單為空；權限矩陣測試與每日真實環境測試通過 |
 
 ## 2. 工作項目
 
@@ -206,6 +207,15 @@
 | M7-75 | Runner 從控制面遠端安裝：`GET /runner-setup.sh`、`GET /runner/caloud-agent`（SHA-256 標頭）；「加入節點」指令改為下載腳本；`install` 缺少時安裝基本套件、Docker 官方套件庫的 Docker Engine、gVisor 支援的最新 NVIDIA server-open 驅動（剛裝時開機後由 `gpu-refresh` 完成 GPU 設定），agent 從控制面下載並沿用既有建置目錄（ADR 0018 補充，2026-12-13 加入 cafeca-aihub-001） | FR-OPS-04、FR-OPS-11 | ✅ |
 | M7-76 | Runner 遠端更新：`runner-setup.sh upgrade`（不裝套件、保留 agent.env、`.prev` 與 3 分鐘回復）、`ServerMsg::Upgrade` 與 transient unit、`hello.upgrade`／`capabilities`、前置檢查與等待（進行中的部署、驗證、遷移）、`node_upgrades`、單台與依序全部更新的 API、稽核（[ADR 0051](adr/0051-runner-upgrade.md)）；有進行中工作時等完成後更新 | FR-OPS-28 | ✅ |
 | M7-77 | Runner 更新介面與自動更新：節點頁「更新 agent」與「全部更新（N）」、確認對話框（進行中的工作）、更新中／等待中／換回舊版的提示與取消、舊版 agent 的手動指令；「Runner 更新」卡（每天自動更新，預設 03:00 UTC+8、更新紀錄）（[ADR 0051](adr/0051-runner-upgrade.md)） | FR-OPS-28、FR-OPS-29 | ✅ |
+| M7-78 | 系統服務的 volume 交給專案：預檢、控制面主機到 Runner 的傳輸與比對（沿用帶資料遷移的傳輸模組）、後台操作與稽核；先寫 ADR；第一個對象為 `borg-testnet` 的 `chain3`，與 M7-32 一併評估（Borg 需求 R9，2026-12-15） | FR-OPS-30 | ⬜ |
+| M7-79 | 對外位址的環境變數：`CALOUD_PUBLIC_IP`、`CALOUD_PUBLIC_PORT_*`、「重新部署後生效」標示、專案頁唯讀顯示專屬 IP 與轉發表；README 與 caloud.tw 使用手冊補上專屬 IP 與 port 轉發的用法；前置為在正式環境啟用 M7-43～45（Borg 需求 R3） | FR-OPS-31 | ⬜ |
+| M7-80 | 一般參數：專案變數區分秘密與一般、API 與專案頁顯示值、compose `${…}` 取值、解析器盤點；先寫 ADR（補充 ADR 0019）（Borg 需求 R5） | FR-ENV-22 | ⬜ |
+| M7-81 | 用戶可見的平臺 GPU 清單：API、主控台頁面、使用手冊（Borg 需求 R10） | FR-OPS-32 | ⬜ |
+| M7-82 | 專案數上限可調：全站預設與個別用戶上限、後台設定、錯誤訊息（Borg 需求 R13） | FR-AN-13 | ⬜ |
+| M7-83 | 專案的 MCP 工具：匯入、確認解析、變數與參數、暫停與恢復、服務狀態與 log；docs/06 §5.3 的工具與範圍；與 M7-07 一起進行（Borg 需求 R11） | FR-MCP-16 | ⬜ |
+| M7-84 | 專案的放置：分散群組、Admin 指定節點、排程與自動搬移的節點選擇、專案頁與 API 顯示所在節點；先寫 ADR（Borg 需求 R1） | FR-OPS-33 | ⬜ |
+| M7-85 | 逐一重啟：`x-caloud.rollout` 的解析與政策（docs/07）、agent 逐一重建與健康檢查、部署紀錄；先寫 ADR（補充 ADR 0031）（Borg 需求 R8） | FR-ENV-23 | ⬜ |
+| M7-86 | Runner 節點列表改為精簡清單（設計稿方案 B，跟著淺／深主題）：篩選膠囊、欄名列、等寬節點名稱、大字百分比＋10 格量表、需要處理與選取的左側色條、圖例；窄螢幕名稱獨占一行（docs/04 §3，docs/05 NodeList） | FR-OPS-04 | ✅ |
 
 ### M8 訂閱與上線
 
@@ -214,7 +224,28 @@
 | M8-01 | 方案、訂閱、到期處理 | FR-ACC-01 | ⬜ |
 | M8-02 | 計量與用量頁 | FR-ACC-02 | ⬜ |
 | M8-03 | 後台：方案與價格、網域資源、Runner 節點、用戶管理畫面 | FR-OPS-02、FR-OPS-03、FR-OPS-05 | ⬜ |
-| M8-04 | Production volume 異地備份與還原（S3 相容儲存、頻率與保留份數）；為 M7-47 的前置，提前於 M8 其他項目（ADR 0039） | FR-ENV-06 | ⬜ |
+| M8-04 | Production volume 異地備份與還原（S3 相容儲存、頻率與保留份數）；為 M7-47 的前置，提前於 M8 其他項目（ADR 0039）；`borg-testnet` 的驗證者金鑰只存在 volume，排在 M7-78 之後進行（Borg 需求 R9） | FR-ENV-06 | ⬜ |
+
+### M9 集中管理與安全強化
+
+依 [ADR 0052](adr/0052-centralize-and-harden.md)（Accepted，2026-12-16）。階段 0 的項目（M9-01～05）不依賴重構，可先進行。
+
+| # | 工作項目 | 需求 | 狀態 |
+| --- | --- | --- | --- |
+| M9-01 | 控制面資料庫的保護：檔案與目錄權限、`VACUUM INTO` 定時備份與加密上傳、完整性檢查（階段 0） | FR-OPS-34 | ⬜ |
+| M9-02 | 稽核不可改（觸發器）、過期 session／nonce／OAuth 紀錄的定期清除（階段 0） | FR-AUD-03、FR-AUTH-10 | ⬜ |
+| M9-03 | 系統服務的 `.env` 加密儲存（`apps.env`，以主金鑰加密、既有資料轉換）（階段 0） | FR-APP-11 | ⬜ |
+| M9-04 | 系統服務容器加固、agent 的 systemd 降權；以現有的系統服務實測（階段 0） | FR-APP-18、FR-OPS-38 | ⬜ |
+| M9-05 | `tests/api.rs` 依領域拆檔，假的 Runner 與 Docker 放進共用模組（階段 0） | NFR-QA-01 | ⬜ |
+| M9-06 | 拆出 `caloud-control`：服務層與 `AppState` 搬移、錯誤型別分層、docs/02 相依規則；HTTP 層的 SQL 移入服務層（階段 1） | NFR-SEC-04 | ⬜ |
+| M9-07 | 儲存層：骨架、`check-docs.sh` 的 SQL 檢查與白名單、帶操作者的讀取介面；依序搬移機密、登入與權杖、專案與環境；權限矩陣測試（階段 1～2） | NFR-SEC-04、NFR-SEC-05、NFR-QA-02 | ⬜ |
+| M9-08 | 交易與稽核同筆、機密型別、資料列與對外回應分開（階段 3） | NFR-REL-02、NFR-SEC-05、FR-AUD-03 | ⬜ |
+| M9-09 | 容器執行模組：型別化的操作、臨時容器安全範本、標籤核對、`check-docs.sh` 的 `Command::new` 檢查；先搬 `transfer.rs` 與 `verify.rs`（階段 2） | NFR-SEC-06 | ⬜ |
+| M9-10 | `ComposeRunner` 與 `EnvRunner` 合併到執行模組（階段 3） | NFR-SEC-06 | ⬜ |
+| M9-11 | 背景工作表 `jobs`：先登記、再逐一搬移流程（部署優先），併入 `node_upgrades`；與 M7-68 一起設計（階段 3） | NFR-REL-03 | ⬜ |
+| M9-12 | 容器對帳與操作紀錄：控制面與 agent 兩端、後台顯示；併同完成 M2-06（階段 4） | FR-OPS-35、FR-OPS-36、FR-APP-09 | ⬜ |
+| M9-13 | 每日真實環境測試：有 Docker 與 gVisor 的機器、政策逃逸案例與自我檢查（階段 4） | NFR-QA-02 | ⬜ |
+| M9-14 | 控制面主機改用 agent 執行系統服務，控制面容器移除 docker.sock；先寫 ADR（階段 5） | FR-OPS-37、NFR-SEC-07 | ⬜ |
 
 ## 3. 完成定義（Definition of Done）
 
