@@ -1461,7 +1461,7 @@ async function drawVarsTab(id, box) {
     const m = meta[name];
     const dr = drawer({ title: `${name ? `設定 ${name}` : "新增變數"}${staging ? "（staging）" : ""}`, subtitle: staging ? "只用於 staging，覆寫 production 的同名變數；值加密保存，之後不會再顯示。" : "值以主金鑰加密保存，之後不會再顯示；重新部署後生效。" });
     dr.body.innerHTML = `
-      ${name ? "" : `<label class="c-field"><span class="c-field__label">名稱</span><input class="c-input u-mono" id="pv-name" placeholder="例如 SESSION_SECRET" autocomplete="off" spellcheck="false"><span class="c-field__hint">英數與底線，不可以數字開頭；CALOUD_ 開頭保留給平臺。想在每個環境自動產生，可在 compose 寫 <code class="c-code">${CALOUD_GEN_名稱}</code>。</span></label>`}
+      ${name ? "" : `<label class="c-field"><span class="c-field__label">名稱</span><input class="c-input u-mono" id="pv-name" placeholder="例如 SESSION_SECRET" autocomplete="off" spellcheck="false"><span class="c-field__hint">英數與底線，不可以數字開頭；CALOUD_ 開頭保留給平臺。想在每個環境自動產生，可在 compose 寫 <code class="c-code">\${CALOUD_GEN_名稱}</code>。</span></label>`}
       ${UI.switchHtml({ id: "pv-gen", label: "產生隨機值", hint: "由 Caloud 產生英數隨機值，適合 JWT_SECRET 這類隨機就好的秘密；值不會顯示。外部服務給的金鑰請自己貼上。" })}
       <label class="c-field" id="pv-value-field"><span class="c-field__label">值</span><input class="c-input u-mono" type="password" id="pv-value" autocomplete="new-password" spellcheck="false"></label>
       <label class="c-field u-hidden" id="pv-len-field"><span class="c-field__label">長度</span><input class="c-input u-mono" type="number" id="pv-len" min="16" max="128" value="32"><span class="c-field__hint">16～128 字元，預設 32。</span></label>
