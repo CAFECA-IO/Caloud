@@ -78,16 +78,38 @@ pub async fn tier_json(s: &AppState, hostname: &str, pool: &str) -> ApiResult<Op
     Ok(tier_of(&list, label_of(hostname, pool).len()).map(|t| json!({ "id": t.id, "name": t.name })))
 }
 
-/// 開放申請的網域池
+/// 開放申請的網域：用途含 `claim` 的網域池，以及開放申請、已驗證的系統服務網域
 pub async fn pools(s: &AppState) -> ApiResult<Vec<String>> {
     let rows: Vec<(String, String)> = sqlx::query_as("SELECT root, purposes FROM domain_pools ORDER BY root")
         .fetch_all(&s.db)
         .await?;
-    Ok(rows
+    let mut out: Vec<String> = rows
         .into_iter()
         .filter(|(_, p)| serde_json::from_str::<Vec<String>>(p).is_ok_and(|v| v.iter().any(|x| x == PURPOSE)))
         .map(|(root, _)| root)
-        .collect())
+        .collect();
+    out.extend(system_pools(s).await?);
+    Ok(out)
+}
+
+/// 開放申請、已驗證的系統服務網域（ADR 0043 補充）
+pub async fn system_pools(s: &AppState) -> ApiResult<Vec<String>> {
+    Ok(
+        sqlx::query_scalar("SELECT hostname FROM domains WHERE scope = 'system' AND verified = 1 AND claimable = 1 ORDER BY hostname")
+            .fetch_all(&s.db)
+            .await?,
+    )
+}
+
+/// 名稱本身由網域池的萬用字元憑證（DNS-01）涵蓋；系統服務網域底下的名稱改以 HTTP-01 個別申請
+pub async fn platform_cert(s: &AppState, pool: &str) -> ApiResult<bool> {
+    let n: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM domain_pools WHERE root = ? AND cloudflare_token_enc IS NOT NULL AND cloudflare_zone_id IS NOT NULL",
+    )
+    .bind(pool)
+    .fetch_one(&s.db)
+    .await?;
+    Ok(n > 0)
 }
 
 /// 這位用戶在各等級已申請的數量（依目前的字數範圍，跨網域池合計）

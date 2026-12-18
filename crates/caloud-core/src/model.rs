@@ -196,6 +196,9 @@ pub struct Domain {
     pub tls_port: Option<i64>,
     #[serde(skip_serializing)]
     pub target_host: Option<String>,
+    /// 開放用戶申請一層子網域（系統服務網域，ADR 0043 補充）
+    #[sqlx(default)]
+    pub claimable: bool,
 }
 
 /// 反向代理使用的一條路由：hostname → upstream

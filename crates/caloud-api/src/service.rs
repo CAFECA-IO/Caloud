@@ -866,9 +866,96 @@ pub async fn bind_domain(s: &AppState, me: &CurrentUser, hostname: &str, b: Bind
     Ok(d)
 }
 
+/// Edge 對外的位址：IP 池中可用的共用 IP；沒有登記時取網域池萬用字元 DNS 解析到的位址
+async fn edge_addresses(s: &AppState) -> std::collections::BTreeSet<String> {
+    let shared: Vec<String> = sqlx::query_scalar(
+        "SELECT address FROM ip_addresses WHERE location = 'edge' AND usage = 'shared' AND status = 'ready' ORDER BY address",
+    )
+    .fetch_all(&s.db)
+    .await
+    .unwrap_or_default();
+    if !shared.is_empty() {
+        return shared.into_iter().collect();
+    }
+    let roots: Vec<String> = sqlx::query_scalar("SELECT root FROM domain_pools ORDER BY root")
+        .fetch_all(&s.db)
+        .await
+        .unwrap_or_default();
+    for root in roots {
+        let probe = format!("caloud-edge-{}.{root}", caloud_auth::new_token()[..8].to_ascii_lowercase());
+        if let Ok(a) = user_domains::addresses(s, &probe).await {
+            if !a.is_empty() {
+                return a;
+            }
+        }
+    }
+    Default::default()
+}
+
+/// `PUT /api/domains/{hostname}/claimable`（FR-DOM-16，ADR 0043 補充）：系統服務網域開放用戶申請一層子網域。
+/// 開放前確認萬用字元 DNS（`*.<網域>`）已指到 Edge；關閉只停止新的申請，已申請的名稱照常運作。
+pub async fn set_domain_claimable(s: &AppState, me: &CurrentUser, hostname: &str, on: bool) -> ApiResult<Domain> {
+    require_system(me)?;
+    let d = owned_domain(s, me, hostname).await?;
+    if on && !d.claimable {
+        if !d.verified {
+            return Err(ApiError::Conflict("請先完成網域驗證，再開放申請子網域。".into()));
+        }
+        let platform: Vec<String> = sqlx::query_scalar("SELECT root FROM domain_pools").fetch_all(&s.db).await?;
+        if platform
+            .iter()
+            .chain(s.cfg.public_host().iter())
+            .any(|p| p == &d.hostname || user_domains::is_under(&d.hostname, p) || user_domains::is_under(p, &d.hostname))
+        {
+            return Err(ApiError::Conflict(
+                "這個網域與平臺網域池或主控台網域重疊；網域池請在「開放申請平臺子網域」設定。".into(),
+            ));
+        }
+        let probe = format!("caloud-check-{}.{}", caloud_auth::new_token()[..8].to_ascii_lowercase(), d.hostname);
+        let got = user_domains::addresses(s, &probe).await.unwrap_or_default();
+        let edge = edge_addresses(s).await;
+        if got.is_empty() || (!edge.is_empty() && !got.is_subset(&edge)) {
+            let want = if edge.is_empty() {
+                "平臺的對外 IP".to_string()
+            } else {
+                edge.iter().cloned().collect::<Vec<_>>().join("、")
+            };
+            return Err(ApiError::Conflict(format!(
+                "*.{} 還沒有指到平臺：請在 DNS 新增萬用字元紀錄 *.{}（A／AAAA → {want}），生效後再開放。",
+                d.hostname, d.hostname
+            )));
+        }
+    }
+    sqlx::query("UPDATE domains SET claimable = ? WHERE scope = 'system' AND hostname = ?")
+        .bind(on)
+        .bind(&d.hostname)
+        .execute(&s.db)
+        .await?;
+    audit(
+        &s.db,
+        Some(&me.0.account),
+        "domain_claimable",
+        Some(&d.hostname),
+        me.audit_detail(Some(if on { "on" } else { "off" })).as_deref(),
+    )
+    .await;
+    owned_domain(s, me, &d.hostname).await
+}
+
 /// FR-DOM-01
 pub async fn delete_domain(s: &AppState, me: &CurrentUser, hostname: &str) -> ApiResult<()> {
     let d = owned_domain(s, me, hostname).await?;
+    // 用戶申請的子網域仍在使用：先由用戶釋放，或 Admin 在「用戶網域」移除
+    let claimed: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM domains WHERE scope = 'user' AND pool = ?")
+        .bind(&d.hostname)
+        .fetch_one(&s.db)
+        .await?;
+    if claimed > 0 {
+        return Err(ApiError::Conflict(format!(
+            "還有 {claimed} 個用戶申請的 {} 子網域，請先關閉開放申請並移除這些名稱。",
+            d.hostname
+        )));
+    }
     sqlx::query("DELETE FROM domains WHERE hostname = ?")
         .bind(&d.hostname)
         .execute(&s.db)

@@ -146,12 +146,15 @@
 | DELETE | `/api/domains/{hostname}` | 擁有者 | FR-DOM-01 |
 | POST | `/api/domains/{hostname}/verify` | admin+ | FR-DOM-02 |
 | PUT | `/api/domains/{hostname}/bind` | admin+ | FR-DOM-03 |
+| PUT | `/api/domains/{hostname}/claimable` | admin+ | FR-DOM-16 |
 
 **POST /api/domains** `{ "hostname": "Blog.Example.com." }` → `201 Domain`（hostname 已正規化）；`400` 格式錯誤；`409` 已存在
 
 **POST /api/domains/{hostname}/verify** → `200 Domain`；`400`「找不到 TXT 紀錄 _caloud-challenge.<host> = <token>」
 
 **PUT /api/domains/{hostname}/bind** `{ "app_id": "uuid" | null, "service": "web", "port": 80, "tls_mode": "none" | "passthrough", "tls_port": 443 }` → `200 Domain`。`tls_mode: passthrough` 時 `tls_port` 必填（FR-DOM-09）。`app_id: null` 表示解除綁定。`400`：缺 service／port、service 不在 compose 中。
+
+**PUT /api/domains/{hostname}/claimable** `{ "claimable": true }` → `200 Domain`（FR-DOM-16，ADR 0043 補充）：系統服務網域開放用戶申請一層子網域（`foo.<網域>`）。開放時網域必須已驗證、不得與網域池或主控台網域重疊，且萬用字元 DNS 已指到 Edge（平臺查一個隨機名稱 `caloud-check-…<網域>`，位址須落在 IP 池的共用 IP 之內；沒有登記共用 IP 時與網域池萬用字元解析到的位址比對），否則 `409` 並說明要設定的 `*.<網域>` 紀錄。關閉只停止新的申請，已申請的名稱照常運作。開放後出現在 `GET /api/my/domains` 的 `claim.pools`；申請流程、等級與配額與網域池相同。網域下還有用戶申請的名稱時，`DELETE /api/domains/{hostname}` 回 `409`。稽核 `domain_claimable`。`Domain` 回應增加 `claimable`。
 
 #### 用戶托管網域（FR-DOM-11～15，[ADR 0038](adr/0038-user-domains.md)）
 
@@ -204,7 +207,7 @@
 - `service`、`port` 為 null 表示用環境的對外服務與 port。
 - `dns_records`：已指向環境時才有。`apex: true`（可註冊網域本身）用 `A`／`AAAA`，值為環境平臺子網域目前解析到的位址；其餘用 `CNAME` 指向環境的平臺子網域。
 
-**GET /api/my/domains** → `200 { "limits": { "max_domains": 5, "max_hosts": 20 }, "claim": Claim, "domains": [ HostedDomain ] }`。admin+ 的 `limits` 為 null（不受限）。
+**GET /api/my/domains** → `200 { "limits": { "max_domains": 5, "max_hosts": 20 }, "claim": Claim, "domains": [ HostedDomain ] }`。admin+ 的 `limits` 為 null（不受限）。申請的名稱（`pool` 不為空）另有 `platform_cert`：名稱本身由網域池以 DNS-01 簽發的萬用字元憑證涵蓋時為 true；在系統服務網域底下申請的名稱為 false，以 HTTP-01 個別申請憑證。
 
 **Claim**（FR-DOM-16、FR-DOM-17）
 

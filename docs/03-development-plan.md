@@ -218,6 +218,8 @@
 | M7-86 | Runner 節點列表改為精簡清單（設計稿方案 B，跟著淺／深主題）：篩選膠囊、欄名列、等寬節點名稱、大字百分比＋10 格量表、需要處理與選取的左側色條、圖例；窄螢幕名稱獨占一行（docs/04 §3，docs/05 NodeList） | FR-OPS-04 | ✅ |
 | M7-87 | 匯入專案的儲存庫選擇器（設計稿「Caloud 匯入專案：儲存庫選擇」）：下拉選單改為可搜尋清單（RepoPicker），所有已連結帳號一起搜尋、帳號標籤附數量；名稱或說明比對並標示、私有／公開篩選、隱藏已匯入、依最近更新或名稱排序；每列顯示說明、預設分支、最近更新與「已匯入」；選定後才展開分支、根目錄、名稱（預填儲存庫名），重複匯入時提醒並連到既有專案；權限按鈕移到清單底部與找不到時的提示；`repositories` 回應加 `description`、`pushed_at` | FR-GH-01 | ✅ |
 | M7-88 | 容器 log 檢視器（設計稿「Caloud 容器 log 檢視器」方案 A）：通道 `LOGS` 請求與 agent 讀取（`docker ps`／`inspect`／`logs --timestamps`，藍綠時讀目前的 slot）、`GET /api/projects/{id}/logs`、系統服務 `GET /api/apps/{id}/container-logs`；專案頁「Logs」分頁（容器清單＋深色檢視器、production／staging、最近一次部署輸出）、系統服務抽屜的容器分頁；概況連到 Logs；每 3 秒輪詢（SSE 仍為 M3-02） | FR-APP-19 | ✅ |
+| M7-89 | 「我的網域」排版（設計稿「Caloud 我的網域：排版優化」方案 B）：四格摘要（網域、主機名稱、轉發中、需要處理）、搜尋與篩選（需要處理、平臺子網域、自有網域）、網域卡片兩欄排列（DomainCard）；狀態與 HTTPS 改為文字、需要處理時寫出下一步（設定 DNS 紀錄、恢復專案、驗證網域）、根網域標示；移除與新增主機名稱收進「⋯」選單 | FR-DOM-14 | ✅ |
+| M7-90 | 系統服務網域開放申請子網域（ADR 0043 補充）：`domains.claimable`、`PUT /api/domains/{hostname}/claimable`（驗證、與網域池不重疊、萬用字元 DNS 指到 Edge）、`claim.pools` 合併、底下名稱不能另外托管、仍有申請名稱時不能刪除網域；`HostedDomain.platform_cert`；後台「開放申請平臺子網域」卡片加系統服務網域開關、網域列表標示 | FR-DOM-16 | ✅ |
 
 ### M8 訂閱與上線
 

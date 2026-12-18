@@ -107,6 +107,8 @@ pub struct HostedDomain {
     pub pool: Option<String>,
     /// 申請的平臺子網域依目前定義的等級
     pub tier: Option<Value>,
+    /// 申請的名稱本身由平臺的萬用字元憑證涵蓋（網域池以 DNS-01 簽發）；系統服務網域底下的名稱為 false，以 HTTP-01 個別申請
+    pub platform_cert: bool,
 }
 
 /// 主機名稱的指向（REST 與 MCP 共用）
@@ -210,7 +212,7 @@ async fn txt_present(s: &AppState, hostname: &str, token: &str) -> anyhow::Resul
 }
 
 /// 主機名稱解析到的 A／AAAA 位址
-async fn addresses(s: &AppState, hostname: &str) -> anyhow::Result<BTreeSet<String>> {
+pub(super) async fn addresses(s: &AppState, hostname: &str) -> anyhow::Result<BTreeSet<String>> {
     let mut out = BTreeSet::new();
     for (kind, code) in [("A", 1), ("AAAA", 28)] {
         for (t, data) in doh(s, hostname, kind).await? {
@@ -388,6 +390,10 @@ pub(super) async fn domain_view(s: &AppState, root: &Row) -> ApiResult<HostedDom
             Some(pool) => super::claims::tier_json(s, &root.hostname, pool).await?,
             None => None,
         },
+        platform_cert: match root.pool.as_deref() {
+            Some(pool) => super::claims::platform_cert(s, pool).await?,
+            None => false,
+        },
     })
 }
 
@@ -539,6 +545,8 @@ async fn check_available(s: &AppState, hostname: &str, as_root: bool, claimed: b
     // 平臺網域池與主控台網域（含上下層）
     let mut platform: Vec<String> = sqlx::query_scalar("SELECT root FROM domain_pools").fetch_all(&s.db).await?;
     platform.extend(s.cfg.public_host());
+    // 開放申請的系統服務網域：底下的名稱只能申請，不能另外托管
+    platform.extend(super::claims::system_pools(s).await?);
     if !claimed
         && platform
             .iter()

@@ -1998,7 +1998,7 @@ function drawDomains() {
   if (!state.domains.length) return (tbody.innerHTML = `<tr><td colspan="4">${empty({ iconName: "globe", title: "還沒有網域", body: "新增網域後，依步驟設定 DNS 即可把流量轉到 App。", action: `<button class="c-btn c-btn--primary" data-new>${icon("plus")}<span>新增網域</span></button>` })}</td></tr>`);
   if (!list.length) return (tbody.innerHTML = `<tr><td colspan="4">${empty({ iconName: "search", title: "沒有符合的網域" })}</td></tr>`);
   tbody.innerHTML = list.map((d) => `<tr class="is-clickable" data-host="${esc(d.hostname)}" tabindex="0">
-    <td class="c-table__primary">${esc(d.hostname)}</td>
+    <td class="c-table__primary">${esc(d.hostname)}${d.claimable ? ' <span class="c-badge c-badge--accent">開放申請子網域</span>' : ""}</td>
     <td>${statusPill("domain", d.verified)}</td>
     <td>${statusPill("route", routeState(d))}${d.app_id ? `<div class="c-table__secondary">${esc(appName(d.app_id))} → <span class="u-mono">${esc(d.service)}:${esc(d.port)}</span></div>` : ""}</td>
     <td>${d.tls_mode === "passthrough" ? statusPill("tls", "passthrough") : statusPill("tls", d.tls_status)}</td></tr>`).join("");
@@ -2013,9 +2013,9 @@ document.addEventListener("click", (e) => {
  *  每張卡片各自儲存：儲存按鈕固定在卡片底部右側、寫出範圍、沒有修改時停用；Switch 立即生效（ADR 0029 §4） */
 async function drawUserDomainAdmin() {
   const box = $("#ud-admin"); if (!box) return;
-  let set, all, pools;
-  try { [set, all, pools] = await Promise.all([api("/api/admin/domain-settings"), api("/api/my/domains?all=true"), api("/api/admin/domain-pools")]); } catch (err) { return showMsg(box, err); }
-  set.pools = pools;
+  let set, all, pools, sys;
+  try { [set, all, pools, sys] = await Promise.all([api("/api/admin/domain-settings"), api("/api/my/domains?all=true"), api("/api/admin/domain-pools"), api("/api/domains")]); } catch (err) { return showMsg(box, err); }
+  set.pools = pools; set.system = sys;
   box.innerHTML = [udLimitsCard(set), udPoolsCard(set), udTiersCard(set), udUserCard(set), udListCard(set, all)].join("");
   wireUdLimits(box, set); wireUdPools(box, set); wireUdTiers(box, set); wireUdUser(box, set);
 }
@@ -2047,9 +2047,28 @@ function udPoolsCard(set) {
   return `<section class="c-card" id="ud-pools">${cardHead("開放申請平臺子網域")}<div class="c-card__body l-stack">
     <p class="u-small u-muted">開啟後，用戶可在「我的網域」申請該網域的一層子網域（例如 aquamind.${esc(set.pools[0]?.root || "caloud.tw")}）。切換後立即生效，不需要儲存；關閉只停止新的申請，已申請的名稱照常運作。</p>
     <div class="l-stack" id="cl-pools">${set.pools.map((p) => UI.switchHtml({ id: `cl-pool-${p.root}`, label: p.root, hint: p.purposes.includes("claim") ? "開放申請中" : "未開放", checked: p.purposes.includes("claim") })).join("") || '<p class="u-small u-muted">還沒有網域池，請先到「HTTPS 憑證」頁新增。</p>'}</div>
-    <span class="c-field__error" id="cl-pool-err" role="alert"></span></div></section>`;
+    <span class="c-field__error" id="cl-pool-err" role="alert"></span>
+    <h3 class="c-section-title">系統服務網域</h3>
+    <p class="u-small u-muted">上方「網域」列表中已驗證的網域也能開放申請。開放前請在 DNS 新增萬用字元紀錄 <code class="c-code">*.&lt;網域&gt;</code>（A／AAAA 指向平臺），平臺會先檢查；申請到的名稱以 HTTP-01 個別申請憑證。</p>
+    <div class="l-stack" id="cl-sys">${(set.system || []).filter((d) => d.verified).map((d) => UI.switchHtml({ id: `cl-sys-${d.hostname}`, label: d.hostname, hint: d.claimable ? "開放申請中" : "未開放", checked: d.claimable })).join("") || '<p class="u-small u-muted">還沒有已驗證的系統服務網域。</p>'}</div>
+    <span class="c-field__error" id="cl-sys-err" role="alert"></span></div></section>`;
 }
 function wireUdPools(box, set) {
+  // 系統服務網域：開放前由後端檢查萬用字元 DNS
+  $("#cl-sys", box).addEventListener("change", async (e) => {
+    const sw = e.target.closest("input[role=switch]"); if (!sw) return;
+    const d = (set.system || []).find((x) => `cl-sys-${x.hostname}` === sw.id); if (!d) return;
+    const on = sw.checked;
+    showMsg($("#cl-sys-err", box), null);
+    sw.disabled = true;
+    try {
+      Object.assign(d, await api(`/api/domains/${encodeURIComponent(d.hostname)}/claimable`, { method: "PUT", body: { claimable: on } }));
+      sw.closest(".c-switch").querySelector(".u-small").textContent = on ? "開放申請中" : "未開放";
+      toast(on ? `已開放申請 ${d.hostname} 子網域` : `已停止開放申請 ${d.hostname} 子網域`);
+      const i = state.domains.findIndex((x) => x.hostname === d.hostname); if (i >= 0) { state.domains[i] = { ...d }; drawDomains(); }
+    } catch (err) { sw.checked = !on; showMsg($("#cl-sys-err", box), err); }
+    finally { sw.disabled = false; }
+  });
   // 只切換 claim 用途，其他設定（zone、ID 長度）帶回原值
   $("#cl-pools", box).addEventListener("change", async (e) => {
     const sw = e.target.closest("input[role=switch]"); if (!sw) return;
@@ -2254,8 +2273,12 @@ function openDomain(hostname) {
 async function renderMyDomains() {
   $("#page").innerHTML = pageHeader("我的網域", "托管自己的網域，或申請平臺子網域，再把網域或子網域指到專案的環境。驗證一次，底下的子網域都不必再驗證。",
     `<button class="c-btn u-hidden" id="md-claim">${icon("plus")}<span id="md-claim-label">申請子網域</span></button><button class="c-btn c-btn--primary" id="md-new">${icon("plus")}<span>托管網域</span></button>`) +
-    `<div class="l-stack" id="md-list"><section class="c-card"><div class="c-card__body c-card__body--flush"><div class="c-table-wrap"><table class="c-table"><tbody>${skeletonRows(4)}</tbody></table></div></div></section></div>
+    `<div class="c-domainstats u-hidden" id="md-stats"></div>
+    <div class="l-row u-hidden" id="md-tools"><label class="c-search">${icon("search")}<input class="c-input" type="search" id="md-q" placeholder="搜尋網域、主機名稱或專案" aria-label="搜尋網域、主機名稱或專案" autocomplete="off"></label><div class="c-segmented" role="group" aria-label="篩選" id="md-filter"></div></div>
+    <div class="l-stack" id="md-list"><div class="c-domaingrid">${Array(2).fill('<section class="c-card"><div class="c-card__body"><span class="c-skeleton"></span><span class="c-skeleton"></span></div></section>').join("")}</div></div>
     <p class="c-msg c-msg--danger" id="md-msg" role="alert"></p>`;
+  $("#md-q").addEventListener("input", (e) => { mdView.q = e.target.value.trim().toLowerCase(); drawMyDomains(); });
+  $("#md-filter").addEventListener("click", (e) => { const b = e.target.closest("[data-f]"); if (!b) return; mdView.filter = b.dataset.f; drawMyDomains(); });
   $("#md-new").addEventListener("click", openHostDomain);
   $("#md-claim").addEventListener("click", openClaim);
   await loadMyDomains();
@@ -2293,35 +2316,90 @@ const HOSTED_NOTICE = {
   failing: "找不到驗證用的 TXT 紀錄，請補回這筆紀錄。連續 7 天找不到會停止轉發。",
   suspended: "TXT 紀錄已失效超過 7 天，底下的主機名稱都已停止轉發。補回紀錄後按「驗證」即可恢復；再 30 天沒有恢復，這個網域會釋出。",
 };
-function domainCard(d) {
+/** 「我的網域」的篩選與搜尋（設計稿方案 B） */
+const mdView = { filter: "all", q: "" };
+/** 主機名稱的狀態文字、色調與下一步 */
+function hostSummary(d, h) {
+  const rec = h.dns_records?.[0];
+  const st = h.state === "idle" && h.env_status === "paused" ? ["專案暫停中", "warning", "到專案頁恢復"]
+    : h.state === "idle" && ["sleeping", "waking"].includes(h.env_status) ? ["休眠中", "", "有人開啟時自動喚醒"]
+    : h.state === "idle" ? ["環境未運作", "warning", ""]
+    : h.state === "waiting_dns" ? ["等待 DNS", "warning", rec ? `設定 ${rec.type} → ${rec.value}${h.dns_records.length > 1 ? ` 等 ${h.dns_records.length} 筆` : ""}` : "設定 DNS 紀錄"]
+    : h.state === "unbound" ? ["未指向", "", "點選以指到專案"]
+    : h.state === "unverified" ? ["網域未驗證", "warning", "網域驗證後生效"]
+    : ["轉發中", "success", ""];
+  const t = hostTls(d, h);
+  const tls = t === "platform" ? ["平臺憑證", "success"] : t === "issued" ? ["憑證有效", "success"] : t === "pending" ? ["憑證申請中", ""]
+    : t === "failed" ? ["憑證申請失敗", "danger"] : t === "passthrough" ? ["TLS 直通", ""] : h.state === "waiting_dns" ? ["DNS 生效後申請", ""] : ["未啟用 HTTPS", ""];
+  return { st, tls, attention: st[1] === "warning" || t === "failed" };
+}
+const domainNeeds = (d) => (!d.pool && d.state !== "verified") || d.hosts.some((h) => hostSummary(d, h).attention);
+function domainCard(d, hosts) {
   const txt = d.dns_records[0];
-  const verifyBox = d.state === "verified" || d.pool ? "" : `<div class="c-card__body l-stack">
+  const pending = !(d.state === "verified" || d.pool);
+  const verifyBox = !pending ? "" : `<div class="c-domaincard__verify">
       <div class="c-banner ${d.state === "suspended" ? "c-banner--danger" : "c-banner--warning"}">${icon("alert")}<div class="c-banner__body"><span class="u-small">${esc(HOSTED_NOTICE[d.state])}</span></div><button class="c-btn c-btn--sm c-btn--primary" data-md-verify>${icon("shield")}<span>驗證</span></button></div>
       <div class="l-grid"><div class="c-field"><span class="c-label">TXT 紀錄 · 名稱</span>${copyField(txt.name, "紀錄名稱")}</div><div class="c-field"><span class="c-label">TXT 紀錄 · 值</span>${copyField(txt.value, "驗證值")}</div></div>
       <span class="c-field__error" data-md-err role="alert"></span></div>`;
-  return `<section class="c-card" data-domain="${esc(d.hostname)}">
-    <div class="c-card__header"><h2 class="c-card__title u-mono">${esc(d.hostname)}</h2>${d.pool ? `${statusPill("hosted", "claimed")}${d.tier ? `<span class="c-badge">${esc(d.tier.name)}</span>` : ""}` : statusPill("hosted", d.state)}<span class="l-spacer"></span>
-      ${d.verified ? `<button class="c-btn c-btn--sm" data-md-add>${icon("plus")}<span>新增主機名稱</span></button>` : ""}
-      <button class="c-btn c-btn--ghost c-btn--icon c-btn--sm" data-md-release aria-label="${d.pool ? "釋放名稱" : "移除托管網域"}" title="${d.pool ? "釋放名稱" : "移除托管網域"}">${icon("trash")}</button></div>
+  const n = d.hosts.length;
+  const meta = d.pool ? `${esc(d.pool)} 子網域${d.tier ? ` · ${esc(d.tier.name)}` : ""} · 免設定 DNS`
+    : d.state === "verified" ? `自有網域 · 已驗證 · ${n} 個主機名稱`
+    : `自有網域 · ${({ pending: "待驗證", failing: "驗證失效", suspended: "已停止轉發" })[d.state] || "待驗證"} · 建立於 ${relTimeText(d.created_at)}`;
+  const tone = d.pool ? "" : d.state === "verified" ? "success" : "warning";
+  const rows = hosts.map((h) => {
+    const { st, tls } = hostSummary(d, h);
+    const to = h.project ? `${esc(h.project_name || h.project)} · ${esc(h.env || "production")} · ${esc(h.service || "對外服務")}${h.port ? `:${esc(h.port)}` : ""}` : "尚未指向專案";
+    return `<button class="c-hostlist__item" type="button" data-host="${esc(h.hostname)}">
+      <span class="c-hostlist__dot${st[1] ? ` c-hostlist__dot--${st[1]}` : ""}" aria-hidden="true"></span>
+      <span class="c-hostlist__main"><span class="c-hostlist__name"><span>${esc(h.hostname)}</span>${h.apex ? '<span class="c-badge">根網域</span>' : ""}</span>
+        <span class="c-hostlist__sub">${to}</span>${st[2] ? `<span class="c-hostlist__next">${esc(st[2])}</span>` : ""}</span>
+      <span class="c-hostlist__side"><span class="c-hostlist__state${st[1] ? ` c-hostlist__state--${st[1]}` : ""}">${st[0]}</span><span class="c-hostlist__tls${tls[1] ? ` c-hostlist__tls--${tls[1]}` : ""}">${tls[0]}</span></span></button>`;
+  }).join("");
+  const label = d.pool ? "釋放名稱" : "移除托管網域";
+  return `<article class="c-card c-domaincard" data-domain="${esc(d.hostname)}">
+    <header class="c-domaincard__head"><span class="c-domaincard__icon${tone ? ` c-domaincard__icon--${tone}` : ""}" aria-hidden="true">${icon("globe")}</span>
+      <div class="c-domaincard__title"><h2 class="c-domaincard__name">${esc(d.hostname)}</h2><span class="c-domaincard__meta">${meta}</span></div>
+      <details class="c-menu"><summary class="c-btn c-btn--ghost c-btn--icon c-btn--sm" aria-label="${esc(d.hostname)} 的更多操作">⋯</summary><div class="c-menu__list" role="menu">
+        ${d.verified ? `<button class="c-menu__item" role="menuitem" data-md-add>新增主機名稱</button>` : ""}
+        <button class="c-menu__item c-menu__item--danger" role="menuitem" data-md-release>${label}…</button></div></details></header>
     ${verifyBox}
-    <div class="c-card__body c-card__body--flush"><div class="c-table-wrap"><table class="c-table">
-      <thead><tr><th>主機名稱</th><th>指到</th><th>狀態</th><th>HTTPS</th></tr></thead><tbody>${d.hosts.map((h) => `<tr class="is-clickable" data-host="${esc(h.hostname)}" tabindex="0">
-        <td class="c-table__primary u-mono">${esc(h.hostname)}</td><td>${hostTarget(h)}</td>
-        <td>${statusPill("host", h.state)}</td><td>${statusPill("tls", hostTls(d, h))}</td></tr>`).join("")}</tbody></table></div></div></section>`;
+    <div class="c-hostlist">${rows}</div>
+    ${d.verified ? `<button class="c-hostlist__add" type="button" data-md-add>${icon("plus")} 新增主機名稱</button>` : ""}</article>`;
 }
 /** 主機名稱的 HTTPS 狀態：申請的平臺子網域本身由平臺的萬用字元憑證涵蓋（ADR 0043） */
-const hostTls = (d, h) => h.tls_mode === "passthrough" ? "passthrough" : d.pool && h.hostname === d.hostname ? "platform" : h.tls_status;
+const hostTls = (d, h) => h.tls_mode === "passthrough" ? "passthrough" : d.pool && d.platform_cert && h.hostname === d.hostname ? "platform" : h.tls_status;
 function drawMyDomains() {
   const box = $("#md-list"); if (!box) return;
   const { domains, limits, claim } = state.my;
   const pool = claim?.pools[0];
   $("#md-claim")?.classList.toggle("u-hidden", !pool);
-  if ($("#md-claim-label") && pool) $("#md-claim-label").textContent = `申請 ${pool} 子網域`;
+  if ($("#md-claim-label") && pool) $("#md-claim-label").textContent = claim.pools.length > 1 ? "申請平臺子網域" : `申請 ${pool} 子網域`;
+  $("#md-stats").classList.toggle("u-hidden", !domains.length);
+  $("#md-tools").classList.toggle("u-hidden", !domains.length);
   if (!domains.length) return (box.innerHTML = `<section class="c-card"><div class="c-card__body">${empty({ iconName: "globe", title: "還沒有網域", body: `托管自己的網域後設定一筆 TXT 紀錄驗證擁有權，就能把它和底下的子網域指到你的專案。${pool ? `沒有網域的話，可以直接申請 ${esc(pool)} 的子網域。` : ""}`, action: `<div class="l-row">${pool ? `<button class="c-btn" data-md-claim>${icon("plus")}<span>申請 ${esc(pool)} 子網域</span></button>` : ""}<button class="c-btn c-btn--primary" data-md-new>${icon("plus")}<span>托管網域</span></button></div>` })}</div></section>`);
   const own = domains.filter((d) => !d.pool).length;
+  const hosts = domains.flatMap((d) => d.hosts.map((h) => [d, h]));
+  const live = hosts.filter(([, h]) => h.state === "live").length;
+  const attn = hosts.filter(([d, h]) => hostSummary(d, h).attention).length;
+  const projects = new Set(hosts.map(([, h]) => h.project).filter(Boolean)).size;
+  const stat = (label, value, meta, tone) => `<div class="c-stat${tone === "danger" ? " c-stat--danger" : ""}"><span class="c-stat__label">${label}</span><span class="c-stat__value">${value}</span><span class="c-stat__meta">${meta}</span></div>`;
+  $("#md-stats").innerHTML = stat("網域", domains.length, `${own} 個自有、${domains.length - own} 個平臺子網域`)
+    + stat("主機名稱", hosts.length, `指到 ${projects} 個專案`)
+    + stat("轉發中", live, live === hosts.length ? "全部正常" : `${hosts.length - live} 個未轉發`)
+    + stat("需要處理", attn, attn ? "DNS、驗證、憑證或專案暫停" : "沒有待處理的項目", attn ? "danger" : "");
+  const counts = { all: domains.length, attn: domains.filter(domainNeeds).length, claim: domains.length - own, own };
+  $("#md-filter").innerHTML = [["all", "全部"], ["attn", "需要處理"], ["claim", pool && claim.pools.length === 1 ? `${pool} 子網域` : "平臺子網域"], ["own", "自有網域"]]
+    .filter(([k]) => k === "all" || counts[k] || mdView.filter === k)
+    .map(([k, l]) => `<button class="c-segmented__item${mdView.filter === k ? " is-active" : ""}" type="button" data-f="${k}" aria-pressed="${mdView.filter === k}">${esc(l)} <span class="u-small">${counts[k]}</span></button>`).join("");
+  const q = mdView.q;
+  const match = (d, h) => !q || h.hostname.includes(q) || (h.project_name || "").toLowerCase().includes(q) || d.hostname.includes(q);
+  const cards = domains
+    .filter((d) => mdView.filter === "all" || (mdView.filter === "attn" ? domainNeeds(d) : mdView.filter === "claim" ? !!d.pool : !d.pool))
+    .map((d) => [d, d.hosts.filter((h) => match(d, h) && (mdView.filter !== "attn" || hostSummary(d, h).attention || (!d.pool && d.state !== "verified")))])
+    .filter(([d, hs]) => hs.length || (!q && mdView.filter !== "attn") || (mdView.filter === "attn" && domainNeeds(d) && !q));
   const quota = pool && claim.tiers.some((t) => t.quota === null || t.quota > 0 || t.used)
     ? `平臺子網域：${claim.tiers.filter((t) => t.quota === null || t.quota > 0 || t.used).map((t) => `${esc(t.name)} ${t.used} / ${t.quota ?? "不限"}`).join("、")}。` : "";
-  box.innerHTML = domains.map(domainCard).join("") +
+  box.innerHTML = (cards.length ? `<div class="c-domaingrid">${cards.map(([d, hs]) => domainCard(d, hs)).join("")}</div>` : `<p class="u-muted">沒有符合的網域或主機名稱。</p>`) +
     (limits ? `<p class="u-muted u-small">已托管 ${own} / ${esc(limits.max_domains)} 個網域，每個網域最多 ${esc(limits.max_hosts)} 個主機名稱。${quota}</p>` : "");
 }
 document.addEventListener("click", async (e) => {
@@ -2346,9 +2424,8 @@ document.addEventListener("click", async (e) => {
     catch (err) { toast(err.message, "danger"); }
     return;
   }
-  if (btn?.matches("[data-md-add]")) return openHost(d, null);
-  if (btn) return;
-  const tr = e.target.closest("tr[data-host]"); if (tr) openHost(d, tr.dataset.host);
+  if (btn?.matches("[data-md-add]")) { btn.closest("details")?.removeAttribute("open"); return openHost(d, null); }
+  const row = e.target.closest("[data-host]"); if (row) return openHost(d, row.dataset.host);
 });
 
 /** 托管網域：輸入 → 建立後回到列表設定 TXT（FR-DOM-11） */

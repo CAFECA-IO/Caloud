@@ -282,13 +282,14 @@ async fn spawn_mock() -> (String, MockState) {
                 let kind = q.get("type").cloned().unwrap_or_default();
                 if kind == "A" || kind == "AAAA" {
                     let answer: Vec<Value> = match kind.as_str() {
-                        "A" => s
-                            .a
-                            .lock()
-                            .unwrap()
-                            .get(&name)
-                            .map(|v| v.lines().map(|ip| json!({ "name": name, "type": 1, "data": ip })).collect())
-                            .unwrap_or_default(),
+                        "A" => {
+                            // 萬用字元紀錄：`*.<上層>` 涵蓋沒有自己紀錄的名稱
+                            let a = s.a.lock().unwrap();
+                            a.get(&name)
+                                .or_else(|| name.split_once('.').and_then(|(_, rest)| a.get(&format!("*.{rest}"))))
+                                .map(|v| v.lines().map(|ip| json!({ "name": name, "type": 1, "data": ip })).collect())
+                                .unwrap_or_default()
+                        }
                         _ => Vec::new(),
                     };
                     return Json(json!({ "Status": 0, "Answer": answer }));
@@ -8185,7 +8186,95 @@ async fn mcp_tools_manage_user_domains() {
     assert!(via[0].contains("via=mcp:Claude Code"), "{via:?}");
 }
 
-// FR-DOM-16、FR-DOM-17：申請平臺子網域、等級與配額（ADR 0043）
+// FR-DOM-16：系統服務網域開放申請子網域（ADR 0043 補充）
+#[tokio::test]
+async fn system_domain_can_open_subdomain_claims() {
+    let env = Env::new().await;
+    let (admin, member) = admin_and_member(&env).await;
+    env.call(
+        "POST",
+        "/api/admin/domain-pools",
+        &admin,
+        Some(json!({ "root": "caloud.tw", "purposes": ["production"] })),
+    )
+    .await;
+    env.mock.a.lock().unwrap().insert("*.caloud.tw".into(), "203.0.113.10".into());
+    let (st, d) = env
+        .call("POST", "/api/domains", &admin, Some(json!({ "hostname": "cafeca.io" })))
+        .await;
+    assert_eq!(st, StatusCode::CREATED, "{d}");
+    assert_eq!(d["claimable"], false);
+    let url = "/api/domains/cafeca.io/claimable";
+    let on = json!({ "claimable": true });
+    // 未驗證 → 409
+    let (st, e) = env.call("PUT", url, &admin, Some(on.clone())).await;
+    assert_eq!(st, StatusCode::CONFLICT, "{e}");
+    env.mock
+        .txt
+        .lock()
+        .unwrap()
+        .insert("_caloud-challenge.cafeca.io".into(), d["verify_token"].as_str().unwrap().into());
+    let (st, _) = env.call("POST", "/api/domains/cafeca.io/verify", &admin, None).await;
+    assert_eq!(st, StatusCode::OK);
+    // 萬用字元 DNS 沒有設定，或沒有指到 Edge → 409 並說明要設定的紀錄
+    let (st, e) = env.call("PUT", url, &admin, Some(on.clone())).await;
+    assert_eq!(st, StatusCode::CONFLICT, "{e}");
+    assert!(e["error"].as_str().unwrap().contains("*.cafeca.io"), "{e}");
+    env.mock.a.lock().unwrap().insert("*.cafeca.io".into(), "198.51.100.1".into());
+    let (st, e) = env.call("PUT", url, &admin, Some(on.clone())).await;
+    assert_eq!(st, StatusCode::CONFLICT, "{e}");
+    assert!(e["error"].as_str().unwrap().contains("203.0.113.10"), "{e}");
+    // Member 不能設定
+    let (st, _) = env.call("PUT", url, &member, Some(on.clone())).await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+    env.mock.a.lock().unwrap().insert("*.cafeca.io".into(), "203.0.113.10".into());
+    let (st, d) = env.call("PUT", url, &admin, Some(on.clone())).await;
+    assert_eq!(st, StatusCode::OK, "{d}");
+    assert_eq!(d["claimable"], true);
+
+    // Member 可以申請；名稱本身不由網域池憑證涵蓋（HTTP-01 個別申請）
+    let (_, list) = env.call("GET", "/api/my/domains", &member, None).await;
+    assert_eq!(list["claim"]["pools"], json!(["cafeca.io"]));
+    let (st, c) = env
+        .call(
+            "POST",
+            "/api/my/claims",
+            &member,
+            Some(json!({ "name": "aquamind", "pool": "cafeca.io" })),
+        )
+        .await;
+    assert_eq!(st, StatusCode::CREATED, "{c}");
+    assert_eq!(
+        (c["hostname"].as_str(), c["pool"].as_str(), c["platform_cert"].as_bool()),
+        (Some("aquamind.cafeca.io"), Some("cafeca.io"), Some(false)),
+        "{c}"
+    );
+    // 底下的名稱只能申請，不能另外托管
+    let (st, e) = env
+        .call("POST", "/api/my/domains", &member, Some(json!({ "hostname": "shop.cafeca.io" })))
+        .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{e}");
+    // 還有申請的名稱：不能刪除網域
+    let (st, e) = env.call("DELETE", "/api/domains/cafeca.io", &admin, None).await;
+    assert_eq!(st, StatusCode::CONFLICT, "{e}");
+    // 關閉：停止新的申請，已申請的名稱照常
+    let (st, d) = env.call("PUT", url, &admin, Some(json!({ "claimable": false }))).await;
+    assert_eq!((st, d["claimable"].as_bool()), (StatusCode::OK, Some(false)));
+    let (_, list) = env.call("GET", "/api/my/domains", &member, None).await;
+    assert_eq!(list["claim"]["pools"], json!([]));
+    assert!(list["domains"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|d| d["hostname"] == "aquamind.cafeca.io"));
+    let audits: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM audit_log WHERE action = 'domain_claimable'")
+        .fetch_one(&env.db)
+        .await
+        .unwrap();
+    assert_eq!(audits, 2);
+}
+
+// FR-DOM-16、FR-DOM-17：依字數等級申請平臺子網域（ADR 0043）
 #[tokio::test]
 async fn user_claims_platform_subdomain_by_tier() {
     let env = Env::new().await;

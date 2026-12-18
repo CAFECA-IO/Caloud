@@ -34,6 +34,21 @@ pub async fn bind(
     Ok(Json(d))
 }
 
+#[derive(Deserialize)]
+pub struct Claimable {
+    claimable: bool,
+}
+
+/// FR-DOM-16：系統服務網域開放用戶申請子網域
+pub async fn set_claimable(
+    State(s): State<AppState>,
+    me: CurrentUser,
+    Path(hostname): Path<String>,
+    Json(b): Json<Claimable>,
+) -> ApiResult<Json<Domain>> {
+    Ok(Json(service::set_domain_claimable(&s, &me, &hostname, b.claimable).await?))
+}
+
 pub async fn remove(State(s): State<AppState>, me: CurrentUser, Path(hostname): Path<String>) -> ApiResult<StatusCode> {
     service::delete_domain(&s, &me, &hostname).await?;
     Ok(StatusCode::NO_CONTENT)

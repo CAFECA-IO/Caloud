@@ -614,3 +614,36 @@ a.c-stat:hover, button.c-stat:hover { border-color: var(--color-border-strong); 
   .c-logview__line { flex-direction: column; gap: 0; padding: var(--space-1) var(--space-3); }
   .c-logview__search { max-width: none; }
 }
+
+/* DomainCard：「我的網域」的網域卡片與主機名稱列（設計稿方案 B，FR-DOM-14） */
+.c-domainstats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--space-4); }
+.c-domaingrid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-4); align-items: start; }
+.c-domaincard { overflow: visible; }
+.c-domaincard__head { display: flex; align-items: center; gap: var(--space-3); padding: var(--space-4); }
+.c-domaincard__icon { flex: none; display: grid; place-items: center; width: 32px; height: 32px; border-radius: var(--radius-card); background: var(--color-accent-subtle); color: var(--color-accent); }
+.c-domaincard__icon--success { background: var(--color-success-subtle); color: var(--color-success); }
+.c-domaincard__icon--warning { background: var(--color-warning-subtle); color: var(--color-warning); }
+.c-domaincard__title { flex: 1; min-width: 0; display: grid; gap: 1px; }
+.c-domaincard__name { margin: 0; font-family: var(--font-mono); font-size: var(--text-lg); font-weight: var(--weight-semibold); overflow-wrap: anywhere; }
+.c-domaincard__meta { font-size: var(--text-xs); color: var(--color-text-subtle); }
+.c-domaincard__verify { display: grid; gap: var(--space-3); padding: 0 var(--space-4) var(--space-4); }
+.c-hostlist { display: grid; }
+.c-hostlist__item { display: flex; align-items: center; gap: var(--space-3); width: 100%; padding: var(--space-3) var(--space-4); border: 0; border-top: var(--border); background: none; font: inherit; color: inherit; text-align: left; cursor: pointer; }
+.c-hostlist__item:hover { background: var(--color-surface-hover); }
+.c-hostlist__dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--color-border-strong); }
+.c-hostlist__dot--success { background: var(--color-success); }
+.c-hostlist__dot--warning { background: var(--color-warning); }
+.c-hostlist__main { flex: 1; min-width: 0; display: grid; gap: 2px; }
+.c-hostlist__name { display: flex; align-items: center; gap: var(--space-2); min-width: 0; font-family: var(--font-mono); font-size: var(--text-sm); }
+.c-hostlist__name > span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.c-hostlist__sub { font-size: var(--text-xs); color: var(--color-text-subtle); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.c-hostlist__next { font-size: var(--text-xs); color: var(--color-accent); overflow-wrap: anywhere; }
+.c-hostlist__side { flex: none; display: grid; justify-items: end; gap: 2px; font-size: var(--text-xs); text-align: right; }
+.c-hostlist__state { font-weight: var(--weight-semibold); color: var(--color-text-muted); }
+.c-hostlist__tls { color: var(--color-text-muted); }
+.c-hostlist__state--success, .c-hostlist__tls--success { color: var(--color-success); }
+.c-hostlist__state--warning { color: var(--color-warning); }
+.c-hostlist__state--danger, .c-hostlist__tls--danger { color: var(--color-danger); }
+.c-hostlist__add { display: block; width: 100%; padding: var(--space-3) var(--space-4); border: 0; border-top: var(--border); background: none; font: inherit; font-size: var(--text-sm); font-weight: var(--weight-semibold); color: var(--color-accent); text-align: left; cursor: pointer; }
+.c-hostlist__add:hover { background: var(--color-surface-hover); }
+@media (max-width: 960px) { .c-domaingrid { grid-template-columns: minmax(0, 1fr); } .c-domainstats { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: var(--space-3); } }

@@ -60,6 +60,13 @@ caloud.tw 已經具備：Cloudflare 上的萬用字元 DNS `*.caloud.tw`（任�
 - MCP：`claim_domain`（Member 以上）。
 - 稽核：`domain_claim`、`claim_tiers`、`claim_limits`；釋放沿用 `domain_release`。
 
+### 補充（2026-12-18）：系統服務網域也可開放申請
+
+- Admin 可在「網域」頁的「開放申請平臺子網域」卡片，讓已驗證的**系統服務網域**（`domains.scope = 'system'`）開放申請，欄位 `domains.claimable`；開放後與網域池一起列在 `claim.pools`，名稱、等級、配額、保留字與釋放規則都相同。
+- 這類網域沒有網域池的 Cloudflare 萬用字元 DNS 與憑證，所以開放前平臺以隨機名稱檢查 `*.<網域>` 已解析到 Edge（共用 IP；沒有登記時以網域池萬用字元解析到的位址比對），未通過回 409 並說明要設定的紀錄。
+- 名稱本身仍視為已指向（萬用字元 DNS），但不在網域池憑證之內：以 HTTP-01 個別申請，`HostedDomain.platform_cert` 為 false，介面顯示實際的憑證狀態。
+- 開放後，網域底下的名稱只能申請、不能另外托管；仍有申請的名稱時不能刪除系統服務網域。關閉只停止新的申請。稽核 `domain_claimable`。
+
 ## 考慮過的方案
 
 | 方案 | 優點 | 缺點 |
