@@ -89,8 +89,10 @@ async fn serve_stream(mut s: StreamHandle, blocked: &[IpAddr], envs: &crate::env
         match res {
             Ok(logs) => {
                 write_line(&mut s, "OK").await?;
-                s.write_all(&serde_json::to_vec(&logs).map_err(io::Error::other)?).await?;
-                s.shutdown().await?;
+                // 回應常超過一個 yamux 視窗（256 KiB）：只寫不讀時要處理 window update
+                let mut w = caloud_core::tunnel::WriteOnly(&mut s);
+                w.write_all(&serde_json::to_vec(&logs).map_err(io::Error::other)?).await?;
+                w.shutdown().await?;
             }
             Err(e) => write_line(&mut s, &format!("ERR {}", e.replace('\n', " "))).await?,
         }

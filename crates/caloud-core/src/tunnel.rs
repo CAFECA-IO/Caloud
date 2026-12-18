@@ -6,7 +6,9 @@ use bytes::Bytes;
 use futures_util::{Sink, Stream};
 use std::io;
 use std::net::IpAddr;
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use std::pin::Pin;
+use std::task::{Context, Poll};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
 use tokio_util::io::{CopyToBytes, SinkWriter, StreamReader};
 
 /// 通道端點
@@ -23,6 +25,47 @@ where
     let reader = StreamReader::new(Box::pin(stream));
     let writer = SinkWriter::new(CopyToBytes::new(Box::pin(sink)));
     tokio::io::join(reader, writer)
+}
+
+/// 只寫不讀的 yamux stream（遷移資料流的送出端、`LOGS` 回應、轉送的寫入端）。
+///
+/// tokio-yamux 0.3 的 `StreamHandle` 只在讀取時處理對方送來的 window update：寫滿一個視窗（256 KiB）後，
+/// 寫入端等待 `send_window`，但 window update 到達時只喚醒讀取端，沒有人讀就永遠停住（2026-12-18 遷移停在約 256 KB）。
+/// 這個包裝在寫入暫停時順便讀取（丟棄對方送來的資料；這些 stream 的對方不會送資料），讓 window update 被處理並喚醒寫入。
+pub struct WriteOnly<S>(pub S);
+
+impl<S: AsyncRead + Unpin> WriteOnly<S> {
+    /// 讀到沒有資料為止；`Pending` 時已登記目前的 waker，有新的 frame（含 window update）就會被喚醒
+    fn drain(&mut self, cx: &mut Context<'_>) {
+        let mut scratch = [0u8; 1024];
+        loop {
+            let mut rb = ReadBuf::new(&mut scratch);
+            match Pin::new(&mut self.0).poll_read(cx, &mut rb) {
+                Poll::Ready(Ok(())) if !rb.filled().is_empty() => continue,
+                _ => break,
+            }
+        }
+    }
+}
+
+impl<S: AsyncRead + AsyncWrite + Unpin> AsyncWrite for WriteOnly<S> {
+    fn poll_write(mut self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &[u8]) -> Poll<io::Result<usize>> {
+        match Pin::new(&mut self.0).poll_write(cx, buf) {
+            Poll::Pending => {
+                self.drain(cx);
+                Pin::new(&mut self.0).poll_write(cx, buf)
+            }
+            ready => ready,
+        }
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.0).poll_flush(cx)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Pin::new(&mut self.0).poll_shutdown(cx)
+    }
 }
 
 /// 讀一行（不含換行）；逐位元組讀取，不會多讀到後面的原始資料

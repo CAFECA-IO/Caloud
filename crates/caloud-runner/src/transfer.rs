@@ -226,7 +226,8 @@ impl Transfers {
         tx: &UnboundedSender<AgentMsg>,
     ) -> Result<(u64, String), String> {
         if spec.role.sends() {
-            self.export(spec, io, tx).await
+            // 只寫不讀：經 yamux 時要處理對方的 window update（見 WriteOnly）
+            self.export(spec, &mut caloud_core::tunnel::WriteOnly(io), tx).await
         } else {
             self.import(spec, io, tx).await
         }
@@ -861,6 +862,30 @@ mod tests {
         }
     }
 
+    /// 一條 yamux stream：控制面端（client，已送出 `XFER` 行）與 agent 端（server，已讀掉該行），同正式環境的通道
+    async fn yamux_stream() -> (tokio_yamux::StreamHandle, tokio_yamux::StreamHandle) {
+        use futures_util::StreamExt;
+        let (c, a) = tokio::io::duplex(64 * 1024);
+        let mut client = tokio_yamux::Session::new_client(c, tokio_yamux::Config::default());
+        let mut control = client.control();
+        tokio::spawn(async move { while let Some(Ok(_)) = client.next().await {} });
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let mut server = tokio_yamux::Session::new_server(a, tokio_yamux::Config::default());
+        tokio::spawn(async move {
+            let mut tx = Some(tx);
+            while let Some(Ok(s)) = server.next().await {
+                if let Some(tx) = tx.take() {
+                    let _ = tx.send(s);
+                }
+            }
+        });
+        let mut ctrl = control.open_stream().await.unwrap();
+        caloud_core::tunnel::write_line(&mut ctrl, &format!("XFER {ID}")).await.unwrap();
+        let mut agent = rx.await.unwrap();
+        assert_eq!(read_line(&mut agent).await.unwrap(), format!("XFER {ID}"));
+        (ctrl, agent)
+    }
+
     async fn wait_done(rx: &mut tokio::sync::mpsc::UnboundedReceiver<AgentMsg>) -> (u64, String, Option<String>) {
         loop {
             match tokio::time::timeout(Duration::from_secs(10), rx.recv()).await.unwrap().unwrap() {
@@ -884,16 +909,20 @@ mod tests {
         let (tx_b, mut rx_b) = tokio::sync::mpsc::unbounded_channel();
         src.register(spec(vol(0), TransferRole::Send), tx_a);
         dst.register(spec(vol(0), TransferRole::Receive), tx_b);
-        // 控制面的角色：兩條 stream 接在一起
-        let (mut a_ctrl, a_agent) = tokio::io::duplex(64 * 1024);
-        let (mut b_ctrl, b_agent) = tokio::io::duplex(64 * 1024);
+        // 控制面的角色：經真正的 yamux 通道各開一條 stream，接在一起（資料大於 yamux 視窗 256 KiB，2026-12-18 曾停在一個視窗）
+        let (mut a_ctrl, a_agent) = yamux_stream().await;
+        let (mut b_ctrl, b_agent) = yamux_stream().await;
         let s2 = src.clone();
         let d2 = dst.clone();
         tokio::spawn(async move { s2.serve_stream(ID, a_agent).await });
         tokio::spawn(async move { d2.serve_stream(ID, b_agent).await });
         assert_eq!(read_line(&mut a_ctrl).await.unwrap(), "OK");
         assert_eq!(read_line(&mut b_ctrl).await.unwrap(), "OK");
-        tokio::io::copy(&mut a_ctrl, &mut b_ctrl).await.unwrap();
+        let mut b_ctrl = caloud_core::tunnel::WriteOnly(b_ctrl);
+        tokio::time::timeout(Duration::from_secs(10), tokio::io::copy(&mut a_ctrl, &mut b_ctrl))
+            .await
+            .expect("轉送停住了")
+            .unwrap();
         b_ctrl.shutdown().await.unwrap();
         let a = wait_done(&mut rx_a).await;
         let b = wait_done(&mut rx_b).await;

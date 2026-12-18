@@ -1260,7 +1260,9 @@ impl Run {
             };
             let (a, b) = tokio::join!(open(from.clone()), open(to.clone()));
             match (a, b) {
-                (Ok(mut a), Ok(mut b)) => Some(tokio::spawn(async move {
+                (Ok(mut a), Ok(b)) => Some(tokio::spawn(async move {
+                    // 寫入端只寫不讀：要處理接收端的 window update，否則送完一個視窗（256 KiB）就停住
+                    let mut b = caloud_core::tunnel::WriteOnly(b);
                     let r = tokio::io::copy(&mut a, &mut b).await;
                     let _ = tokio::io::AsyncWriteExt::shutdown(&mut b).await;
                     r
