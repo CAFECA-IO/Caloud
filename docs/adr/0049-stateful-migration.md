@@ -104,6 +104,13 @@ ADR 0048 的遷移只在新節點以上線版本**重建**：volume 從空的開
 - 專案擁有者在專案頁看到「遷移中」的狀態與停機時間，事後在部署紀錄看到一筆遷移；
 - 稽核：開始、凍結、切換、回退、取消。
 
+**補充（2026-12-18，經控制面轉送停在 256 KB）**：正式環境第一次遷移（fzx3lye3，cafeca-dev-003 → cafeca-aihub-001，經控制面轉送）三次都在傳送第一個映像時「傳輸沒有進度，已中斷」：送出端 `docker save` 寫了約 520 KB、接收端 `docker load` 只讀到 275,460 位元組。原因是 tokio-yamux 0.3（0.3.20、0.3.21 皆同）的 `StreamHandle` 只在讀取時處理對方送來的 window update：只寫不讀的 stream 送完一個視窗（256 KiB）後等待 `send_window`，window update 到達時只喚醒讀取端，沒有人讀就永遠停住。Edge 的 `CONNECT` 以雙向複製同時讀寫，所以不受影響；整合測試的轉送用記憶體管線而不是 yamux，所以沒有發現。
+
+- 新增 `caloud_core::tunnel::WriteOnly`：寫入暫停時順便讀取（丟棄對方的資料；這些 stream 的對方不送資料），讓 window update 被處理並喚醒寫入。
+- 用在三個只寫不讀的地方：agent 的遷移送出端（`Transfers::run`）、控制面轉送的寫入端（`migrate` 的 `copy`）、agent 回應 `LOGS`（容器 log 的 JSON 超過 256 KiB 時同樣會停住）。
+- 測試：`relays_volume_between_two_nodes` 改經真正的 yamux 通道（700 KB），拿掉修正時會在 10 秒逾時；新增 `caloud-proxy/tests/relay.rs` 經 `TunnelRegistry::open_transfer` 轉送 5 MB。
+- 需要同時更新控制面與各 Runner 的 agent。
+
 ## 考慮過的方案
 
 | 方案 | 優點 | 缺點 |
