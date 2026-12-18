@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 pub mod agent;
 pub mod build;
+pub mod cdn;
 pub mod config;
 pub mod db;
 pub mod model;

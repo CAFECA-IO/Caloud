@@ -84,6 +84,8 @@ pub fn router(state: AppState) -> Router {
         .route("/api/domains/{hostname}/verify", post(domains::verify))
         .route("/api/domains/{hostname}/bind", put(domains::bind))
         .route("/api/domains/{hostname}/claimable", put(domains::set_claimable))
+        .route("/api/admin/claimable-domains", get(domains::claimable_list))
+        .route("/api/admin/claimable-domains/{hostname}", get(domains::claimable_get))
         // 用戶托管網域（ADR 0038）
         .route("/api/my/domains", get(my_domains::list).post(my_domains::create))
         .route("/api/my/domains/{domain}", delete(my_domains::remove))

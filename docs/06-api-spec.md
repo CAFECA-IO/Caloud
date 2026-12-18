@@ -147,6 +147,8 @@
 | POST | `/api/domains/{hostname}/verify` | admin+ | FR-DOM-02 |
 | PUT | `/api/domains/{hostname}/bind` | admin+ | FR-DOM-03 |
 | PUT | `/api/domains/{hostname}/claimable` | admin+ | FR-DOM-16 |
+| GET | `/api/admin/claimable-domains` | admin+ | FR-DOM-16 |
+| GET | `/api/admin/claimable-domains/{hostname}` | admin+ | FR-DOM-16 |
 
 **POST /api/domains** `{ "hostname": "Blog.Example.com." }` → `201 Domain`（hostname 已正規化）；`400` 格式錯誤；`409` 已存在
 
@@ -154,7 +156,11 @@
 
 **PUT /api/domains/{hostname}/bind** `{ "app_id": "uuid" | null, "service": "web", "port": 80, "tls_mode": "none" | "passthrough", "tls_port": 443 }` → `200 Domain`。`tls_mode: passthrough` 時 `tls_port` 必填（FR-DOM-09）。`app_id: null` 表示解除綁定。`400`：缺 service／port、service 不在 compose 中。
 
-**PUT /api/domains/{hostname}/claimable** `{ "claimable": true }` → `200 Domain`（FR-DOM-16，ADR 0043 補充）：系統服務網域開放用戶申請一層子網域（`foo.<網域>`）。開放時網域必須已驗證、不得與網域池或主控台網域重疊，且萬用字元 DNS 已指到 Edge（平臺查一個隨機名稱 `caloud-check-…<網域>`，位址須落在 IP 池的共用 IP 之內；沒有登記共用 IP 時與網域池萬用字元解析到的位址比對），否則 `409` 並說明要設定的 `*.<網域>` 紀錄。關閉只停止新的申請，已申請的名稱照常運作。開放後出現在 `GET /api/my/domains` 的 `claim.pools`；申請流程、等級與配額與網域池相同。網域下還有用戶申請的名稱時，`DELETE /api/domains/{hostname}` 回 `409`。稽核 `domain_claimable`。`Domain` 回應增加 `claimable`。
+**PUT /api/domains/{hostname}/claimable** `{ "claimable": true }` → `200 Domain`（FR-DOM-16，ADR 0043 補充）：系統服務網域開放用戶申請一層子網域（`foo.<網域>`）。開放時網域必須是主網域（可註冊網域本身，依公共後綴清單判斷：`example.com`、`example.com.tw` 可以，`relay.example.com` 不行）、已驗證、不得與網域池或主控台網域重疊，且萬用字元 DNS 已指到 Edge（平臺查一個隨機名稱 `caloud-check-…<網域>`，位址須落在 IP 池的共用 IP 之內；沒有登記共用 IP 時與網域池萬用字元解析到的位址比對），否則 `409` 並說明要設定的 `*.<網域>` 紀錄；查到的是 Cloudflare 代理位址時，改為提示把紀錄改成 DNS only。關閉只停止新的申請，已申請的名稱照常運作。開放後出現在 `GET /api/my/domains` 的 `claim.pools`；申請流程、等級與配額與網域池相同。網域下還有用戶申請的名稱時，`DELETE /api/domains/{hostname}` 回 `409`。稽核 `domain_claimable`。`Domain` 回應增加 `claimable`。
+
+**GET /api/admin/claimable-domains** → `200 { domains: [ClaimableDomain], claimed, users }`（FR-DOM-16）：可開放申請子網域的網域，平臺網域池與系統服務網域各一列 `{ hostname, source, verified, claimable, blocked, dns_ok, dns_want, dns_proxied, claims }`。`source` 為 `pool`（萬用字元 DNS 與憑證由 Cloudflare 管理；`claimable` 即用途含 `claim`，開關仍用 `PUT /api/admin/domain-pools/{root}`）或 `system`；`blocked` 為不能開放的原因（子網域、與網域池或主控台網域重疊），`null` 表示可開放；`claims` 為該網域已申請的名稱數；`claimed`、`users` 為全部已申請的名稱數與申請過的用戶數。清單**不查 DNS**（`dns_ok` 為 `null`），頁面不必等。
+
+**GET /api/admin/claimable-domains/{hostname}** → `200 ClaimableDomain`（FR-DOM-16）：單一網域；已驗證、可開放或已開放的系統服務網域會檢查萬用字元 DNS：`dns_ok`、`dns_want`（`*.<網域>` 應指向的位址）、`dns_proxied`（查到的全是 Cloudflare 代理網段，應改成 DNS only）。後台每 30 秒對開放中的系統服務網域呼叫一次，「開放新網域」的設定 DNS 步驟也用它自動重查。找不到 → `404`。
 
 #### 用戶托管網域（FR-DOM-11～15，[ADR 0038](adr/0038-user-domains.md)）
 

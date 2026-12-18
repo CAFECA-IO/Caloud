@@ -2013,10 +2013,10 @@ document.addEventListener("click", (e) => {
  *  每張卡片各自儲存：儲存按鈕固定在卡片底部右側、寫出範圍、沒有修改時停用；Switch 立即生效（ADR 0029 §4） */
 async function drawUserDomainAdmin() {
   const box = $("#ud-admin"); if (!box) return;
-  let set, all, pools, sys;
-  try { [set, all, pools, sys] = await Promise.all([api("/api/admin/domain-settings"), api("/api/my/domains?all=true"), api("/api/admin/domain-pools"), api("/api/domains")]); } catch (err) { return showMsg(box, err); }
-  set.pools = pools; set.system = sys;
-  box.innerHTML = [udLimitsCard(set), udPoolsCard(set), udTiersCard(set), udUserCard(set), udListCard(set, all)].join("");
+  let set, all, pools, claim;
+  try { [set, all, pools, claim] = await Promise.all([api("/api/admin/domain-settings"), api("/api/my/domains?all=true"), api("/api/admin/domain-pools"), api("/api/admin/claimable-domains")]); } catch (err) { return showMsg(box, err); }
+  set.pools = pools; set.claim = claim;
+  box.innerHTML = [udLimitsCard(set), udPoolsCard(), udTiersCard(set), udUserCard(set), udListCard(set, all)].join("");
   wireUdLimits(box, set); wireUdPools(box, set); wireUdTiers(box, set); wireUdUser(box, set);
 }
 /** 卡片底部：左側錯誤訊息，右側唯一的儲存按鈕 */
@@ -2043,47 +2043,155 @@ function wireUdLimits(box, set) {
   });
 }
 
-function udPoolsCard(set) {
-  return `<section class="c-card" id="ud-pools">${cardHead("開放申請平臺子網域")}<div class="c-card__body l-stack">
-    <p class="u-small u-muted">開啟後，用戶可在「我的網域」申請該網域的一層子網域（例如 aquamind.${esc(set.pools[0]?.root || "caloud.tw")}）。切換後立即生效，不需要儲存；關閉只停止新的申請，已申請的名稱照常運作。</p>
-    <div class="l-stack" id="cl-pools">${set.pools.map((p) => UI.switchHtml({ id: `cl-pool-${p.root}`, label: p.root, hint: p.purposes.includes("claim") ? "開放申請中" : "未開放", checked: p.purposes.includes("claim") })).join("") || '<p class="u-small u-muted">還沒有網域池，請先到「HTTPS 憑證」頁新增。</p>'}</div>
-    <span class="c-field__error" id="cl-pool-err" role="alert"></span>
-    <h3 class="c-section-title">系統服務網域</h3>
-    <p class="u-small u-muted">上方「網域」列表中已驗證的網域也能開放申請。開放前請在 DNS 新增萬用字元紀錄 <code class="c-code">*.&lt;網域&gt;</code>（A／AAAA 指向平臺），平臺會先檢查；申請到的名稱以 HTTP-01 個別申請憑證。</p>
-    <div class="l-stack" id="cl-sys">${(set.system || []).filter((d) => d.verified).map((d) => UI.switchHtml({ id: `cl-sys-${d.hostname}`, label: d.hostname, hint: d.claimable ? "開放申請中" : "未開放", checked: d.claimable })).join("") || '<p class="u-small u-muted">還沒有已驗證的系統服務網域。</p>'}</div>
-    <span class="c-field__error" id="cl-sys-err" role="alert"></span></div></section>`;
+function udPoolsCard() {
+  return `<section class="c-card" id="ud-pools">${cardHead("開放申請子網域", `<button class="c-btn c-btn--primary c-btn--sm" id="cl-new">${icon("plus")}<span>開放新網域</span></button>`)}<div class="c-card__body l-stack">
+    <p class="u-small u-muted">開放後，所有用戶可在「我的網域」申請該網域的一層子網域（例如 aquamind.caloud.tw），等級與配額見下方。關閉只停止新的申請，已申請的名稱照常運作。</p>
+    <div class="c-claimlist__summary" id="cl-sum"></div>
+    <div class="l-stack" id="cl-list"></div>
+    <span class="c-field__error" id="cl-err" role="alert"></span></div></section>`;
+}
+/** 開放申請子網域（FR-DOM-16）：開放中的網域與摘要；萬用字元 DNS 在背景檢查，不擋頁面 */
+const CLAIM_POLL_MS = 30000;
+const claimSrc = (d) => d.source === "pool" ? '<span class="c-badge c-badge--accent">平臺網域池</span>' : '<span class="c-badge">系統服務網域</span>';
+const claimCert = (d) => d.source === "pool" ? "萬用字元憑證 · Cloudflare DNS-01 自動續簽" : "每個名稱個別申請憑證 · HTTP-01";
+function claimChecks(d) {
+  const ok = (t) => `<span class="c-badge c-badge--success">${icon("check")}${esc(t)}</span>`;
+  const bad = (t) => `<span class="c-badge c-badge--danger">${icon("x")}${esc(t)}</span>`;
+  if (d.source === "pool") return ok("Cloudflare 自動管理 DNS");
+  const dns = d.dns_ok == null ? `<span class="c-badge">檢查 *.${esc(d.hostname)}…</span>`
+    : d.dns_ok ? ok(`*.${d.hostname} 指到平臺`)
+    : bad(d.dns_proxied ? "開著 Cloudflare 代理" : `*.${d.hostname} 沒指到平臺`);
+  return (d.verified ? ok("已驗證") : bad("尚未驗證")) + dns;
+}
+function drawClaims(box, set) {
+  const c = set.claim, list = c.domains.filter((d) => d.claimable);
+  const todo = c.domains.filter((d) => !d.claimable && !d.blocked).length;
+  const skipped = c.domains.filter((d) => d.blocked && !d.claimable);
+  const pools = list.filter((d) => d.source === "pool").length;
+  const cell = (label, value, sub, tone = "") => `<div class="c-claimlist__stat"><span class="u-small u-muted">${esc(label)}</span><span class="c-claimlist__value${tone}">${esc(value)}</span><span class="u-small u-muted">${esc(sub)}</span></div>`;
+  $("#cl-sum", box).innerHTML = cell("開放中", `${list.length} 個網域`, list.length ? `${pools} 個網域池、${list.length - pools} 個系統服務網域` : "還沒有開放的網域")
+    + cell("已申請的名稱", c.claimed, `${c.users} 位用戶`)
+    + cell("可再開放", todo, todo ? "按「開放新網域」設定" : "沒有其他可開放的網域");
+  const row = (d) => `<div class="c-claimlist__item" data-host="${esc(d.hostname)}"><div class="c-claimlist__main">
+      <span class="c-claimlist__head"><span class="c-claimlist__name">${esc(d.hostname)}</span>${claimSrc(d)}</span>
+      <span class="u-small u-muted">${claimCert(d)}</span>
+      <span class="c-claimlist__checks">${claimChecks(d)}</span>
+      ${d.source === "system" && d.dns_ok === false ? `<span class="c-claimlist__warn">${d.dns_proxied ? "萬用字元紀錄開著 Cloudflare 代理，新申請的名稱拿不到憑證；請改成 DNS only。" : `*.${esc(d.hostname)} 沒有指到平臺，新申請的名稱會連不上；請檢查 DNS。`}</span>` : ""}
+      <span class="c-field__error" role="alert"></span></div>
+    <span class="c-claimlist__claims">${d.claims ? `已申請 ${d.claims} 個` : "尚無申請"}</span>
+    <label class="c-switch"><input type="checkbox" role="switch" checked aria-label="開放申請 ${esc(d.hostname)} 的子網域"><span class="c-switch__track" aria-hidden="true"></span></label></div>`;
+  $("#cl-list", box).innerHTML = (list.length ? `<div class="c-claimlist">${list.map(row).join("")}</div>`
+    : UI.empty({ iconName: "globe", title: "還沒有開放申請的網域", body: "按「開放新網域」挑一個網域池或已驗證的主網域。" }))
+    + `<p class="c-claimlist__auto u-small u-muted" id="cl-auto"></p>`
+    + (skipped.length ? `<details class="c-claimlist__skipped"><summary>另外 ${skipped.length} 個系統服務網域不能開放</summary><p>只有主網域（例如 example.com）可以開放，避免出現多層名稱或和服務網址混在一起。</p><ul>${skipped.map((d) => `<li><span class="c-claimlist__name">${esc(d.hostname)}</span>：${esc(d.blocked)}</li>`).join("")}</ul></details>` : "");
+}
+/** 背景檢查開放中系統服務網域的萬用字元 DNS（每 30 秒，離開頁面即停止） */
+async function checkClaimDns(box, set) {
+  const hosts = set.claim.domains.filter((d) => d.claimable && d.source === "system").map((d) => d.hostname);
+  if (!hosts.length) { $("#cl-auto", box).textContent = ""; return; }
+  const res = await Promise.allSettled(hosts.map((h) => api(`/api/admin/claimable-domains/${encodeURIComponent(h)}`)));
+  res.forEach((r) => { if (r.status !== "fulfilled") return; const i = set.claim.domains.findIndex((d) => d.hostname === r.value.hostname); if (i >= 0) set.claim.domains[i] = r.value; });
+  if (!box.isConnected) return;
+  drawClaims(box, set);
+  $("#cl-auto", box).textContent = `萬用字元 DNS 每 30 秒自動檢查 · 上次 ${new Date().toLocaleTimeString("zh-TW", { hour: "2-digit", minute: "2-digit", hourCycle: "h23" })}`;
+}
+async function setClaimOpen(set, d, on) {
+  if (d.source === "pool") {
+    const p = set.pools.find((x) => x.root === d.hostname);
+    const purposes = on ? [...p.purposes.filter((x) => x !== "claim"), "claim"] : p.purposes.filter((x) => x !== "claim");
+    Object.assign(p, await api(`/api/admin/domain-pools/${encodeURIComponent(p.root)}`, { method: "PUT", body: { purposes, cloudflare_zone: p.cloudflare_zone, id_lengths: p.id_lengths } }));
+  } else {
+    const res = await api(`/api/domains/${encodeURIComponent(d.hostname)}/claimable`, { method: "PUT", body: { claimable: on } });
+    const i = state.domains.findIndex((x) => x.hostname === d.hostname); if (i >= 0) { state.domains[i] = res; drawDomains(); }
+  }
+  d.claimable = on;
 }
 function wireUdPools(box, set) {
-  // 系統服務網域：開放前由後端檢查萬用字元 DNS
-  $("#cl-sys", box).addEventListener("change", async (e) => {
+  const card = $("#ud-pools", box);
+  drawClaims(card, set);
+  checkClaimDns(card, set);
+  const timer = setInterval(() => { if (!card.isConnected) return clearInterval(timer); if (!document.hidden) checkClaimDns(card, set); }, CLAIM_POLL_MS);
+  $("#cl-new", card).addEventListener("click", () => openClaimWizard(set, () => { drawClaims(card, set); checkClaimDns(card, set); }));
+  // 關閉：已有申請時先確認影響
+  $("#cl-list", card).addEventListener("change", async (e) => {
     const sw = e.target.closest("input[role=switch]"); if (!sw) return;
-    const d = (set.system || []).find((x) => `cl-sys-${x.hostname}` === sw.id); if (!d) return;
-    const on = sw.checked;
-    showMsg($("#cl-sys-err", box), null);
+    const item = sw.closest(".c-claimlist__item"), d = set.claim.domains.find((x) => x.hostname === item.dataset.host); if (!d) return;
+    if (d.claims && !(await confirmDialog({ title: `停止開放申請 ${d.hostname} 的子網域？`, body: `已申請的 ${d.claims} 個名稱照常運作，只是用戶不能再申請新的。之後可以再開放。`, confirmText: "停止開放", tone: "primary" }))) { sw.checked = true; return; }
     sw.disabled = true;
-    try {
-      Object.assign(d, await api(`/api/domains/${encodeURIComponent(d.hostname)}/claimable`, { method: "PUT", body: { claimable: on } }));
-      sw.closest(".c-switch").querySelector(".u-small").textContent = on ? "開放申請中" : "未開放";
-      toast(on ? `已開放申請 ${d.hostname} 子網域` : `已停止開放申請 ${d.hostname} 子網域`);
-      const i = state.domains.findIndex((x) => x.hostname === d.hostname); if (i >= 0) { state.domains[i] = { ...d }; drawDomains(); }
-    } catch (err) { sw.checked = !on; showMsg($("#cl-sys-err", box), err); }
-    finally { sw.disabled = false; }
+    try { await setClaimOpen(set, d, false); toast(`已停止開放申請 ${d.hostname} 的子網域`); drawClaims(card, set); }
+    catch (err) { sw.checked = true; sw.disabled = false; showMsg($(".c-field__error", item), err); }
   });
-  // 只切換 claim 用途，其他設定（zone、ID 長度）帶回原值
-  $("#cl-pools", box).addEventListener("change", async (e) => {
-    const sw = e.target.closest("input[role=switch]"); if (!sw) return;
-    const p = set.pools.find((x) => `cl-pool-${x.root}` === sw.id); if (!p) return;
-    const on = sw.checked;
-    const purposes = on ? [...p.purposes.filter((x) => x !== "claim"), "claim"] : p.purposes.filter((x) => x !== "claim");
-    showMsg($("#cl-pool-err", box), null);
-    sw.disabled = true;
-    try {
-      Object.assign(p, await api(`/api/admin/domain-pools/${encodeURIComponent(p.root)}`, { method: "PUT", body: { purposes, cloudflare_zone: p.cloudflare_zone, id_lengths: p.id_lengths } }));
-      sw.closest(".c-switch").querySelector(".u-small").textContent = on ? "開放申請中" : "未開放";
-      toast(on ? `已開放申請 ${p.root} 子網域` : `已停止開放申請 ${p.root} 子網域`);
-    } catch (err) { sw.checked = !on; showMsg($("#cl-pool-err", box), err); }
-    finally { sw.disabled = false; }
+}
+/** 開放新網域：選網域 → 設定 DNS → 確認開放（FR-DOM-16，設計稿方案 B） */
+function openClaimWizard(set, onDone) {
+  const cands = set.claim.domains.filter((d) => !d.claimable && !d.blocked);
+  let step = 1, pick = cands.find((d) => d.verified)?.hostname || null, detail = null, checking = false, timer = null;
+  const stop = () => { if (timer) clearInterval(timer); timer = null; };
+  const dr = UI.drawer({ title: "開放新網域", subtitle: "開放後，所有用戶都能申請這個網域的一層子網域", onClose: stop });
+  dr.footer.classList.remove("u-hidden");
+  const cur = () => cands.find((d) => d.hostname === pick);
+  const ready = () => { const d = cur(); return d && (d.source === "pool" || (detail && detail.hostname === d.hostname && detail.dns_ok)); };
+  const check = async () => {
+    const d = cur(); if (!d || d.source === "pool" || checking) return;
+    checking = true; render();
+    try { detail = await api(`/api/admin/claimable-domains/${encodeURIComponent(d.hostname)}`); }
+    catch (err) { detail = null; showMsg($("#cw-err", dr.body), err); }
+    finally { checking = false; if (dr.el.open) render(); }
+  };
+  const cls = (n) => n < step ? "is-done" : n === step ? "is-current" : "";
+  const index = (n) => `<span class="c-stepper__index">${n < step ? icon("check") : n}</span>`;
+  const pickHtml = () => cands.length ? `<p class="u-small u-muted">選一個網域池或已驗證的主網域；子網域與平臺網域不會出現在這裡。</p><div class="c-claimlist" role="radiogroup" aria-label="網域">${cands.map((d) => `<label class="c-claimlist__pick"><input type="radio" name="cw-pick" value="${esc(d.hostname)}" ${d.hostname === pick ? "checked" : ""} ${d.verified ? "" : "disabled"}>
+      <span class="c-claimlist__main"><span class="c-claimlist__head"><span class="c-claimlist__name">${esc(d.hostname)}</span>${claimSrc(d)}</span>
+      <span class="u-small ${d.verified ? "u-muted" : "c-claimlist__warn"}">${d.verified ? (d.source === "pool" ? "DNS 與憑證由 Cloudflare 管理，免設定" : "已驗證 · 下一步設定萬用字元 DNS") : "尚未驗證：先在上方「網域」完成驗證"}</span></span></label>`).join("")}</div>`
+    : UI.empty({ iconName: "globe", title: "沒有可以開放的網域", body: "到上方「網域」新增主網域（例如 example.com）並完成驗證，或到「HTTPS 憑證」新增網域池。" });
+  const dnsHtml = () => {
+    const d = cur();
+    if (d.source === "pool") return `<p class="c-claimlist__status c-claimlist__status--success">${icon("check")}<span>${esc(d.hostname)} 是平臺網域池，萬用字元 DNS 由 Cloudflare 自動管理，不需要設定。</span></p>`;
+    const want = detail?.dns_want || "平臺的對外 IP";
+    const st = checking ? ["", "檢查中", `正在查詢隨機名稱 caloud-check-….${d.hostname}`]
+      : !detail ? ["", "尚未檢查", ""]
+      : detail.dns_ok ? ["c-claimlist__status--success", "已就緒", `*.${d.hostname} 已指到平臺。`]
+      : detail.dns_proxied ? ["c-claimlist__status--danger", "還沒就緒", "查到的是 Cloudflare 的位址，紀錄開著代理（橘色雲朵）。改成 DNS only 並儲存後，這裡會自動偵測。"]
+      : ["c-claimlist__status--danger", "還沒就緒", `還查不到 *.${d.hostname} 指到平臺。新增紀錄後通常幾分鐘內生效，這裡會自動偵測。`];
+    return `<p class="u-small u-muted">在 ${esc(d.hostname)} 的 DNS 新增下面這筆紀錄。用 Cloudflare 的話，Proxy status 要選 DNS only（灰色雲朵）。</p>
+      <dl class="c-kv"><dt class="c-kv__key">類型</dt><dd class="c-kv__value u-mono">A（IPv6 用 AAAA）</dd>
+      <dt class="c-kv__key">名稱</dt><dd class="c-kv__value">${UI.copyField("*", "名稱")}</dd>
+      <dt class="c-kv__key">內容</dt><dd class="c-kv__value">${UI.copyField(want, "內容")}</dd>
+      <dt class="c-kv__key">Proxy</dt><dd class="c-kv__value">DNS only</dd></dl>
+      <p class="c-claimlist__status ${st[0]}" role="status"><strong>${esc(st[1])}</strong><span>${esc(st[2])}</span></p>
+      <div class="l-row"><button class="c-btn c-btn--sm" id="cw-recheck" ${checking ? "disabled" : ""}>${icon("refresh")}<span>${checking ? "檢查中…" : "重新檢查"}</span></button><span class="u-small u-muted">每 30 秒自動檢查</span></div>`;
+  };
+  const confirmHtml = () => {
+    const d = cur(), tiers = (set.tiers || []).filter((t) => t.quota > 0).map((t) => t.name).join("／") || "見下方等級設定";
+    return `<dl class="c-kv"><dt class="c-kv__key">網域</dt><dd class="c-kv__value u-mono">${esc(d.hostname)}</dd>
+      <dt class="c-kv__key">用戶會看到</dt><dd class="c-kv__value u-mono">aquamind.${esc(d.hostname)}</dd>
+      <dt class="c-kv__key">等級與配額</dt><dd class="c-kv__value">與其他開放的網域共用（${esc(tiers)}）</dd>
+      <dt class="c-kv__key">憑證</dt><dd class="c-kv__value">${d.source === "pool" ? "網域池的萬用字元憑證，自動涵蓋所有名稱。" : "每個名稱以 HTTP-01 個別申請。Let's Encrypt 對同一個主網域每週約 50 張的上限，申請量大時建議改用網域池。"}</dd></dl>`;
+  };
+  function render() {
+    const body = [pickHtml, dnsHtml, confirmHtml];
+    const labels = ["選網域", "設定 DNS", "確認開放"];
+    dr.body.innerHTML = `<ol class="c-stepper">${labels.map((l, i) => `<li class="c-stepper__step ${cls(i + 1)}">${index(i + 1)}<div class="c-stepper__content"><span class="c-stepper__label">${l}${i + 1 < step && cur() ? `<span class="u-muted u-small"> · ${i === 0 ? esc(pick) : "就緒"}</span>` : ""}</span>${i + 1 === step ? body[i]() : ""}</div></li>`).join("")}</ol>
+      <span class="c-field__error" id="cw-err" role="alert"></span>`;
+    const nextOff = (step === 1 && !(cur()?.verified)) || (step === 2 && !ready());
+    dr.footer.innerHTML = `<button class="c-btn" id="cw-back">${step === 1 ? "取消" : "上一步"}</button><span class="l-spacer"></span><button class="c-btn c-btn--primary" id="cw-next" ${nextOff ? "disabled" : ""}>${step === 3 ? "開放申請" : "下一步"}</button>`;
+  }
+  const go = (n) => {
+    step = n; stop();
+    if (step === 2 && cur()?.source === "system") { check(); timer = setInterval(() => { if (!document.hidden) check(); }, CLAIM_POLL_MS); }
+    render();
+  };
+  dr.body.addEventListener("change", (e) => { if (e.target.name === "cw-pick") { pick = e.target.value; detail = null; render(); } });
+  dr.body.addEventListener("click", (e) => { if (e.target.closest("#cw-recheck")) check(); });
+  dr.footer.addEventListener("click", async (e) => {
+    if (e.target.closest("#cw-back")) return step === 1 ? dr.close() : go(step - 1);
+    const next = e.target.closest("#cw-next"); if (!next || next.disabled) return;
+    if (step < 3) return go(step + 1);
+    const d = cur(); next.disabled = true;
+    try { await setClaimOpen(set, d, true); toast(`已開放申請 ${d.hostname} 的子網域`); dr.close(); onDone(); }
+    catch (err) { next.disabled = false; showMsg($("#cw-err", dr.body), err); }
   });
+  render();
 }
 
 function udTiersCard(set) {

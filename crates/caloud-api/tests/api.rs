@@ -8206,6 +8206,40 @@ async fn system_domain_can_open_subdomain_claims() {
     assert_eq!(d["claimable"], false);
     let url = "/api/domains/cafeca.io/claimable";
     let on = json!({ "claimable": true });
+    // 只有主網域可以開放：子網域、與平臺網域池重疊的網域 → 409 並說明原因
+    for (host, why) in [("relay.cafeca.io", "子網域"), ("www.caloud.tw", "caloud.tw")] {
+        let (st, _) = env.call("POST", "/api/domains", &admin, Some(json!({ "hostname": host }))).await;
+        assert_eq!(st, StatusCode::CREATED);
+        let (st, e) = env
+            .call("PUT", &format!("/api/domains/{host}/claimable"), &admin, Some(on.clone()))
+            .await;
+        assert_eq!(st, StatusCode::CONFLICT, "{e}");
+        assert!(e["error"].as_str().unwrap().contains(why), "{e}");
+    }
+    let (st, _) = env.call("GET", "/api/admin/claimable-domains", &member, None).await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+    let (st, l) = env.call("GET", "/api/admin/claimable-domains", &admin, None).await;
+    assert_eq!(st, StatusCode::OK, "{l}");
+    let row = |l: &serde_json::Value, h: &str| {
+        l["domains"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|d| d["hostname"] == h)
+            .cloned()
+            .unwrap()
+    };
+    // 網域池也在清單上（萬用字元 DNS 由 Cloudflare 管理）
+    assert_eq!(
+        (row(&l, "caloud.tw")["source"].as_str(), row(&l, "caloud.tw")["claimable"].as_bool()),
+        (Some("pool"), Some(false))
+    );
+    assert_eq!(row(&l, "cafeca.io")["source"], "system");
+    assert!(row(&l, "cafeca.io")["blocked"].is_null(), "{l}");
+    // 清單不查 DNS
+    assert!(row(&l, "cafeca.io")["dns_ok"].is_null(), "{l}");
+    assert!(row(&l, "relay.cafeca.io")["blocked"].as_str().unwrap().contains("子網域"));
+    assert!(row(&l, "www.caloud.tw")["blocked"].as_str().unwrap().contains("caloud.tw"));
     // 未驗證 → 409
     let (st, e) = env.call("PUT", url, &admin, Some(on.clone())).await;
     assert_eq!(st, StatusCode::CONFLICT, "{e}");
@@ -8224,6 +8258,20 @@ async fn system_domain_can_open_subdomain_claims() {
     let (st, e) = env.call("PUT", url, &admin, Some(on.clone())).await;
     assert_eq!(st, StatusCode::CONFLICT, "{e}");
     assert!(e["error"].as_str().unwrap().contains("203.0.113.10"), "{e}");
+    // 開著 Cloudflare 代理：查到 Cloudflare 位址 → 提示改成 DNS only
+    env.mock.a.lock().unwrap().insert("*.cafeca.io".into(), "104.21.84.142".into());
+    let (st, e) = env.call("PUT", url, &admin, Some(on.clone())).await;
+    assert_eq!(st, StatusCode::CONFLICT, "{e}");
+    assert!(e["error"].as_str().unwrap().contains("DNS only"), "{e}");
+    let (st, r) = env.call("GET", "/api/admin/claimable-domains/cafeca.io", &admin, None).await;
+    assert_eq!(st, StatusCode::OK, "{r}");
+    let (st, _) = env.call("GET", "/api/admin/claimable-domains/nope.example", &admin, None).await;
+    assert_eq!(st, StatusCode::NOT_FOUND);
+    assert_eq!(
+        (r["dns_ok"].as_bool(), r["dns_proxied"].as_bool()),
+        (Some(false), Some(true)),
+        "{r}"
+    );
     // Member 不能設定
     let (st, _) = env.call("PUT", url, &member, Some(on.clone())).await;
     assert_eq!(st, StatusCode::FORBIDDEN);
@@ -8248,6 +8296,15 @@ async fn system_domain_can_open_subdomain_claims() {
         (c["hostname"].as_str(), c["pool"].as_str(), c["platform_cert"].as_bool()),
         (Some("aquamind.cafeca.io"), Some("cafeca.io"), Some(false)),
         "{c}"
+    );
+    // 管理清單：DNS 就緒、已申請 1 個
+    let (_, l) = env.call("GET", "/api/admin/claimable-domains", &admin, None).await;
+    assert_eq!((l["claimed"].as_i64(), l["users"].as_i64()), (Some(1), Some(1)), "{l}");
+    let (_, r) = env.call("GET", "/api/admin/claimable-domains/cafeca.io", &admin, None).await;
+    assert_eq!(
+        (r["claimable"].as_bool(), r["dns_ok"].as_bool(), r["claims"].as_i64()),
+        (Some(true), Some(true), Some(1)),
+        "{r}"
     );
     // 底下的名稱只能申請，不能另外托管
     let (st, e) = env

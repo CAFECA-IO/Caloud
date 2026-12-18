@@ -892,38 +892,205 @@ async fn edge_addresses(s: &AppState) -> std::collections::BTreeSet<String> {
     Default::default()
 }
 
+/// 系統服務網域不能開放申請的原因（FR-DOM-16）：只有主網域（例：example.com、example.com.tw）、
+/// 且不與平臺網域池或主控台網域重疊才行；`None` 表示可以開放（仍需驗證與萬用字元 DNS）
+async fn claim_blocker(s: &AppState, hostname: &str) -> ApiResult<Option<String>> {
+    let platform: Vec<String> = sqlx::query_scalar("SELECT root FROM domain_pools").fetch_all(&s.db).await?;
+    if let Some(p) = platform
+        .iter()
+        .chain(s.cfg.public_host().iter())
+        .find(|p| *p == hostname || user_domains::is_under(hostname, p) || user_domains::is_under(p, hostname))
+    {
+        return Ok(Some(if p == hostname {
+            "這是平臺網域池，請在上方設定".to_string()
+        } else {
+            format!("與平臺網域 {p} 重疊")
+        }));
+    }
+    if !user_domains::is_apex(hostname) {
+        return Ok(Some("子網域不能開放，只有主網域（例如 example.com）可以".into()));
+    }
+    Ok(None)
+}
+
+/// 萬用字元 DNS 未就緒
+struct DnsIssue {
+    /// `*.<網域>` 應指向的位址說明
+    want: String,
+    /// 查到的是 Cloudflare 代理位址（紀錄開著橘色雲朵）
+    proxied: bool,
+}
+
+impl DnsIssue {
+    fn message(&self, hostname: &str) -> String {
+        if self.proxied {
+            format!(
+                "*.{hostname} 開著 Cloudflare 代理（橘色雲朵），查到的是 Cloudflare 的位址：請把這筆紀錄改成 DNS only（A／AAAA → {}），生效後再開放。",
+                self.want
+            )
+        } else {
+            format!(
+                "*.{hostname} 還沒有指到平臺：請在 DNS 新增萬用字元紀錄 *.{hostname}（A／AAAA → {}），生效後再開放。",
+                self.want
+            )
+        }
+    }
+}
+
+/// 萬用字元 DNS：隨機名稱 `caloud-check-<rand>.<網域>` 必須解析到 Edge；就緒時回傳應指向的位址說明
+async fn wildcard_dns(s: &AppState, hostname: &str) -> Result<String, DnsIssue> {
+    let probe = format!("caloud-check-{}.{hostname}", caloud_auth::new_token()[..8].to_ascii_lowercase());
+    let got = user_domains::addresses(s, &probe).await.unwrap_or_default();
+    let edge = edge_addresses(s).await;
+    let want = if edge.is_empty() {
+        "平臺的對外 IP".to_string()
+    } else {
+        edge.iter().cloned().collect::<Vec<_>>().join("、")
+    };
+    if !got.is_empty() && (edge.is_empty() || got.is_subset(&edge)) {
+        return Ok(want);
+    }
+    let proxied = !got.is_empty() && got.iter().all(|a| caloud_core::cdn::is_cloudflare(a));
+    Err(DnsIssue { want, proxied })
+}
+
+/// `GET /api/admin/claimable-domains` 的一列：平臺網域池或系統服務網域
+#[derive(serde::Serialize)]
+pub struct ClaimableDomain {
+    pub hostname: String,
+    /// `pool`（平臺網域池，萬用字元 DNS 與憑證由 Cloudflare 管理）或 `system`（系統服務網域）
+    pub source: &'static str,
+    pub verified: bool,
+    /// 開放申請中（網域池：用途含 `claim`；系統服務網域：`domains.claimable`）
+    pub claimable: bool,
+    /// 不能開放的原因；`null` 表示可以開放
+    pub blocked: Option<String>,
+    /// 萬用字元 DNS 是否已指到平臺；清單不查（`null`），單一網域的檢查才查
+    pub dns_ok: Option<bool>,
+    /// 檢查過 DNS 時，`*.<網域>` 應指向的位址
+    pub dns_want: Option<String>,
+    /// 萬用字元紀錄開著 Cloudflare 代理（查到的是 Cloudflare 位址），應改成 DNS only
+    pub dns_proxied: bool,
+    /// 用戶已申請的子網域數
+    pub claims: i64,
+}
+
+/// `GET /api/admin/claimable-domains` 的回應
+#[derive(serde::Serialize)]
+pub struct ClaimableOverview {
+    pub domains: Vec<ClaimableDomain>,
+    /// 已申請的名稱總數
+    pub claimed: i64,
+    /// 申請過名稱的用戶數
+    pub users: i64,
+}
+
+async fn claim_counts(s: &AppState) -> ApiResult<HashMap<String, i64>> {
+    Ok(
+        sqlx::query_as::<_, (String, i64)>("SELECT pool, COUNT(*) FROM domains WHERE scope = 'user' AND pool IS NOT NULL GROUP BY pool")
+            .fetch_all(&s.db)
+            .await?
+            .into_iter()
+            .collect(),
+    )
+}
+
+/// 網域池與系統服務網域的列（不查 DNS）
+async fn claimable_rows(s: &AppState) -> ApiResult<Vec<ClaimableDomain>> {
+    let counts = claim_counts(s).await?;
+    let pools: Vec<(String, String)> = sqlx::query_as("SELECT root, purposes FROM domain_pools ORDER BY root")
+        .fetch_all(&s.db)
+        .await?;
+    let mut out: Vec<ClaimableDomain> = pools
+        .into_iter()
+        .map(|(root, purposes)| ClaimableDomain {
+            claimable: serde_json::from_str::<Vec<String>>(&purposes)
+                .unwrap_or_default()
+                .iter()
+                .any(|p| p == claims::PURPOSE),
+            claims: counts.get(&root).copied().unwrap_or(0),
+            hostname: root,
+            source: "pool",
+            verified: true,
+            blocked: None,
+            dns_ok: None,
+            dns_want: None,
+            dns_proxied: false,
+        })
+        .collect();
+    let rows: Vec<(String, bool, bool)> =
+        sqlx::query_as("SELECT hostname, verified, claimable FROM domains WHERE scope = 'system' ORDER BY hostname")
+            .fetch_all(&s.db)
+            .await?;
+    for (hostname, verified, claimable) in rows {
+        out.push(ClaimableDomain {
+            blocked: claim_blocker(s, &hostname).await?,
+            claims: counts.get(&hostname).copied().unwrap_or(0),
+            hostname,
+            source: "system",
+            verified,
+            claimable,
+            dns_ok: None,
+            dns_want: None,
+            dns_proxied: false,
+        });
+    }
+    Ok(out)
+}
+
+/// `GET /api/admin/claimable-domains`（FR-DOM-16）：可開放申請子網域的網域（網域池與系統服務網域）、
+/// 不能開放的原因與已申請數。不查 DNS，頁面不必等；萬用字元 DNS 用單一網域的檢查。
+pub async fn claimable_domains(s: &AppState, me: &CurrentUser) -> ApiResult<ClaimableOverview> {
+    require_system(me)?;
+    let (claimed, users): (i64, i64) =
+        sqlx::query_as("SELECT COUNT(*), COUNT(DISTINCT owner) FROM domains WHERE scope = 'user' AND pool IS NOT NULL")
+            .fetch_one(&s.db)
+            .await?;
+    Ok(ClaimableOverview {
+        domains: claimable_rows(s).await?,
+        claimed,
+        users,
+    })
+}
+
+/// `GET /api/admin/claimable-domains/{hostname}`（FR-DOM-16）：單一網域，並檢查系統服務網域的萬用字元 DNS
+pub async fn claimable_domain(s: &AppState, me: &CurrentUser, hostname: &str) -> ApiResult<ClaimableDomain> {
+    require_system(me)?;
+    let mut d = claimable_rows(s)
+        .await?
+        .into_iter()
+        .find(|d| d.hostname == hostname)
+        .ok_or(ApiError::NotFound)?;
+    if d.source == "system" && d.verified && (d.blocked.is_none() || d.claimable) {
+        match wildcard_dns(s, &d.hostname).await {
+            Ok(want) => {
+                d.dns_ok = Some(true);
+                d.dns_want = Some(want);
+            }
+            Err(e) => {
+                d.dns_ok = Some(false);
+                d.dns_want = Some(e.want);
+                d.dns_proxied = e.proxied;
+            }
+        }
+    }
+    Ok(d)
+}
+
 /// `PUT /api/domains/{hostname}/claimable`（FR-DOM-16，ADR 0043 補充）：系統服務網域開放用戶申請一層子網域。
-/// 開放前確認萬用字元 DNS（`*.<網域>`）已指到 Edge；關閉只停止新的申請，已申請的名稱照常運作。
+/// 只有主網域可以開放；開放前確認萬用字元 DNS（`*.<網域>`）已指到 Edge；關閉只停止新的申請，已申請的名稱照常運作。
 pub async fn set_domain_claimable(s: &AppState, me: &CurrentUser, hostname: &str, on: bool) -> ApiResult<Domain> {
     require_system(me)?;
     let d = owned_domain(s, me, hostname).await?;
     if on && !d.claimable {
+        if let Some(why) = claim_blocker(s, &d.hostname).await? {
+            return Err(ApiError::Conflict(format!("{} 不能開放申請子網域：{why}。", d.hostname)));
+        }
         if !d.verified {
             return Err(ApiError::Conflict("請先完成網域驗證，再開放申請子網域。".into()));
         }
-        let platform: Vec<String> = sqlx::query_scalar("SELECT root FROM domain_pools").fetch_all(&s.db).await?;
-        if platform
-            .iter()
-            .chain(s.cfg.public_host().iter())
-            .any(|p| p == &d.hostname || user_domains::is_under(&d.hostname, p) || user_domains::is_under(p, &d.hostname))
-        {
-            return Err(ApiError::Conflict(
-                "這個網域與平臺網域池或主控台網域重疊；網域池請在「開放申請平臺子網域」設定。".into(),
-            ));
-        }
-        let probe = format!("caloud-check-{}.{}", caloud_auth::new_token()[..8].to_ascii_lowercase(), d.hostname);
-        let got = user_domains::addresses(s, &probe).await.unwrap_or_default();
-        let edge = edge_addresses(s).await;
-        if got.is_empty() || (!edge.is_empty() && !got.is_subset(&edge)) {
-            let want = if edge.is_empty() {
-                "平臺的對外 IP".to_string()
-            } else {
-                edge.iter().cloned().collect::<Vec<_>>().join("、")
-            };
-            return Err(ApiError::Conflict(format!(
-                "*.{} 還沒有指到平臺：請在 DNS 新增萬用字元紀錄 *.{}（A／AAAA → {want}），生效後再開放。",
-                d.hostname, d.hostname
-            )));
+        if let Err(e) = wildcard_dns(s, &d.hostname).await {
+            return Err(ApiError::Conflict(e.message(&d.hostname)));
         }
     }
     sqlx::query("UPDATE domains SET claimable = ? WHERE scope = 'system' AND hostname = ?")

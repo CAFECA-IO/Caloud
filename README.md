@@ -212,7 +212,7 @@ ssh -L 8080:localhost:8080 <主機>
 | 1. 主金鑰 | `deploy/.env` 的 `CALOUD_MASTER_KEY` | 加密秘密變數、Cloudflare 權杖與 GitHub App 機密；用 `openssl rand -base64 32` 產生並離線備份 |
 | 2. 網域池 | 「HTTPS 憑證」→「新增網域池」 | 環境網址的根網域（例如 `caloud.example.com`），用途選 production、staging、verify。<br>DNS 加一筆 `*.<根網域>` 的 A 紀錄指向主機。<br>設定 Cloudflare 權杖後以 DNS-01 申請 wildcard 憑證 |
 | 3. Runner 節點 | 「Runner 節點」→「加入節點」 | 在 Runner 主機（Ubuntu 22.04 以上或 Debian，x86_64）執行畫面上的指令：`curl -fsSL <管理介面網址>/runner-setup.sh -o runner-setup.sh && sudo bash runner-setup.sh install --server <管理介面網址> --join <權杖>`。<br>權杖只顯示一次，60 分鐘內有效。<br>腳本與 agent 都從控制面下載，與控制面同一版本。缺少的基本套件、Docker Engine（Docker 官方套件庫）與 NVIDIA 驅動（gVisor 支援的最新 server-open 分支）會自動安裝，不升級既有套件；剛裝驅動時需重新開機，開機後自動完成 GPU 設定。<br>接著安裝 gVisor、環境防火牆、建置環境與 agent 服務；以 reload 生效，不重啟主機上既有的容器。<br>更新 agent：「Runner 節點」頁的「更新 agent」或「全部更新」，預設每天 03:00（UTC+8）自動更新；2026-12-14 以前安裝的 agent 要先在主機上執行一次 `sudo /usr/local/lib/caloud/runner-setup.sh install --server <管理介面網址>`。<br>根磁碟較小時，加上 `--work-dir <較大磁碟上的目錄>`，建置目錄與建置快取會放在那裡。映像（containerd）預設在根磁碟，可另外執行 `sudo scripts/runner-setup.sh containerd-dir --dir <較大磁碟上的目錄>` 搬過去（會停止 Docker，主機上的容器暫停數十秒）。<br>節點通過自我檢查後才會接工作 |
-| 4. 開放申請子網域（選填） | 「網域」→「開放申請平臺子網域」 | 打開網域池的開關後，用戶可在「我的網域」申請 `<名稱>.<網域池>`；同頁設定依字數的等級、預設配額與個別用戶的上限 |
+| 4. 開放申請子網域（選填） | 「網域」→「開放申請子網域」→「開放新網域」 | 依步驟選網域池（或已驗證的主網域）、設定 DNS、確認開放後，用戶可在「我的網域」申請 `<名稱>.<網域池>`；同頁設定依字數的等級、預設配額與個別用戶的上限 |
 | 5. GitHub App（私有儲存庫才需要） | 「GitHub App」 | 在 GitHub 建立 App，把畫面上的 Callback URL 與 Webhook URL 填入；再把 App ID、Client ID、Client secret、Webhook secret、私鑰填回 Caloud，見下方說明 |
 
 GitHub App 的設定：
@@ -482,7 +482,7 @@ Admin 可以把環境搬到另一台 Runner 節點，例如節點要維護、換
 - 子網域名稱為一層的小寫英數與 `-`；等於保留字、以 `-` 分隔的某一段等於保留字，或包含 6 字元以上保留字的名稱不能申請。
 - 托管的網域每天重新檢查 TXT：連續 7 天找不到就停止轉發，再 30 天後釋出。
 
-Admin 在「網域」頁打開網域池的「開放申請子網域」開關後，用戶才看得到申請按鈕。已驗證的系統服務網域也能在同一張卡片開放申請：先在 DNS 新增萬用字元紀錄 `*.<網域>` 指向平臺，平臺檢查通過才會開放；這類名稱的憑證以 HTTP-01 個別申請。
+Admin 在「網域」頁的「開放申請子網域」按「開放新網域」，依步驟（選網域 → 設定 DNS → 確認開放）開放後，用戶才看得到申請按鈕；卡片列出開放中的網域、已申請數與 DNS 狀態，關閉開關只停止新的申請。網域池之外，已驗證的系統服務網域也能開放申請（只限主網域，例如 `example.com`；子網域與平臺網域不能開放）：先在 DNS 新增萬用字元紀錄 `*.<網域>` 指向平臺（用 Cloudflare 的話要設成 DNS only，不能開橘色雲朵代理），平臺檢查通過才會開放；這類名稱的憑證以 HTTP-01 個別申請。
 
 ### 部署系統服務（App，Admin）
 

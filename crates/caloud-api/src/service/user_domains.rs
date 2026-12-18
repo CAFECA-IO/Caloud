@@ -145,7 +145,7 @@ pub(super) fn is_under(sub: &str, root: &str) -> bool {
 }
 
 /// 可註冊網域本身（例：example.com、example.com.tw）
-fn is_apex(host: &str) -> bool {
+pub(super) fn is_apex(host: &str) -> bool {
     psl::domain_str(host) == Some(host)
 }
 

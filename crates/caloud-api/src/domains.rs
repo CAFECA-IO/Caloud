@@ -49,6 +49,20 @@ pub async fn set_claimable(
     Ok(Json(service::set_domain_claimable(&s, &me, &hostname, b.claimable).await?))
 }
 
+/// FR-DOM-16：系統服務網域能否開放申請子網域
+pub async fn claimable_list(State(s): State<AppState>, me: CurrentUser) -> ApiResult<Json<service::ClaimableOverview>> {
+    Ok(Json(service::claimable_domains(&s, &me).await?))
+}
+
+/// FR-DOM-16：單一網域並檢查萬用字元 DNS
+pub async fn claimable_get(
+    State(s): State<AppState>,
+    me: CurrentUser,
+    Path(hostname): Path<String>,
+) -> ApiResult<Json<service::ClaimableDomain>> {
+    Ok(Json(service::claimable_domain(&s, &me, &hostname).await?))
+}
+
 pub async fn remove(State(s): State<AppState>, me: CurrentUser, Path(hostname): Path<String>) -> ApiResult<StatusCode> {
     service::delete_domain(&s, &me, &hostname).await?;
     Ok(StatusCode::NO_CONTENT)

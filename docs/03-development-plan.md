@@ -219,7 +219,8 @@
 | M7-87 | 匯入專案的儲存庫選擇器（設計稿「Caloud 匯入專案：儲存庫選擇」）：下拉選單改為可搜尋清單（RepoPicker），所有已連結帳號一起搜尋、帳號標籤附數量；名稱或說明比對並標示、私有／公開篩選、隱藏已匯入、依最近更新或名稱排序；每列顯示說明、預設分支、最近更新與「已匯入」；選定後才展開分支、根目錄、名稱（預填儲存庫名），重複匯入時提醒並連到既有專案；權限按鈕移到清單底部與找不到時的提示；`repositories` 回應加 `description`、`pushed_at` | FR-GH-01 | ✅ |
 | M7-88 | 容器 log 檢視器（設計稿「Caloud 容器 log 檢視器」方案 A）：通道 `LOGS` 請求與 agent 讀取（`docker ps`／`inspect`／`logs --timestamps`，藍綠時讀目前的 slot）、`GET /api/projects/{id}/logs`、系統服務 `GET /api/apps/{id}/container-logs`；專案頁「Logs」分頁（容器清單＋深色檢視器、production／staging、最近一次部署輸出）、系統服務抽屜的容器分頁；概況連到 Logs；每 3 秒輪詢（SSE 仍為 M3-02） | FR-APP-19 | ✅ |
 | M7-89 | 「我的網域」排版（設計稿「Caloud 我的網域：排版優化」方案 B）：四格摘要（網域、主機名稱、轉發中、需要處理）、搜尋與篩選（需要處理、平臺子網域、自有網域）、網域卡片兩欄排列（DomainCard）；狀態與 HTTPS 改為文字、需要處理時寫出下一步（設定 DNS 紀錄、恢復專案、驗證網域）、根網域標示；移除與新增主機名稱收進「⋯」選單 | FR-DOM-14 | ✅ |
-| M7-90 | 系統服務網域開放申請子網域（ADR 0043 補充）：`domains.claimable`、`PUT /api/domains/{hostname}/claimable`（驗證、與網域池不重疊、萬用字元 DNS 指到 Edge）、`claim.pools` 合併、底下名稱不能另外托管、仍有申請名稱時不能刪除網域；`HostedDomain.platform_cert`；後台「開放申請平臺子網域」卡片加系統服務網域開關、網域列表標示 | FR-DOM-16 | ✅ |
+| M7-90 | 系統服務網域開放申請子網域（ADR 0043 補充）：`domains.claimable`、`PUT /api/domains/{hostname}/claimable`（只限主網域、驗證、與網域池不重疊、萬用字元 DNS 指到 Edge）、`GET /api/admin/claimable-domains`、`claim.pools` 合併、底下名稱不能另外托管、仍有申請名稱時不能刪除網域；`HostedDomain.platform_cert`；後台「開放申請子網域」改為設計稿方案 B（摘要、只列開放中的網域並背景每 30 秒檢查 DNS、關閉前確認影響、「開放新網域」三步抽屜：選網域 → 設定 DNS → 確認開放；`GET /api/admin/claimable-domains` 不查 DNS，`GET /api/admin/claimable-domains/{hostname}` 單一網域檢查）、網域列表標示 | FR-DOM-16 | ✅ |
+| M7-91 | 部署時原節點資源不足自動遷移：部署前的 GPU／CPU／記憶體檢查、目標節點選擇、volume 大小門檻與確認（`needs_migration`、`confirm_migration`）、先遷移再部署、push 觸發時的「需要確認遷移」、專案頁確認對話框與紀錄、MCP 的回應、稽核；docs/06、docs/07、README 與使用手冊；上線前盤點各節點的配置量（[ADR 0053](adr/0053-migrate-on-insufficient-node.md)） | FR-ENV-24 | ⬜ |
 
 ### M8 訂閱與上線
 
