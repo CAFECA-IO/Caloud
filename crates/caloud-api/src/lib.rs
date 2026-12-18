@@ -219,6 +219,12 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/api/admin/environments/{subdomain}/migrations", get(admin::migrations))
         .route("/api/admin/migrations/{id}/cancel", post(admin::cancel_migration))
+        .route("/api/admin/apps/{id}/handover/check", post(admin::handover_check))
+        .route("/api/admin/apps/{id}/handover/clear-target", post(admin::handover_clear_target))
+        .route("/api/admin/apps/{id}/handover", post(admin::handover_start))
+        .route("/api/admin/apps/{id}/handovers", get(admin::handovers))
+        .route("/api/admin/handovers/{id}/cancel", post(admin::handover_cancel))
+        .route("/api/admin/handovers/{id}/clear", post(admin::handover_clear))
         .route("/api/admin/certificates", get(admin::list_certs))
         .route("/api/admin/github-app", get(github::admin_get).put(github::admin_put))
         // GitHub App（docs/06 §3.8，ADR 0017）

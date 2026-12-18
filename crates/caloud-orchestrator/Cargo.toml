@@ -12,3 +12,5 @@ serde_yaml.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 caloud-core.workspace = true
+ring.workspace = true
+hex.workspace = true

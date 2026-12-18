@@ -439,10 +439,96 @@ function openNewApp() {
   });
 }
 
+/**
+ * FR-OPS-30（ADR 0054）：把系統服務的 volume 交給專案。選專案 → 對應 volume → 預檢 → 開始；下方列出最近的搬遷與進度。
+ * 只複製資料：系統服務要先停止、專案要先部署一次再暫停；成功後不會自動恢復專案，來源也不會刪除。
+ */
+async function drawHandover(panel, appId) {
+  const base = `/api/admin/apps/${encodeURIComponent(appId)}`;
+  const alive = () => panel.isConnected && panel.dataset.tab === "handover";
+  const size = (b) => (b >= 2 ** 30 ? `${+(b / 2 ** 30).toFixed(1)} GB` : b >= 2 ** 20 ? `${+(b / 2 ** 20).toFixed(1)} MB` : `${b} bytes`);
+  let projects;
+  try { projects = await api("/api/projects"); } catch (err) { return (panel.innerHTML = `<p class="c-msg c-msg--danger">${esc(err.message)}</p>`); }
+  if (!alive()) return;
+  panel.innerHTML = `<p class="u-muted">把這個系統服務的 volume 資料複製到專案的 production 環境。先<strong>停止</strong>這個系統服務；專案要先部署一次，再<strong>暫停</strong>。複製後兩端逐檔比對，來源不會刪除，專案也不會自動恢復。</p>
+    <label class="c-field"><span class="c-field__label">專案</span><select class="c-select" id="ho-project"><option value="">選擇專案…</option>${projects.map((p) => `<option value="${esc(p.id)}">${esc(p.name)}</option>`).join("")}</select></label>
+    <div id="ho-map" class="l-stack"></div>
+    <span class="c-field__error" id="ho-err" role="alert"></span>
+    <div id="ho-result" class="l-stack"></div>
+    <h3 class="c-section-title">最近的搬遷</h3><div id="ho-list"></div>`;
+  const projectId = () => $("#ho-project", panel).value;
+  const pairs = () => $$("[data-from]", panel).filter((el) => el.value).map((el) => ({ from: el.dataset.from, to: el.value }));
+
+  const drawList = async () => {
+    let list;
+    try { list = await api(`${base}/handovers`); } catch { return; }
+    if (!alive()) return;
+    const label = { running: "進行中", done: "完成", failed: "失敗", canceled: "已取消" };
+    const phase = { prepare: "準備", transfer: "傳輸", verify: "比對", clear: "清空目標", done: "完成" };
+    $("#ho-list", panel).innerHTML = list.length ? `<div class="c-table-wrap"><table class="c-table"><thead><tr><th>時間</th><th>volume</th><th>狀態</th><th></th></tr></thead><tbody>${list.map((h) => `<tr>
+      <td class="u-small">${esc(new Date(h.started_at * 1000).toLocaleString("zh-TW"))}</td>
+      <td class="u-mono u-small">${h.volumes.map((v) => `${esc(v.from)} → ${esc(v.to)}`).join("<br>")}</td>
+      <td>${esc(label[h.status] || h.status)}${h.status === "running" ? `<div class="c-table__secondary">${esc(phase[h.phase] || h.phase)} · ${esc(size(h.bytes_done))}／${esc(size(h.bytes_total))}</div>` : ""}${h.error ? `<div class="c-table__secondary">${esc(h.error)}</div>` : ""}</td>
+      <td>${h.status === "running" ? `<button class="c-btn" data-ho-cancel="${esc(h.id)}">取消</button>` : h.written.length ? `<button class="c-btn" data-ho-clear="${esc(h.id)}">清空目標</button>` : ""}</td></tr>`).join("")}</tbody></table></div>` : '<p class="u-small u-muted">還沒有搬遷紀錄。</p>';
+    if (list.some((h) => h.status === "running")) setTimeout(() => alive() && drawList(), 2000);
+  };
+
+  const drawCheck = (c) => {
+    const rows = c.volumes.map((v) => `<tr><td class="u-mono">${esc(v.from)}</td><td class="u-mono">${esc(v.to)}</td><td>${esc(size(v.bytes))}</td><td>${esc(String(v.files))}</td></tr>`).join("");
+    const blockers = c.blockers.map((b) => `<li>${esc(b.text)}</li>`).join("");
+    $("#ho-result", panel).innerHTML = `${rows ? `<div class="c-table-wrap"><table class="c-table"><thead><tr><th>來源</th><th>目標</th><th>大小</th><th>檔案數</th></tr></thead><tbody>${rows}</tbody></table></div>
+      <p class="u-small u-muted">合計 ${esc(size(c.total_bytes))}，經控制面傳到節點 ${esc(c.node || "—")}，預估約 ${esc(String(Math.max(1, Math.ceil(c.eta_secs / 60))))} 分鐘。</p>` : ""}
+      ${blockers ? `<div class="c-banner c-banner--danger" role="alert">${icon("alert")}<div class="c-banner__body"><strong>目前不能搬</strong><ul class="u-small">${blockers}</ul></div></div>` : ""}
+      ${c.blockers.some((b) => b.code === "target_not_empty") ? `<div class="l-row">${c.volumes.map((v) => `<button class="c-btn c-btn--danger" data-ho-wipe="${esc(v.to)}">清空專案的 ${esc(v.to)}</button>`).join("")}</div>` : ""}
+      ${rows && !blockers ? `<div class="l-row"><span class="l-spacer"></span><button class="c-btn c-btn--primary" id="ho-start">${icon("check")}<span>開始搬遷</span></button></div>` : ""}`;
+  };
+
+  const runCheck = async (btn) => {
+    showMsg($("#ho-err", panel), null);
+    try { drawCheck(await busy(btn, api(`${base}/handover/check`, { method: "POST", body: { project_id: projectId(), volumes: pairs() } }))); }
+    catch (err) { showMsg($("#ho-err", panel), err); }
+  };
+
+  $("#ho-project", panel).addEventListener("change", async () => {
+    $("#ho-map", panel).innerHTML = ""; $("#ho-result", panel).innerHTML = ""; showMsg($("#ho-err", panel), null);
+    if (!projectId()) return;
+    let c;
+    try { c = await api(`${base}/handover/check`, { method: "POST", body: { project_id: projectId(), volumes: [] } }); }
+    catch (err) { return showMsg($("#ho-err", panel), err); }
+    if (!alive()) return;
+    if (!c.app_volumes.length) return ($("#ho-map", panel).innerHTML = '<p class="u-muted">這個系統服務的 compose 沒有宣告具名 volume。</p>');
+    $("#ho-map", panel).innerHTML = `${c.app_volumes.map((v) => `<label class="c-field"><span class="c-field__label">volume <code class="c-code">${esc(v)}</code> 搬到專案的</span>
+      <select class="c-select u-mono" data-from="${esc(v)}"><option value="">不搬</option>${c.project_volumes.map((t) => `<option value="${esc(t)}" ${t === v ? "selected" : ""}>${esc(t)}</option>`).join("")}</select></label>`).join("")}
+      ${c.project_volumes.length ? "" : '<p class="u-small u-muted">專案還沒有 production 環境，或它的 compose 沒有宣告具名 volume：請先部署一次。</p>'}
+      <div class="l-row"><span class="l-spacer"></span><button class="c-btn" id="ho-check">預檢</button></div>`;
+  });
+
+  panel.addEventListener("click", async (e) => {
+    const b = e.target.closest("button"); if (!b || !alive()) return;
+    try {
+      if (b.id === "ho-check") return runCheck(b);
+      if (b.id === "ho-start") {
+        if (!(await confirmDialog({ title: "開始搬遷？", body: "資料會複製到專案的 volume 並逐檔比對。期間請不要啟動這個系統服務或恢復專案。", confirmText: "開始搬遷", tone: "primary" }))) return;
+        await busy(b, api(`${base}/handover`, { method: "POST", body: { project_id: projectId(), volumes: pairs() } }));
+        toast("已開始搬遷"); $("#ho-result", panel).innerHTML = ""; return drawList();
+      }
+      if (b.dataset.hoWipe) {
+        const v = b.dataset.hoWipe;
+        if (!(await confirmDialog({ title: `清空專案的 ${v}？`, body: "這個 volume 裡全部的資料都會刪除，無法復原。第一次部署時服務寫入的初始資料也在裡面。", confirmText: "清空", typeToConfirm: v }))) return;
+        await busy(b, api(`${base}/handover/clear-target`, { method: "POST", body: { project_id: projectId(), volume: v, confirm: true } }));
+        toast(`已清空 ${v}`); return runCheck(null);
+      }
+      if (b.dataset.hoCancel) { await busy(b, api(`/api/admin/handovers/${encodeURIComponent(b.dataset.hoCancel)}/cancel`, { method: "POST" })); toast("正在取消"); return drawList(); }
+      if (b.dataset.hoClear) { await busy(b, api(`/api/admin/handovers/${encodeURIComponent(b.dataset.hoClear)}/clear`, { method: "POST" })); toast("已清空目標"); return drawList(); }
+    } catch (err) { showMsg($("#ho-err", panel), err); }
+  });
+  drawList();
+}
+
 async function openApp(id) {
   const app = state.apps.find((a) => a.id === id);
   const dr = drawer({ title: app.name, subtitle: `${statusPill("app", app.status)} <span class="u-mono">${esc(app.id)}</span>` });
-  dr.body.innerHTML = `<div class="c-tabs" role="tablist">${[["info", "概覽"], ["compose", "compose"], ["logs", "Logs"]].map(([v, l], i) => `<button class="c-tabs__item ${i ? "" : "is-active"}" role="tab" data-tab="${v}" aria-selected="${!i}">${l}</button>`).join("")}</div><div id="ad-panel" class="l-stack"></div>`;
+  dr.body.innerHTML = `<div class="c-tabs" role="tablist">${[["info", "概覽"], ["compose", "compose"], ["logs", "Logs"], ["handover", "交給專案"]].map(([v, l], i) => `<button class="c-tabs__item ${i ? "" : "is-active"}" role="tab" data-tab="${v}" aria-selected="${!i}">${l}</button>`).join("")}</div><div id="ad-panel" class="l-stack"></div>`;
   dr.footer.classList.remove("u-hidden");
   dr.footer.innerHTML = `<button class="c-btn c-btn--danger" data-a="delete">${icon("trash")}<span>刪除</span></button><span class="l-spacer"></span><button class="c-btn" data-a="stop">${icon("stop")}<span>停止</span></button>${isAdmin() ? `<button class="c-btn c-btn--primary" data-a="deploy">${icon("refresh")}<span>重新部署</span></button>` : ""}`;
   dr.footer.addEventListener("click", async (e) => {
@@ -453,7 +539,9 @@ async function openApp(id) {
   const show = async (tab) => {
     $$(".c-tabs__item", dr.el).forEach((t) => { t.classList.toggle("is-active", t.dataset.tab === tab); t.setAttribute("aria-selected", t.dataset.tab === tab); });
     const panel = $("#ad-panel", dr.el);
+    panel.dataset.tab = tab;
     panel.innerHTML = '<span class="c-skeleton"></span><span class="c-skeleton"></span>';
+    if (tab === "handover") return drawHandover(panel, id);
     try { detail ??= await api(`/api/apps/${id}`); } catch (err) { return (panel.innerHTML = `<p class="c-msg c-msg--danger">${esc(err.message)}</p>`); }
     if (tab === "info") {
       const doms = state.domains.filter((d) => d.app_id === id);

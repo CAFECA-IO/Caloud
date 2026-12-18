@@ -508,6 +508,20 @@ volumes:
 > [!NOTE]
 > 不要寫 `ports`：對外流量一律經由網域轉發。需要設定檔時請用 `environment` 或建置好的映像，不可掛載主機路徑。
 
+### 把系統服務的資料交給專案（Admin）
+
+系統服務要改成專案時，volume 裡的資料可以複製過去（[ADR 0054](docs/adr/0054-app-volume-handover.md)）。只複製資料，compose、映像與網域要另外處理；來源不會刪除。
+
+1. 在 `deploy/.env` 設定 `CALOUD_HELPER_IMAGE`（例如 `debian@sha256:…`），在控制面主機上先 `docker pull` 這個映像，然後重新啟動 Caloud。
+2. 匯入專案，compose 裡宣告要接收資料的具名 volume，部署一次，然後**暫停**專案。
+3. **停止**系統服務。
+4. 「系統服務」→ 點開該服務 →「交給專案」分頁：選專案、把每個 volume 對到專案的 volume（名稱可以不同），按「預檢」。
+5. 專案第一次部署時，服務通常已經在 volume 裡寫了初始資料；預檢會擋下並提供「清空專案的 volume」。確定不需要後清空，再預檢一次。
+6. 按「開始搬遷」。資料經控制面傳到專案所在的節點，兩端逐檔比對一致才算完成；失敗時目標會被清空，來源不動。
+7. 完成後恢復專案，確認服務正常，再自行刪除系統服務（刪除時才會一併處理來源的 volume）。
+
+傳輸速度受控制面與節點之間的頻寬限制，合計上限 200 GB；期間系統服務與專案都是停止的。
+
 ### 系統服務的網域（Admin）
 
 專案的網址請用上方的「我的網域」。以下是把網域轉發到系統服務：
@@ -660,6 +674,7 @@ services:
 | `ACME_DIRECTORY` / `ACME_CA_FILE` | — | 覆寫 ACME directory 與其 CA（測試用 Pebble 等） |
 | `GITHUB_API` / `GITHUB_WEB` | `https://api.github.com` / `https://github.com` | GitHub API 與網站網址（測試用替身）；GitHub App 憑證在後台設定（ADR 0017） |
 | `DOCKER_BIN` | `docker` | docker CLI 路徑 |
+| `HELPER_IMAGE` | — | 控制面主機上的輔助映像（建議以 digest 指定，例如 `debian@sha256:…`，並先在主機 `docker pull`）；把系統服務的 volume 交給專案時用（ADR 0054），未設定時不提供這個功能 |
 | `DOH_URL` | `https://cloudflare-dns.com/dns-query` | 網域 TXT 驗證使用的 DNS-over-HTTPS 端點（JSON API） |
 | `GIT_BIN` | `git` | git CLI 路徑（Git 來源 App、專案匯入） |
 | `DEPLOY_HEALTH_SECS` | `60` | 專案部署健康檢查的等待秒數 |

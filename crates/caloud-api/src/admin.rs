@@ -238,6 +238,64 @@ pub async fn cancel_migration(
     Ok(Json(crate::service::migrate::cancel(&s, &me, &id).await?))
 }
 
+/// FR-OPS-30（ADR 0054）：把系統服務的 volume 交給專案——預檢
+pub async fn handover_check(
+    State(s): State<AppState>,
+    me: CurrentUser,
+    Path(id): Path<String>,
+    Json(input): Json<crate::service::handover::Input>,
+) -> ApiResult<Json<crate::service::handover::Check>> {
+    Ok(Json(crate::service::handover::check(&s, &me, &id, input).await?))
+}
+
+/// FR-OPS-30（ADR 0054）：清空專案的一個 volume（搬遷前；需要 confirm）
+pub async fn handover_clear_target(
+    State(s): State<AppState>,
+    me: CurrentUser,
+    Path(id): Path<String>,
+    Json(input): Json<crate::service::handover::ClearInput>,
+) -> ApiResult<Json<serde_json::Value>> {
+    Ok(Json(crate::service::handover::clear_volume(&s, &me, &id, input).await?))
+}
+
+/// FR-OPS-30（ADR 0054）：開始搬遷（背景執行）
+pub async fn handover_start(
+    State(s): State<AppState>,
+    me: CurrentUser,
+    Path(id): Path<String>,
+    Json(input): Json<crate::service::handover::Input>,
+) -> ApiResult<(axum::http::StatusCode, Json<crate::service::handover::Handover>)> {
+    let h = crate::service::handover::start(&s, &me, &id, input).await?;
+    Ok((axum::http::StatusCode::ACCEPTED, Json(h)))
+}
+
+/// FR-OPS-30（ADR 0054）：最近的搬遷與進度
+pub async fn handovers(
+    State(s): State<AppState>,
+    me: CurrentUser,
+    Path(id): Path<String>,
+) -> ApiResult<Json<Vec<crate::service::handover::Handover>>> {
+    Ok(Json(crate::service::handover::list(&s, &me, &id).await?))
+}
+
+/// FR-OPS-30（ADR 0054）：取消進行中的搬遷
+pub async fn handover_cancel(
+    State(s): State<AppState>,
+    me: CurrentUser,
+    Path(id): Path<String>,
+) -> ApiResult<Json<crate::service::handover::Handover>> {
+    Ok(Json(crate::service::handover::cancel(&s, &me, &id).await?))
+}
+
+/// FR-OPS-30（ADR 0054）：清空失敗後留下的目標 volume
+pub async fn handover_clear(
+    State(s): State<AppState>,
+    me: CurrentUser,
+    Path(id): Path<String>,
+) -> ApiResult<Json<crate::service::handover::Handover>> {
+    Ok(Json(crate::service::handover::clear(&s, &me, &id).await?))
+}
+
 /// FR-CI-06（ADR 0021）：建置資源與每月建置分鐘
 pub async fn build_settings(State(s): State<AppState>, me: CurrentUser) -> ApiResult<Json<serde_json::Value>> {
     Ok(Json(crate::service::build::get(&s, &me).await?))

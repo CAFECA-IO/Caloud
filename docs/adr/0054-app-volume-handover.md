@@ -1,6 +1,6 @@
 # ADR 0054：系統服務的 volume 交給專案
 
-- 狀態：Proposed
+- 狀態：Accepted（2026-12-19 確認：目標必須是已部署過、暫停中的 production；目標不是空的一律擋下、不提供覆寫；成功後不自動恢復專案也不刪除來源；介面在系統服務的抽屜、不提供 MCP 工具）
 - 日期：2026-12-19
 - 相關需求：FR-OPS-30
 - 相關：[ADR 0049](0049-stateful-migration.md)（帶資料遷移的傳輸與比對）、[ADR 0033](0033-system-services.md)（系統服務；§5 非特權 App 是否搬成專案）、[ADR 0026](0026-project-pause.md)（專案暫停）、[ADR 0050](0050-control-node-takeover.md)（傳輸共用模組移到 `caloud-orchestrator`）、[ADR 0052](0052-centralize-and-harden.md)（容器操作集中）
@@ -30,7 +30,7 @@ Admin 把一個系統服務的一個或多個具名 volume，一次性**複製**
 | 環境所在的節點在線 | 接收端是那台節點的 agent |
 | 來源 volume 存在，而且屬於這個系統服務的 compose 專案 | 只搬這個系統服務自己的資料 |
 | 目標名稱是專案已確認的 compose 裡宣告的具名 volume | 之後部署才用得到 |
-| 目標 volume 不存在，或沒有任何檔案 | 不覆寫已有的資料；要重來請先清空 |
+| 目標 volume 不存在，或沒有任何檔案 | 不覆寫已有的資料；要搬請先明確清空（見 §5） |
 | 合計不超過 200 GB；目標節點磁碟剩餘至少 1.2 倍 | 同 ADR 0049 |
 | 沒有其他搬遷或遷移進行中 | 同時只進行一筆 |
 
@@ -59,6 +59,7 @@ Admin 把一個系統服務的一個或多個具名 volume，一次性**複製**
 
 - 任一步失敗：對這次已經寫入的目標 volume 再送一次空的 `level` 0 封存，把它清空；來源完全不動；紀錄標為失敗並寫明原因。
 - 控制面在搬遷中重啟：進行中的紀錄標為失敗。目標 volume 可能留有不完整的資料；重新執行時預檢會因為「目標不是空的」擋下，後台提供「清空目標 volume」讓 Admin 明確處理。
+- **清空專案的 volume**：專案要先部署一次才有環境，而服務第一次啟動時通常已經在 volume 裡寫了初始資料（例如節點自己產生的金鑰與創世檔），預檢會因為「目標不是空的」擋下。後台提供「清空專案的 volume」：Admin 輸入 volume 名稱確認後，對目標送一份空的 `level` 0 封存。這是獨立的操作（API 需要 `confirm: true`、專案必須暫停、寫稽核），不是搬遷的覆寫選項。
 - 成功後不做任何自動的後續動作：系統服務維持停止、專案維持暫停、來源 volume 保留。由 Admin 檢查後恢復專案，再自行刪除系統服務。
 
 ### 6. 程式的位置
@@ -76,8 +77,9 @@ Admin 把一個系統服務的一個或多個具名 volume，一次性**複製**
   - `GET /api/admin/apps/{id}/handovers`：最近的紀錄與進度。
   - `POST /api/admin/handovers/{id}/cancel`：取消進行中的搬遷（視為失敗，清空目標）。
   - `POST /api/admin/handovers/{id}/clear`：清空失敗後留下的目標 volume。
+  - `POST /api/admin/apps/{id}/handover/clear-target`：`{ project_id, volume, confirm: true }`，清空專案的一個 volume（搬遷前）。
 - 介面：系統服務抽屜新增「把 volume 交給專案」：選專案、對應 volume、看預檢、確認後執行並顯示進度。
-- 稽核：`app_handover`、`app_handover_done`、`app_handover_failed`。
+- 稽核：`app_handover`、`app_handover_done`、`app_handover_failed`、`app_handover_canceled`、`app_handover_clear`、`app_handover_clear_target`。
 - 不提供 MCP 工具：這是一次性的維運操作。
 
 ## 考慮過的方案
@@ -93,10 +95,10 @@ Admin 把一個系統服務的一個或多個具名 volume，一次性**複製**
 ## 影響
 
 - docs/02：資料模型 `app_handovers`；系統服務一節補上這條路。docs/06：上列 API。docs/07：權限矩陣（Admin 以上）、主機端輔助容器的限制。README：系統服務改成專案的步驟。
-- 設定：控制面新增 `CALOUD_HELPER_IMAGE`，部署時要先在控制面主機拉好映像。
+- 設定：控制面新增 `CALOUD_HELPER_IMAGE`（寫在 `deploy/.env`），部署時要先在控制面主機拉好映像。
 - 傳輸經控制面的通道，速度受控制面與 Runner 之間的頻寬限制；大的 volume 會花較久，期間系統服務與專案都是停止的。
-- **待確認**：
+- **已確認**（2026-12-19）：
   1. 目標環境必須是「已部署過、暫停中」的 production；不支援還沒部署過的專案。
-  2. 目標 volume 不是空的時一律擋下，不提供覆寫的選項。
+  2. 目標 volume 不是空的時一律擋下，不提供覆寫的選項；清空是另一個需要確認的操作。
   3. 成功後不自動恢復專案，也不自動刪除來源。
   4. 介面放在系統服務的抽屜；不提供 MCP 工具。

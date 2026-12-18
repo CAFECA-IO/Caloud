@@ -346,6 +346,12 @@ impl Env {
             &docker,
             format!(
                 "#!/bin/sh\necho \"$*\" >> '{log}'\nif [ -f '{fail}' ]; then echo 'image pull failed: not found' >&2; exit 1; fi\n\
+                 HV='{hostvols}'; vol=''; prev=''\nfor a in \"$@\"; do [ \"$prev\" = '-v' ] && [ -z \"$vol\" ] && vol=\"${{a%%:*}}\"; prev=\"$a\"; done\nlast=$(eval echo \\${{$#}})\n\
+                 case \"$*\" in 'volume inspect --format'*) [ -f \"$HV/$last\" ] || exit 1; echo \"${{last%%_*}}\"; exit 0;; \
+                 *'du -sb /data | cut'*) echo $(($(wc -c < \"$HV/$vol\"))); echo 1; exit 0;; \
+                 *'mkdir -p /e'*) exit 0;; \
+                 *'tar --create'*) cat \"$HV/$vol\"; exit 0;; \
+                 *'cd /data'*) [ -s \"$HV/$vol\" ] && echo \"f 644 0:0 $(($(wc -c < \"$HV/$vol\"))) 0 ./data\"; sha256sum < \"$HV/$vol\"; exit 0;; esac\n\
                  case \"$*\" in 'ps -a -q --no-trunc --filter'*) echo cid-web; echo cid-worker;; \
                  'inspect --format'*) printf 'cid-web\\tweb\\t/caloud-env-x-web-1\\trunning\\t0\\t0\\tfalse\\t2026-12-18T06:00:00Z\\t\\ncid-worker\\tworker\\t/caloud-env-x-worker-1\\trestarting\\t3\\t137\\ttrue\\t2026-12-18T06:02:06Z\\t\\n';; \
                  'logs --timestamps'*) case \"$*\" in *cid-web) echo '2026-12-18T06:02:01.004Z GET / 200'; echo '2026-12-18T06:02:03Z warn: slow' >&2;; *) echo '2026-12-18T06:02:02Z Task received';; esac;; \
@@ -355,7 +361,8 @@ impl Env {
                 fail = dir.join("docker.fail").display(),
                 slow = dir.join("docker.slow").display(),
                 hang = dir.join("docker.hang").display(),
-                rfail = dir.join("release.fail").display()
+                rfail = dir.join("release.fail").display(),
+                hostvols = dir.join("hostvols").display()
             ),
         )
         .unwrap();
@@ -406,6 +413,7 @@ impl Env {
             edge_network: "caloud-edge-test".into(),
             default_role: "pending".into(),
             docker_bin: docker.display().to_string(),
+            helper_image: Some("helper@sha256:test".into()),
             doh_url: format!("{mock_base}/dns-query"),
             relay_http_addr: None,
             relay_tls_addr: None,
@@ -9597,8 +9605,8 @@ fn runner_fake_docker(env: &Env, name: &str) -> (String, std::path::PathBuf) {
              'volume create'*) touch \"$D/vols/$last\";;\n\
              *'du -sb'*) for f in \"$D\"/vols/*; do [ -f \"$f\" ] || continue; if [ -f \"$D/fakesize\" ]; then n=$(cat \"$D/fakesize\"); else n=$(wc -c < \"$f\"); fi; echo \"$n /v/$(basename \"$f\")\"; done;;\n\
              *'tar --create'*) cat \"$D/vols/$vol\";;\n\
-             *'tar --extract'*) cat > \"$D/vols/$vol\";;\n\
-             *'cd /data'*) sha256sum < \"$D/vols/$vol\";;\n\
+             *'tar --extract'*) [ -f \"$D/extract.fail\" ] && {{ cat > /dev/null; echo 'no space left on device' >&2; exit 1; }}; cat > \"$D/vols/$vol\";;\n\
+             *'cd /data'*) [ -s \"$D/vols/$vol\" ] && echo \"f 644 0:0 $(($(wc -c < \"$D/vols/$vol\"))) 0 ./data\"; sha256sum < \"$D/vols/$vol\";;\n\
              'image ls --format {{{{.Repository}}}}:{{{{.Tag}}}} --filter'*) ls \"$D/images\" | sed 's#__#/#g';;\n\
              'image inspect --format {{{{.Size}}}}'*) echo 1234;;\n\
              'save '*) cat \"$D/images/$(echo \"$2\" | sed 's#/#__#g')\";;\n\
@@ -9951,4 +9959,252 @@ async fn deploy_migrates_when_memory_grows() {
     forced_deploys(&env, &sub, 3).await;
     assert_eq!(env_node_name(&env, &sub).await, "runner-b");
     assert_eq!(migrations().await.len(), 1);
+}
+
+// FR-OPS-30（ADR 0054）：把系統服務的 volume 交給專案——預檢的阻擋、控制面送出與 agent 接收、
+// 兩端比對、失敗後清空目標、目標已有資料時不覆寫
+#[tokio::test]
+async fn app_volumes_are_handed_over_to_project() {
+    let env = Env::new().await;
+    let (admin, member) = admin_and_member(&env).await;
+    env.call(
+        "POST",
+        "/api/admin/domain-pools",
+        &admin,
+        Some(json!({ "root": "caloud.tw", "purposes": ["production", "staging", "verify"] })),
+    )
+    .await;
+
+    // 系統服務：兩個具名 volume，建立後不部署（已停止）
+    let compose = "services:\n  node:\n    image: ghcr.io/cafeca-io/borg-node:c054\n    volumes:\n      - chain3:/data\n      - logs:/logs\nvolumes:\n  chain3:\n  logs:\n";
+    let (st, app) = env
+        .call(
+            "POST",
+            "/api/apps",
+            &admin,
+            Some(json!({ "name": "borg-testnet", "compose_yaml": compose, "deploy": false })),
+        )
+        .await;
+    assert_eq!(st, StatusCode::CREATED, "{app}");
+    let app_id = app["id"].as_str().unwrap().to_string();
+    let host_vol = |name: &str| {
+        env.dir
+            .join("hostvols")
+            .join(format!("caloud-{}_{name}", &app_id.replace('-', "")[..12]))
+    };
+    std::fs::create_dir_all(env.dir.join("hostvols")).unwrap();
+    std::fs::write(host_vol("chain3"), "blocks and validator keys").unwrap();
+
+    // 專案：compose 宣告具名 volume `chain`
+    set_repo(
+        &env,
+        &[(
+            "package.json",
+            "{\n  \"scripts\": { \"build\": \"next build\", \"start\": \"next start\" },\n  \"dependencies\": { \"next\": \"15\" }\n}\n",
+        )],
+    );
+    let (_, p) = env
+        .call(
+            "POST",
+            "/api/projects",
+            &member,
+            Some(json!({ "repo_url": "https://github.com/CAFECA-IO/Borg" })),
+        )
+        .await;
+    let id = p["id"].as_str().unwrap().to_string();
+    let v = wait_project(&env, &member, &id).await;
+    let mut doc: serde_yaml::Value = serde_yaml::from_str(v["analysis"]["result"]["compose"].as_str().unwrap()).unwrap();
+    doc["services"]["web"]["volumes"] = serde_yaml::from_str("[\"chain:/data\"]").unwrap();
+    doc["volumes"] = serde_yaml::from_str("{chain: {}}").unwrap();
+    let body = json!({ "public_service": "web", "compose": serde_yaml::to_string(&doc).unwrap() });
+    let (st, e) = env.call("PUT", &format!("/api/projects/{id}/analysis"), &member, Some(body)).await;
+    assert_eq!(st, StatusCode::OK, "{e}");
+
+    let check = format!("/api/admin/apps/{app_id}/handover/check");
+    let start = format!("/api/admin/apps/{app_id}/handover");
+    let list = format!("/api/admin/apps/{app_id}/handovers");
+    let pair = json!({ "project_id": id, "volumes": [{ "from": "chain3", "to": "chain" }] });
+    let codes = |c: &Value| -> Vec<String> {
+        c["blockers"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|b| b["code"].as_str().unwrap().to_string())
+            .collect()
+    };
+
+    // 只有 Admin 以上能用
+    let (st, _) = env.call("POST", &check, &member, Some(pair.clone())).await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+
+    // 專案還沒部署：擋下，但列得出系統服務的 volume
+    let (st, c) = env.call("POST", &check, &admin, Some(pair.clone())).await;
+    assert_eq!(st, StatusCode::OK, "{c}");
+    assert_eq!(c["app_volumes"], json!(["chain3", "logs"]), "{c}");
+    assert!(codes(&c).contains(&"no_env".to_string()), "{c}");
+
+    // 部署一次（volume 從空的開始）；運作中仍然擋下
+    let smoke = smoke_server().await;
+    let (_node, dir_a) = start_fake_runner(&env, &admin, smoke, "runner-a", false).await;
+    let (st, d) = env
+        .call(
+            "POST",
+            &format!("/api/projects/{id}/deploy"),
+            &admin,
+            Some(json!({ "force": true })),
+        )
+        .await;
+    assert_eq!(st, StatusCode::ACCEPTED, "{d}");
+    let d = wait_deploy(&env, &member, &id, |d| d["status"] == "running" && d["stage"] == "done").await;
+    let sub = d["subdomain"].as_str().unwrap().to_string();
+    let (_, c) = env.call("POST", &check, &admin, Some(pair.clone())).await;
+    assert_eq!(c["project_volumes"], json!(["chain"]), "{c}");
+    assert_eq!(codes(&c), ["not_paused"], "{c}");
+    let (st, e) = env.call("POST", &start, &admin, Some(pair.clone())).await;
+    assert_eq!(st, StatusCode::CONFLICT, "{e}");
+    assert!(e["error"].as_str().unwrap().contains("暫停"), "{e}");
+
+    // 暫停專案後：預檢通過，列出大小與節點
+    let (st, e) = env.call("POST", &format!("/api/projects/{id}/pause"), &member, None).await;
+    assert_eq!(st, StatusCode::ACCEPTED, "{e}");
+    let (_, c) = env.call("POST", &check, &admin, Some(pair.clone())).await;
+    assert_eq!(codes(&c), Vec::<String>::new(), "{c}");
+    assert_eq!(
+        (c["env"].as_str(), c["node"].as_str()),
+        (Some(sub.as_str()), Some("runner-a")),
+        "{c}"
+    );
+    assert_eq!(
+        c["volumes"],
+        json!([{ "from": "chain3", "to": "chain", "bytes": 25, "files": 1 }]),
+        "{c}"
+    );
+    assert_eq!(c["total_bytes"], 25, "{c}");
+
+    // 對應錯誤：來源沒有資料（主機上沒有這個 volume）、目標不在專案的 compose、名稱不合法、系統服務運作中
+    let bad = json!({ "project_id": id, "volumes": [{ "from": "logs", "to": "chain" }] });
+    let (_, c) = env.call("POST", &check, &admin, Some(bad)).await;
+    assert_eq!(codes(&c), ["source"], "{c}");
+    let bad = json!({ "project_id": id, "volumes": [{ "from": "chain3", "to": "nope" }] });
+    let (_, c) = env.call("POST", &check, &admin, Some(bad)).await;
+    assert_eq!(codes(&c), ["target"], "{c}");
+    let bad = json!({ "project_id": id, "volumes": [{ "from": "../etc", "to": "chain" }] });
+    let (_, c) = env.call("POST", &check, &admin, Some(bad)).await;
+    assert_eq!(codes(&c), ["volumes"], "{c}");
+    sqlx::query("UPDATE apps SET status = 'running' WHERE id = ?")
+        .bind(&app_id)
+        .execute(&env.db)
+        .await
+        .unwrap();
+    let (_, c) = env.call("POST", &check, &admin, Some(pair.clone())).await;
+    assert_eq!(codes(&c), ["app_running"], "{c}");
+    sqlx::query("UPDATE apps SET status = 'stopped' WHERE id = ?")
+        .bind(&app_id)
+        .execute(&env.db)
+        .await
+        .unwrap();
+
+    let wait = |want: &'static str| {
+        let (env, admin, list) = (&env, admin.clone(), list.clone());
+        async move {
+            for _ in 0..400 {
+                let (_, l) = env.call("GET", &list, &admin, None).await;
+                if l[0]["status"] == want {
+                    return l[0].clone();
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            let (_, l) = env.call("GET", &list, &admin, None).await;
+            panic!("handover never became {want}: {l}");
+        }
+    };
+    let target = dir_a.join("vols").join(format!("caloud-env-{sub}_chain"));
+
+    // 接收端寫入失敗：搬遷失敗，目標清不掉時留下紀錄；排除後由 Admin 清空
+    std::fs::write(dir_a.join("extract.fail"), "").unwrap();
+    let (st, h) = env.call("POST", &start, &admin, Some(pair.clone())).await;
+    assert_eq!(st, StatusCode::ACCEPTED, "{h}");
+    assert_eq!(
+        (h["status"].as_str(), h["env"].as_str()),
+        (Some("running"), Some(sub.as_str())),
+        "{h}"
+    );
+    let h = wait("failed").await;
+    let hid = h["id"].as_str().unwrap().to_string();
+    assert!(h["error"].as_str().unwrap().contains("no space left"), "{h}");
+    assert!(h["error"].as_str().unwrap().contains("沒有清空"), "{h}");
+    assert_eq!(h["written"], json!(["chain"]), "{h}");
+    assert_eq!(
+        std::fs::read_to_string(host_vol("chain3")).unwrap(),
+        "blocks and validator keys",
+        "來源不動"
+    );
+    std::fs::remove_file(dir_a.join("extract.fail")).unwrap();
+    let (st, h) = env.call("POST", &format!("/api/admin/handovers/{hid}/clear"), &admin, None).await;
+    assert_eq!(st, StatusCode::OK, "{h}");
+    assert_eq!(h["written"], json!([]), "{h}");
+    let (st, _) = env.call("POST", &format!("/api/admin/handovers/{hid}/cancel"), &admin, None).await;
+    assert_eq!(st, StatusCode::CONFLICT, "已結束的搬遷不能取消");
+
+    // 成功：資料到了專案的 volume，兩端比對一致；來源保留；專案仍然暫停
+    let (st, h) = env.call("POST", &start, &admin, Some(pair.clone())).await;
+    assert_eq!(st, StatusCode::ACCEPTED, "{h}");
+    let h = wait("done").await;
+    assert_eq!((h["phase"].as_str(), h["bytes_done"].as_i64()), (Some("done"), Some(25)), "{h}");
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), "blocks and validator keys");
+    assert_eq!(std::fs::read_to_string(host_vol("chain3")).unwrap(), "blocks and validator keys");
+    let status: String = sqlx::query_scalar("SELECT status FROM environments WHERE subdomain = ?")
+        .bind(&sub)
+        .fetch_one(&env.db)
+        .await
+        .unwrap();
+    assert_eq!(status, "paused", "成功後不自動恢復專案");
+    let log = std::fs::read_to_string(dir_a.join("docker.log")).unwrap();
+    assert!(
+        log.contains(&format!("--label com.docker.compose.project=caloud-env-{sub}")),
+        "目標 volume 以 compose 的標籤建立：{log}"
+    );
+    let host_log = env.docker_log();
+    assert!(
+        host_log.contains("--network none --log-driver none -v") && host_log.contains("_chain3:/data:ro helper@sha256:test"),
+        "主機端的輔助容器沒有網路、來源唯讀：{host_log}"
+    );
+
+    // 目標已經有資料：不覆寫
+    let (st, e) = env.call("POST", &start, &admin, Some(pair.clone())).await;
+    assert_eq!(st, StatusCode::CONFLICT, "{e}");
+    assert!(e["error"].as_str().unwrap().contains("已經有資料"), "{e}");
+
+    // 明確清空目標（需要 confirm、只接受專案 compose 裡的 volume）之後可以再搬
+    let clear = format!("/api/admin/apps/{app_id}/handover/clear-target");
+    let (st, e) = env
+        .call("POST", &clear, &admin, Some(json!({ "project_id": id, "volume": "chain" })))
+        .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{e}");
+    let body = |volume: &str| json!({ "project_id": id, "volume": volume, "confirm": true });
+    let (st, e) = env.call("POST", &clear, &admin, Some(body("other"))).await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{e}");
+    let (st, _) = env.call("POST", &clear, &member, Some(body("chain"))).await;
+    assert_eq!(st, StatusCode::FORBIDDEN);
+    let (st, e) = env.call("POST", &clear, &admin, Some(body("chain"))).await;
+    assert_eq!(st, StatusCode::OK, "{e}");
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), "");
+    let (_, c) = env.call("POST", &check, &admin, Some(pair.clone())).await;
+    assert_eq!(codes(&c), Vec::<String>::new(), "{c}");
+
+    let actions: Vec<String> = sqlx::query_scalar("SELECT action FROM audit_log WHERE action LIKE 'app_handover%' ORDER BY rowid")
+        .fetch_all(&env.db)
+        .await
+        .unwrap();
+    assert_eq!(
+        actions,
+        [
+            "app_handover",
+            "app_handover_failed",
+            "app_handover_clear",
+            "app_handover",
+            "app_handover_done",
+            "app_handover_clear_target"
+        ]
+    );
 }

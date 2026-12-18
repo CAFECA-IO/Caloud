@@ -79,6 +79,7 @@
 | 後台：網域資源、Runner 節點、加入權杖 | ✓ | ✓ | ✗ | ✗ | ✗ |
 | 把環境遷移到指定節點（預檢後確認，ADR 0048） | ✓ | ✓ | ✗ | ✗ | ✗ |
 | 部署時原節點放不下而由系統代為遷移（不能指定節點；volume 合計 1 GB 以上須確認，ADR 0053） | ✓ | ✓ | ✓ | ✗ | ✗ |
+| 把系統服務的 volume 交給專案、清空專案的 volume（專案須暫停；清空需 `confirm`，ADR 0054） | ✓ | ✓ | ✗ | ✗ | ✗ |
 | 設定自己專案的 GPU 顯示記憶體需求（ADR 0047） | ✓ | ✓ | ✓ | ✗ | ✗ |
 | 以 API 權杖使用 MCP | 同上方各列 | 同上方各列 | 同上方各列 | ✗（權杖失效） | ✗（權杖失效） |
 
@@ -200,6 +201,13 @@ PR 驗證（[ADR 0021](adr/0021-checks-quota-release.md)）的程式碼可能來
 版本資訊（ADR 0023）：`GET /api/version` 與 `X-Caloud-Build` 只揭露短 commit 與建置時間，不含路徑或設定；專案的 `X-Caloud-Commit` 預設開啟，可依專案關閉；`CALOUD_COMMIT` 等平臺變數不是秘密，不做遮蔽。
 
 驗證（[ADR 0020](adr/0020-verification.md)）的專案測試、lint 與漏洞掃描同樣在 gVisor（runsc）臨時容器中執行，接在 `caloud-build` 網路（可連外網，封鎖內網、metadata 與主機），限 4 CPU、8 GB、4096 pids，逾時 15 分鐘；測試沙箱不注入任何秘密變數。osv-scanner 映像以 digest 固定。秘密外洩掃描在 agent 內以規則比對，回報只含規則、位置與遮蔽後的片段（前 4 與後 4 字元）。
+
+系統服務的 volume 交給專案（[ADR 0054](adr/0054-app-volume-handover.md)，FR-OPS-30）：
+
+- **送出端是控制面**：在主機上以輔助容器讀取來源（`--network none`、來源 volume 唯讀掛載、不記 log），映像以 `CALOUD_HELPER_IMAGE` 指定 digest。只接受 compose 標籤屬於該系統服務專案（`caloud-<id 前 12 碼>`）的 volume，名稱只接受英數與 `_`、`-`、`.`，不經 shell 組字串。
+- **接收端沿用 agent 的檢查**（下方帶資料遷移）：只寫入 `caloud-env-<環境>_*`，每次傳輸的 `id` 是一次性憑證。
+- **不覆寫**：目標 volume 已有資料時擋下；清空是另一個需要 `confirm` 的操作，且專案必須暫停。
+- **完整性**：兩端的位元組數、資料流 SHA-256 與檔案清單摘要都一致才算完成；失敗時清空這次寫入的目標，來源不動。
 
 帶資料遷移（[ADR 0049](adr/0049-stateful-migration.md)，FR-OPS-23）的資料傳輸：
 

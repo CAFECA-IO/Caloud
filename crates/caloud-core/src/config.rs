@@ -39,6 +39,8 @@ pub struct Config {
     pub default_role: String,
     /// docker CLI 路徑
     pub docker_bin: String,
+    /// 控制面主機上的輔助映像（以 digest 指定）：把系統服務的 volume 交給專案時用（FR-OPS-30，ADR 0054）；未設定時不提供
+    pub helper_image: Option<String>,
     /// 網域 TXT 驗證用的 DNS-over-HTTPS JSON 端點
     pub doh_url: String,
     /// git CLI 路徑（Git 來源 App，ADR 0009）
@@ -111,6 +113,7 @@ impl Config {
             edge_network: get("EDGE_NETWORK", "caloud-edge"),
             default_role: get("DEFAULT_ROLE", "pending"),
             docker_bin: get("DOCKER_BIN", "docker"),
+            helper_image: opt("HELPER_IMAGE").filter(|v| !v.trim().is_empty()),
             doh_url: get("DOH_URL", "https://cloudflare-dns.com/dns-query"),
             git_bin: get("GIT_BIN", "git"),
             cloudflare_api: get("CLOUDFLARE_API", "https://api.cloudflare.com/client/v4"),

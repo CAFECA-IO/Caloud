@@ -9,6 +9,7 @@ pub mod git;
 pub mod logs;
 pub mod policy;
 pub mod sandbox;
+pub mod transfer;
 
 pub use compose::{ComposeFailed, ComposeRunner, DeploySpec, GitSource, ServiceStatus};
 pub use policy::{prepare_platform, validate, validate_with, PlatformCompose, Policy, PolicyError, ValidatedCompose};

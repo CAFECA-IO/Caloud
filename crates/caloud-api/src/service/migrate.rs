@@ -25,7 +25,7 @@ pub struct Issue {
     pub text: String,
 }
 
-fn issue(code: &'static str, text: impl Into<String>) -> Issue {
+pub(super) fn issue(code: &'static str, text: impl Into<String>) -> Issue {
     Issue { code, text: text.into() }
 }
 
@@ -57,7 +57,7 @@ struct Plan {
     target: Option<(Project, Target, EnvKind)>,
 }
 
-fn gb(bytes: u64) -> String {
+pub(super) fn gb(bytes: u64) -> String {
     format!("{:.1} GB", bytes as f64 / (1u64 << 30) as f64)
 }
 
@@ -291,11 +291,11 @@ async fn load_target(s: &AppState, pid: &str, e: &Environment) -> Result<(Projec
 }
 
 /// 單次遷移上限（ADR 0049）
-const MAX_BYTES: u64 = 200 * (1 << 30);
+pub(super) const MAX_BYTES: u64 = 200 * (1 << 30);
 /// volume 合計達到這個大小才在服務運作中預同步
 const PRESYNC_MIN: u64 = 1 << 30;
 /// 沒有實測值時的傳輸速度估計（位元組／秒）
-const RELAY_BPS: u64 = 30 * (1 << 20);
+pub(super) const RELAY_BPS: u64 = 30 * (1 << 20);
 const DIRECT_BPS: u64 = 100 * (1 << 20);
 /// 停止與啟動的估計時間（秒）
 const STOP_START_SECS: u64 = 90;
@@ -372,7 +372,7 @@ async fn unpreserved(s: &AppState, target: &Option<(Project, Target, EnvKind)>) 
 }
 
 /// 正在進行的遷移（同時只能一筆）；回傳環境
-async fn running_migration(s: &AppState) -> ApiResult<Option<String>> {
+pub(super) async fn running_migration(s: &AppState) -> ApiResult<Option<String>> {
     Ok(
         sqlx::query_scalar("SELECT env FROM env_migrations WHERE status = 'running' LIMIT 1")
             .fetch_optional(&s.db)
@@ -381,7 +381,7 @@ async fn running_migration(s: &AppState) -> ApiResult<Option<String>> {
 }
 
 /// 送出請求並等 agent 回應（以 `req` 對應）
-async fn ask(s: &AppState, node: &str, req: &str, msg: ServerMsg, wait: Duration) -> Result<AgentMsg, String> {
+pub(super) async fn ask(s: &AppState, node: &str, req: &str, msg: ServerMsg, wait: Duration) -> Result<AgentMsg, String> {
     let mut rx = s.agents.subscribe(req);
     s.agents.send(node, msg);
     let r = tokio::time::timeout(wait, rx.recv()).await;
@@ -419,7 +419,7 @@ async fn manifest(s: &AppState, node: &str, env_id: &str, volume: &str) -> Resul
     }
 }
 
-fn new_id() -> String {
+pub(super) fn new_id() -> String {
     uuid::Uuid::new_v4().simple().to_string()
 }
 

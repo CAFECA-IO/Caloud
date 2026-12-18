@@ -21,7 +21,7 @@ use tokio::process::Command;
 use tokio::sync::mpsc::UnboundedSender;
 
 /// 輔助容器的映像：需要 GNU tar、findutils、coreutils（`runner-setup.sh` 預先拉取並固定 digest）
-pub const HELPER_IMAGE: &str = "debian:bookworm-slim";
+pub use caloud_orchestrator::transfer::HELPER_IMAGE;
 /// 直傳的接收端最多等多久
 const LISTEN_WAIT: Duration = Duration::from_secs(600);
 const PROGRESS_EVERY: Duration = Duration::from_secs(2);
@@ -116,27 +116,7 @@ pub fn validate(spec: &TransferSpec, now: i64) -> Result<(), String> {
     Ok(())
 }
 
-/// 輔助容器的 shell 腳本：檔案清單（目錄與連結不比對大小與修改時間）與內容雜湊，以 C 語系排序
-pub const MANIFEST_SCRIPT: &str = "cd /data && { \
-find . -xdev -type d -printf 'd %m %U:%G %p\\n'; \
-find . -xdev -type f -printf 'f %m %U:%G %s %Ts %p\\n'; \
-find . -xdev -type l -printf 'l %U:%G %p -> %l\\n'; \
-find . -xdev ! -type d ! -type f ! -type l -printf 'o %y %m %U:%G %p\\n'; \
-} | LC_ALL=C sort && find . -xdev -type f -print0 | LC_ALL=C sort -z | xargs -0 -r sha256sum";
-
-/// 由清單輸出算出（檔案數、位元組數、摘要）
-pub fn summarize_manifest(out: &str) -> (u64, u64, String) {
-    let mut files = 0;
-    let mut bytes = 0;
-    for l in out.lines() {
-        if let Some(rest) = l.strip_prefix("f ") {
-            files += 1;
-            bytes += rest.split(' ').nth(2).and_then(|x| x.parse::<u64>().ok()).unwrap_or(0);
-        }
-    }
-    let digest = ring::digest::digest(&ring::digest::SHA256, out.as_bytes());
-    (files, bytes, hex::encode(digest.as_ref()))
-}
+pub use caloud_orchestrator::transfer::{summarize_manifest, MANIFEST_SCRIPT};
 
 impl Transfers {
     pub fn new(cfg: TransferConfig) -> Self {

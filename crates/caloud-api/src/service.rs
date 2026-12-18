@@ -22,6 +22,7 @@ pub mod deploy;
 pub mod environments;
 pub mod failover;
 pub mod gpu;
+pub mod handover;
 pub mod ips;
 pub mod keys;
 pub mod limits;

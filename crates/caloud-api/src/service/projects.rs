@@ -170,7 +170,7 @@ pub async fn create(s: &AppState, me: &CurrentUser, input: ProjectInput) -> ApiR
     Ok(p)
 }
 
-async fn get_project(s: &AppState, id: &str) -> ApiResult<Project> {
+pub(crate) async fn get_project(s: &AppState, id: &str) -> ApiResult<Project> {
     Ok(sqlx::query_as("SELECT * FROM projects WHERE id = ?")
         .bind(id)
         .fetch_one(&s.db)

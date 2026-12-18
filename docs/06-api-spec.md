@@ -433,6 +433,12 @@ Caloud 是 `/mcp` 的 OAuth 2.1 授權伺服器（FR-MCP-14）。`<origin>` 為 
 | POST | `/api/admin/environments/{subdomain}/migrate` | admin+ | FR-OPS-22、FR-OPS-23 |
 | GET | `/api/admin/environments/{subdomain}/migrations` | admin+ | FR-OPS-23 |
 | POST | `/api/admin/migrations/{id}/cancel` | admin+ | FR-OPS-23 |
+| POST | `/api/admin/apps/{id}/handover/check` | admin+ | FR-OPS-30 |
+| POST | `/api/admin/apps/{id}/handover` | admin+ | FR-OPS-30 |
+| POST | `/api/admin/apps/{id}/handover/clear-target` | admin+ | FR-OPS-30 |
+| GET | `/api/admin/apps/{id}/handovers` | admin+ | FR-OPS-30 |
+| POST | `/api/admin/handovers/{id}/cancel` | admin+ | FR-OPS-30 |
+| POST | `/api/admin/handovers/{id}/clear` | admin+ | FR-OPS-30 |
 | GET | `/api/admin/certificates` | admin+ | FR-OPS-10、FR-DOM-05 |
 | GET | `/api/admin/github-app` | admin+ | FR-GH-05 |
 | PUT | `/api/admin/github-app` | admin+ | FR-GH-05 |
@@ -473,6 +479,39 @@ Caloud 是 `/mcp` 的 OAuth 2.1 授權伺服器（FR-MCP-14）。`<origin>` 為 
 **GET /api/admin/environments/{subdomain}/migrations** → `200 Migration[]`：最近 20 筆，新的在前。
 
 **POST /api/admin/migrations/{id}/cancel** → `200 Migration`：只能在凍結前取消（之後 `409`）；遷移在目前這一項傳輸結束後停止，原節點的服務不受影響。稽核 `env_migrate_cancel`。
+
+系統服務的 volume 交給專案（FR-OPS-30，[ADR 0054](adr/0054-app-volume-handover.md)）：控制面在主機上把系統服務的具名 volume 以 tar 串流經節點通道送給專案 production 環境所在的節點，兩端以資料流的 SHA-256 與檔案清單摘要比對。只複製資料；來源不動，成功後不自動恢復專案。控制面未設定 `CALOUD_HELPER_IMAGE` 時不提供。
+
+**POST /api/admin/apps/{id}/handover/check** `{ "project_id", "volumes": [{ "from", "to" }] }` → `200`：
+
+```json
+{ "app_volumes": ["chain3"], "project_volumes": ["chain"], "env": "k2m9xq7a", "node": "runner-a",
+  "volumes": [{ "from": "chain3", "to": "chain", "bytes": 1234567, "files": 42 }],
+  "total_bytes": 1234567, "eta_secs": 30, "blockers": [{ "code": "not_paused", "text": "…" }] }
+```
+
+- `from` 是系統服務 compose 頂層宣告的 volume 名稱，`to` 是專案 production 環境的 compose 頂層宣告的 volume 名稱，兩者可以不同；一次最多 16 個，名稱只接受英數與 `_`、`-`、`.`。`volumes` 傳空陣列時仍回 `app_volumes` 與 `project_volumes`，供介面列出可選的對應。
+- `blockers` 的 `code`：`config`（未設定輔助映像）、`app_running`（系統服務沒有停止）、`no_env`（專案還沒有 production 環境）、`not_paused`（專案不是暫停中）、`node_offline`、`volumes`（沒有選、重複或名稱不合法）、`source`（系統服務沒有這個 volume，或主機上找不到）、`target`（專案的 compose 沒有宣告，或查詢失敗）、`target_not_empty`（目標已有資料，不覆寫）、`too_large`（合計超過 200 GB）、`disk`（目標節點磁碟剩餘不到 1.2 倍）、`busy`（已有搬遷或環境遷移進行中）。
+
+**POST /api/admin/apps/{id}/handover**（內容同上）→ `202 Handover`：有阻擋時回 `409`（第一個阻擋的說明）。在背景逐一傳輸與比對，稽核 `app_handover`、`app_handover_done`／`app_handover_failed`／`app_handover_canceled`。
+
+```json
+{ "id": "…", "app": "uuid", "project": "uuid", "env": "k2m9xq7a", "node": "uuid",
+  "volumes": [{ "from": "chain3", "to": "chain", "bytes": 1234567, "files": 42 }],
+  "phase": "transfer", "status": "running", "bytes_total": 1234567, "bytes_done": 0, "written": [],
+  "error": null, "created_by": "0x…", "started_at": 1797600000, "finished_at": null }
+```
+
+- `phase`：`prepare`、`transfer`、`verify`、`clear`（失敗後清空目標）、`done`；`status`：`running`、`done`、`failed`、`canceled`。
+- 失敗或取消時，這次寫入過的目標 volume 會被清空（送一份空的封存）；清不掉的留在 `written`，`error` 會說明。控制面在搬遷中重啟時，紀錄標為 `failed`。
+
+**GET /api/admin/apps/{id}/handovers** → `200 [Handover]`（新到舊，最多 20 筆）。
+
+**POST /api/admin/handovers/{id}/cancel** → `200 Handover`：取消進行中的搬遷（已結束回 `409`）；傳輸中止後視為取消並清空目標。
+
+**POST /api/admin/handovers/{id}/clear** → `200 Handover`：清空失敗或取消後留在 `written` 的目標 volume；專案必須是暫停中、節點在線（否則 `409`）。稽核 `app_handover_clear`。
+
+**POST /api/admin/apps/{id}/handover/clear-target** `{ "project_id", "volume", "confirm": true }` → `200 { "cleared": "名稱" }`：清空專案 production 環境的一個 volume（刪除裡面全部的資料）。專案第一次部署時，服務通常已經在 volume 寫入初始資料，搬遷前要先明確清空。沒有 `confirm: true` 或 volume 不在專案的 compose 裡回 `400`；專案不是暫停中、節點離線或有搬遷進行中回 `409`。稽核 `app_handover_clear_target`。
 
 
 **DomainPool**
