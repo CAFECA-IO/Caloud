@@ -17,6 +17,9 @@ pub enum ApiError {
     BadRequest(String),
     #[error("{0}")]
     Conflict(String),
+    /// 409，另帶遷移計畫（FR-ENV-24，ADR 0053）：原節點放不下，需要擁有者確認後遷移
+    #[error("{message}")]
+    NeedsMigration { message: String, plan: serde_json::Value },
     /// 503：外部服務暫時無法使用（M7-36）
     #[error("{0}")]
     Unavailable(String),
@@ -50,12 +53,20 @@ impl IntoResponse for ApiError {
             ApiError::Forbidden | ApiError::ForbiddenMsg(_) => StatusCode::FORBIDDEN,
             ApiError::NotFound => StatusCode::NOT_FOUND,
             ApiError::BadRequest(_) => StatusCode::BAD_REQUEST,
-            ApiError::Conflict(_) => StatusCode::CONFLICT,
+            ApiError::Conflict(_) | ApiError::NeedsMigration { .. } => StatusCode::CONFLICT,
             ApiError::Unavailable(_) => StatusCode::SERVICE_UNAVAILABLE,
             ApiError::Internal(_) => StatusCode::INTERNAL_SERVER_ERROR,
         };
+        let plan = match &self {
+            ApiError::NeedsMigration { plan, .. } => Some(plan.clone()),
+            _ => None,
+        };
         let msg = self.public_message();
-        (status, Json(serde_json::json!({ "error": msg }))).into_response()
+        let mut body = serde_json::json!({ "error": msg });
+        if let Some(p) = plan {
+            body["needs_migration"] = p;
+        }
+        (status, Json(body)).into_response()
     }
 }
 

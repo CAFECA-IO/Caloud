@@ -191,11 +191,6 @@ pub(crate) fn need_for(services: usize) -> Resources {
     }
 }
 
-/// 節點的 GPU 是否就緒（ADR 0022）
-pub(crate) async fn gpu_ready(s: &AppState, node: &str) -> ApiResult<bool> {
-    Ok(get_node(s, node).await?.specs.gpu_ready)
-}
-
 /// 排程結果：節點、網段索引、GPU 服務分到的卡（ADR 0047）
 #[derive(Debug, Clone)]
 pub(crate) struct Placed {
@@ -218,7 +213,21 @@ pub(crate) async fn place_in(
     gpu: &GpuReq<'_>,
     segment: Option<&str>,
 ) -> ApiResult<Placed> {
-    let all = candidates(s, only, build, gpu.any(), segment).await?;
+    place_skip(s, need, only, build, gpu, segment, None).await
+}
+
+/// 同 [`place_in`]；`skip` 有值時不選這個節點（FR-ENV-24：原節點放不下，找其他節點）
+pub(crate) async fn place_skip(
+    s: &AppState,
+    need: Resources,
+    only: Option<&str>,
+    build: bool,
+    gpu: &GpuReq<'_>,
+    segment: Option<&str>,
+    skip: Option<&str>,
+) -> ApiResult<Placed> {
+    let mut all = candidates(s, only, build, gpu.any(), segment).await?;
+    all.retain(|(c, _)| skip != Some(c.id.as_str()));
     // ADR 0047：每個 GPU 服務都要放得進某一張卡
     let mut fits: Vec<(Candidate, Vec<GpuAssign>)> = Vec::new();
     for (c, n) in &all {

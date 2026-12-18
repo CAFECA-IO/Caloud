@@ -1221,7 +1221,8 @@ function bindToolbar(id) {
         case "pause": if (!(await pauseProject(id))) return; break;
         case "force":
           if (!(await confirmDialog({ title: "略過驗證，強制部署？", body: `${short(s.next)} 驗證未通過。強制部署會略過驗證，以目前確認的設定直接上線，並寫入稽核紀錄。`, confirmText: "強制部署" }))) return;
-          await api(`/api/projects/${enc}/deploy`, { method: "POST", body: { force: true } }); toast("已開始部署"); break;
+          if ((await postDeploy(`/api/projects/${enc}/deploy`, { force: true }, null)) === MIGRATION_CANCELLED) return;
+          toast("已開始部署"); break;
         case "delete": return deleteProject(id);
         default: return;
       }
@@ -1254,10 +1255,34 @@ async function pauseProject(id) {
   return true;
 }
 
+/** 使用者在「需要遷移」的確認對話框按了取消 */
+const MIGRATION_CANCELLED = Symbol("migration-cancelled");
+/**
+ * FR-ENV-24（ADR 0053）：送出部署；原節點放不下、volume 合計 1 GB 以上時，伺服器回 409 與遷移計畫（needs_migration），
+ * 顯示計畫，確認後帶 confirm_migration 重送。取消時回傳 MIGRATION_CANCELLED。
+ */
+async function postDeploy(path, body, btn) {
+  try { return await busy(btn, api(path, { method: "POST", body })); }
+  catch (err) {
+    const m = err.data?.needs_migration;
+    if (!m) throw err;
+    const ok = await confirmDialog({
+      title: "需要先遷移到另一台節點", confirmText: "遷移並部署", tone: "primary",
+      html: `<p class="u-muted">這個環境所在的節點放不下新的需求。要先把服務與資料搬到 <strong>${esc(m.to)}</strong>，再部署新的設定。</p>
+        <dl class="c-kv"><dt class="c-kv__key">資料</dt><dd class="c-kv__value">${esc(`${+(m.volume_bytes / 2 ** 30).toFixed(1)} GB`)}</dd>
+        <dt class="c-kv__key">預估停機</dt><dd class="c-kv__value">約 ${esc(String(Math.max(1, Math.ceil(m.downtime_secs / 60))))} 分鐘</dd></dl>
+        <p class="u-muted">停機期間網址會顯示「服務遷移中」。遷移失敗時會自動回到原節點，維持目前的版本。</p>`,
+    });
+    if (!ok) return MIGRATION_CANCELLED;
+    return await busy(btn, api(path, { method: "POST", body: { ...body, confirm_migration: true } }));
+  }
+}
+
 /** 部署（未通過驗證時先驗證，ADR 0020）或部署指定版本（ADR 0024） */
 async function deployProject(id, btn, body) {
   try {
-    const r = await busy(btn, api(`/api/projects/${encodeURIComponent(id)}/deploy`, { method: "POST", body: body || {} }));
+    const r = await postDeploy(`/api/projects/${encodeURIComponent(id)}/deploy`, body || {}, btn);
+    if (r === MIGRATION_CANCELLED) return;
     toast(r?.verification ? "已開始驗證，通過後自動部署" : "已開始部署");
     if (projectTab() !== "") location.hash = `projects/${id}`; else renderProject(id);
   } catch (err) { toast(err.message, "danger"); }
@@ -1418,7 +1443,7 @@ async function deployStaging(id, btn, commit) {
   });
   if (!ok) return;
   try {
-    await busy(btn, api(`/api/projects/${encodeURIComponent(id)}/staging`, { method: "POST", body: { commit: pick } }));
+    if ((await postDeploy(`/api/projects/${encodeURIComponent(id)}/staging`, { commit: pick }, btn)) === MIGRATION_CANCELLED) return;
     toast("已開始部署 staging");
     if (projectTab() !== "") location.hash = `projects/${id}`; else renderProject(id);
   } catch (err) { toast(err.message, "danger"); }

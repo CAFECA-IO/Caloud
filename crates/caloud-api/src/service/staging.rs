@@ -20,6 +20,9 @@ pub struct StagingInput {
     /// admin+：部署未通過驗證的版本（使用目前確認的設定）
     #[serde(default)]
     pub force: bool,
+    /// 原節點放不下、需要遷移時的確認（FR-ENV-24，ADR 0053）
+    #[serde(default)]
+    pub confirm_migration: bool,
 }
 
 pub(crate) async fn staging(s: &AppState, project: &str) -> ApiResult<Option<Environment>> {
@@ -39,7 +42,8 @@ pub async fn deploy(s: &AppState, me: &CurrentUser, id: &str, input: StagingInpu
     } else {
         analysis_for_commit(s, &p.id, &commit).await?.0
     };
-    let t = target_for(&p, &row, commit.clone(), false)?;
+    let mut t = target_for(&p, &row, commit.clone(), false)?;
+    t.confirm_migration = input.confirm_migration;
     let env = deploy::start_target_kind(
         s,
         &p,

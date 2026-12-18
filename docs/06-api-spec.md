@@ -734,7 +734,16 @@ Caloud 是 `/mcp` 的 OAuth 2.1 授權伺服器（FR-MCP-14）。`<origin>` 為 
 - `public_service`：必須是 compose 中的服務。
 - 解析中或沒有解析結果回 `409`。
 
-**POST /api/projects/{id}/deploy** → `202 Deployment`（FR-ENV-12，ADR 0018）：專案必須已確認（否則 `409`）；第一次部署時配置 production 環境（8 字元子網域，之後固定）；部署中再呼叫回 `409`；沒有可用節點回 `409`。環境所在的節點已離線（`offline`）或已移除時，改在其他可用節點重建，子網域不變，volume 資料不搬移（ADR 0035，staging 同理）；節點仍為 active 但暫時斷線時回 `409`。`GET /api/projects/{id}` 另回 `deployment`（未部署為 null）：
+**POST /api/projects/{id}/deploy** → `202 Deployment`（FR-ENV-12，ADR 0018）：專案必須已確認（否則 `409`）；第一次部署時配置 production 環境（8 字元子網域，之後固定）；部署中再呼叫回 `409`；沒有可用節點回 `409`。環境所在的節點已離線（`offline`）或已移除時，改在其他可用節點重建，子網域不變，volume 資料不搬移（ADR 0035，staging 同理）；節點仍為 active 但暫時斷線時回 `409`。請求內容 `{ "force"?: false, "commit"?: "40 碼 sha", "confirm_migration"?: false }`。
+
+原節點放不下新的需求時（FR-ENV-24，[ADR 0053](adr/0053-migrate-on-insufficient-node.md)，staging 同理）：既有環境部署前檢查原節點的 GPU 分卡，以及需求比目前配置多時的 CPU 與記憶體；放不下而其他節點放得下時，系統先以帶資料遷移（FR-OPS-23）把上線中的版本搬到放得下的節點，再部署新的設定，照常回 `202`。
+
+- 具名 volume 合計 1 GB 以上且沒有帶 `confirm_migration: true` 時回 `409`，本體除了 `error` 另帶 `needs_migration`：`{ "reasons": ["gpu" | "cpu" | "memory"], "to": "目標節點名稱", "volume_bytes", "downtime_secs", "presync" }`；用戶端顯示計畫，確認後以同一個請求加上 `confirm_migration: true` 重送。計畫以重送當時重新計算的為準。
+- 沒有任何節點放得下、遷移的預檢有阻擋（使用 `env_file`、合計超過 200 GB、目標磁碟不足、已有其他遷移進行中）或服務不是運作中時回 `409` 並說明原因。
+- 遷移失敗時環境回到原節點、維持原版本；遷移成功但新的設定沒有開始部署時，環境留在新節點、維持原版本，原因寫在遷移紀錄的 `note` 與部署輸出。
+- 驗證通過後的自動部署（含 push）遇到需要確認時不遷移，原因寫入該次驗證的 `deploy_note`。
+
+`GET /api/projects/{id}` 另回 `deployment`（未部署為 null）：
 
 ```json
 { "subdomain": "q7v2m4kx", "hostname": "q7v2m4kx.caloud.tw", "url": "https://shop.example.com",
@@ -768,7 +777,8 @@ Caloud 是 `/mcp` 的 OAuth 2.1 授權伺服器（FR-MCP-14）。`<origin>` 為 
 
 **Staging**（FR-ENV-02，[ADR 0032](adr/0032-staging.md)）
 
-- **POST /api/projects/{id}/staging** `{ "commit": "40 碼 sha", "force"?: false }` → `202 Staging`。
+- **POST /api/projects/{id}/staging** `{ "commit": "40 碼 sha", "force"?: false, "confirm_migration"?: false }` → `202 Staging`。
+  - 原節點放不下新的需求時的遷移與 `needs_migration`，同 `POST /api/projects/{id}/deploy`（FR-ENV-24）。
   - 第一次部署時建立 staging 環境（12 字元子網域）。
   - commit 須曾通過驗證或曾成功上線 production（`409`），使用當時的設定；`force`（admin+）略過驗證、使用目前確認的設定。
   - 一律先停後啟；部署進行中、節點離線回 `409`。
@@ -1006,7 +1016,7 @@ Caloud 是 `/mcp` 的 OAuth 2.1 授權伺服器（FR-MCP-14）。`<origin>` 為 
 | `set_user_role` | `account`、`role` | User | I | `PUT /api/users/{account}` | admin+ | `caloud:admin` |
 
 上表權限為 admin+ 的工具只列給 Admin 以上的個人權杖（ADR 0033）；`initialize` 的 `instructions` 依角色不同：Member 版以專案流程為主，Admin 版另含 App 與網域流程。
-| `deploy_staging` | `project_id`、`commit`（40 碼） | `Staging` | — | `POST /api/projects/{id}/staging` | 擁有者（只有個人權杖；只能部署通過驗證的版本，ADR 0032） | `caloud:deploy` |
+| `deploy_staging` | `project_id`、`commit`（40 碼） | `Staging` | — | `POST /api/projects/{id}/staging` | 擁有者（只有個人權杖；只能部署通過驗證的版本，ADR 0032；需要確認遷移時回說明，不代為確認，FR-ENV-24） | `caloud:deploy` |
 
 **專案驗證工具**（FR-MCP-13，ADR 0028）：全部唯讀（R）。以使用者權杖呼叫時必須帶 `project_id`（專案擁有者或 admin+）；以專案唯讀金鑰呼叫時不接受 `project_id`，固定為金鑰所屬專案。
 

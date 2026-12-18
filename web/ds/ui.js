@@ -29,6 +29,8 @@ const UI = (() => {
     if (!r.ok) {
       const e = new Error((data && data.error) || (typeof data === "string" && data) || "伺服器錯誤，請稍後再試。");
       e.status = r.status;
+      // 錯誤回應的其他欄位（例如 FR-ENV-24 的 needs_migration）
+      e.data = data && typeof data === "object" ? data : null;
       throw e;
     }
     return data;

@@ -534,13 +534,86 @@ pub async fn migrate(s: &AppState, me: &CurrentUser, sub: &str, input: MigrateIn
         return Err(ApiError::Conflict("找不到可用的設定。".into()));
     };
     let to = get_node(s, &input.node).await?;
-    let from_name: String = sqlx::query_scalar("SELECT name FROM nodes WHERE id = ?")
-        .bind(&e.node)
+    let presync = input.presync.unwrap_or(check.presync);
+    let codes: Vec<&str> = confirm.iter().map(|w| w.code).collect();
+    let from_name = node_name(s, &e.node).await?;
+    let note = format!(
+        "{} {from_name} → {}; warnings={}",
+        e.hostname,
+        to.name,
+        if codes.is_empty() { "-".into() } else { codes.join(",") }
+    );
+    let gpus = check.gpus.clone();
+    let start = Start {
+        check,
+        env: e,
+        project: p,
+        target: t,
+        kind,
+        to,
+        presync,
+        gpus,
+        by: Some(me.0.account.clone()),
+        from_name,
+        audit_detail: me.audit_detail(Some(&note)).unwrap_or(note),
+        auto: None,
+        then: None,
+    };
+    launch(s, start).await
+}
+
+async fn node_name(s: &AppState, id: &str) -> ApiResult<String> {
+    Ok(sqlx::query_scalar("SELECT name FROM nodes WHERE id = ?")
+        .bind(id)
         .fetch_optional(&s.db)
         .await?
-        .unwrap_or_else(|| e.node.clone());
+        .unwrap_or_else(|| id.to_string()))
+}
+
+/// 遷移完成後接著部署的內容（FR-ENV-24）
+struct Then {
+    target: Target,
+    trigger: String,
+}
+
+/// 開始一筆遷移需要的內容
+struct Start {
+    check: Check,
+    env: Environment,
+    project: Project,
+    target: Target,
+    kind: EnvKind,
+    to: Node,
+    presync: bool,
+    /// 目標節點上的分卡
+    gpus: Vec<GpuAssign>,
+    by: Option<String>,
+    from_name: String,
+    /// 稽核細節
+    audit_detail: String,
+    /// 自動遷移的原因（FR-ENV-24）；None 為 Admin 遷移
+    auto: Option<String>,
+    then: Option<Then>,
+}
+
+/// 寫入遷移紀錄與稽核，在背景開始遷移
+async fn launch(s: &AppState, st: Start) -> ApiResult<Migration> {
+    let Start {
+        check,
+        env: e,
+        project: p,
+        target: t,
+        kind,
+        to,
+        presync,
+        gpus,
+        by,
+        from_name,
+        audit_detail,
+        auto,
+        then,
+    } = st;
     let id = new_id();
-    let presync = input.presync.unwrap_or(check.presync);
     sqlx::query(
         "INSERT INTO env_migrations (id, env, project, from_node, to_node, phase, status, direct, presync, volumes, images, bytes_total, created_by, started_at) \
          VALUES (?, ?, ?, ?, ?, 'prepare', 'running', ?, ?, ?, ?, ?, ?, ?)",
@@ -555,25 +628,11 @@ pub async fn migrate(s: &AppState, me: &CurrentUser, sub: &str, input: MigrateIn
     .bind(serde_json::to_string(&check.volumes).unwrap_or_default())
     .bind(serde_json::to_string(&check.images).unwrap_or_default())
     .bind(check.total_bytes as i64)
-    .bind(&me.0.account)
+    .bind(&by)
     .bind(now())
     .execute(&s.db)
     .await?;
-    let codes: Vec<&str> = confirm.iter().map(|w| w.code).collect();
-    audit(
-        &s.db,
-        Some(&me.0.account),
-        "env_migrate",
-        Some(&p.id),
-        me.audit_detail(Some(&format!(
-            "{} {from_name} → {}; warnings={}",
-            e.hostname,
-            to.name,
-            if codes.is_empty() { "-".into() } else { codes.join(",") }
-        )))
-        .as_deref(),
-    )
-    .await;
+    audit(&s.db, by.as_deref(), "env_migrate", Some(&p.id), Some(&audit_detail)).await;
     let flag = Arc::new(AtomicBool::new(false));
     CANCELS.lock().unwrap_or_else(|e| e.into_inner()).insert(id.clone(), flag.clone());
     let run = Run {
@@ -585,17 +644,132 @@ pub async fn migrate(s: &AppState, me: &CurrentUser, sub: &str, input: MigrateIn
         project: p,
         kind,
         target: t,
-        gpus: check.gpus,
+        gpus,
         volumes: check.volumes,
         images: check.images,
         direct: check.direct,
         presync,
-        by: me.0.account.clone(),
+        by,
         cancel: flag,
         bps: if check.direct { DIRECT_BPS } else { RELAY_BPS },
+        auto,
+        then,
     };
     tokio::spawn(run.go());
     get_migration(s, &id).await
+}
+
+/// FR-ENV-24（ADR 0053）：部署時原節點放不下新的需求（`short`），找一台放得下的節點，
+/// 先以帶資料遷移把環境搬過去，再部署新的設定。volume 合計 1 GB 以上須擁有者確認（`t.confirm_migration`）。
+/// 回傳目前的環境（遷移已在背景開始）。
+///
+/// 回傳 boxed future：遷移完成後會再呼叫部署（`Run::deploy_next`），這裡切斷 async 的遞迴型別。
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn for_deploy<'a>(
+    s: &'a AppState,
+    p: &'a Project,
+    e: &'a Environment,
+    t: &'a Target,
+    trigger: &'a str,
+    by: Option<&'a str>,
+    kind: EnvKind,
+    short: &'a [deploy::Short],
+) -> std::pin::Pin<Box<dyn std::future::Future<Output = ApiResult<Environment>> + Send + 'a>> {
+    Box::pin(async move {
+        let what = deploy::short_text(short);
+        if e.status != "running" {
+            return Err(ApiError::Conflict(format!(
+                "這個環境所在的 Runner 節點放不下新的需求（{what}），需要遷移到其他節點；但服務目前不是運作中，無法自動遷移。\
+                 請先部署上一個可用的版本讓服務恢復運作，或降低需求。"
+            )));
+        }
+        // FR-OPS-19：有直連 IP 的環境只能搬到同一個網段群組的節點
+        let segment = super::ips::segment_for_env(s, &e.subdomain).await?;
+        let gpu = super::gpu::GpuReq {
+            needs: t.gpu.clone(),
+            exclude: super::gpu::Exclude {
+                env: Some(&e.subdomain),
+                project: None,
+                verify_of: Some(&p.id),
+            },
+        };
+        let placed = match envs::place_skip(s, t.need, None, true, &gpu, segment.as_deref(), Some(&e.node)).await {
+            Ok(x) => x,
+            Err(ApiError::Conflict(m)) => {
+                // GPU 不足時說明需求與宣告方式；其餘沿用排程的說明
+                let hint = if short.contains(&deploy::Short::Gpu) {
+                    format!("需要 {}。{}", super::gpu::describe(&t.gpu), super::gpu::HOW_TO_DECLARE)
+                } else {
+                    m
+                };
+                return Err(ApiError::Conflict(format!(
+                    "這個環境所在的 Runner 節點放不下新的需求（{what}），平臺上也沒有其他放得下的 Runner 節點。請降低需求，或請 Admin 加入節點。{hint}"
+                )));
+            }
+            Err(e) => return Err(e),
+        };
+        let Plan { check, env, target } = plan(s, &e.subdomain, &placed.node).await?;
+        if let Some(b) = check.blockers.first() {
+            return Err(ApiError::Conflict(format!(
+                "這個環境所在的 Runner 節點放不下新的需求（{what}），需要遷移到其他節點，但目前不能遷移：{}",
+                b.text
+            )));
+        }
+        let Some((mp, mt, _)) = target else {
+            return Err(ApiError::Conflict("找不到可用的設定。".into()));
+        };
+        let to = get_node(s, &placed.node).await?;
+        let volume_bytes: u64 = check.volumes.iter().map(|v| v.bytes).sum();
+        if volume_bytes >= PRESYNC_MIN && !t.confirm_migration {
+            return Err(ApiError::NeedsMigration {
+                message: format!(
+                    "這個環境所在的 Runner 節點放不下新的需求（{what}），需要先遷移到 {}：資料 {}，停機約 {}，期間網址顯示「服務遷移中」。請在專案頁確認後再部署。",
+                    to.name,
+                    gb(volume_bytes),
+                    minutes(check.downtime_secs)
+                ),
+                plan: serde_json::json!({
+                    "reasons": short.iter().map(|k| k.code()).collect::<Vec<_>>(),
+                    "to": to.name,
+                    "volume_bytes": volume_bytes,
+                    "downtime_secs": check.downtime_secs,
+                    "presync": check.presync,
+                }),
+            });
+        }
+        let codes: Vec<&str> = short.iter().map(|k| k.code()).collect();
+        let from_name = node_name(s, &env.node).await?;
+        let audit_detail = format!(
+            "{} {from_name} → {}; auto=resources({}); trigger={trigger}",
+            env.hostname,
+            to.name,
+            codes.join(",")
+        );
+        let mut next = t.clone();
+        next.migrated = true;
+        let presync = check.presync;
+        let sub = env.subdomain.clone();
+        let start = Start {
+            check,
+            env,
+            project: mp,
+            target: mt,
+            kind,
+            to,
+            presync,
+            gpus: placed.gpus,
+            by: by.map(str::to_string),
+            from_name,
+            audit_detail,
+            auto: Some(what),
+            then: Some(Then {
+                target: next,
+                trigger: trigger.to_string(),
+            }),
+        };
+        launch(s, start).await?;
+        envs::get(s, &sub).await
+    })
 }
 
 /// 一筆進行中的遷移
@@ -613,10 +787,14 @@ struct Run {
     images: Vec<SizedItem>,
     direct: bool,
     presync: bool,
-    by: String,
+    by: Option<String>,
     cancel: Arc<AtomicBool>,
     /// 實測（或估計）的傳輸速度
     bps: u64,
+    /// 自動遷移的原因（FR-ENV-24）；None 為 Admin 遷移
+    auto: Option<String>,
+    /// 遷移完成後接著部署（FR-ENV-24）
+    then: Option<Then>,
 }
 
 /// 凍結前的環境欄位（回退用）
@@ -646,10 +824,59 @@ impl Run {
         let r = self.steps().await;
         let id = self.id.clone();
         match r {
-            Ok(()) => {}
+            Ok(()) => self.deploy_next().await,
             Err(f) => self.fail(f).await,
         }
         CANCELS.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
+    }
+
+    /// 遷移的稱呼（log 用）
+    fn title(&self) -> String {
+        match &self.auto {
+            Some(what) => format!("自動遷移（原節點放不下新的需求：{what}）"),
+            None => "Admin 遷移".into(),
+        }
+    }
+
+    /// FR-ENV-24：遷移完成後，在新節點部署新的設定
+    async fn deploy_next(&self) {
+        let Some(th) = &self.then else { return };
+        let r = deploy::start_target_kind(
+            &self.s,
+            &self.project,
+            th.target.clone(),
+            &th.trigger,
+            self.by.as_deref(),
+            self.kind,
+        )
+        .await;
+        // 部署會清掉先前的 log：遷移的說明補在這次部署的開頭
+        match r {
+            Ok(_) => {
+                self.log(&format!(
+                    "原節點 {} 放不下新的需求（{}），已遷移到 {}，開始部署新的設定",
+                    self.from_name,
+                    self.auto.as_deref().unwrap_or_default(),
+                    self.to.name
+                ))
+                .await
+            }
+            Err(e) => {
+                let m = e.public_message();
+                tracing::warn!(env = %self.env.subdomain, migration = %self.id, error = %m, "deploy after migration not started");
+                self.log(&format!("已遷移到 {}，但新的設定沒有開始部署：{m}", self.to.name)).await;
+                let _ = sqlx::query("UPDATE env_migrations SET note = ? WHERE id = ?")
+                    .bind(
+                        format!("遷移完成，但新的設定沒有開始部署：{m}")
+                            .chars()
+                            .take(500)
+                            .collect::<String>(),
+                    )
+                    .bind(&self.id)
+                    .execute(&self.s.db)
+                    .await;
+            }
+        }
     }
 
     async fn phase(&self, phase: &str) {
@@ -696,7 +923,8 @@ impl Run {
         let commit = self.env.running_commit.clone().or(self.env.commit_sha.clone()).unwrap_or_default();
         // 1. 準備：建置的映像
         self.log(&format!(
-            "Admin 遷移：{} → {}（{}）",
+            "{}：{} → {}（{}）",
+            self.title(),
             self.from_name,
             self.to.name,
             if self.direct { "同網段直傳" } else { "經控制面轉送" }
@@ -872,13 +1100,14 @@ impl Run {
         t.prebuilt = built_services(&self.target.compose);
         t.migrate = true;
         t.gpu = vec![];
-        deploy::start_target_kind(s, &self.project, t, "migrate", Some(&self.by), self.kind)
+        deploy::start_target_kind(s, &self.project, t, "migrate", self.by.as_deref(), self.kind)
             .await
             .map_err(|e| Failed::Started(format!("無法在目標節點部署：{e}")))?;
         // 部署會清掉先前的 log：補一行摘要
         let vb: u64 = self.volumes.iter().map(|v| v.bytes).sum();
         self.log(&format!(
-            "Admin 遷移：{} → {}；{} 個 volume（{}）與 {} 個建置映像已同步並比對一致，在新節點啟動中",
+            "{}：{} → {}；{} 個 volume（{}）與 {} 個建置映像已同步並比對一致，在新節點啟動中",
+            self.title(),
             self.from_name,
             self.to.name,
             self.volumes.len(),
@@ -917,7 +1146,7 @@ impl Run {
         self.log(&format!("遷移完成：{} → {}", self.from_name, self.to.name)).await;
         audit(
             &s.db,
-            Some(&self.by),
+            self.by.as_deref(),
             "env_migrate_done",
             Some(&self.project.id),
             Some(&format!("{} → {}", sub, self.to.name)),
@@ -1137,7 +1366,7 @@ impl Run {
             .await;
         audit(
             &s.db,
-            Some(&self.by),
+            self.by.as_deref(),
             if cancelled { "env_migrate_canceled" } else { "env_migrate_failed" },
             Some(&self.project.id),
             Some(&format!("{sub}: {msg}")),

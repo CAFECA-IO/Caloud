@@ -888,6 +888,7 @@ async fn call(s: &AppState, me: &CurrentUser, name: &str, a: Args<'_>) -> CallRe
             let input = service::staging::StagingInput {
                 commit: a.str("commit")?.to_string(),
                 force: false,
+                confirm_migration: false,
             };
             biz(service::staging::deploy(s, me, a.str("project_id")?, input).await)
         }

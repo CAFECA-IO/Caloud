@@ -5839,7 +5839,9 @@ async fn gpu_projects_only_go_to_gpu_ready_nodes() {
     // 超過平臺上最大的一張卡 → 部署回 409
     let (st, e) = env.call("POST", &deploy, &admin, Some(json!({ "force": true }))).await;
     assert_eq!(st, StatusCode::CONFLICT, "{e}");
-    assert!(e["error"].as_str().unwrap().contains("GPU 顯示記憶體不足"), "{e}");
+    // FR-ENV-24：原節點放不下時先找其他節點，都放不下才回錯誤
+    assert!(e["error"].as_str().unwrap().contains("GPU 顯示記憶體"), "{e}");
+    assert!(e["error"].as_str().unwrap().contains("也沒有其他放得下"), "{e}");
     assert!(e["error"].as_str().unwrap().contains("gpu_memory: 12g"), "{e}");
     // 宣告量剛好等於卡的容量（16 GB）→ 放得下
     let (st, g) = env
@@ -9570,4 +9572,265 @@ async fn runner_upgrade_from_console() {
         .await
         .unwrap();
     assert!(audits >= 6, "{audits}");
+}
+
+// FR-ENV-24（ADR 0053）：部署時原節點放不下新的需求、其他節點放得下 → 先帶資料遷移再部署新的設定；
+// 沒有任何節點放得下才回 409；volume 合計 1 GB 以上須確認（`needs_migration` → `confirm_migration`）
+#[tokio::test]
+async fn deploy_migrates_when_node_cannot_fit() {
+    use caloud_runner::client::{run_once, Options};
+    use caloud_runner::envs::EnvRunner;
+    use caloud_runner::selfcheck::SelfCheck;
+    let env = Env::new().await;
+    let (admin, member) = admin_and_member(&env).await;
+    env.call(
+        "POST",
+        "/api/admin/domain-pools",
+        &admin,
+        Some(json!({ "root": "caloud.tw", "purposes": ["production", "staging", "verify"] })),
+    )
+    .await;
+    set_repo(
+        &env,
+        &[(
+            "Dockerfile",
+            "FROM nvidia/cuda:12.4.1-runtime-ubuntu22.04\nEXPOSE 8000\nCMD [\"python3\", \"-m\", \"http.server\"]\n",
+        )],
+    );
+    let (_, p) = env
+        .call(
+            "POST",
+            "/api/projects",
+            &member,
+            Some(json!({ "repo_url": "https://github.com/CAFECA-IO/infer" })),
+        )
+        .await;
+    let id = p["id"].as_str().unwrap().to_string();
+    let v = wait_project(&env, &member, &id).await;
+    let a = &v["analysis"]["result"];
+    let lows: Vec<usize> = a["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .enumerate()
+        .filter(|(_, f)| f["confidence"] == "low")
+        .map(|(i, _)| i)
+        .collect();
+    let public = a["services"][0]["name"].as_str().unwrap().to_string();
+    let (st, e) = env
+        .call(
+            "PUT",
+            &format!("/api/projects/{id}/analysis"),
+            &member,
+            Some(json!({ "public_service": public, "acknowledged": lows })),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK, "{e}");
+
+    // 每台 Runner 自己的替身 docker：volume 與映像存成檔案；有 fakesize 檔時以它當 volume 大小
+    let fake = |name: &str| {
+        let d = env.dir.join(format!("{name}-docker"));
+        std::fs::create_dir_all(d.join("vols")).unwrap();
+        std::fs::create_dir_all(d.join("images")).unwrap();
+        let p = d.join("docker.sh");
+        std::fs::write(
+            &p,
+            format!(
+                "#!/bin/sh\nD='{d}'\necho \"$*\" >> \"$D/docker.log\"\nvol=''; prev=''\nfor a in \"$@\"; do [ \"$prev\" = '-v' ] && [ -z \"$vol\" ] && vol=\"${{a%%:*}}\"; prev=\"$a\"; done\nlast=$(eval echo \\${{$#}})\n\
+                 case \"$*\" in\n\
+                 'volume ls'*) ls \"$D/vols\";;\n\
+                 'volume inspect'*) [ -f \"$D/vols/$last\" ] || exit 1; echo \"${{last%%_*}}\";;\n\
+                 'volume create'*) touch \"$D/vols/$last\";;\n\
+                 *'du -sb'*) for f in \"$D\"/vols/*; do [ -f \"$f\" ] || continue; if [ -f \"$D/fakesize\" ]; then n=$(cat \"$D/fakesize\"); else n=$(wc -c < \"$f\"); fi; echo \"$n /v/$(basename \"$f\")\"; done;;\n\
+                 *'tar --create'*) cat \"$D/vols/$vol\";;\n\
+                 *'tar --extract'*) cat > \"$D/vols/$vol\";;\n\
+                 *'cd /data'*) sha256sum < \"$D/vols/$vol\";;\n\
+                 'image ls --format {{{{.Repository}}}}:{{{{.Tag}}}} --filter'*) ls \"$D/images\" | sed 's#__#/#g';;\n\
+                 'image inspect --format {{{{.Size}}}}'*) echo 1234;;\n\
+                 'save '*) cat \"$D/images/$(echo \"$2\" | sed 's#/#__#g')\";;\n\
+                 'load') cat > \"$D/img.tmp\"; n=$(head -1 \"$D/img.tmp\"); mv \"$D/img.tmp\" \"$D/images/$(echo \"$n\" | sed 's#/#__#g')\"; echo \"Loaded image: $n\";;\n\
+                 *' ps '*) echo '{{\"Service\":\"web\",\"Name\":\"caloud-x-web-1\",\"Image\":\"img\",\"State\":\"running\",\"Health\":\"\"}}';;\n\
+                 esac\nexit 0\n",
+                d = d.display()
+            ),
+        )
+        .unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        (p.display().to_string(), d)
+    };
+    let smoke = smoke_server().await;
+    // 節點帶一張指定大小的 GPU（測試主機沒有 nvidia-smi，直接寫進節點規格）
+    let start = |name: &'static str, card_mb: u64| {
+        let env = &env;
+        let admin = admin.clone();
+        let smoke = smoke.clone();
+        let (docker, d) = fake(name);
+        async move {
+            let (_, jt) = env.call("POST", "/api/admin/nodes/join-tokens", &admin, Some(json!({}))).await;
+            let mut runner = EnvRunner::new(docker, env.dir.join(name), vec!["1.1.1.1".into()]);
+            runner.git_bin = env.dir.join("fake-git.sh").display().to_string();
+            runner.smoke_target = Some(smoke);
+            let opts = Options {
+                server: env.base.clone(),
+                join_token: Some(jt["token"].as_str().unwrap().to_string()),
+                name: name.into(),
+                state_dir: env.dir.join(name),
+                envs: runner,
+                check: SelfCheck {
+                    gvisor: true,
+                    isolation: true,
+                    buildkit: true,
+                    reason: None,
+                    gpu_ready: true,
+                    gpu_check: None,
+                },
+                ips: Default::default(),
+                upgrader: Default::default(),
+            };
+            let agent = tokio::spawn(async move { run_once(&opts).await });
+            let node = wait_node(env, &admin, name, "active").await;
+            sqlx::query("UPDATE nodes SET specs = json_set(specs, '$.gpus', json(?)) WHERE name = ?")
+                .bind(json!([{ "name": "GPU", "memory_mb": card_mb }]).to_string())
+                .bind(name)
+                .execute(&env.db)
+                .await
+                .unwrap();
+            (agent, node["id"].as_str().unwrap().to_string(), d)
+        }
+    };
+    let deploy = format!("/api/projects/{id}/deploy");
+    let gpu_url = format!("/api/projects/{id}/gpu");
+    let set_gpu = |mb: u64| {
+        let env = &env;
+        let (member, gpu_url, public) = (member.clone(), gpu_url.clone(), public.clone());
+        async move {
+            let (st, g) = env
+                .call(
+                    "PUT",
+                    &gpu_url,
+                    &member,
+                    Some(json!({ "services": [{ "service": public, "memory_mb": mb }] })),
+                )
+                .await;
+            assert_eq!(st, StatusCode::OK, "{g}");
+        }
+    };
+    // 這個環境成功的部署（不含遷移自己的那一次）筆數
+    let deployed = |sub: String, want: i64| {
+        let env = &env;
+        async move {
+            for _ in 0..600 {
+                let n: i64 =
+                    sqlx::query_scalar("SELECT COUNT(*) FROM deployments WHERE env = ? AND trigger = 'forced' AND status = 'success'")
+                        .bind(&sub)
+                        .fetch_one(&env.db)
+                        .await
+                        .unwrap();
+                if n == want {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            panic!("deployment {want} never finished");
+        }
+    };
+    let node_of = |sub: String| {
+        let env = &env;
+        async move {
+            sqlx::query_scalar::<_, String>("SELECT n.name FROM environments e JOIN nodes n ON n.id = e.node WHERE e.subdomain = ?")
+                .bind(&sub)
+                .fetch_one(&env.db)
+                .await
+                .unwrap()
+        }
+    };
+
+    // 節點 A（16 GB 的卡）：第一次部署，獨占整張卡
+    let (_agent_a, node_a, dir_a) = start("runner-a", 16384).await;
+    let (st, d) = env.call("POST", &deploy, &admin, Some(json!({ "force": true }))).await;
+    assert_eq!(st, StatusCode::ACCEPTED, "{d}");
+    let d = wait_deploy(&env, &member, &id, |d| d["status"] == "running" && d["stage"] == "done").await;
+    let sub = d["subdomain"].as_str().unwrap().to_string();
+    assert_eq!(d["node"], node_a.as_str());
+    deployed(sub.clone(), 1).await;
+    let tag = format!("caloud-env/{sub}/{public}:98b705d01234");
+    std::fs::write(dir_a.join("images").join(tag.replace('/', "__")), format!("{tag}\nlayers")).unwrap();
+
+    // 需求提高到 20 GB：A 放不下，平臺上也沒有其他節點 → 409，服務不受影響
+    set_gpu(20480).await;
+    let (st, e) = env.call("POST", &deploy, &admin, Some(json!({ "force": true }))).await;
+    assert_eq!(st, StatusCode::CONFLICT, "{e}");
+    let msg = e["error"].as_str().unwrap();
+    assert!(msg.contains("GPU 顯示記憶體") && msg.contains("也沒有其他放得下"), "{e}");
+    assert!(e.get("needs_migration").is_none(), "{e}");
+    assert_eq!(node_of(sub.clone()).await, "runner-a");
+
+    // 節點 B（24 GB 的卡）加入：沒有 volume → 直接遷移到 B，再部署新的設定
+    let (_agent_b, _node_b, dir_b) = start("runner-b", 24576).await;
+    let (st, d) = env.call("POST", &deploy, &admin, Some(json!({ "force": true }))).await;
+    assert_eq!(st, StatusCode::ACCEPTED, "{d}");
+    deployed(sub.clone(), 2).await;
+    assert_eq!(node_of(sub.clone()).await, "runner-b");
+    let gpus: String = sqlx::query_scalar("SELECT gpus FROM environments WHERE subdomain = ?")
+        .bind(&sub)
+        .fetch_one(&env.db)
+        .await
+        .unwrap();
+    assert!(gpus.contains("20480"), "新節點依新的需求分卡：{gpus}");
+    let o = std::fs::read_to_string(env.dir.join(format!("runner-b/envs/{sub}/caloud.override.yml"))).unwrap();
+    assert!(o.contains("caloud.dev/gpu=0") && o.contains("CALOUD_GPU_MEMORY_MB=20480"), "{o}");
+    assert!(dir_b.join("images").join(tag.replace('/', "__")).exists(), "建置映像搬過去");
+    let (_, v) = env.call("GET", &format!("/api/projects/{id}"), &member, None).await;
+    let logs = v["deployment"]["logs"].to_string();
+    assert!(logs.contains("放不下新的需求") && logs.contains("runner-b"), "{logs}");
+    let details: Vec<String> = sqlx::query_scalar("SELECT detail FROM audit_log WHERE action = 'env_migrate' ORDER BY rowid")
+        .fetch_all(&env.db)
+        .await
+        .unwrap();
+    assert_eq!(details.len(), 1, "{details:?}");
+    assert!(
+        details[0].contains("runner-a → runner-b") && details[0].contains("auto=resources(gpu)"),
+        "{details:?}"
+    );
+
+    // 節點 C（48 GB 的卡）加入；B 上有 1.5 GB 的 volume：需求提高到 40 GB → 需要確認
+    let (_agent_c, _node_c, dir_c) = start("runner-c", 49152).await;
+    let vol = format!("caloud-env-{sub}_models");
+    std::fs::write(dir_b.join("vols").join(&vol), "model weights").unwrap();
+    std::fs::write(dir_b.join("fakesize"), "1610612736").unwrap();
+    set_gpu(40960).await;
+    let (st, e) = env.call("POST", &deploy, &admin, Some(json!({ "force": true }))).await;
+    assert_eq!(st, StatusCode::CONFLICT, "{e}");
+    let plan = &e["needs_migration"];
+    assert_eq!(plan["to"], "runner-c", "{e}");
+    assert_eq!(plan["reasons"], json!(["gpu"]), "{e}");
+    assert_eq!(plan["volume_bytes"], 1610612736u64, "{e}");
+    assert!(plan["downtime_secs"].as_u64().unwrap() >= 90, "{e}");
+    assert!(e["error"].as_str().unwrap().contains("確認"), "{e}");
+    assert_eq!(node_of(sub.clone()).await, "runner-b", "沒有確認前不遷移");
+
+    // 確認後：帶資料遷移到 C，再部署新的設定
+    let (st, d) = env
+        .call("POST", &deploy, &admin, Some(json!({ "force": true, "confirm_migration": true })))
+        .await;
+    assert_eq!(st, StatusCode::ACCEPTED, "{d}");
+    deployed(sub.clone(), 3).await;
+    assert_eq!(node_of(sub.clone()).await, "runner-c");
+    assert_eq!(std::fs::read_to_string(dir_c.join("vols").join(&vol)).unwrap(), "model weights");
+    let o = std::fs::read_to_string(env.dir.join(format!("runner-c/envs/{sub}/caloud.override.yml"))).unwrap();
+    assert!(o.contains("CALOUD_GPU_MEMORY_MB=40960"), "{o}");
+    let (_, l) = env
+        .call("GET", &format!("/api/admin/environments/{sub}/migrations"), &admin, None)
+        .await;
+    assert_eq!(l[0]["status"], "done", "{l}");
+    assert_eq!(l[0]["presync"], true, "1 GB 以上先預同步：{l}");
+    let actions: Vec<String> = sqlx::query_scalar("SELECT action FROM audit_log WHERE action LIKE 'env_migrate%' ORDER BY rowid")
+        .fetch_all(&env.db)
+        .await
+        .unwrap();
+    assert_eq!(actions, ["env_migrate", "env_migrate_done", "env_migrate", "env_migrate_done"]);
 }

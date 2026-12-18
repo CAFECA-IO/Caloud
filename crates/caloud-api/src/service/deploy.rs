@@ -72,6 +72,10 @@ pub(crate) struct Target {
     pub migrate: bool,
     /// 同上：原本從儲存庫建置的服務（注入變數用）
     pub prebuilt: Vec<String>,
+    /// 擁有者已確認遷移（FR-ENV-24，ADR 0053）：原節點放不下、volume 合計 1 GB 以上時才需要
+    pub confirm_migration: bool,
+    /// 這次部署接在自動遷移之後（FR-ENV-24）：新節點仍放不下時回錯誤，不再遷移
+    pub migrated: bool,
 }
 
 /// 設定指紋（ADR 0024）：有效 compose（編輯過的優先）、compose 目錄、對外服務。
@@ -179,6 +183,8 @@ pub(crate) fn target_for(p: &Project, c: &AnalysisRow, commit: String, pending_c
         pending_changes,
         migrate: false,
         prebuilt: vec![],
+        confirm_migration: false,
+        migrated: false,
     })
 }
 
@@ -330,6 +336,9 @@ pub struct DeployInput {
     /// 部署指定版本（ADR 0024）：已通過驗證或曾成功上線的 commit
     #[serde(default)]
     pub commit: Option<String>,
+    /// 原節點放不下、需要遷移時的確認（FR-ENV-24，ADR 0053）
+    #[serde(default)]
+    pub confirm_migration: bool,
 }
 
 /// 指定版本使用的設定（ADR 0024）：最近一次通過驗證所用的解析；沒有時用曾成功部署時的解析。
@@ -377,7 +386,8 @@ pub async fn deploy(s: &AppState, me: &CurrentUser, id: &str, input: DeployInput
             return Err(ApiError::BadRequest("commit 需為 40 碼的 sha。".into()));
         }
         let (row, rollback) = analysis_for_commit(s, &p.id, commit).await?;
-        let t = target_for(&p, &row, commit.to_string(), false)?;
+        let mut t = target_for(&p, &row, commit.to_string(), false)?;
+        t.confirm_migration = input.confirm_migration;
         let env = start_target(s, &p, t, "manual", Some(&me.0.account)).await?;
         let detail = format!(
             "{} {}{}",
@@ -414,7 +424,9 @@ pub async fn deploy(s: &AppState, me: &CurrentUser, id: &str, input: DeployInput
             return Ok(json!({ "verification": v }));
         }
     }
-    let env = start(s, &p, if input.force { "forced" } else { "manual" }, Some(&me.0.account)).await?;
+    let mut t = target(s, &p).await?;
+    t.confirm_migration = input.confirm_migration;
+    let env = start_target(s, &p, t, if input.force { "forced" } else { "manual" }, Some(&me.0.account)).await?;
     let detail = format!(
         "{} {}{}",
         env.hostname,
@@ -473,13 +485,7 @@ pub(crate) async fn verify_after_push(s: &AppState, project: &str) {
     }
 }
 
-/// 以確認的設定開始部署；`trigger`：`manual`、`forced`、`push`（ADR 0023 部署紀錄）
-pub(crate) async fn start(s: &AppState, p: &Project, trigger: &str, by: Option<&str>) -> ApiResult<Environment> {
-    let t = target(s, p).await?;
-    start_target(s, p, t, trigger, by).await
-}
-
-/// 以指定的部署內容開始部署
+/// 以指定的部署內容開始部署；`trigger`：`manual`、`forced`、`push` 等（ADR 0023 部署紀錄）
 pub(crate) async fn start_target(s: &AppState, p: &Project, t: Target, trigger: &str, by: Option<&str>) -> ApiResult<Environment> {
     start_target_kind(s, p, t, trigger, by, EnvKind::Production).await
 }
@@ -542,31 +548,20 @@ pub(crate) async fn start_target_kind(
             if !s.agents.is_connected(&e.node) {
                 return Err(conflict("環境所在的 Runner 節點離線，請稍後再試。"));
             }
-            if !t.gpu.is_empty() && !envs::gpu_ready(s, &e.node).await? {
-                return Err(conflict("服務宣告了 GPU，但這個環境所在的 Runner 節點沒有可用的 GPU。"));
-            }
-            // ADR 0047：留在原節點重新分卡（扣掉自己原本的配置）；Admin 遷移時允許沿用超額的分卡（ADR 0048）
-            let gpus = if t.gpu.is_empty() {
-                vec![]
+            // FR-ENV-24（ADR 0053）：原節點放不下新的需求時，遷移到放得下的節點再部署。
+            // 帶資料遷移自己的部署（trigger = migrate）沿用遷移時為目標節點算好的分卡（ADR 0048、0049）。
+            let gpus = if trigger == "migrate" {
+                e.gpus.clone()
             } else {
-                let n = super::admin::get_node(s, &e.node).await?;
-                let ex = super::gpu::Exclude {
-                    env: Some(&e.subdomain),
-                    project: None,
-                    verify_of: Some(&p.id),
-                };
-                let cards = super::gpu::cards(s, &e.node, &n.specs, ex).await?;
-                match caloud_core::placement::assign_gpus(&cards, &t.gpu) {
-                    Some(a) => a,
-                    None if trigger == "migrate" && !e.gpus.is_empty() => e.gpus.clone(),
-                    None => {
+                match fit_here(s, p, &e, &t).await? {
+                    Ok(gpus) => gpus,
+                    Err(short) if t.migrated => {
                         return Err(conflict(format!(
-                            "這個環境所在的 Runner 節點 {} 的 GPU 顯示記憶體不足：需要 {}。請 Admin 把環境遷移到其他節點，或降低需求。{}",
-                            n.name,
-                            super::gpu::describe(&t.gpu),
-                            super::gpu::HOW_TO_DECLARE
+                            "環境已遷移，但新的節點仍放不下新的需求（{}）。請稍後再部署一次，或降低需求。",
+                            short_text(&short)
                         )))
                     }
+                    Err(short) => return super::migrate::for_deploy(s, p, &e, &t, trigger, by, kind, &short).await,
                 }
             };
             sqlx::query(
@@ -717,6 +712,95 @@ pub(crate) async fn start_target_kind(
         },
     );
     envs::get(s, &env.subdomain).await
+}
+
+/// 原節點放不下的資源種類（FR-ENV-24）
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Short {
+    Gpu,
+    Cpu,
+    Memory,
+}
+
+impl Short {
+    pub(crate) fn code(self) -> &'static str {
+        match self {
+            Short::Gpu => "gpu",
+            Short::Cpu => "cpu",
+            Short::Memory => "memory",
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Short::Gpu => "GPU 顯示記憶體",
+            Short::Cpu => "CPU",
+            Short::Memory => "記憶體",
+        }
+    }
+}
+
+pub(crate) fn short_text(short: &[Short]) -> String {
+    short.iter().map(|k| k.label()).collect::<Vec<_>>().join("、")
+}
+
+/// CPU 與記憶體：需求比環境目前的配置多時，才檢查原節點扣掉自己之後放不放得下（FR-ENV-24）。
+/// 需求沒有增加時不檢查：原本就超額配置的節點，照舊可以重新部署。
+pub(crate) fn short_resources(
+    allocatable: caloud_core::placement::Resources,
+    allocated: caloud_core::placement::Resources,
+    own: caloud_core::placement::Resources,
+    need: caloud_core::placement::Resources,
+) -> Vec<Short> {
+    let free = allocatable.minus(allocated.minus(own));
+    let mut out = Vec::new();
+    if need.cpu_millis > own.cpu_millis && free.cpu_millis < need.cpu_millis {
+        out.push(Short::Cpu);
+    }
+    if need.memory_bytes > own.memory_bytes && free.memory_bytes < need.memory_bytes {
+        out.push(Short::Memory);
+    }
+    out
+}
+
+/// 原節點是否放得下新的需求（FR-ENV-24，ADR 0053）：放得下時回傳 GPU 分卡（ADR 0047，扣掉自己原本的配置），
+/// 放不下時回傳不足的資源種類
+async fn fit_here(
+    s: &AppState,
+    p: &Project,
+    e: &Environment,
+    t: &Target,
+) -> ApiResult<Result<Vec<caloud_core::agent::GpuAssign>, Vec<Short>>> {
+    let n = super::admin::get_node(s, &e.node).await?;
+    let mut short = Vec::new();
+    let mut gpus = vec![];
+    if !t.gpu.is_empty() {
+        let assigned = if n.specs.gpu_ready {
+            let ex = super::gpu::Exclude {
+                env: Some(&e.subdomain),
+                project: None,
+                verify_of: Some(&p.id),
+            };
+            let cards = super::gpu::cards(s, &e.node, &n.specs, ex).await?;
+            caloud_core::placement::assign_gpus(&cards, &t.gpu)
+        } else {
+            None
+        };
+        match assigned {
+            Some(a) => gpus = a,
+            None => short.push(Short::Gpu),
+        }
+    }
+    let (cpu, mem): (i64, i64) = sqlx::query_as("SELECT cpu_millis, memory_bytes FROM environments WHERE subdomain = ?")
+        .bind(&e.subdomain)
+        .fetch_one(&s.db)
+        .await?;
+    let own = caloud_core::placement::Resources {
+        cpu_millis: cpu.max(0) as u64,
+        memory_bytes: mem.max(0) as u64,
+    };
+    short.extend(short_resources(n.allocatable, n.allocated, own, t.need));
+    Ok(if short.is_empty() { Ok(gpus) } else { Err(short) })
 }
 
 /// 排程的 GPU 需求（ADR 0047）：同一個專案的驗證與 production／staging 互不計入（`verify`：為驗證排程）
@@ -1081,6 +1165,29 @@ mod tests {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     // ADR 0018：任何 HTTP 回應即通過；非 HTTP 或連不上則不通過
+    // FR-ENV-24：需求增加且原節點扣掉自己之後放不下才算不足；沒有增加時不檢查
+    #[test]
+    fn short_resources_only_when_need_grows_beyond_node() {
+        use super::{short_resources, short_text, Short};
+        use caloud_core::placement::Resources as R;
+        let r = |c, m| R {
+            cpu_millis: c,
+            memory_bytes: m,
+        };
+        let gib = 1u64 << 30;
+        // 節點 4 核 8 GB，已配置 3 核 6 GB，其中自己 1 核 1 GB
+        let (cap, used, own) = (r(4000, 8 * gib), r(3000, 6 * gib), r(1000, gib));
+        assert_eq!(short_resources(cap, used, own, r(2000, 3 * gib)), vec![]);
+        assert_eq!(short_resources(cap, used, own, r(2001, 3 * gib)), vec![Short::Cpu]);
+        assert_eq!(short_resources(cap, used, own, r(2000, 3 * gib + 1)), vec![Short::Memory]);
+        assert_eq!(short_resources(cap, used, own, r(4000, 8 * gib)), vec![Short::Cpu, Short::Memory]);
+        // 原本就超額配置：需求沒有增加時照舊可以部署
+        let over = r(9000, 20 * gib);
+        assert_eq!(short_resources(cap, over, own, own), vec![]);
+        assert_eq!(short_resources(cap, over, own, r(1001, gib)), vec![Short::Cpu]);
+        assert_eq!(short_text(&[Short::Gpu, Short::Memory]), "GPU 顯示記憶體、記憶體");
+    }
+
     #[tokio::test]
     async fn probe_accepts_any_http_response() {
         let serve = |reply: &'static [u8]| async move {
