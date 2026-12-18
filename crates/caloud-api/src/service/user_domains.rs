@@ -924,8 +924,24 @@ async fn finish_target(s: &AppState, me: &CurrentUser, hostname: &str, detail: &
 pub async fn create_host(s: &AppState, me: &CurrentUser, domain: &str, hostname: &str, target: HostTarget) -> ApiResult<Host> {
     let root = owned_root(s, me, domain).await?;
     let hostname = normalize_hostname(hostname)?;
+    // 根網域（托管網域本身）一直在主機名稱列表中，「新增」它就是設定它的指向
+    if hostname == root.hostname {
+        if root.project.is_some() {
+            return Err(conflict(format!(
+                "{} 已經指向專案；要改指請在主機名稱列表中點選它。",
+                root.hostname
+            )));
+        }
+        if target.project_id.is_none() {
+            return Err(bad("請選擇要指到的專案環境。"));
+        }
+        return set_host(s, me, &root.hostname, target).await;
+    }
     if !is_under(&hostname, &root.hostname) {
-        return Err(bad(format!("主機名稱必須是 {0} 的子網域，例如 app.{0}。", root.hostname)));
+        return Err(bad(format!(
+            "主機名稱必須是 {0} 本身或它的子網域，例如 {0} 或 app.{0}。",
+            root.hostname
+        )));
     }
     check_available(s, &hostname, false, root.pool.is_some()).await?;
     if !me.role().is_admin() {

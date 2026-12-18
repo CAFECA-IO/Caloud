@@ -2439,7 +2439,7 @@ async function openHost(d, hostname) {
   const draw = () => {
     const projOpts = `<option value="">（不指向）</option>` + targets.map((p) => `<option value="${esc(p.id)}" ${p.id === h?.project ? "selected" : ""}>${esc(p.name)}</option>`).join("");
     dr.body.innerHTML = `<div class="l-stack">
-      ${h ? "" : `<label class="c-field"><span class="c-field__label">主機名稱</span><input class="c-input u-mono" id="mh-host" placeholder="app.${esc(d.hostname)}" autocomplete="off" autocapitalize="off" spellcheck="false"><span class="c-field__hint">必須是 ${esc(d.hostname)} 的子網域。</span></label>`}
+      ${h ? "" : `<label class="c-field"><span class="c-field__label">主機名稱</span><input class="c-input u-mono" id="mh-host" placeholder="app.${esc(d.hostname)}" autocomplete="off" autocapitalize="off" spellcheck="false"><span class="c-field__hint">可以是 ${esc(d.hostname)} 本身（根網域）或它的子網域，例如 www.${esc(d.hostname)}。</span></label>`}
       <label class="c-field"><span class="c-field__label">專案</span><select class="c-select" id="mh-proj">${projOpts}</select>${targets.length ? "" : '<span class="c-field__hint">還沒有已部署的專案。先部署專案，再回來指向。</span>'}</label>
       <div class="l-grid" id="mh-target">
         <label class="c-field"><span class="c-field__label">環境</span><select class="c-select" id="mh-env"></select></label>

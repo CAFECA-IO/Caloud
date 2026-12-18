@@ -225,7 +225,7 @@
 
 **DELETE /api/my/domains/{domain}** → `204`；其下主機名稱一併刪除並立即停止轉發。
 
-**POST /api/my/domains/{domain}/hosts** `{ "hostname": "api.example.com", …HostTarget }` → `201 Host`；主機名稱必須是托管網域的子網域；可同時帶指向。`409` 已存在或超過上限。
+**POST /api/my/domains/{domain}/hosts** `{ "hostname": "api.example.com", …HostTarget }` → `201 Host`；主機名稱必須是托管網域本身或它的子網域；可同時帶指向。托管網域本身（根網域）一直在 `hosts` 列表中，對它「新增」等同設定指向（必須帶 `project_id`，否則 `400`；已指向時 `409`，改指用 `PUT /api/my/hosts/{hostname}`），不計入主機名稱上限。`409` 已存在或超過上限。
 
 **PUT /api/my/hosts/{hostname}** `HostTarget` → `200 Host`
 

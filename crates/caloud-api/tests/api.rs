@@ -7584,7 +7584,7 @@ async fn user_hosts_domain_and_points_hosts_at_own_project() {
     let hosts = "/api/my/domains/example.com/hosts";
     for (body, why) in [
         (json!({ "hostname": "api.elsewhere.com" }), "不在托管網域之下"),
-        (json!({ "hostname": "example.com" }), "托管網域本身"),
+        (json!({ "hostname": "example.com" }), "根網域要選擇專案"),
         (json!({ "hostname": "api.example.com", "project_id": "p-theirs" }), "別人的專案"),
         (
             json!({ "hostname": "api.example.com", "project_id": "p-mine", "env": "staging" }),
@@ -7631,13 +7631,36 @@ async fn user_hosts_domain_and_points_hosts_at_own_project() {
     let up = env.routes.lookup_route("api.example.com").unwrap();
     assert_eq!(up.target, "http://10.240.1.11:8080");
     assert_eq!(up.node.as_deref(), Some("n-ud"));
-    // 托管網域本身指到對外服務
+    // 托管網域本身（根網域）可從「新增主機名稱」指到對外服務
+    let (st, h) = env
+        .call(
+            "POST",
+            hosts,
+            &member,
+            Some(json!({ "hostname": "Example.com.", "project_id": "p-mine" })),
+        )
+        .await;
+    assert!(st.is_success(), "{h}");
+    assert_eq!(
+        (h["hostname"].as_str(), h["apex"].as_bool()),
+        (Some("example.com"), Some(true)),
+        "{h}"
+    );
+    assert_eq!(env.routes.lookup("example.com").as_deref(), Some("http://10.240.1.10:3000"));
+    // 已指向時再「新增」→ 409，改指用 PUT
+    let (st, e) = env
+        .call(
+            "POST",
+            hosts,
+            &member,
+            Some(json!({ "hostname": "example.com", "project_id": "p-mine" })),
+        )
+        .await;
+    assert_eq!(st, StatusCode::CONFLICT, "{e}");
     let (st, h) = env
         .call("PUT", "/api/my/hosts/example.com", &member, Some(json!({ "project_id": "p-mine" })))
         .await;
     assert_eq!(st, StatusCode::OK, "{h}");
-    assert_eq!(h["apex"], true);
-    assert_eq!(env.routes.lookup("example.com").as_deref(), Some("http://10.240.1.10:3000"));
     // 直通：443 依 SNI 轉到服務的 tls_port，80 仍照 port 轉發
     let (st, _) = env
         .call(

@@ -473,7 +473,7 @@ Admin 可以把環境搬到另一台 Runner 節點，例如節點要維護、換
 - **托管自己的網域**：按「托管網域」輸入 `example.com`，到 DNS 服務商新增畫面上的 TXT 紀錄後按「驗證」。驗證一次，底下的子網域都不必再驗證。
 - **申請 caloud.tw 子網域**：按「申請 caloud.tw 子網域」輸入名稱，畫面即時顯示能否申請、屬於哪個等級與剩餘配額。申請後不需要驗證，也不需要設定 DNS 或憑證。
 
-接著在網域下「新增主機名稱」（網域本身或 `api.example.com`、`api.<名稱>.caloud.tw` 等），選擇要指到的專案、環境（production／staging）、服務與 port：
+接著在網域下「新增主機名稱」（網域本身，也就是根網域，例如 `example.com`；或 `api.example.com`、`api.<名稱>.caloud.tw` 等），選擇要指到的專案、環境（production／staging）、服務與 port：
 
 - 自己的網域依畫面設定 DNS：子網域用 CNAME 指向環境的平臺網址，根網域用 A／AAAA。DNS 指到 Caloud 後自動申請 HTTPS 憑證，HTTP 轉 HTTPS。
 - 改指向不必重新驗證或重新部署，約 1 秒內生效。
