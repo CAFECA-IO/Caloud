@@ -112,6 +112,16 @@ pub async fn verifications(
 }
 
 /// ADR 0023
+/// FR-APP-19：環境的容器與 log
+pub async fn container_logs(
+    State(s): State<AppState>,
+    me: CurrentUser,
+    Path(id): Path<String>,
+    axum::extract::Query(q): axum::extract::Query<crate::service::container_logs::LogsQuery>,
+) -> ApiResult<Json<caloud_core::agent::ContainerLogs>> {
+    Ok(Json(crate::service::container_logs::logs(&s, &me, &id, q).await?))
+}
+
 pub async fn deployments(
     State(s): State<AppState>,
     me: CurrentUser,

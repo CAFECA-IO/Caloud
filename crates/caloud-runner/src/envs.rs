@@ -352,7 +352,7 @@ impl EnvRunner {
     }
 
     /// 目前執行中的 slot（ADR 0031）：`b` 或 `a`（沒有記錄）
-    fn slot_b_active(&self, env_id: &str) -> bool {
+    pub(crate) fn slot_b_active(&self, env_id: &str) -> bool {
         std::fs::read_to_string(self.dir.join(env_id).join("slot")).is_ok_and(|s| s.trim() == "b")
     }
 

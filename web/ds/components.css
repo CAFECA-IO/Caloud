@@ -489,3 +489,128 @@ a.c-stat:hover, button.c-stat:hover { border-color: var(--color-border-strong); 
 .c-stat--danger { border-color: var(--color-danger); background: var(--color-danger-subtle); }
 .c-stat--danger .c-stat__value { color: var(--color-danger); }
 @media (max-width: 640px) { .c-resource { grid-template-columns: 4em minmax(0, 1fr); } .c-resource__value { grid-column: 1 / -1; text-align: left; } }
+
+/* RepoPicker：匯入專案的儲存庫選擇器（可搜尋清單，FR-GH-01） */
+.c-repopicker { display: grid; gap: var(--space-3); }
+.c-repopicker__accounts { display: flex; gap: var(--space-2); overflow-x: auto; padding-bottom: 2px; }
+.c-repopicker__account { flex: none; display: inline-flex; align-items: center; gap: var(--space-2); min-height: 32px; padding: 0 var(--space-3); border: var(--border-strong); border-radius: 999px; background: var(--color-surface); font: inherit; font-size: var(--text-sm); color: var(--color-text); cursor: pointer; }
+.c-repopicker__account:hover { background: var(--color-surface-hover); }
+.c-repopicker__account.is-active { border-color: var(--color-accent); background: var(--color-accent-subtle); color: var(--color-accent); font-weight: var(--weight-semibold); }
+.c-repopicker__account-count { font-size: var(--text-xs); color: var(--color-text-subtle); font-weight: var(--weight-regular); }
+.c-repopicker__account.is-active .c-repopicker__account-count { color: var(--color-accent); }
+.c-repopicker__search { position: relative; }
+.c-repopicker__search .c-icon { position: absolute; left: var(--space-3); top: 50%; transform: translateY(-50%); color: var(--color-text-subtle); pointer-events: none; }
+.c-repopicker__search .c-input { width: 100%; padding-left: calc(var(--space-3) * 2 + 16px); padding-right: 72px; }
+.c-repopicker__count { position: absolute; right: var(--space-3); top: 50%; transform: translateY(-50%); font-size: var(--text-xs); color: var(--color-text-subtle); font-variant-numeric: tabular-nums; pointer-events: none; }
+.c-repopicker__toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-3); }
+.c-repopicker__sort { margin-left: auto; display: inline-flex; align-items: center; gap: var(--space-2); font-size: var(--text-xs); color: var(--color-text-muted); }
+.c-repopicker__sort .c-select { width: auto; min-height: 28px; font-size: var(--text-xs); }
+.c-repopicker__box { border: var(--border); border-radius: var(--radius-card); overflow: clip; }
+.c-repopicker__list { max-height: 420px; overflow-y: auto; }
+.c-repopicker__list.is-compact { max-height: 264px; }
+.c-repopicker__item { display: flex; align-items: flex-start; gap: var(--space-3); width: 100%; padding: var(--space-3) var(--space-4); border: 0; border-bottom: var(--border); background: none; font: inherit; color: inherit; text-align: left; cursor: pointer; }
+.c-repopicker__item:last-child { border-bottom: 0; }
+.c-repopicker__item:hover { background: var(--color-surface-hover); }
+.c-repopicker__item.is-active { background: var(--color-accent-subtle); }
+.c-repopicker__icon { flex: none; display: grid; place-items: center; width: 32px; height: 32px; border-radius: var(--radius-control); background: var(--color-success-subtle); color: var(--color-success); }
+.c-repopicker__icon--private { background: var(--color-warning-subtle); color: var(--color-warning); }
+.c-repopicker__main { flex: 1; min-width: 0; display: grid; gap: 2px; }
+.c-repopicker__name { display: flex; align-items: center; gap: var(--space-2); min-width: 0; font-family: var(--font-mono); font-size: var(--text-sm); }
+.c-repopicker__name > span:first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.c-repopicker__name b { font-weight: var(--weight-semibold); color: var(--color-text); }
+.c-repopicker__name mark { background: var(--color-warning-subtle); color: var(--color-warning); border-radius: 2px; }
+.c-repopicker__owner { color: var(--color-text-subtle); }
+.c-repopicker__desc { font-size: var(--text-xs); color: var(--color-text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.c-repopicker__meta { display: flex; flex-wrap: wrap; gap: var(--space-3); font-size: var(--text-xs); color: var(--color-text-subtle); }
+.c-repopicker__radio { flex: none; display: grid; place-items: center; width: 18px; height: 18px; margin-top: 7px; border: 1.5px solid var(--color-border-strong); border-radius: 50%; color: transparent; }
+.c-repopicker__item.is-active .c-repopicker__radio { border-color: var(--color-accent); background: var(--color-accent); color: var(--color-on-accent); }
+.c-repopicker__radio .c-icon { width: 12px; height: 12px; }
+.c-repopicker__foot { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-3); padding: var(--space-2) var(--space-4); border-top: var(--border); background: var(--color-surface-sunken); font-size: var(--text-xs); color: var(--color-text-muted); }
+.c-repopicker__link { padding: 0; border: 0; background: none; font: inherit; font-weight: var(--weight-semibold); color: var(--color-accent); cursor: pointer; }
+.c-repopicker__link:hover { color: var(--color-accent-hover); }
+.c-repopicker__empty { display: grid; justify-items: center; gap: var(--space-2); padding: var(--space-6) var(--space-5); text-align: center; font-size: var(--text-sm); color: var(--color-text-muted); }
+.c-repopicker__empty strong { font-size: var(--text-lg); color: var(--color-text); }
+
+/* LogView：容器 log 檢視器（左側容器清單＋右側深色內容區，FR-APP-19） */
+.c-logview { display: flex; min-height: 560px; height: calc(100vh - 260px); background: var(--color-surface); border: var(--border); border-radius: var(--radius-card); box-shadow: var(--shadow-card); overflow: clip; }
+.c-logview--drawer { height: calc(100vh - 230px); min-height: 420px; border: 0; border-radius: 0; box-shadow: none; flex-direction: column; }
+.c-logview__list { flex: none; width: 272px; display: flex; flex-direction: column; border-right: var(--border); }
+.c-logview__list-head { display: flex; align-items: baseline; justify-content: space-between; gap: var(--space-2); padding: var(--space-4) var(--space-4) var(--space-2); font-size: var(--text-xs); color: var(--color-text-subtle); }
+.c-logview__list-head strong { font-size: var(--text-sm); color: var(--color-text-muted); }
+.c-logview__items { flex: 1; overflow-y: auto; display: grid; align-content: start; gap: 2px; padding: 0 var(--space-2) var(--space-2); }
+.c-logview__item { display: flex; align-items: center; gap: var(--space-3); width: 100%; padding: var(--space-2) var(--space-3); border: 0; border-radius: var(--radius-control); background: none; font: inherit; color: var(--color-text); text-align: left; cursor: pointer; }
+.c-logview__item:hover { background: var(--color-surface-hover); }
+.c-logview__item.is-active { background: var(--color-accent-subtle); }
+.c-logview__item.is-active .c-logview__name { color: var(--color-accent); }
+.c-logview__dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--color-success); }
+.c-logview__dot--warning { background: var(--color-warning); }
+.c-logview__dot--danger { background: var(--color-danger); }
+.c-logview__dot--muted { background: var(--color-border-strong); }
+.c-logview__text { flex: 1; min-width: 0; display: grid; gap: 1px; }
+.c-logview__name { font-family: var(--font-mono); font-size: var(--text-sm); font-weight: var(--weight-semibold); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.c-logview__sub { font-size: var(--text-xs); color: var(--color-text-subtle); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.c-logview__sub--warning { color: var(--color-warning); }
+.c-logview__count { flex: none; min-width: 18px; padding: 0 var(--space-2); border-radius: 999px; background: var(--color-danger-subtle); color: var(--color-danger); font-size: var(--text-xs); font-weight: var(--weight-semibold); line-height: 18px; text-align: center; }
+.c-logview__tabs { display: flex; gap: var(--space-2); overflow-x: auto; padding: 0 0 var(--space-3); }
+.c-logview__tab { flex: none; display: inline-flex; align-items: center; gap: var(--space-2); min-height: 32px; padding: 0 var(--space-3); border: var(--border-strong); border-radius: 999px; background: var(--color-surface); font: inherit; font-size: var(--text-sm); color: var(--color-text); cursor: pointer; }
+.c-logview__tab .c-logview__name { font-weight: var(--weight-regular); }
+.c-logview__tab.is-active { border-color: var(--color-accent); background: var(--color-accent-subtle); }
+.c-logview__tab.is-active .c-logview__name { color: var(--color-accent); font-weight: var(--weight-semibold); }
+.c-logview__main { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+.c-logview__head { display: grid; gap: var(--space-3); padding: var(--space-3) var(--space-4); border-bottom: var(--border); }
+.c-logview__row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-3); }
+.c-logview__title { margin: 0; font-family: var(--font-mono); font-size: var(--text-lg); font-weight: var(--weight-semibold); }
+.c-logview__meta { font-size: var(--text-xs); color: var(--color-text-subtle); }
+.c-logview__select { display: none; }
+.c-logview__row > .c-select { width: auto; min-height: 30px; font-size: var(--text-xs); }
+.c-logview__search { position: relative; flex: 1 1 240px; max-width: 380px; }
+.c-logview__search > .c-icon { position: absolute; left: var(--space-3); top: 50%; transform: translateY(-50%); color: var(--color-text-subtle); pointer-events: none; }
+.c-logview__search .c-input { width: 100%; padding-left: calc(var(--space-3) * 2 + 16px); padding-right: 104px; }
+.c-logview__hits { position: absolute; right: var(--space-1); top: 50%; transform: translateY(-50%); display: flex; align-items: center; gap: 2px; font-size: var(--text-xs); color: var(--color-text-subtle); font-variant-numeric: tabular-nums; }
+.c-logview__hits .c-btn { min-height: 24px; padding: 0 var(--space-1); }
+.c-logview__toggle.is-active { border-color: var(--color-accent); background: var(--color-accent-subtle); color: var(--color-accent); }
+.c-logview__live { display: inline-flex; align-items: center; gap: var(--space-2); }
+.c-logview__live::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--color-border-strong); }
+.c-logview__live.is-active { border-color: var(--color-success); background: var(--color-success-subtle); color: var(--color-success); }
+.c-logview__live.is-active::before { background: var(--color-success); }
+.c-logview__alert { display: flex; align-items: flex-start; gap: var(--space-3); padding: var(--space-3) var(--space-4); background: var(--color-danger-subtle); border-bottom: var(--border); font-size: var(--text-sm); }
+.c-logview__alert > .c-icon { flex: none; margin-top: 2px; color: var(--color-danger); }
+.c-logview__body { position: relative; flex: 1; min-height: 0; background: var(--color-term-bg); color: var(--color-term-text); }
+.c-logview__scroll { position: absolute; inset: 0; overflow: auto; padding: var(--space-2) 0 var(--space-3); font-family: var(--font-mono); font-size: var(--text-xs); line-height: 1.6; }
+.c-logview__more { display: block; margin: var(--space-1) auto var(--space-2); padding: 0; border: 0; background: none; font: inherit; font-family: var(--font-ui); color: var(--color-term-accent); cursor: pointer; }
+.c-logview__line { display: flex; gap: var(--space-3); padding: 1px var(--space-4); }
+.c-logview__line:hover { background: rgb(255 255 255 / 0.04); }
+.c-logview__line--error { background: var(--color-term-error-bg); }
+.c-logview__line--error .c-logview__msg { color: var(--color-term-error); }
+.c-logview__time { flex: none; color: var(--color-term-muted); white-space: nowrap; }
+.c-logview__svc { flex: none; width: 9ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.c-logview__level { flex: none; width: 5ch; color: var(--color-term-muted); }
+.c-logview__level--error { color: var(--color-term-error); font-weight: var(--weight-semibold); }
+.c-logview__level--warn { color: var(--color-term-warning); font-weight: var(--weight-semibold); }
+.c-logview__msg { flex: 1; min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.c-logview.is-nowrap .c-logview__msg { white-space: pre; overflow-wrap: normal; }
+.c-logview.is-notime .c-logview__time { display: none; }
+.c-logview__msg mark { background: var(--color-term-warning); color: var(--color-term-bg); border-radius: 2px; }
+.c-logview__msg mark.is-current { outline: 2px solid var(--color-term-text); }
+.c-logview__key { margin-left: var(--space-3); color: var(--color-term-muted); }
+.c-logview__val { color: var(--color-term-accent); }
+.c-logview__stack-toggle { display: block; padding: 0; border: 0; background: none; font: inherit; font-family: var(--font-ui); color: var(--color-term-accent); cursor: pointer; }
+.c-logview__stack { display: block; padding-left: var(--space-4); color: var(--color-term-muted); white-space: pre; }
+.c-logview__restart { display: flex; align-items: center; gap: var(--space-3); margin: var(--space-2) var(--space-4); font-family: var(--font-ui); color: var(--color-term-restart); }
+.c-logview__restart::before, .c-logview__restart::after { content: ""; flex: 1; height: 1px; background: var(--color-term-restart); opacity: 0.4; }
+.c-logview__empty { margin: var(--space-10) var(--space-4); font-family: var(--font-ui); text-align: center; color: var(--color-term-muted); }
+.c-logview__new { position: absolute; left: 50%; bottom: var(--space-4); transform: translateX(-50%); }
+.c-logview__foot { display: flex; flex-wrap: wrap; gap: var(--space-3); justify-content: space-between; padding: var(--space-2) var(--space-4); border-top: var(--border); font-size: var(--text-xs); color: var(--color-text-subtle); }
+.c-logview__svc--1 { color: var(--color-term-svc-1); }
+.c-logview__svc--2 { color: var(--color-term-svc-2); }
+.c-logview__svc--3 { color: var(--color-term-svc-3); }
+.c-logview__svc--4 { color: var(--color-term-svc-4); }
+.c-logview__svc--5 { color: var(--color-term-svc-5); }
+.c-logview__svc--6 { color: var(--color-term-svc-6); }
+@media (max-width: 720px) {
+  .c-logview { height: calc(100vh - 200px); flex-direction: column; }
+  .c-logview__list { display: none; }
+  .c-logview__select { display: block; }
+  .c-logview__line { flex-direction: column; gap: 0; padding: var(--space-1) var(--space-3); }
+  .c-logview__search { max-width: none; }
+}

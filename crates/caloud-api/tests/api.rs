@@ -177,7 +177,7 @@ async fn spawn_mock() -> (String, MockState) {
             get(|h: axum::http::HeaderMap| async move {
                 assert_eq!(h.get("authorization").unwrap(), "Bearer inst-tok-42");
                 Json(json!({ "total_count": 2, "repositories": [
-                    { "full_name": "CAFECA-IO/secret-app", "private": true, "default_branch": "main" },
+                    { "full_name": "CAFECA-IO/secret-app", "private": true, "default_branch": "main", "description": " 內部工具 ", "pushed_at": "2026-12-01T08:00:00Z" },
                     { "full_name": "CAFECA-IO/docs", "private": false, "default_branch": "trunk" } ] }))
             }),
         )
@@ -345,7 +345,10 @@ impl Env {
             &docker,
             format!(
                 "#!/bin/sh\necho \"$*\" >> '{log}'\nif [ -f '{fail}' ]; then echo 'image pull failed: not found' >&2; exit 1; fi\n\
-                 case \"$*\" in *' run --rm -T '*) echo \"RUNENV S=${{SESSION_SECRET:-}}\" >> '{log}'; [ -f '{rfail}' ] && {{ echo 'migration failed' >&2; exit 1; }};; *' ps '*) echo '{{\"Service\":\"web\",\"Name\":\"caloud-x-web-1\",\"Image\":\"caloud-env/x/web:98b705d01234\",\"State\":\"running\",\"Health\":\"\"}}';; \
+                 case \"$*\" in 'ps -a -q --no-trunc --filter'*) echo cid-web; echo cid-worker;; \
+                 'inspect --format'*) printf 'cid-web\\tweb\\t/caloud-env-x-web-1\\trunning\\t0\\t0\\tfalse\\t2026-12-18T06:00:00Z\\t\\ncid-worker\\tworker\\t/caloud-env-x-worker-1\\trestarting\\t3\\t137\\ttrue\\t2026-12-18T06:02:06Z\\t\\n';; \
+                 'logs --timestamps'*) case \"$*\" in *cid-web) echo '2026-12-18T06:02:01.004Z GET / 200'; echo '2026-12-18T06:02:03Z warn: slow' >&2;; *) echo '2026-12-18T06:02:02Z Task received';; esac;; \
+                 *' run --rm -T '*) echo \"RUNENV S=${{SESSION_SECRET:-}}\" >> '{log}'; [ -f '{rfail}' ] && {{ echo 'migration failed' >&2; exit 1; }};; *' ps '*) echo '{{\"Service\":\"web\",\"Name\":\"caloud-x-web-1\",\"Image\":\"caloud-env/x/web:98b705d01234\",\"State\":\"running\",\"Health\":\"\"}}';; \
                  *' logs '*) echo 'web-1 | ready';; *caloud-test-*) [ -f '{slow}' ] && sleep 5;; *' up '*) [ -f '{hang}' ] && sleep 30; echo \"UPENV P=$3 S=${{SESSION_SECRET:-}} D=${{CALOUD_DB_PASSWORD:-}}\" >> '{log}'; echo \"PLATFORM C=${{CALOUD_COMMIT:-}} E=${{CALOUD_ENV:-}}\" >> '{log}';; esac\nexit 0\n",
                 log = dir.join("docker.log").display(),
                 fail = dir.join("docker.fail").display(),
@@ -1083,6 +1086,21 @@ async fn app_deploy_output_is_kept() {
     assert_eq!(out.as_str().unwrap().trim(), "▶ 部署完成");
     let (_, out) = env.call("GET", &format!("/api/apps/{id}/logs?source=deploy"), &admin, None).await;
     assert!(!out.as_str().unwrap().contains("image pull failed"), "{out}");
+
+    // FR-APP-19：系統服務的容器與結構化 log
+    let (st, lg) = env
+        .call("GET", &format!("/api/apps/{id}/container-logs?service=worker"), &admin, None)
+        .await;
+    assert_eq!(st, StatusCode::OK, "{lg}");
+    assert_eq!(lg["containers"].as_array().unwrap().len(), 2);
+    assert_eq!(lg["lines"][0]["line"], "Task received", "{lg}");
+    assert!(env
+        .docker_log()
+        .contains(&format!("label=com.docker.compose.project={}", caloud_core::project_name(&id))));
+    let (st, _) = env
+        .call("GET", &format!("/api/apps/{id}/container-logs?service=../x"), &admin, None)
+        .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST);
 }
 
 // ADR 0036：控制面重新啟動後，停在健康檢查的專案環境重新開始檢查
@@ -3107,6 +3125,52 @@ async fn project_deploys_to_production_through_runner() {
     let up = env.routes.lookup_route(&format!("{sub}.caloud.tw")).expect("route");
     assert_eq!(up.target, "http://10.240.0.10:4000");
 
+    // FR-APP-19：容器 log 經節點通道讀取，依時間合併；可只看一個服務
+    let logs_url = format!("/api/projects/{id}/logs");
+    let (st, lg) = env.call("GET", &logs_url, &member, None).await;
+    assert_eq!(st, StatusCode::OK, "{lg}");
+    assert_eq!(lg["containers"].as_array().unwrap().len(), 2, "{lg}");
+    let worker = &lg["containers"][1];
+    assert_eq!(
+        (
+            worker["service"].as_str(),
+            worker["state"].as_str(),
+            worker["restarts"].as_u64(),
+            worker["exit_code"].as_i64(),
+            worker["oom_killed"].as_bool()
+        ),
+        (Some("worker"), Some("restarting"), Some(3), Some(137), Some(true)),
+        "{lg}"
+    );
+    let text: Vec<&str> = lg["lines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|l| l["line"].as_str().unwrap())
+        .collect();
+    assert_eq!(text, ["GET / 200", "Task received", "warn: slow"], "{lg}");
+    assert_eq!(lg["lines"][2]["stderr"], true);
+    assert_eq!(lg["lines"][0]["at"], 1_797_573_721_004_i64);
+    assert!(env.docker_log().contains(&format!(
+        "ps -a -q --no-trunc --filter label=com.docker.compose.project=caloud-env-{sub}"
+    )));
+    let (_, lg) = env
+        .call("GET", &format!("{logs_url}?service=web&tail=50&since=1797573000"), &member, None)
+        .await;
+    assert_eq!(lg["lines"].as_array().unwrap().len(), 2, "{lg}");
+    assert!(env.docker_log().contains("logs --timestamps --tail 50 --since 1797573000 cid-web"));
+    for (q, want) in [
+        ("?service=a;b", StatusCode::BAD_REQUEST),
+        ("?env=dev", StatusCode::BAD_REQUEST),
+        ("?env=staging", StatusCode::CONFLICT),
+    ] {
+        let (st, e) = env.call("GET", &format!("{logs_url}{q}"), &member, None).await;
+        assert_eq!(st, want, "{q}: {e}");
+    }
+    let (other, _) = env.login(acct(0xc3)).await;
+    let (st, _) = env.call("GET", &logs_url, &other, None).await;
+    assert!(st == StatusCode::FORBIDDEN || st == StatusCode::NOT_FOUND, "{st}");
+
     // 重新部署沿用同一個子網域；建置失敗時舊版繼續執行、路由不變
     std::fs::write(env.dir.join("docker.fail"), "").unwrap();
     let (st, d2) = deploy().await;
@@ -5082,6 +5146,9 @@ async fn github_app_install_private_import_and_webhook() {
     assert_eq!(st, StatusCode::OK, "{repos}");
     assert_eq!(repos[0]["full_name"], "CAFECA-IO/docs");
     assert_eq!(repos[1]["private"], true);
+    assert_eq!(repos[1]["description"], "內部工具");
+    assert_eq!(repos[1]["pushed_at"], 1_796_112_000);
+    assert!(repos[0]["description"].is_null() && repos[0]["pushed_at"].is_null(), "{repos}");
 
     // 以安裝匯入私有儲存庫：權杖只經環境變數給 git
     std::fs::write(env.dir.join("gitrepo/index.html"), "<h1>hi</h1>").unwrap();

@@ -1,6 +1,7 @@
 //! Runner 通道（docs/06 §6.1、FR-OPS-09）：第二條 WebSocket 承載 yamux，agent 為 server。
 //!
 //! 控制面開 stream 送 `CONNECT host:port`；agent 檢查目標後連線並回 `OK`，之後雙向轉送原始位元組。
+//! 另有 `XFER <id>`（遷移資料流，ADR 0049）與 `LOGS …`（容器 log，FR-APP-06）。
 use crate::client::ws_url;
 use bytes::Bytes;
 use caloud_core::agent::CONNECT_PATH;
@@ -10,6 +11,7 @@ use std::io;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
+use tokio::io::AsyncWriteExt;
 use tokio::net::TcpStream;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
 use tokio_tungstenite::tungstenite::http::header::AUTHORIZATION;
@@ -38,7 +40,7 @@ async fn control_plane_ips(server: &str) -> Vec<IpAddr> {
 }
 
 /// 連上通道並服務到中斷為止
-pub async fn run(server: &str, node_token: &str, transfers: crate::transfer::Transfers) -> anyhow::Result<()> {
+pub async fn run(server: &str, node_token: &str, envs: crate::envs::EnvRunner) -> anyhow::Result<()> {
     let mut req = tunnel_url(server)?.into_client_request()?;
     req.headers_mut().insert(AUTHORIZATION, format!("Bearer {node_token}").parse()?);
     let (ws, _) = tokio_tungstenite::connect_async(req).await?;
@@ -62,9 +64,9 @@ pub async fn run(server: &str, node_token: &str, transfers: crate::transfer::Tra
     while let Some(s) = session.next().await {
         let s = s?;
         let blocked = blocked.clone();
-        let transfers = transfers.clone();
+        let envs = envs.clone();
         tokio::spawn(async move {
-            if let Err(e) = serve_stream(s, &blocked, &transfers).await {
+            if let Err(e) = serve_stream(s, &blocked, &envs).await {
                 tracing::debug!(error = %e, "tunnel stream closed");
             }
         });
@@ -72,11 +74,27 @@ pub async fn run(server: &str, node_token: &str, transfers: crate::transfer::Tra
     Ok(())
 }
 
-async fn serve_stream(mut s: StreamHandle, blocked: &[IpAddr], transfers: &crate::transfer::Transfers) -> io::Result<()> {
+async fn serve_stream(mut s: StreamHandle, blocked: &[IpAddr], envs: &crate::envs::EnvRunner) -> io::Result<()> {
     let line = read_line(&mut s).await?;
     // ADR 0049：帶資料遷移的資料流
     if let Some(id) = line.strip_prefix("XFER ") {
-        return transfers.serve_stream(id.trim(), s).await;
+        return envs.transfers.serve_stream(id.trim(), s).await;
+    }
+    // FR-APP-19：容器 log；回 `OK` 後送一份 JSON（ContainerLogs）並結束
+    if line.starts_with("LOGS ") {
+        let res = match caloud_core::agent::LogsRequest::parse(&line) {
+            Ok(req) => envs.container_logs(&req).await.map_err(|e| e.to_string()),
+            Err(e) => Err(e),
+        };
+        match res {
+            Ok(logs) => {
+                write_line(&mut s, "OK").await?;
+                s.write_all(&serde_json::to_vec(&logs).map_err(io::Error::other)?).await?;
+                s.shutdown().await?;
+            }
+            Err(e) => write_line(&mut s, &format!("ERR {}", e.replace('\n', " "))).await?,
+        }
+        return Ok(());
     }
     let mut upstream = match connect_target(&line, blocked).await {
         Ok(u) => u,

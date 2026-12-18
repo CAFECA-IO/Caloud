@@ -90,6 +90,31 @@
   </section>
 
   <section class="sg-section">
+    <h2 class="c-section-title">RepoPicker</h2>
+    <div class="c-repopicker" id="demo-repopicker">
+      <div class="c-repopicker__accounts"><button class="c-repopicker__account is-active" type="button">全部帳號<span class="c-repopicker__account-count">3</span></button><button class="c-repopicker__account" type="button">CAFECA-IO<span class="c-repopicker__account-count">2</span></button></div>
+      <label class="c-repopicker__search"><input class="c-input" type="search" value="ai" aria-label="搜尋儲存庫"><span class="c-repopicker__count">2 / 3</span></label>
+      <div class="c-repopicker__toolbar"><div class="c-segmented"><button class="c-segmented__item is-active">全部</button><button class="c-segmented__item">私有</button><button class="c-segmented__item">公開</button></div><label class="c-repopicker__sort">排序<select class="c-select"><option>最近更新</option></select></label></div>
+      <div class="c-repopicker__box"><div class="c-repopicker__list" role="listbox" aria-label="儲存庫">
+        <button class="c-repopicker__item is-active" type="button" role="option" aria-selected="true"><span class="c-repopicker__icon c-repopicker__icon--private" data-icon="lock"></span><span class="c-repopicker__main"><span class="c-repopicker__name"><span><span class="c-repopicker__owner">CAFECA-IO/</span><b><mark>AI</mark>CH</b></span></span><span class="c-repopicker__desc">AI 客服與知識庫</span><span class="c-repopicker__meta"><span class="u-mono">main</span><span>更新於 2 小時前</span></span></span><span class="c-repopicker__radio" data-icon="check"></span></button>
+        <button class="c-repopicker__item" type="button" role="option" aria-selected="false"><span class="c-repopicker__icon" data-icon="globe"></span><span class="c-repopicker__main"><span class="c-repopicker__name"><span><span class="c-repopicker__owner">CAFECA-IO/</span><b><mark>ai</mark>-gateway</b></span><span class="c-badge c-badge--success">已匯入</span></span><span class="c-repopicker__desc">LLM API 閘道</span><span class="c-repopicker__meta"><span class="u-mono">main</span><span>更新於 4 天前</span></span></span><span class="c-repopicker__radio" data-icon="check"></span></button>
+      </div><div class="c-repopicker__foot"><span>找不到儲存庫？</span><button class="c-repopicker__link" type="button">調整 Caloud App 可存取的儲存庫</button></div></div>
+    </div>
+  </section>
+
+  <section class="sg-section">
+    <h2 class="c-section-title">LogView（內容區）</h2>
+    <div class="c-logview c-logview--drawer">
+      <section class="c-logview__main"><div class="c-logview__body"><div class="c-logview__scroll" role="log" aria-label="log 範例">
+        <div class="c-logview__line"><span class="c-logview__time">14:02:01.442</span><span class="c-logview__svc c-logview__svc--1">api</span><span class="c-logview__level">info</span><span class="c-logview__msg">POST /v1/chat 200<span class="c-logview__key">ms=</span><span class="c-logview__val">812</span></span></div>
+        <div class="c-logview__line"><span class="c-logview__time">14:02:03.118</span><span class="c-logview__svc c-logview__svc--2">web</span><span class="c-logview__level c-logview__level--warn">WARN</span><span class="c-logview__msg">rate limit near</span></div>
+        <div class="c-logview__restart" role="separator">14:02:06.004 · worker 容器重新啟動（第 3 次）</div>
+        <div class="c-logview__line c-logview__line--error"><span class="c-logview__time">14:02:09.512</span><span class="c-logview__svc c-logview__svc--3">worker</span><span class="c-logview__level c-logview__level--error">ERROR</span><span class="c-logview__msg">upstream <mark>timeout</mark> after 30s<button class="c-logview__stack-toggle" type="button">▸ 展開堆疊追蹤（6 行）</button></span></div>
+      </div></div></section>
+    </div>
+  </section>
+
+  <section class="sg-section">
     <h2 class="c-section-title">Banner、Empty、Skeleton</h2>
     <div class="l-stack" id="demo-feedback"></div>
   </section>
@@ -144,6 +169,8 @@ $("#demo-icon").innerHTML = icon("refresh");
 $("#demo-busy").addEventListener("click", (e) => busy(e.currentTarget, new Promise((r) => setTimeout(r, 1500))));
 $("#demo-badges").innerHTML = [["app", "running"], ["app", "deploying"], ["app", "failed"], ["app", "stopped"], ["domain", true], ["domain", false], ["route", "live"], ["route", "idle"], ["tls", "issued"], ["tls", "passthrough"], ["role", "super_admin"], ["role", "pending"]].map(([k, v]) => statusPill(k, v)).join("");
 $("#demo-search").insertAdjacentHTML("afterbegin", icon("search"));
+$("#demo-repopicker .c-repopicker__search").insertAdjacentHTML("afterbegin", icon("search"));
+document.querySelectorAll("#demo-repopicker [data-icon]").forEach((e) => { e.innerHTML = icon(e.dataset.icon); });
 $("#demo-stat-meta").innerHTML = `${statusPill("app", "failed")} 2 個`;
 $("#demo-table").innerHTML = sampleRows.map(([n, st, d, t]) => `<tr class="is-clickable" tabindex="0"><td><div class="c-table__primary">${n}</div><div class="c-table__secondary u-mono">3f9a1c2e</div></td><td>${statusPill("app", st)}</td><td class="u-small">${d}</td><td class="u-muted u-small">${UI.relTime(t)}</td></tr>`).join("");
 $("#demo-feedback").innerHTML = `

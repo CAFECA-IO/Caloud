@@ -63,3 +63,13 @@ pub struct LogsQuery {
 pub async fn logs(State(s): State<AppState>, me: CurrentUser, Path(id): Path<String>, Query(q): Query<LogsQuery>) -> ApiResult<String> {
     service::app_logs(&s, &me, &id, q.service.as_deref(), q.tail, q.source.as_deref()).await
 }
+
+/// FR-APP-19：容器清單與結構化 log（log 檢視器）
+pub async fn container_logs(
+    State(s): State<AppState>,
+    me: CurrentUser,
+    Path(id): Path<String>,
+    Query(q): Query<crate::service::container_logs::LogsQuery>,
+) -> ApiResult<Json<caloud_core::agent::ContainerLogs>> {
+    Ok(Json(service::app_container_logs(&s, &me, &id, q).await?))
+}

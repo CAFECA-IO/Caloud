@@ -54,6 +54,8 @@
 | Checkbox | `c-check` | 勾選項目（`<label class="c-check"><input type="checkbox">說明</label>`） | FR-APP-16、FR-DOM-09 |
 | Search | `c-search` | 帶圖示的搜尋框 | FR-UI-08 |
 | Segmented | `c-segmented`、`c-segmented__item` | 篩選切換（`aria-pressed`） | FR-UI-08 |
+| LogView | `c-logview`、`c-logview--drawer`、`c-logview__list`、`c-logview__list-head`、`c-logview__items`、`c-logview__item`、`c-logview__dot`、`c-logview__dot--warning`、`c-logview__dot--danger`、`c-logview__dot--muted`、`c-logview__text`、`c-logview__name`、`c-logview__sub`、`c-logview__sub--warning`、`c-logview__count`、`c-logview__tabs`、`c-logview__tab`、`c-logview__main`、`c-logview__head`、`c-logview__row`、`c-logview__title`、`c-logview__meta`、`c-logview__select`、`c-logview__search`、`c-logview__hits`、`c-logview__toggle`、`c-logview__live`、`c-logview__alert`、`c-logview__body`、`c-logview__scroll`、`c-logview__more`、`c-logview__line`、`c-logview__line--error`、`c-logview__time`、`c-logview__svc`、`c-logview__svc--1`、`c-logview__svc--2`、`c-logview__svc--3`、`c-logview__svc--4`、`c-logview__svc--5`、`c-logview__svc--6`、`c-logview__level`、`c-logview__level--error`、`c-logview__level--warn`、`c-logview__msg`、`c-logview__key`、`c-logview__val`、`c-logview__stack-toggle`、`c-logview__stack`、`c-logview__restart`、`c-logview__empty`、`c-logview__new`、`c-logview__foot`；狀態 `is-nowrap`、`is-notime`、`is-active`、`is-current` | 容器 log 檢視器：左側容器清單（狀態點、錯誤數）＋右側標題列（狀態、即時、複製、下載）、工具列（搜尋與上下一筆、等級 Segmented、時間範圍、換行、時間）、深色內容區（`--color-term-*`）、底部狀態列。每行為時間／（合併時）容器／等級／內容；ERROR 整行淡紅底；JSON 欄位以 `key=value` 顯示；堆疊追蹤收合；容器重啟插入分隔線；往上捲時出現「↓ N 行新 log」。`--drawer` 用於系統服務抽屜：容器改為 `c-logview__tab` 分頁。≤ 720px 隱藏清單、改用 `c-logview__select`，每行時間在內容上方 | FR-APP-19 |
+| RepoPicker | `c-repopicker`、`c-repopicker__accounts`、`c-repopicker__account`、`c-repopicker__account-count`、`c-repopicker__search`、`c-repopicker__count`、`c-repopicker__toolbar`、`c-repopicker__sort`、`c-repopicker__box`、`c-repopicker__list`、`c-repopicker__item`、`c-repopicker__icon`、`c-repopicker__icon--private`、`c-repopicker__main`、`c-repopicker__name`、`c-repopicker__owner`、`c-repopicker__desc`、`c-repopicker__meta`、`c-repopicker__radio`、`c-repopicker__foot`、`c-repopicker__link`、`c-repopicker__empty` | 匯入專案的儲存庫選擇器：帳號標籤（`is-active`，附數量）→ 搜尋框（右側顯示「符合 / 全部」）→ 篩選（Segmented）、隱藏已匯入、排序 → 可捲動清單。每列是 `role="option"` 的按鈕：私有／公開圖示、`owner/`＋名稱（搜尋字以 `<mark>` 標示）、「已匯入」Badge、說明、預設分支與最近更新；選定的列加 `is-active`，清單同時加 `is-compact` 縮短以露出下方的匯入設定。清單底部是「找不到儲存庫？」的權限連結；沒有結果時顯示 `c-repopicker__empty`，引導調整 GitHub App 授權或改貼網址 | FR-GH-01 |
 | Tabs | `c-tabs`、`c-tabs__item`、`c-tabs__count` | Drawer 內分頁（`role="tab"`）；頁面分頁以連結（`aria-current="page"`），`__count` 標示待處理數 | FR-UI-10、FR-UI-14 |
 | Switch | `c-switch`、`c-switch__track`、`c-switch__text` | 開關設定（`<input type="checkbox" role="switch">`）；取代開關用途的 Checkbox。立即生效或代表「啟用／停用」的設定一律用 Switch，不用 Checkbox；Checkbox 只用於多選與勾選確認 | FR-UI-14 |
 | Diff | `c-diff`、`c-diff__line`、`c-diff__line--add`、`c-diff__line--del` | compose 等文字的逐行差異 | FR-UI-14、FR-ENV-15 |
@@ -248,6 +250,8 @@
 | 名稱 | 用途 |
 | --- | --- |
 | `home` `branch` `box` `globe` `users` | 導覽：總覽、專案、Apps、網域、使用者 |
+| `lock` | 私有儲存庫（`globe` 為公開） |
+| `download` | 下載（log 等） |
 | `plus` `upload` `play` `stop` `refresh` `trash` `link` `check` `x` `copy` `search` | 操作 |
 | `verify` `pause` `bolt` | 專案工具列：立即驗證、暫停、強制部署（ADR 0029）；開啟網站用 `globe` |
 | `clock` `circle` `user` `cpu` `tag` | 標籤：等待、未設定、成員、GPU、分類（ADR 0029 §5） |

@@ -228,6 +228,17 @@ impl ComposeRunner {
         self.compose(app_id, git, &args).await
     }
 
+    /// FR-APP-19：容器清單與依時間合併的 log（結構化，log 檢視器用）
+    pub async fn container_logs(
+        &self,
+        app_id: &str,
+        service: Option<&str>,
+        tail: u32,
+        since: Option<i64>,
+    ) -> anyhow::Result<caloud_core::agent::ContainerLogs> {
+        crate::logs::collect(&self.docker_bin, &caloud_core::project_name(app_id), service, tail, since).await
+    }
+
     /// FR-APP-07、FR-APP-16：Caloud 加入的設定（docs/07-security.md §3.4、§3.5）
     pub fn override_yaml(&self, app_id: &str, spec: &DeploySpec<'_>) -> anyhow::Result<String> {
         let project = caloud_core::project_name(app_id);

@@ -486,22 +486,17 @@ async function openApp(id) {
         catch (err) { showMsg($("#ad-err", dr.el), err); }
       });
     } else {
-      // FR-APP-17：容器 log／部署輸出；部署中或失敗時預設看部署輸出
-      let source = ["deploying", "failed"].includes(detail.app.status) ? "deploy" : "containers";
-      const load = async () => {
-        const out = $("#ad-log", dr.el); out.textContent = "載入中…";
-        out.textContent = (await api(`/api/apps/${id}/logs?tail=500&source=${source}`).catch((e) => e.message)) || (source === "deploy" ? "（還沒有部署輸出）" : "（沒有 log）");
-        out.scrollTop = out.scrollHeight;
-      };
-      panel.innerHTML = `<div class="l-row"><div class="c-segmented" role="group" aria-label="log 來源" id="ad-source">${[["containers", "容器 log"], ["deploy", "部署輸出"]].map(([v, l]) => `<button class="c-segmented__item ${source === v ? "is-active" : ""}" data-v="${v}" aria-pressed="${source === v}">${l}</button>`).join("")}</div><span class="c-label">最近 500 行</span><span class="l-spacer"></span><button class="c-btn c-btn--sm" id="ad-reload">${icon("refresh")}<span>重新整理</span></button></div><pre class="c-log" id="ad-log"></pre>`;
-      $("#ad-source", dr.el).addEventListener("click", (e) => {
-        const b = e.target.closest("[data-v]"); if (!b) return;
-        source = b.dataset.v;
-        $$("#ad-source .c-segmented__item", dr.el).forEach((x) => { x.classList.toggle("is-active", x === b); x.setAttribute("aria-pressed", x === b); });
-        load();
+      // FR-APP-19：容器 log 檢視器（抽屜版）；部署中或失敗時預設看部署輸出（FR-APP-17）
+      const enc = encodeURIComponent(id);
+      panel.innerHTML = `<div id="ad-logs"></div>`;
+      const view = mountLogView($("#ad-logs", dr.el), {
+        drawer: true, name: app.name,
+        focus: ["deploying", "failed"].includes(detail.app.status) ? "__deploy" : null,
+        alive: () => dr.el.isConnected && $("#ad-logs", dr.el) !== null,
+        load: ({ service, tail, since }) => api(`/api/apps/${enc}/container-logs?tail=${tail}${service ? `&service=${encodeURIComponent(service)}` : ""}${since ? `&since=${since}` : ""}`),
+        deployLog: async () => String((await api(`/api/apps/${enc}/logs?tail=2000&source=deploy`)) || "").split("\n").filter(Boolean).map((line) => ({ stage: "deploy", line })),
       });
-      $("#ad-reload", dr.el).addEventListener("click", load);
-      load();
+      dr.el.addEventListener("close", () => view.stop(), { once: true });
     }
   };
   $(".c-tabs", dr.el).addEventListener("click", (e) => { const t = e.target.closest("[data-tab]"); if (t) show(t.dataset.tab); });
@@ -548,68 +543,157 @@ document.addEventListener("click", (e) => {
 });
 
 /** FR-GH-01、FR-GH-04、FR-AN-06：從 GitHub 安裝或公開網址匯入 */
+/** FR-GH-01：匯入專案。已連結的 GitHub 帳號一起搜尋（可搜尋清單，docs/05 RepoPicker） */
 async function openImport() {
-  const dr = drawer({ title: "匯入專案", subtitle: "從已連結的 GitHub 帳號選擇儲存庫（含私有），或貼上公開儲存庫網址。" });
+  const dr = drawer({ title: "匯入專案", subtitle: "搜尋已連結 GitHub 帳號的儲存庫（含私有），或貼上公開儲存庫網址。" });
   dr.body.innerHTML = `<span class="c-skeleton"></span>`;
-  const insts = await api("/api/github/installations").catch(() => []);
+  const [insts, mine] = await Promise.all([api("/api/github/installations").catch(() => []), api("/api/projects").catch(() => [])]);
+  // 已匯入：以 owner/name 對照自己的專案（monorepo 可能匯入多次）
+  const imported = new Map();
+  for (const p of mine) {
+    const m = /github\.com\/([^/]+\/[^/]+?)(?:\.git)?\/?$/i.exec(p.repo_url || "");
+    const key = (p.repo_full_name || (m && m[1]) || "").toLowerCase();
+    if (key) imported.set(key, [...(imported.get(key) || []), p]);
+  }
+  const st = { src: insts.length ? "github" : "url", acct: "all", filter: "all", hide: false, sort: "recent", q: "", sel: null, repos: [], loading: true };
+  const errs = [];
   dr.body.innerHTML = `
-    <div class="c-field"><span class="c-field__label">來源</span>
-      <label class="c-check"><input type="radio" name="ip-src" value="github" ${insts.length ? "checked" : ""}><span>GitHub（已連結的帳號）</span></label>
-      <label class="c-check"><input type="radio" name="ip-src" value="url" ${insts.length ? "" : "checked"}><span>公開儲存庫網址</span></label></div>
-    <div id="ip-gh">
-      ${insts.length ? `<div class="l-grid">
-        <label class="c-field"><span class="c-field__label">GitHub 帳號</span><select class="c-select" id="ip-inst">${insts.map((i) => `<option value="${i.id}">${esc(i.account_login)}${i.suspended ? "（已暫停）" : ""}</option>`).join("")}</select></label>
-        <label class="c-field"><span class="c-field__label">儲存庫</span><select class="c-select u-mono" id="ip-repo"><option value="">載入中…</option></select></label></div>`
-      : `<div class="c-banner">${icon("info")}<div class="c-banner__body"><strong>尚未連結 GitHub</strong><span class="u-small">連結後就能匯入私有儲存庫，並在 push 時自動重新解析。組織已安裝 Caloud App 時，按「連結已安裝的組織」，以你的 GitHub 帳號授權即可；只會列出你在 GitHub 有權限的儲存庫。</span></div></div>`}
-      <div class="l-row">
-        <button class="c-btn ${insts.length ? "" : "c-btn--primary"}" id="ip-authorize" type="button">${icon("link")}<span>${insts.length ? "重新整理權限" : "連結已安裝的組織"}</span></button>
-        <button class="c-btn c-btn--ghost" id="ip-connect" type="button">${icon("plus")}<span>安裝到其他帳號或組織</span></button>
+    <div class="c-segmented" role="group" aria-label="來源">
+      <button class="c-segmented__item" type="button" data-src="github">GitHub 儲存庫</button>
+      <button class="c-segmented__item" type="button" data-src="url">公開儲存庫網址</button>
+    </div>
+    <div id="ip-gh" class="c-repopicker">
+      ${insts.length ? `
+      <div class="c-repopicker__accounts" role="group" aria-label="GitHub 帳號" id="ip-accts"></div>
+      <label class="c-repopicker__search">${icon("search")}<input class="c-input" type="search" id="ip-q" placeholder="搜尋名稱或說明" autocomplete="off" spellcheck="false" aria-label="搜尋儲存庫"><span class="c-repopicker__count" id="ip-count"></span></label>
+      <div class="c-repopicker__toolbar">
+        <div class="c-segmented" role="group" aria-label="篩選">
+          <button class="c-segmented__item" type="button" data-filter="all">全部</button>
+          <button class="c-segmented__item" type="button" data-filter="private">私有</button>
+          <button class="c-segmented__item" type="button" data-filter="public">公開</button>
+        </div>
+        <label class="c-check"><input type="checkbox" id="ip-hide"><span class="u-small">隱藏已匯入</span></label>
+        <label class="c-repopicker__sort">排序<select class="c-select" id="ip-sort"><option value="recent">最近更新</option><option value="name">名稱</option></select></label>
       </div>
+      <div class="c-repopicker__box">
+        <div class="c-repopicker__list" id="ip-list" role="listbox" aria-label="儲存庫"><span class="c-skeleton"></span></div>
+        <div class="c-repopicker__foot"><span>找不到儲存庫？</span><button class="c-repopicker__link" type="button" data-gh="install">調整 Caloud App 可存取的儲存庫</button><button class="c-repopicker__link" type="button" data-gh="authorize">重新整理權限</button></div>
+      </div>`
+      : `<div class="c-banner">${icon("info")}<div class="c-banner__body"><strong>尚未連結 GitHub</strong><span class="u-small">連結後就能搜尋並匯入私有儲存庫，並在 push 時自動重新解析。組織已安裝 Caloud App 時，按「連結已安裝的組織」，以自己的 GitHub 帳號授權即可。</span></div></div>
+      <div class="l-row"><button class="c-btn c-btn--primary" type="button" data-gh="authorize">${icon("link")}<span>連結已安裝的組織</span></button><button class="c-btn c-btn--ghost" type="button" data-gh="install">${icon("plus")}<span>安裝到其他帳號或組織</span></button></div>`}
     </div>
     <label class="c-field" id="ip-url-field"><span class="c-field__label">儲存庫網址</span><input class="c-input u-mono" id="ip-url" placeholder="https://github.com/CAFECA-IO/SwarmStorage" autocomplete="off" spellcheck="false"></label>
-    <div class="l-grid">
-      <label class="c-field"><span class="c-field__label">分支／標籤（選填）</span><input class="c-input u-mono" id="ip-ref" placeholder="預設分支"></label>
-      <label class="c-field"><span class="c-field__label">根目錄（選填）</span><input class="c-input u-mono" id="ip-root" placeholder="例如 app"><span class="c-field__hint">monorepo 時指定專案所在的子目錄。</span></label>
-    </div>
-    <label class="c-field"><span class="c-field__label">名稱（選填）</span><input class="c-input" id="ip-name" placeholder="預設為儲存庫名稱" autocomplete="off"></label>
+    <section class="c-card" id="ip-opts" aria-label="匯入設定"><div class="c-card__body l-stack">
+      <div class="l-row"><strong>匯入設定</strong><span class="u-small u-muted">都可以留空</span></div>
+      <div class="l-grid">
+        <label class="c-field"><span class="c-field__label">分支／標籤</span><input class="c-input u-mono" id="ip-ref" placeholder="預設分支"></label>
+        <label class="c-field"><span class="c-field__label">根目錄</span><input class="c-input u-mono" id="ip-root" placeholder="例如 apps/web"></label>
+      </div>
+      <label class="c-field"><span class="c-field__label">專案名稱</span><input class="c-input" id="ip-name" placeholder="預設為儲存庫名稱" autocomplete="off"><span class="c-field__hint">monorepo 可以用不同根目錄匯入多次，名稱用來區分。</span></label>
+      <div class="c-banner c-banner--warning u-hidden" id="ip-dup">${icon("alert")}<div class="c-banner__body"><span class="u-small" id="ip-dup-text"></span></div></div>
+    </div></section>
     <span class="c-field__error" id="ip-err" role="alert"></span>
     <div class="c-banner">${icon("shield")}<div class="c-banner__body"><strong>只讀取，不執行</strong><span class="u-small">解析只讀儲存庫中的檔案，不會執行任何程式；確認之前不會建置或部署。</span></div></div>`;
-  const src = () => $("[name=ip-src]:checked", dr.el).value;
-  const sync = () => {
-    $("#ip-gh", dr.el).classList.toggle("u-hidden", src() !== "github");
-    $("#ip-url-field", dr.el).classList.toggle("u-hidden", src() !== "url");
-  };
-  const loadRepos = async () => {
-    const sel = $("#ip-repo", dr.el); if (!sel) return;
-    sel.innerHTML = `<option value="">載入中…</option>`;
-    try {
-      const repos = await api(`/api/github/installations/${$("#ip-inst", dr.el).value}/repositories`);
-      sel.innerHTML = repos.map((r) => `<option value="${esc(r.full_name)}">${esc(r.full_name)}${r.private ? "（私有）" : ""}</option>`).join("") || `<option value="">沒有可存取的儲存庫</option>`;
-    } catch (err) { sel.innerHTML = `<option value="">無法載入</option>`; showMsg($("#ip-err", dr.el), err); }
-  };
-  $$("[name=ip-src]", dr.el).forEach((r) => r.addEventListener("change", sync));
-  $("#ip-inst", dr.el)?.addEventListener("change", loadRepos);
-  $("#ip-connect", dr.el).addEventListener("click", async (e) => {
-    try { const { url } = await busy(e.currentTarget, api("/api/github/install")); location.href = url; }
-    catch (err) { showMsg($("#ip-err", dr.el), err); }
-  });
-  // ADR 0027：以 GitHub 帳號授權，連結已安裝的組織並更新可匯入的儲存庫
-  $("#ip-authorize", dr.el).addEventListener("click", async (e) => {
-    try { const { url } = await busy(e.currentTarget, api("/api/github/authorize")); location.href = url; }
-    catch (err) { showMsg($("#ip-err", dr.el), err); }
-  });
-  sync(); loadRepos();
   dr.footer.classList.remove("u-hidden");
-  dr.footer.innerHTML = `<button class="c-btn" data-close>取消</button><button class="c-btn c-btn--primary" id="ip-submit">${icon("search")}<span>匯入並解析</span></button>`;
-  $("#ip-submit", dr.el).addEventListener("click", async (e) => {
-    const v = (id) => $(id, dr.el)?.value.trim() || null;
-    showMsg($("#ip-err", dr.el), null);
+  dr.footer.innerHTML = `<span class="u-small u-muted u-truncate" id="ip-picked"></span><span class="l-spacer"></span><button class="c-btn" data-close>取消</button><button class="c-btn c-btn--primary" id="ip-submit">${icon("search")}<span>匯入並解析</span></button>`;
+  const el = (id) => $(id, dr.el);
+  const lower = (x) => x.toLowerCase();
+
+  const draw = () => {
+    $$("[data-src]", dr.el).forEach((b) => { b.classList.toggle("is-active", b.dataset.src === st.src); b.setAttribute("aria-pressed", String(b.dataset.src === st.src)); });
+    el("#ip-gh").classList.toggle("u-hidden", st.src !== "github");
+    el("#ip-url-field").classList.toggle("u-hidden", st.src !== "url");
+    el("#ip-opts").classList.toggle("u-hidden", st.src === "github" && !st.sel);
+    const sel = st.src === "github" ? st.sel : null;
+    el("#ip-picked").textContent = st.src === "github" ? (sel ? `已選擇 ${sel.full_name}` : "選擇一個儲存庫") : "";
+    el("#ip-submit").disabled = st.src === "github" && !sel;
+    const dup = sel && imported.get(lower(sel.full_name));
+    el("#ip-dup").classList.toggle("u-hidden", !dup);
+    if (dup) el("#ip-dup-text").innerHTML = `這個儲存庫已經匯入為 ${dup.map((p) => `<a href="#projects/${esc(p.id)}" data-close>${esc(p.name)}</a>`).join("、")}。再次匯入會建立另一個專案。`;
+    if (!insts.length) return;
+    const counts = { all: st.repos.length };
+    st.repos.forEach((r) => { counts[r.inst] = (counts[r.inst] || 0) + 1; });
+    const accts = [{ id: "all", label: "全部帳號" }, ...insts.map((i) => ({ id: String(i.id), label: `${i.account_login}${i.suspended ? "（已暫停）" : ""}` }))];
+    el("#ip-accts").innerHTML = accts.length > 2 || st.acct !== "all" ? accts.map((a) => `<button class="c-repopicker__account${st.acct === a.id ? " is-active" : ""}" type="button" data-acct="${a.id}" aria-pressed="${st.acct === a.id}">${esc(a.label)}<span class="c-repopicker__account-count">${st.loading ? "" : counts[a.id] || 0}</span></button>`).join("") : "";
+    $$("[data-filter]", dr.el).forEach((b) => { b.classList.toggle("is-active", b.dataset.filter === st.filter); b.setAttribute("aria-pressed", String(b.dataset.filter === st.filter)); });
+    const q = lower(st.q.trim());
+    const pool = st.repos.filter((r) => st.acct === "all" || r.inst === st.acct);
+    let rows = pool.filter((r) => (st.filter === "all" || (st.filter === "private") === r.private)
+      && (!st.hide || !imported.has(lower(r.full_name)))
+      && (!q || lower(r.full_name).includes(q) || lower(r.description || "").includes(q)));
+    rows = rows.sort(st.sort === "name" ? (a, b) => a.full_name.localeCompare(b.full_name) : (a, b) => (b.pushed_at || 0) - (a.pushed_at || 0) || a.full_name.localeCompare(b.full_name));
+    el("#ip-count").textContent = st.loading ? "" : q || st.filter !== "all" || st.hide ? `${rows.length} / ${pool.length}` : `${pool.length} 個`;
+    const list = el("#ip-list");
+    list.classList.toggle("is-compact", !!sel);
+    if (st.loading) { list.innerHTML = `<span class="c-skeleton"></span>`; return; }
+    if (!rows.length) {
+      list.innerHTML = `<div class="c-repopicker__empty">${icon("search")}<strong>${st.repos.length ? (q ? `找不到「${esc(st.q.trim())}」` : "沒有符合篩選的儲存庫") : "沒有可匯入的儲存庫"}</strong>
+        <span>Caloud 只看得到 GitHub App 授權的儲存庫。儲存庫在其他帳號，或安裝時沒有勾選它，都不會出現在這裡。${errs.length ? `<br>無法載入：${esc(errs.join("、"))}` : ""}</span>
+        <div class="l-row"><button class="c-btn c-btn--sm" type="button" data-gh="install">調整可存取的儲存庫</button><button class="c-btn c-btn--sm" type="button" data-gh="authorize">重新整理權限</button></div>
+        <button class="c-repopicker__link" type="button" data-src="url">公開儲存庫？改貼網址</button></div>`;
+      return;
+    }
+    list.innerHTML = rows.map((r) => {
+      const [owner, name] = r.full_name.split("/");
+      const i = q ? lower(name).indexOf(q) : -1;
+      const nm = i < 0 ? esc(name) : `${esc(name.slice(0, i))}<mark>${esc(name.slice(i, i + q.length))}</mark>${esc(name.slice(i + q.length))}`;
+      const on = sel && sel.key === r.key;
+      return `<button class="c-repopicker__item${on ? " is-active" : ""}" type="button" role="option" aria-selected="${!!on}" data-key="${esc(r.key)}">
+        <span class="c-repopicker__icon${r.private ? " c-repopicker__icon--private" : ""}" title="${r.private ? "私有" : "公開"}">${icon(r.private ? "lock" : "globe")}<span class="u-sr-only">${r.private ? "私有" : "公開"}</span></span>
+        <span class="c-repopicker__main">
+          <span class="c-repopicker__name"><span><span class="c-repopicker__owner">${esc(owner)}/</span><b>${nm}</b></span>${imported.has(lower(r.full_name)) ? `<span class="c-badge c-badge--success">已匯入</span>` : ""}</span>
+          <span class="c-repopicker__desc">${r.description ? esc(r.description) : "沒有說明"}</span>
+          <span class="c-repopicker__meta"><span class="u-mono">${esc(r.default_branch)}</span>${r.pushed_at ? `<span>更新於 ${relTime(r.pushed_at)}</span>` : ""}</span>
+        </span>
+        <span class="c-repopicker__radio">${icon("check")}</span></button>`;
+    }).join("");
+  };
+
+  const pick = (r) => {
+    st.sel = st.sel && st.sel.key === r.key ? null : r;
+    el("#ip-ref").placeholder = st.sel ? `${st.sel.default_branch}（預設分支）` : "預設分支";
+    el("#ip-name").placeholder = st.sel ? st.sel.full_name.split("/")[1] : "預設為儲存庫名稱";
+    draw();
+  };
+  const goGithub = async (which, btn) => {
+    try { const { url } = await busy(btn, api(`/api/github/${which}`)); location.href = url; }
+    catch (err) { showMsg(el("#ip-err"), err); }
+  };
+  dr.body.addEventListener("click", (e) => {
+    const t = e.target.closest("[data-src],[data-acct],[data-filter],[data-key],[data-gh]");
+    if (!t) return;
+    if (t.dataset.src) { st.src = t.dataset.src; draw(); if (st.src === "url") el("#ip-url").focus(); }
+    else if (t.dataset.acct) { st.acct = t.dataset.acct; draw(); }
+    else if (t.dataset.filter) { st.filter = t.dataset.filter; draw(); }
+    else if (t.dataset.key) { const r = st.repos.find((x) => x.key === t.dataset.key); if (r) pick(r); }
+    else if (t.dataset.gh) goGithub(t.dataset.gh, t);
+  });
+  el("#ip-q")?.addEventListener("input", (e) => { st.q = e.target.value; draw(); });
+  el("#ip-hide")?.addEventListener("change", (e) => { st.hide = e.target.checked; draw(); });
+  el("#ip-sort")?.addEventListener("change", (e) => { st.sort = e.target.value; draw(); });
+  draw();
+  if (insts.length) {
+    el("#ip-q").focus();
+    // 所有已連結帳號的儲存庫一起載入；單一帳號失敗不影響其他帳號
+    const lists = await Promise.all(insts.filter((i) => !i.suspended).map((i) =>
+      api(`/api/github/installations/${i.id}/repositories`)
+        .then((rs) => rs.map((r) => ({ ...r, inst: String(i.id), key: `${i.id}:${r.full_name}` })))
+        .catch(() => { errs.push(i.account_login); return []; })));
+    st.repos = lists.flat();
+    st.loading = false;
+    if (errs.length) showMsg(el("#ip-err"), new Error(`無法載入 ${errs.join("、")} 的儲存庫，請按「重新整理權限」。`));
+    draw();
+  }
+
+  el("#ip-submit").addEventListener("click", async (e) => {
+    const v = (id) => el(id)?.value.trim() || null;
+    showMsg(el("#ip-err"), null);
     const body = { git_ref: v("#ip-ref"), root: v("#ip-root"), name: v("#ip-name") };
-    if (src() === "github") {
-      if (!v("#ip-repo")) return showMsg($("#ip-err", dr.el), new Error("請選擇儲存庫。"));
-      Object.assign(body, { installation_id: Number(v("#ip-inst")), repo_full_name: v("#ip-repo") });
+    if (st.src === "github") {
+      if (!st.sel) return showMsg(el("#ip-err"), new Error("請選擇儲存庫。"));
+      Object.assign(body, { installation_id: Number(st.sel.inst), repo_full_name: st.sel.full_name });
     } else {
-      if (!v("#ip-url")) return showMsg($("#ip-err", dr.el), new Error("請輸入儲存庫網址。"));
+      if (!v("#ip-url")) return showMsg(el("#ip-err"), new Error("請輸入儲存庫網址。"));
       body.repo_url = v("#ip-url");
     }
     try {
@@ -617,7 +701,7 @@ async function openImport() {
       dr.close();
       if (p) location.hash = `projects/${p.id}`;
       else loadProjects();
-    } catch (err) { showMsg($("#ip-err", dr.el), err); }
+    } catch (err) { showMsg(el("#ip-err"), err); }
   });
 }
 
@@ -644,7 +728,7 @@ function evidenceLink(project, commit, ev) {
 }
 
 // ─────────────── 專案頁 FR-UI-14（ADR 0024） ───────────────
-const PROJECT_TABS = [["", "概況"], ["settings", "設定"], ["vars", "環境變數"], ["history", "紀錄"]];
+const PROJECT_TABS = [["", "概況"], ["logs", "Logs"], ["settings", "設定"], ["vars", "環境變數"], ["history", "紀錄"]];
 /** `#projects/<id>/<tab>` 的分頁；概況為空字串 */
 const projectTab = () => { const t = location.hash.slice(1).split("/")[2] || ""; return PROJECT_TABS.some(([k]) => k === t) ? t : ""; };
 const DEPLOY_STAGES = [["fetch", "取得原始碼"], ["build", "建置"], ["release", "發布前任務"], ["start", "啟動"], ["health", "健康檢查"]];
@@ -802,9 +886,298 @@ function drawGlobal() {
   $("#pj-global").classList.toggle("u-hidden", !out.length);
 }
 
+// ───────────────────────── 容器 log 檢視器（FR-APP-19，docs/05 LogView） ─────────────────────────
+
+/** 一行 log 的等級、內容、欄位（JSON log 拆欄位） */
+function parseLogLine(raw) {
+  const out = { level: "", msg: raw, fields: [] };
+  const t = raw.trim();
+  if (t.startsWith("{") && t.endsWith("}")) {
+    try {
+      const o = JSON.parse(t);
+      if (o && typeof o === "object" && !Array.isArray(o)) {
+        const lv = o.level ?? o.lvl ?? o.severity ?? o.levelname;
+        const msg = o.msg ?? o.message ?? o.event;
+        out.level = typeof lv === "string" ? lv : typeof lv === "number" ? (lv >= 50 ? "error" : lv >= 40 ? "warn" : "info") : "";
+        out.msg = msg == null ? "" : String(msg);
+        const skip = new Set(["level", "lvl", "severity", "levelname", "msg", "message", "event", "time", "timestamp", "ts", "@timestamp"]);
+        out.fields = Object.entries(o).filter(([k]) => !skip.has(k)).slice(0, 12).map(([k, v]) => [k, typeof v === "string" ? v : JSON.stringify(v)]);
+        if (!out.msg && !out.fields.length) out.msg = raw;
+      }
+    } catch { /* 不是 JSON：照原樣 */ }
+  }
+  const lv = (out.level || (/\b(FATAL|PANIC|CRITICAL|CRIT|ERROR|ERR|WARNING|WARN|DEBUG|TRACE)\b/i.exec(out.msg) || [])[1] || "").toUpperCase();
+  out.level = /^(FATAL|PANIC|CRITICAL|CRIT|ERROR|ERR)/.test(lv) ? "error" : /^WARN/.test(lv) ? "warn" : /^(DEBUG|TRACE)/.test(lv) ? "debug" : "info";
+  return out;
+}
+/** 堆疊追蹤的接續行：縮排的 `at …`／`File "…"`、`Caused by:`、Traceback 結尾的例外行 */
+const STACK_CONT = /^(\s+\S|Caused by:|Traceback \(most recent call last\)|\s*\.\.\. \d+ more)/;
+const STACK_END = /^[A-Za-z_][\w.]*(Error|Exception|Timeout|Interrupt|Exit)\b.*/;
+
+/** 以 docker 記錄的時間顯示：同一天只顯示時:分:秒.毫秒 */
+function logTime(ms, multiDay) {
+  const d = new Date(ms), p = (n, w = 2) => String(n).padStart(w, "0");
+  const hms = `${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}.${p(d.getMilliseconds(), 3)}`;
+  return multiDay ? `${p(d.getMonth() + 1)}-${p(d.getDate())} ${hms}` : hms;
+}
+/** 結束碼的白話說明 */
+function exitReason(c) {
+  if (c.oom_killed || c.exit_code === 137 && c.oom_killed) return "記憶體用量超過上限，被系統終止";
+  return ({ 137: "被強制終止（SIGKILL），常見原因是記憶體不足", 143: "收到停止訊號（SIGTERM）後結束", 139: "程式異常終止（Segmentation fault）", 1: "程式以錯誤結束", 127: "找不到要執行的指令", 126: "指令無法執行（權限或格式）" })[c.exit_code] || `結束碼 ${c.exit_code}`;
+}
+
+/**
+ * 掛上 log 檢視器。
+ * opts.load({ service, tail, since }) → ContainerLogs；opts.deployLog() → [{ stage, line }]（「最近一次部署輸出」）；
+ * opts.drawer：抽屜版（容器改為分頁）；opts.alive()：離開頁面時回 false 以停止輪詢；opts.settingsHref：資源設定的連結
+ */
+function mountLogView(root, opts) {
+  const st = { cur: opts.focus || "all", q: "", level: "all", range: "tail", live: true, wrap: true, time: true, tail: 1000,
+    data: { containers: [], lines: [] }, deploy: null, open: new Set(), hit: 0, stick: true, fresh: 0, loading: true, error: "", at: null };
+  let timer = null;
+  const services = () => st.data.containers.map((c) => c.service).filter((s, i, a) => a.indexOf(s) === i);
+  const svcClass = (s) => `c-logview__svc--${(services().indexOf(s) % 6) + 1}`;
+  const errorsOf = (s) => st.data.lines.filter((l) => l.service === s && l.p.level === "error").length;
+  const contOf = (s) => st.data.containers.filter((c) => c.service === s);
+  const keyOf = (l) => `${l.at}|${l.service}|${l.stderr ? 1 : 0}|${l.line}`;
+
+  const prepare = (lines) => {
+    // 接續行併到上一行的堆疊追蹤
+    const out = [], last = {};
+    for (const l of lines) {
+      const prev = last[l.service];
+      if (prev && (STACK_CONT.test(l.line) || (prev.stack.length && STACK_END.test(l.line))) && l.at - prev.at < 2000 && (prev.p.level !== "info" || prev.stack.length || /traceback|exception|error/i.test(prev.line))) {
+        prev.stack.push(l.line); continue;
+      }
+      const row = { ...l, p: parseLogLine(l.line), stack: [], key: keyOf(l) };
+      out.push(row); last[l.service] = row;
+    }
+    return out;
+  };
+  const sinceParam = () => (st.range === "tail" ? null : Math.floor(Date.now() / 1000) - Number(st.range));
+
+  async function fetchAll() {
+    st.loading = true; draw();
+    try {
+      const r = await opts.load({ service: null, tail: st.tail, since: sinceParam() });
+      st.data = { containers: r.containers, lines: prepare(r.lines), truncated: r.truncated };
+      st.error = ""; st.at = new Date(); st.stick = true; st.fresh = 0;
+    } catch (err) { st.error = err.message; }
+    st.loading = false; draw(); schedule();
+  }
+  async function poll() {
+    if (opts.alive && !opts.alive()) return;
+    if (!st.live || st.cur === "__deploy") return schedule();
+    const lastAt = st.data.lines.length ? st.data.lines[st.data.lines.length - 1].at : null;
+    try {
+      const r = await opts.load({ service: null, tail: st.tail, since: lastAt ? Math.floor(lastAt / 1000) : sinceParam() });
+      if (opts.alive && !opts.alive()) return;
+      const seen = new Set(st.data.lines.slice(-2000).map((l) => l.key));
+      const add = r.lines.filter((l) => !seen.has(keyOf(l)) && (!lastAt || l.at >= lastAt - 1000));
+      st.data.containers = r.containers;
+      if (add.length) {
+        const rows = prepare(add);
+        st.data.lines = st.data.lines.concat(rows).slice(-5000);
+        const shown = rows.filter((l) => visible(l)).length;
+        if (!st.stick) st.fresh += shown;
+      }
+      st.error = ""; st.at = new Date();
+      draw(true);
+    } catch (err) { st.error = err.message; draw(true); }
+    schedule();
+  }
+  function schedule() { clearTimeout(timer); if (st.live && (!opts.alive || opts.alive())) timer = setTimeout(poll, 3000); }
+
+  const visible = (l) => (st.cur === "all" || l.service === st.cur) && (st.level === "all" || (st.level === "error" ? l.p.level === "error" : l.p.level === "error" || l.p.level === "warn"));
+
+  /** 內容：字串中的搜尋字標示 */
+  const mark = (text, q) => {
+    if (!q) return esc(text);
+    const lo = text.toLowerCase(); let i = 0, out = "", j;
+    while ((j = lo.indexOf(q, i)) >= 0) { out += `${esc(text.slice(i, j))}<mark>${esc(text.slice(j, j + q.length))}</mark>`; i = j + q.length; }
+    return out + esc(text.slice(i));
+  };
+
+  function rowsHtml() {
+    const q = st.q.trim().toLowerCase();
+    if (st.cur === "__deploy") {
+      if (!st.deploy) return `<p class="c-logview__empty">載入中…</p>`;
+      if (!st.deploy.length) return `<p class="c-logview__empty">還沒有部署輸出。</p>`;
+      return st.deploy.map((l) => { const p = parseLogLine(l.line); return `<div class="c-logview__line${p.level === "error" ? " c-logview__line--error" : ""}"><span class="c-logview__svc">${esc(l.stage)}</span><span class="c-logview__msg">${mark(l.line, q)}</span></div>`; }).join("");
+    }
+    const lines = st.data.lines.filter(visible);
+    if (!lines.length) return `<p class="c-logview__empty">${st.loading ? "載入中…" : st.error ? esc(st.error) : st.level !== "all" ? "沒有符合篩選的 log。" : "還沒有 log。"}</p>`;
+    const multiDay = new Date(lines[0].at).toDateString() !== new Date(lines[lines.length - 1].at).toDateString();
+    // 容器重新啟動：在這次啟動後的第一行前插入分隔線
+    const restarts = {};
+    for (const c of st.data.containers) if (c.restarts > 0 && c.started_at && (st.cur === "all" || st.cur === c.service)) restarts[c.service] = c;
+    const merged = st.cur === "all";
+    const out = [];
+    if (st.data.truncated && st.tail < 5000) out.push(`<button class="c-logview__more" type="button" data-lv="more">載入更早的 log</button>`);
+    for (const l of lines) {
+      const rc = restarts[l.service];
+      if (rc && l.at >= rc.started_at) {
+        out.push(`<div class="c-logview__restart" role="separator">${esc(logTime(rc.started_at, multiDay))} · ${merged ? `${esc(rc.service)} ` : ""}容器重新啟動（第 ${rc.restarts} 次）</div>`);
+        delete restarts[l.service];
+      }
+      const lv = l.p.level;
+      const fields = l.p.fields.map(([k, v]) => `<span class="c-logview__key">${esc(k)}=</span><span class="c-logview__val">${mark(v, q)}</span>`).join("");
+      const open = st.open.has(l.key);
+      const stack = l.stack.length ? `<button class="c-logview__stack-toggle" type="button" data-lv="stack" data-key="${esc(l.key)}" aria-expanded="${open}">${open ? "▾ 收合堆疊追蹤" : `▸ 展開堆疊追蹤（${l.stack.length} 行）`}</button>${open ? `<span class="c-logview__stack">${mark(l.stack.join("\n"), q)}</span>` : ""}` : "";
+      out.push(`<div class="c-logview__line${lv === "error" ? " c-logview__line--error" : ""}"><span class="c-logview__time" title="${esc(new Date(l.at).toLocaleString("zh-TW", { hour12: false }))}">${esc(logTime(l.at, multiDay))}</span>${merged ? `<span class="c-logview__svc ${svcClass(l.service)}">${esc(l.service)}</span>` : ""}<span class="c-logview__level${lv === "error" ? " c-logview__level--error" : lv === "warn" ? " c-logview__level--warn" : ""}">${lv === "error" ? "ERROR" : lv === "warn" ? "WARN" : lv}</span><span class="c-logview__msg">${mark(l.p.msg, q)}${fields}${stack}</span></div>`);
+    }
+    return out.join("");
+  }
+
+  function itemsHtml() {
+    const all = st.data.lines.filter((l) => l.p.level === "error").length;
+    const bad = st.data.containers.filter((c) => c.state !== "running").length;
+    const item = (id, name, sub, dot, count, warn) => `<button class="c-logview__item${st.cur === id ? " is-active" : ""}" type="button" data-lv="pick" data-svc="${esc(id)}" ${st.cur === id ? 'aria-current="true"' : ""}><span class="c-logview__dot${dot ? ` c-logview__dot--${dot}` : ""}" aria-hidden="true"></span><span class="c-logview__text"><span class="c-logview__name">${esc(name)}</span><span class="c-logview__sub${warn ? " c-logview__sub--warning" : ""}">${esc(sub)}</span></span>${count ? `<span class="c-logview__count" title="已載入的 log 中有 ${count} 個錯誤">${count}</span>` : ""}</button>`;
+    const rows = [item("all", "全部容器", "依時間合併，依容器上色", "muted", all)];
+    for (const s of services()) {
+      const cs = contOf(s), c = cs[0];
+      const restarting = cs.some((x) => x.state === "restarting"), down = cs.every((x) => x.state !== "running");
+      const sub = restarting ? `重啟中 · 已重啟 ${c.restarts} 次` : down ? `已停止 · ${exitReason(c)}` : `${cs.length > 1 ? `${cs.length} 個容器 · ` : ""}啟動於 ${relTimeText(Math.floor((c.started_at || Date.now()) / 1000))}${c.restarts ? ` · 重啟 ${c.restarts} 次` : ""}`;
+      rows.push(item(s, s, sub, restarting ? "warning" : down ? (c.exit_code ? "danger" : "muted") : c.restarts ? "warning" : "", errorsOf(s), restarting || down || c.restarts > 0));
+    }
+    return { rows: rows.join(""), head: `<strong>容器</strong><span>${st.data.containers.length} 個${bad ? ` · ${bad} 個異常` : ""}</span>` };
+  }
+
+  function alertHtml() {
+    if (st.cur === "all" || st.cur === "__deploy") return "";
+    const c = contOf(st.cur).find((x) => x.state !== "running" || x.restarts > 0);
+    if (!c) return "";
+    const what = c.state === "restarting" ? `${esc(c.service)} 正在反覆重新啟動，已重啟 ${c.restarts} 次。` : c.state !== "running" ? `${esc(c.service)} 已停止。` : `${esc(c.service)} 曾重新啟動 ${c.restarts} 次。`;
+    const why = c.state !== "running" || c.oom_killed ? `最近一次：${esc(exitReason(c))}。` : "看分隔線前後的 log 找出原因。";
+    return `<div class="c-logview__alert" role="status">${icon("alert")}<span class="l-spacer"><strong>${what}</strong>${why}</span>${opts.settingsHref && (c.oom_killed || c.exit_code === 137) ? `<a class="c-btn c-btn--sm" href="${opts.settingsHref}">調整資源上限</a>` : ""}</div>`;
+  }
+
+  function draw(keepScroll) {
+    const scroller = $(".c-logview__scroll", root);
+    const prevTop = scroller ? scroller.scrollTop : 0;
+    const items = itemsHtml();
+    const cur = st.cur, c = contOf(cur)[0];
+    const title = cur === "all" ? "全部容器" : cur === "__deploy" ? "最近一次部署輸出" : cur;
+    const bad = st.data.containers.filter((x) => x.state !== "running").length;
+    const pill = cur === "all" ? (!st.data.containers.length ? "" : bad ? tag("alert", "warning", `${bad} 個異常`) : statusPill("app", "running"))
+      : cur === "__deploy" || !c ? "" : c.state === "running" ? statusPill("app", "running") : c.state === "restarting" ? tag("refresh", "warning", "重啟中") : tag("stop", "", "已停止");
+    const meta = cur === "all" ? `${st.data.containers.length} 個容器` : c ? `${c.name}${c.started_at ? ` · 啟動於 ${relTimeText(Math.floor(c.started_at / 1000))}` : ""}` : "";
+    const lines = cur === "__deploy" ? (st.deploy || []) : st.data.lines.filter(visible);
+    const lvCount = (f) => (cur === "__deploy" ? 0 : st.data.lines.filter((l) => (cur === "all" || l.service === cur) && f(l.p.level)).length);
+    const nWarn = lvCount((v) => v === "warn" || v === "error"), nErr = lvCount((v) => v === "error");
+    const tabs = opts.drawer ? `<div class="c-logview__tabs" role="group" aria-label="容器">${["all", ...services(), ...(opts.deployLog ? ["__deploy"] : [])].map((s) => { if (s === "__deploy") return `<button class="c-logview__tab${st.cur === s ? " is-active" : ""}" type="button" data-lv="pick" data-svc="__deploy" aria-pressed="${st.cur === s}"><span class="c-logview__name">部署輸出</span></button>`; const n = s === "all" ? st.data.lines.filter((l) => l.p.level === "error").length : errorsOf(s); const cc = contOf(s)[0]; const dot = s === "all" ? "muted" : cc?.state === "restarting" || cc?.restarts ? "warning" : cc?.state !== "running" ? "danger" : ""; return `<button class="c-logview__tab${st.cur === s ? " is-active" : ""}" type="button" data-lv="pick" data-svc="${esc(s)}" aria-pressed="${st.cur === s}"><span class="c-logview__dot${dot ? ` c-logview__dot--${dot}` : ""}" aria-hidden="true"></span><span class="c-logview__name">${s === "all" ? "全部" : esc(s)}</span>${n ? `<span class="c-logview__count">${n}</span>` : ""}</button>`; }).join("")}</div>` : "";
+    root.className = `c-logview${opts.drawer ? " c-logview--drawer" : ""}${st.wrap ? "" : " is-nowrap"}${st.time ? "" : " is-notime"}`;
+    root.innerHTML = `${opts.drawer ? "" : `<aside class="c-logview__list" aria-label="容器"><div class="c-logview__list-head">${items.head}</div><div class="c-logview__items">${items.rows}</div>
+        ${opts.deployLog ? `<div class="c-logview__items"><button class="c-logview__item${cur === "__deploy" ? " is-active" : ""}" type="button" data-lv="pick" data-svc="__deploy">${icon("inbox")}<span class="c-logview__text"><span class="c-logview__sub">最近一次部署輸出</span></span></button></div>` : ""}</aside>`}
+      <section class="c-logview__main" aria-label="log">
+        <div class="c-logview__head">
+          ${tabs}
+          <label class="c-field c-logview__select"><span class="c-field__label">容器</span><select class="c-select u-mono" data-lv="select">${["all", ...services(), ...(opts.deployLog ? ["__deploy"] : [])].map((s) => `<option value="${esc(s)}" ${s === cur ? "selected" : ""}>${s === "all" ? "全部容器" : s === "__deploy" ? "最近一次部署輸出" : `${esc(s)}${errorsOf(s) ? ` · ${errorsOf(s)} 個錯誤` : ""}`}</option>`).join("")}</select></label>
+          <div class="c-logview__row"><h2 class="c-logview__title">${esc(title)}</h2>${pill}<span class="c-logview__meta">${esc(meta)}</span><span class="l-spacer"></span>
+            ${cur === "__deploy" ? "" : `<button class="c-btn c-btn--sm c-logview__live${st.live ? " is-active" : ""}" type="button" data-lv="live" aria-pressed="${st.live}">${st.live ? "即時" : "已暫停"}</button>`}
+            <button class="c-btn c-btn--sm" type="button" data-lv="copy">${icon("copy")}<span>複製</span></button>
+            <button class="c-btn c-btn--sm" type="button" data-lv="download">${icon("download")}<span>下載</span></button></div>
+          <div class="c-logview__row">
+            <label class="c-logview__search">${icon("search")}<input class="c-input" type="search" data-lv="q" placeholder="搜尋 log" aria-label="搜尋 log" value="${esc(st.q)}" autocomplete="off" spellcheck="false"><span class="c-logview__hits"><span data-lv="hits"></span><button class="c-btn c-btn--ghost" type="button" data-lv="prev" aria-label="上一筆">▲</button><button class="c-btn c-btn--ghost" type="button" data-lv="next" aria-label="下一筆">▼</button></span></label>
+            ${cur === "__deploy" ? "" : `<div class="c-segmented" role="group" aria-label="等級">${[["all", "全部", ""], ["warn", "警告以上", nWarn], ["error", "錯誤", nErr]].map(([k, l, n]) => `<button class="c-segmented__item${st.level === k ? " is-active" : ""}" type="button" data-lv="level" data-v="${k}" aria-pressed="${st.level === k}">${l}${n !== "" ? ` <span class="u-small">${n}</span>` : ""}</button>`).join("")}</div>
+            <select class="c-select" data-lv="range" aria-label="時間範圍">${[["tail", "最近 1,000 行"], ["900", "最近 15 分鐘"], ["3600", "最近 1 小時"], ["86400", "最近 24 小時"]].map(([v, l]) => `<option value="${v}" ${st.range === v ? "selected" : ""}>${l}</option>`).join("")}</select>`}
+            <span class="l-spacer"></span>
+            <button class="c-btn c-btn--sm c-logview__toggle${st.wrap ? " is-active" : ""}" type="button" data-lv="wrap" aria-pressed="${st.wrap}">換行</button>
+            <button class="c-btn c-btn--sm c-logview__toggle${st.time ? " is-active" : ""}" type="button" data-lv="time" aria-pressed="${st.time}">時間</button>
+          </div>
+        </div>
+        ${alertHtml()}
+        <div class="c-logview__body"><div class="c-logview__scroll" role="log" aria-label="log 內容" tabindex="0">${rowsHtml()}</div>
+          ${st.fresh && !st.stick ? `<button class="c-btn c-btn--primary c-logview__new" type="button" data-lv="bottom">↓ ${st.fresh} 行新 log，回到最新</button>` : ""}</div>
+        <div class="c-logview__foot"><span>${st.error && st.data.lines.length ? `${esc(st.error)} · ` : ""}顯示 ${lines.length} 行${st.level !== "all" ? "（已篩選）" : ""}${cur === "__deploy" ? "" : ` · ${({ tail: `最近 ${st.tail.toLocaleString()} 行`, 900: "最近 15 分鐘", 3600: "最近 1 小時", 86400: "最近 24 小時" })[st.range]}`}</span>
+          <span>${cur === "__deploy" ? "" : st.live ? `即時更新中${st.at ? ` · ${st.at.toLocaleTimeString("zh-TW", { hour12: false })}` : ""}` : "已暫停"}</span></div>
+      </section>`;
+    const sc = $(".c-logview__scroll", root);
+    sc.addEventListener("scroll", () => { const atBottom = sc.scrollHeight - sc.scrollTop - sc.clientHeight < 24; if (atBottom !== st.stick) { st.stick = atBottom; if (atBottom && st.fresh) { st.fresh = 0; draw(true); } } });
+    if (st.stick) sc.scrollTop = sc.scrollHeight; else if (keepScroll) sc.scrollTop = prevTop;
+    updateHits(false);
+  }
+
+  function updateHits(jump) {
+    const marks = $$(".c-logview__scroll mark", root);
+    const hits = $("[data-lv=hits]", root);
+    if (hits) hits.textContent = st.q.trim() ? `${marks.length ? Math.min(st.hit + 1, marks.length) : 0} / ${marks.length}` : "";
+    marks.forEach((m, i) => m.classList.toggle("is-current", i === st.hit));
+    if (jump && marks[st.hit]) { st.stick = false; marks[st.hit].scrollIntoView({ block: "center" }); }
+  }
+
+  function text() {
+    if (st.cur === "__deploy") return (st.deploy || []).map((l) => `[${l.stage}] ${l.line}`).join("\n");
+    return st.data.lines.filter(visible).map((l) => [new Date(l.at).toISOString(), st.cur === "all" ? l.service : null, l.line, ...l.stack].filter((x) => x != null).join(" ")).join("\n");
+  }
+
+  root.addEventListener("click", async (e) => {
+    const b = e.target.closest("[data-lv]"); if (!b || b.tagName === "INPUT" || b.tagName === "SELECT") return;
+    const a = b.dataset.lv;
+    if (a === "pick") return pick(b.dataset.svc);
+    if (a === "level") { st.level = b.dataset.v; st.stick = true; }
+    else if (a === "wrap") st.wrap = !st.wrap;
+    else if (a === "time") st.time = !st.time;
+    else if (a === "live") { st.live = !st.live; if (st.live) { st.stick = true; st.fresh = 0; poll(); } else clearTimeout(timer); }
+    else if (a === "bottom") { st.stick = true; st.fresh = 0; }
+    else if (a === "stack") { const k = b.dataset.key; st.open.has(k) ? st.open.delete(k) : st.open.add(k); return draw(true); }
+    else if (a === "more") { st.tail = Math.min(5000, st.tail * 2); return fetchAll(); }
+    else if (a === "prev" || a === "next") { const n = $$(".c-logview__scroll mark", root).length; if (!n) return; st.hit = (st.hit + (a === "next" ? 1 : n - 1)) % n; return updateHits(true); }
+    else if (a === "copy") { try { await navigator.clipboard.writeText(text()); toast("已複製"); } catch { toast("無法存取剪貼簿", "danger"); } return; }
+    else if (a === "download") {
+      const url = URL.createObjectURL(new Blob([text() + "\n"], { type: "text/plain" }));
+      const link = document.createElement("a"); link.href = url; link.download = `${opts.name || "logs"}-${st.cur === "all" ? "all" : st.cur === "__deploy" ? "deploy" : st.cur}.log`; link.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000); return;
+    }
+    draw();
+  });
+  root.addEventListener("input", (e) => {
+    if (e.target.dataset.lv !== "q") return;
+    st.q = e.target.value; st.hit = 0;
+    const pos = e.target.selectionStart;
+    $(".c-logview__scroll", root).innerHTML = rowsHtml();
+    updateHits(true);
+    e.target.setSelectionRange(pos, pos);
+  });
+  root.addEventListener("change", (e) => {
+    const a = e.target.dataset.lv;
+    if (a === "range") { st.range = e.target.value; fetchAll(); }
+    else if (a === "select") pick(e.target.value);
+  });
+  async function pick(s) {
+    st.cur = s; st.stick = true; st.fresh = 0; st.hit = 0; draw();
+    if (s === "__deploy" && !st.deploy) { try { st.deploy = await opts.deployLog(); } catch (err) { st.deploy = [{ stage: "error", line: err.message }]; } draw(); }
+  }
+  fetchAll();
+  if (st.cur === "__deploy") pick("__deploy");
+  return { stop: () => clearTimeout(timer) };
+}
+
+/** 專案「Logs」分頁 */
+let pjLogFocus = null;
+let pjLogView = null;
+function drawLogsTab(id, box) {
+  const { deployment: d, staging: sg } = pj.data;
+  pjLogView?.stop();
+  if (!d || !d.subdomain) { box.innerHTML = empty({ iconName: "inbox", title: "還沒有部署", body: "部署到 production 後，就能在這裡查看每個容器的 log。" }); return; }
+  const env = sg && pjLogFocusEnv === "staging" ? "staging" : "production";
+  box.innerHTML = `${sg ? `<div class="l-row"><div class="c-segmented" role="group" aria-label="環境" id="lg-env">${[["production", "production"], ["staging", "staging"]].map(([v, l]) => `<button class="c-segmented__item${env === v ? " is-active" : ""}" type="button" data-env="${v}" aria-pressed="${env === v}">${l}</button>`).join("")}</div></div>` : ""}<div id="lg-root"></div>`;
+  $("#lg-env", box)?.addEventListener("click", (e) => { const b = e.target.closest("[data-env]"); if (!b) return; pjLogFocusEnv = b.dataset.env; drawLogsTab(id, box); });
+  const enc = encodeURIComponent(id);
+  pjLogView = mountLogView($("#lg-root", box), {
+    name: `${pj.data.project.name}-${env}`,
+    focus: pjLogFocus, alive: () => stillHere(id, "logs") && $("#lg-root") !== null,
+    settingsHref: `#projects/${esc(id)}/settings`,
+    load: ({ service, tail, since }) => api(`/api/projects/${enc}/logs?env=${env}&tail=${tail}${service ? `&service=${encodeURIComponent(service)}` : ""}${since ? `&since=${since}` : ""}`),
+    deployLog: async () => ((env === "staging" ? sg : d).logs || []).map((l) => ({ stage: l.stage, line: l.line })),
+  });
+  pjLogFocus = null;
+}
+let pjLogFocusEnv = "production";
+
 function drawTab(id, tab) {
   const box = $("#pj-tab"); if (!box) return;
-  ({ "": drawOverview, settings: drawSettings, vars: drawVarsTab, history: drawHistoryTab })[tab](id, box);
+  ({ "": drawOverview, logs: drawLogsTab, settings: drawSettings, vars: drawVarsTab, history: drawHistoryTab })[tab](id, box);
   schedulePoll(id, tab);
 }
 
@@ -1099,7 +1472,8 @@ function drawFlow(id, run) {
     const how = dep?.strategy === "blue_green" ? "藍綠：舊版持續服務，新版就緒後切換" : dep?.strategy === "recreate" ? `先停後啟${dep.strategy_reason ? `：${dep.strategy_reason}` : ""}` : "";
     out.push(card(title, `${how && !d.error ? `<p class="u-small u-muted">${esc(how)}</p>` : ""}<ol class="c-flow" aria-label="部署階段">${steps.join("")}</ol>
       ${d.error ? `<p class="c-msg c-msg--danger" role="alert">${esc(d.error)}</p>` : ""}
-      ${logs.length ? `<details ${d.error ? "open" : ""}><summary class="u-small">部署 log（最近 ${logs.length} 行）</summary><pre class="c-log" aria-label="部署 log" id="pj-log">${esc(logs.join("\n"))}</pre></details>` : ""}`,
+      ${logs.length ? `<details ${d.error ? "open" : ""}><summary class="u-small">部署 log（最近 ${logs.length} 行）</summary><pre class="c-log" aria-label="部署 log" id="pj-log">${esc(logs.join("\n"))}</pre></details>` : ""}
+      ${d.subdomain && d.status !== "none" ? `<p class="u-small"><a href="#projects/${esc(id)}/logs">查看各容器的 log</a></p>` : ""}`,
       d.error ? `<span class="l-spacer"></span><button class="c-btn c-btn--sm c-btn--primary" id="pj-retry">${icon("refresh")}<span>重新部署</span></button>` : ""));
   }
   box.innerHTML = out.join("");

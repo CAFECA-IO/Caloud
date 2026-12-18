@@ -310,6 +310,110 @@ pub struct EnvService {
     pub image: Option<String>,
 }
 
+/// 容器 log 查詢的行數上限（`LOGS`，docs/06 §6.1）
+pub const LOGS_MAX_TAIL: u32 = 5000;
+
+/// 容器 log 查詢：通道 stream 的第一行 `LOGS <環境> <服務|*> <行數> <起始 Unix 秒|0>`
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LogsRequest {
+    pub env_id: String,
+    /// None：環境的全部容器
+    pub service: Option<String>,
+    pub tail: u32,
+    /// 只取這個時間（Unix 秒）之後的 log
+    pub since: Option<i64>,
+}
+
+/// compose 服務名稱：英數與 `._-`，1–64 字元
+pub fn valid_service_name(s: &str) -> bool {
+    (1..=64).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+}
+
+impl LogsRequest {
+    pub fn line(&self) -> String {
+        format!(
+            "LOGS {} {} {} {}",
+            self.env_id,
+            self.service.as_deref().unwrap_or("*"),
+            self.tail,
+            self.since.unwrap_or(0)
+        )
+    }
+
+    pub fn parse(line: &str) -> Result<Self, String> {
+        let rest = line.strip_prefix("LOGS ").ok_or("expected LOGS")?;
+        let f: Vec<&str> = rest.split(' ').collect();
+        let [env, svc, tail, since] = f[..] else {
+            return Err("bad LOGS request".into());
+        };
+        if !valid_env_id(env) {
+            return Err("bad environment".into());
+        }
+        let service = match svc {
+            "*" => None,
+            s if valid_service_name(s) => Some(s.to_string()),
+            _ => return Err("bad service".into()),
+        };
+        let tail: u32 = tail.parse().map_err(|_| "bad tail")?;
+        let since: i64 = since.parse().map_err(|_| "bad since")?;
+        if tail == 0 || tail > LOGS_MAX_TAIL || since < 0 {
+            return Err("bad LOGS request".into());
+        }
+        Ok(Self {
+            env_id: env.into(),
+            service,
+            tail,
+            since: (since > 0).then_some(since),
+        })
+    }
+}
+
+/// 環境中的一個容器（`LOGS` 的回應）
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ContainerInfo {
+    pub service: String,
+    pub name: String,
+    /// docker 的狀態：`running` | `restarting` | `exited` | `created` | `paused` | `dead`
+    pub state: String,
+    /// 自動重新啟動的次數
+    pub restarts: u32,
+    /// 最近一次結束碼（執行中為 0）
+    pub exit_code: i64,
+    /// 最近一次因記憶體不足被終止
+    pub oom_killed: bool,
+    /// 這次啟動的時間（Unix 毫秒）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_at: Option<i64>,
+}
+
+/// 一行容器 log
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LogLine {
+    pub service: String,
+    /// 時間（Unix 毫秒，docker 記錄的時間）
+    pub at: i64,
+    /// 來自 stderr
+    #[serde(default)]
+    pub stderr: bool,
+    pub line: String,
+}
+
+/// `LOGS` 的回應：容器清單與依時間排序的 log
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ContainerLogs {
+    pub containers: Vec<ContainerInfo>,
+    pub lines: Vec<LogLine>,
+    /// 超過行數或大小上限，較早的 log 沒有回傳
+    #[serde(default)]
+    pub truncated: bool,
+}
+
+/// docker 的 RFC 3339 時間（`--timestamps`、`StartedAt`）→ Unix 毫秒
+pub fn docker_time_ms(s: &str) -> Option<i64> {
+    let t = time::OffsetDateTime::parse(s, &time::format_description::well_known::Rfc3339).ok()?;
+    (t.year() > 1970).then(|| (t.unix_timestamp_nanos() / 1_000_000) as i64)
+}
+
 /// 環境 ID：小寫英數，6–32 字元（也作為目錄名稱）
 pub fn valid_env_id(id: &str) -> bool {
     (6..=32).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
@@ -621,6 +725,35 @@ pub fn valid_node_name(name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // FR-APP-19：容器 log 查詢的請求行
+    #[test]
+    fn logs_request_round_trips_and_rejects_bad_input() {
+        let r = LogsRequest {
+            env_id: "k2m9xq7a".into(),
+            service: Some("web".into()),
+            tail: 500,
+            since: Some(1_796_000_000),
+        };
+        assert_eq!(r.line(), "LOGS k2m9xq7a web 500 1796000000");
+        assert_eq!(LogsRequest::parse(&r.line()), Ok(r));
+        let all = LogsRequest::parse("LOGS k2m9xq7a * 200 0").unwrap();
+        assert_eq!((all.service, all.since), (None, None));
+        for bad in [
+            "LOGS k2m9xq7a web 0 0",
+            "LOGS k2m9xq7a web 5001 0",
+            "LOGS ../etc web 10 0",
+            "LOGS k2m9xq7a w;b 10 0",
+            "LOGS k2m9xq7a web 10",
+            "CONNECT a:1",
+            "LOGS k2m9xq7a web 10 -1",
+        ] {
+            assert!(LogsRequest::parse(bad).is_err(), "{bad}");
+        }
+        assert_eq!(docker_time_ms("2026-12-18T06:02:01.123456789Z"), Some(1_797_573_721_123));
+        assert_eq!(docker_time_ms("0001-01-01T00:00:00Z"), None);
+        assert_eq!(docker_time_ms("nope"), None);
+    }
 
     // FR-OPS-04
     #[test]

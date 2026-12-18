@@ -17,6 +17,7 @@ pub mod admin;
 pub mod agent;
 pub mod build;
 pub mod claims;
+pub mod container_logs;
 pub mod deploy;
 pub mod environments;
 pub mod failover;
@@ -475,6 +476,25 @@ pub async fn app_logs(
         "deploy" => Ok(s.runner.deploy_log(id, tail).await?),
         _ => Err(ApiError::BadRequest("source 只能是 containers 或 deploy。".into())),
     }
+}
+
+/// FR-APP-19：系統服務的容器與結構化 log
+pub async fn app_container_logs(
+    s: &AppState,
+    me: &CurrentUser,
+    id: &str,
+    q: container_logs::LogsQuery,
+) -> ApiResult<caloud_core::agent::ContainerLogs> {
+    owned_app(s, me, id).await?;
+    if let Some(svc) = &q.service {
+        if !caloud_core::agent::valid_service_name(svc) {
+            return Err(ApiError::BadRequest("服務名稱不正確。".into()));
+        }
+    }
+    let tail = q.tail.unwrap_or(500).clamp(1, caloud_core::agent::LOGS_MAX_TAIL);
+    Ok(s.runner
+        .container_logs(id, q.service.as_deref(), tail, q.since.filter(|x| *x > 0))
+        .await?)
 }
 
 async fn set_status(s: &AppState, id: &str, status: &str, err: Option<&str>) -> Result<(), sqlx::Error> {

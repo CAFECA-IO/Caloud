@@ -80,6 +80,7 @@ Caloud 是自架的容器托管平台。管理者以 CAFECA 身分登入 Web 介
 | FR-APP-16 | Admin 以上可把 App 設為**特權 App**，套用[特權政策](07-security.md#35-特權-app-政策)：允許 `build`、`network_mode: host`、發布主機連接埠（含 UDP）、`env_file`、`tmpfs`；Caloud 保留的主機連接埠（80、443、`CALOUD_API_LISTEN` 的埠）會自動從 `ports` 移除並改由網域轉發 | P0 | M2 |
 | FR-APP-17 | 部署（拉取映像、建置、啟動與等待）有總時限（`CALOUD_APP_DEPLOY_TIMEOUT_SECS`，預設 30 分鐘），逾時中止並改為 `failed`；每次部署的輸出保存下來，可從介面、API 與 MCP 檢視，失敗訊息只保留輸出的最後 20 行（[ADR 0036](adr/0036-deploy-lifecycle.md)） | P0 | M7 |
 | FR-APP-18 | 系統服務容器加固：override 加上 `no-new-privileges` 並收掉用不到的 capabilities（清單依現有系統服務的實測結果決定，列於 07 安全規範）；特權 App 除外（[ADR 0052](adr/0052-centralize-and-harden.md)） | P1 | M9 |
+| FR-APP-19 | 容器 log 檢視器：專案（production／staging）與系統服務可個別查看每個容器的 log——容器清單（狀態、重啟次數、最近結束碼）、依時間合併的全部容器、每行拆成時間／等級／內容、ERROR／WARN 篩選、搜尋標示與上下一筆、即時跟隨（往上捲暫停）、換行／時間切換、複製與下載、JSON log 拆欄位、堆疊追蹤收合、容器重啟分隔線與原因說明；專案環境的 log 經 Runner 通道讀取，不留存 | P1 | M7 |
 
 ### 2.4 網域 DOM
 

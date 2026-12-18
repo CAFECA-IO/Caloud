@@ -86,6 +86,20 @@ Caloud 是給維運者用的工具。設計目標是**專業、清楚、好上�
 | `--color-admin-border` | `#ddd1fb` | `#3a2e63` |
 | `--color-sidebar-admin-bg` | `rgb(139 92 246 / 0.16)` | `rgb(139 92 246 / 0.14)` |
 | `--color-sidebar-admin-text` | `#c4b5fd` | `#c4b5fd` |
+| `--color-term-bg` | `#0d121b` | `#0d121b` |
+| `--color-term-text` | `#e6e9ef` | `#e6e9ef` |
+| `--color-term-muted` | `#8c95a3` | `#8c95a3` |
+| `--color-term-accent` | `#93bbff` | `#93bbff` |
+| `--color-term-error` | `#f87171` | `#f87171` |
+| `--color-term-error-bg` | `rgb(248 113 113 / 0.09)` | `rgb(248 113 113 / 0.09)` |
+| `--color-term-warning` | `#fbbf24` | `#fbbf24` |
+| `--color-term-restart` | `#fdba74` | `#fdba74` |
+| `--color-term-svc-1` | `#6ea2ff` | `#6ea2ff` |
+| `--color-term-svc-2` | `#c4a5ff` | `#c4a5ff` |
+| `--color-term-svc-3` | `#fdba74` | `#fdba74` |
+| `--color-term-svc-4` | `#4ade80` | `#4ade80` |
+| `--color-term-svc-5` | `#f9a8d4` | `#f9a8d4` |
+| `--color-term-svc-6` | `#67e8f9` | `#67e8f9` |
 
 | Token | 用途 |
 | --- | --- |
@@ -104,6 +118,9 @@ Caloud 是給維運者用的工具。設計目標是**專業、清楚、好上�
 | `--color-overlay` | Drawer／Dialog 背後遮罩 |
 | `--color-admin` / `--color-admin-subtle` / `--color-admin-border` | Admin 區域（§3.1）：圖示與文字、淡紫底、邊線；只用於 Admin 專屬功能 |
 | `--color-sidebar-admin-bg` / `--color-sidebar-admin-text` | 側欄「系統管理」群組的底色與標題文字（側欄兩種主題都是深色） |
+| `--color-term-bg` / `--color-term-text` / `--color-term-muted` / `--color-term-accent` | 容器 log 檢視器（LogView）的深色內容區：底色、內容、時間與欄位名稱、連結與欄位值（兩種主題都是深色，對比與終端機一致） |
+| `--color-term-error` / `--color-term-error-bg` / `--color-term-warning` / `--color-term-restart` | log 的 ERROR 文字與整行淡紅底、WARN 與搜尋標示、容器重啟分隔線 |
+| `--color-term-svc-1`～`--color-term-svc-6` | 合併檢視時各容器的名稱顏色（依容器順序輪用；明度不同，不只靠色相區分） |
 
 ### 2.3 語意 Token：字體、形狀、陰影
 

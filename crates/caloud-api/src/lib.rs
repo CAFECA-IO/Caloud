@@ -103,6 +103,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/apps/{id}/deploy", post(apps::deploy))
         .route("/api/apps/{id}/stop", post(apps::stop))
         .route("/api/apps/{id}/logs", get(apps::logs))
+        .route("/api/apps/{id}/container-logs", get(apps::container_logs))
         // API 權杖與 MCP（ADR 0008）
         // 平臺專案（docs/06 §3.7）
         .route("/api/projects", get(projects::list).post(projects::create))
@@ -118,6 +119,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/projects/{id}/verify", post(projects::verify))
         .route("/api/projects/{id}/verifications", get(projects::verifications))
         .route("/api/projects/{id}/deployments", get(projects::deployments))
+        .route("/api/projects/{id}/logs", get(projects::container_logs))
         .route(
             "/api/projects/{id}/volume-fix",
             get(projects::volume_preview).post(projects::volume_apply),

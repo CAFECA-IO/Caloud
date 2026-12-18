@@ -216,6 +216,8 @@
 | M7-84 | 專案的放置：分散群組、Admin 指定節點、排程與自動搬移的節點選擇、專案頁與 API 顯示所在節點；先寫 ADR（Borg 需求 R1） | FR-OPS-33 | ⬜ |
 | M7-85 | 逐一重啟：`x-caloud.rollout` 的解析與政策（docs/07）、agent 逐一重建與健康檢查、部署紀錄；先寫 ADR（補充 ADR 0031）（Borg 需求 R8） | FR-ENV-23 | ⬜ |
 | M7-86 | Runner 節點列表改為精簡清單（設計稿方案 B，跟著淺／深主題）：篩選膠囊、欄名列、等寬節點名稱、大字百分比＋10 格量表、需要處理與選取的左側色條、圖例；窄螢幕名稱獨占一行（docs/04 §3，docs/05 NodeList） | FR-OPS-04 | ✅ |
+| M7-87 | 匯入專案的儲存庫選擇器（設計稿「Caloud 匯入專案：儲存庫選擇」）：下拉選單改為可搜尋清單（RepoPicker），所有已連結帳號一起搜尋、帳號標籤附數量；名稱或說明比對並標示、私有／公開篩選、隱藏已匯入、依最近更新或名稱排序；每列顯示說明、預設分支、最近更新與「已匯入」；選定後才展開分支、根目錄、名稱（預填儲存庫名），重複匯入時提醒並連到既有專案；權限按鈕移到清單底部與找不到時的提示；`repositories` 回應加 `description`、`pushed_at` | FR-GH-01 | ✅ |
+| M7-88 | 容器 log 檢視器（設計稿「Caloud 容器 log 檢視器」方案 A）：通道 `LOGS` 請求與 agent 讀取（`docker ps`／`inspect`／`logs --timestamps`，藍綠時讀目前的 slot）、`GET /api/projects/{id}/logs`、系統服務 `GET /api/apps/{id}/container-logs`；專案頁「Logs」分頁（容器清單＋深色檢視器、production／staging、最近一次部署輸出）、系統服務抽屜的容器分頁；概況連到 Logs；每 3 秒輪詢（SSE 仍為 M3-02） | FR-APP-19 | ✅ |
 
 ### M8 訂閱與上線
 

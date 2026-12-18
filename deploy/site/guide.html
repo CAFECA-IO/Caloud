@@ -101,6 +101,7 @@
       <li><a href="#deploy">驗證與部署</a></li>
       <li><a href="#gpu">GPU 服務</a></li>
       <li><a href="#domains">網址與網域</a></li>
+      <li><a href="#logs">查看容器 log</a></li>
       <li><a href="#pause">暫停與狀態頁</a></li>
       <li><a href="#migrate">服務遷移</a></li>
       <li><a href="#mcp">AI 助手（MCP）</a></li>
@@ -122,7 +123,7 @@
     <ol>
       <li>「專案」→「匯入專案」。
         <ul>
-          <li><b>私有儲存庫</b>：先連結 GitHub，再從列表選擇。組織已安裝 Caloud App 時，按「連結已安裝的組織」，以自己的 GitHub 帳號授權即可。</li>
+          <li><b>GitHub 儲存庫（含私有）</b>：先連結 GitHub，再從清單選擇。所有已連結帳號的儲存庫一起列出，輸入名稱或說明即可搜尋，也能依帳號、私有／公開篩選或隱藏已匯入的儲存庫。組織已安裝 Caloud App 時，按「連結已安裝的組織」，以自己的 GitHub 帳號授權即可；找不到儲存庫時，按清單底部的「調整 Caloud App 可存取的儲存庫」。</li>
           <li><b>公開儲存庫</b>：直接貼上 <code>https://github.com/&lt;owner&gt;/&lt;repo&gt;</code>。</li>
         </ul>
       </li>
@@ -241,6 +242,17 @@ services:
       <li>主要網址改變時，Caloud 會把這個環境的環境變數中含有舊網址的值（例如 <code>NEXT_PUBLIC_SITE_URL=https://舊網址</code>）改成新網址，專案頁會提示重新部署。</li>
       <li>程式也可以直接讀平臺提供的 <code>CALOUD_ORIGIN</code>（例如 <code>https://shop.example.com</code>）與 <code>CALOUD_HOST</code>，每次部署都是當下的主要網址。</li>
     </ul>
+
+    <h2 id="logs">查看容器 log</h2>
+    <p>在專案頁打開「Logs」分頁。左邊是這個環境的容器，選一個就只看它的 log；「全部容器」依時間合併，每個容器的名稱用不同顏色。有 staging 時可以切換環境。</p>
+    <ul>
+      <li>每行分成時間、等級、內容；錯誤整行標紅，警告標黃。JSON 格式的 log 會把欄位拆開顯示，堆疊追蹤可以展開或收合。</li>
+      <li>用搜尋框找關鍵字，符合的字會標示，可以跳到上一筆或下一筆；等級可以只看「警告以上」或「錯誤」。</li>
+      <li>「即時」開著時每 3 秒更新；往上捲會暫停跟隨，按「↓ N 行新 log」回到最新。</li>
+      <li>容器重新啟動時會出現分隔線；如果容器反覆重啟或已停止，上方會說明原因，例如記憶體不足。</li>
+      <li>可以複製或下載目前顯示的 log；「最近一次部署輸出」在容器清單最下面。</li>
+    </ul>
+    <div class="note"><b>log 不會另外保存。</b>看到的是容器目前保有的 log，重新部署後舊容器的 log 就看不到了。也請不要在程式中印出密碼或金鑰，log 不會遮蔽。</div>
 
     <h2 id="pause">暫停與狀態頁</h2>
     <p>在專案頁「更多」選擇「暫停專案」：容器停止，資料、網址與資源都保留；暫停期間不部署，push 只驗證。「恢復專案」以原本的容器重新啟動，不需要重新建置。</p>

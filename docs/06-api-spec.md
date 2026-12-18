@@ -271,6 +271,7 @@ GET 的回應另有 `tiers: [ { "id", "name", "min_len", "max_len", "quota" } ]`
 | POST | `/api/apps/{id}/deploy` | admin+ | FR-APP-03 |
 | POST | `/api/apps/{id}/stop` | 擁有者 | FR-APP-05 |
 | GET | `/api/apps/{id}/logs` | 擁有者 | FR-APP-06 |
+| GET | `/api/apps/{id}/container-logs` | 擁有者 | FR-APP-19 |
 
 **POST /api/apps** → `201 App`（`deploy` 預設 true，背景執行）；`400` compose 不合規（訊息指出 service 與欄位）、Git 取得失敗；`403` 非 Admin（訊息「App 與網域只開放 Admin 管理，請改用專案部署。」，ADR 0033）。
 
@@ -297,6 +298,8 @@ GET 的回應另有 `tiers: [ { "id", "name", "min_len", "max_len", "quota" } ]`
 **POST /api/apps/{id}/deploy** → `202`；部署中回 `409`（FR-APP-08）。整個部署超過 `CALOUD_APP_DEPLOY_TIMEOUT_SECS`（預設 1800 秒）時中止並改為 `failed`（FR-APP-17）。**POST /api/apps/{id}/stop** → `204`；部署中時先中止部署
 
 **GET /api/apps/{id}/logs?service=web&tail=200** → `200 text/plain`；`tail` 上限 5000。`source=deploy` 時回傳最近一次部署的輸出（`docker compose pull`／`up` 的 stdout 與 stderr，FR-APP-17），忽略 `service`；預設 `source=containers`
+
+**GET /api/apps/{id}/container-logs?service=&tail=500&since=** → `200 ContainerLogs`（FR-APP-19，格式見 §3 專案的 `GET /api/projects/{id}/logs`）：系統服務 compose 專案的容器與結構化 log，log 檢視器使用；`service` 不合法回 `400`。
 
 ### 3.5 API 權杖
 
@@ -653,6 +656,7 @@ Caloud 是 `/mcp` 的 OAuth 2.1 授權伺服器（FR-MCP-14）。`<origin>` 為 
 | POST | `/api/projects/{id}/verify` | 擁有者 | FR-CI-01 |
 | GET | `/api/projects/{id}/verifications` | 擁有者 | FR-RPT-02 |
 | GET | `/api/projects/{id}/deployments` | 擁有者 | FR-ENV-14 |
+| GET | `/api/projects/{id}/logs` | 擁有者 | FR-APP-19 |
 | GET | `/api/verifications/{id}` | 專案擁有者 | FR-RPT-01 |
 | POST | `/api/verifications/{id}/cancel` | 專案擁有者 | FR-CI-04 |
 | GET | `/api/verifications/{id}/report` | 專案擁有者 | FR-RPT-03 |
@@ -797,6 +801,16 @@ Caloud 是 `/mcp` 的 OAuth 2.1 授權伺服器（FR-MCP-14）。`<origin>` 為 
 
 **GET /api/projects/{id}/verifications** → `200 [Verification]`（新到舊，最多 50 筆）。
 
+**GET /api/projects/{id}/logs?env=production&service=web&tail=500&since=1797573000** → `200`（FR-APP-19）：
+```json
+{ "containers": [ { "service": "worker", "name": "caloud-env-k2m9xq7a-worker-1", "state": "restarting", "restarts": 3, "exit_code": 137, "oom_killed": true, "started_at": 1797573726500 } ],
+  "lines": [ { "service": "web", "at": 1797573721004, "stderr": false, "line": "GET / 200" } ],
+  "truncated": false }
+```
+- `env`：`production`（預設）或 `staging`；其他值 `400`。`service` 省略為全部容器；`tail` 預設 500、上限 5000（合併後的總行數）；`since` 為 Unix 秒，只取之後的 log（檢視器以最後一行的時間輪詢）。
+- `containers` 依服務名稱排序，不含發布前任務的一次性容器；`started_at`、`at` 為 Unix 毫秒（docker 記錄的時間）。`lines` 依時間排序；單行超過 8 KB 截斷，總量超過 4 MB 或 `tail` 時捨棄較早的部分並回 `truncated: true`。
+- 經環境所在節點的通道讀取（§6.1 `LOGS`），控制面不留存。環境不存在、節點離線、agent 版本不支援時回 `409` 並說明。只有擁有者與 Admin 以上可讀取。
+
 **GET /api/projects/{id}/deployments** → `200 [{ "id", "env", "commit", "trigger", "status", "stage", "error", "created_by", "created_at", "finished_at", "rollback", "strategy", "strategy_reason", "kind" }]`（新到舊，最多 20 筆，ADR 0023）；`strategy`：`blue_green` 或 `recreate`，`strategy_reason` 為改用先停後啟的原因（ADR 0031）；`kind`：`production` 或 `staging`（ADR 0032）；`rollback`：可「回到這個版本」（成功、有記錄設定、不是目前執行中的版本，ADR 0024）。`trigger`：`manual`、`forced`、`push`；`status`：`in_progress`、`success`、`failure`；失敗時 `stage` 為失敗的階段。
 
 **GET /api/verifications/{id}** → `200 { "verification": Verification, "issues": [Issue], "fixed": [Issue], "previous": "uuid" | null, "logs": [ { "stage", "line", "at" } ] }`；`Issue`：
@@ -900,7 +914,7 @@ Caloud 是 `/mcp` 的 OAuth 2.1 授權伺服器（FR-MCP-14）。`<origin>` 為 
 - **GET /api/github/authorize** → `200 { "url": "https://github.com/login/oauth/authorize?client_id=…&state=…" }`：連結已安裝的組織（ADR 0027）；state 規則同上，授權後同樣導回 `/api/github/callback`（沒有 `installation_id`）。
 - **POST /api/github/complete** `{ "code", "installation_id"?, "state" }` → `200 [Installation]`：主控台頁面呼叫。state 必須是同一個帳號發起且未過期（否則 `400`；他人的 state `403`）；以 code 交換一次性 user token，以 `GET /user/installations` 取得這位 GitHub 使用者可存取的本 App 安裝（帶 `installation_id` 時只處理它，清單中沒有回 `403`；沒有任何安裝回 `409`），每個安裝以 `GET /user/installations/{id}/repositories` 記錄他可匯入的儲存庫（最多 500 個），加入成員（ADR 0027）。稽核 `github_link`。
 - **Installation** `{ "id": 1234, "account_login": "CAFECA-IO", "account_type": "Organization", "suspended": false, "created_at": 0 }`；`GET /api/github/installations` 列出自己連結的（admin+ 看全部）。
-- **GET /api/github/installations/{id}/repositories** → `200 [ { "full_name": "CAFECA-IO/iSunFA", "private": true, "default_branch": "main" } ]`：只列出這位成員可匯入的（admin+ 全部）。
+- **GET /api/github/installations/{id}/repositories** → `200 [ { "full_name": "CAFECA-IO/iSunFA", "private": true, "default_branch": "main", "description": "會計與稅務 SaaS" | null, "pushed_at": 1796112000 | null } ]`：只列出這位成員可匯入的（admin+ 全部）。`description` 為 GitHub 的儲存庫說明（去掉前後空白，空的為 null）；`pushed_at` 為最近一次 push 的 Unix 秒，匯入畫面依此排序。匯入畫面並行讀取每個已連結（未暫停）安裝的清單，合併後一起搜尋；「已匯入」由前端以 `repo_full_name`／`repo_url` 對照 `GET /api/projects`。
 - **DELETE /api/github/installations/{id}/link** `?account=`（admin+ 才能指定他人）→ `204`：移除連結；已匯入的專案不受影響。稽核 `github_unlink`。
 - **POST /api/github/webhook**：`X-Hub-Signature-256` 錯誤或缺少回 `401`；本體超過 5 MB 回 `413`；同一 `X-GitHub-Delivery` 重送回 `200` 但不重複處理。push、create（branch）、pull_request（opened／synchronize／reopened）使相符專案重新解析；installation deleted 刪除安裝、suspend／unsuspend 更新狀態。
 - **POST /api/projects** 另可帶 `{ "installation_id", "repo_full_name" }` 以安裝匯入私有儲存庫（取代 `repo_url`；必須是這個安裝的成員，且儲存庫在自己可匯入的清單中，否則 `409` 並說明，ADR 0027）。Project 回應增加 `installation_id`、`repo_full_name`。
@@ -1069,6 +1083,8 @@ Caloud 是 `/mcp` 的 OAuth 2.1 授權伺服器（FR-MCP-14）。`<origin>` 為 
 | 3 | 雙向 | 原始位元組（HTTP、WebSocket、TLS 直通皆同） |
 
 帶資料遷移（ADR 0049）的資料流也走通道：控制面開 stream 送 `XFER <id>\n`；agent 找到已登記、角色為 `send`／`receive` 的傳輸才回 `OK\n`（每個 `id` 只能用一次），否則 `ERR …`。之後送出端寫入資料、接收端讀到 EOF 為止，資料為 tar 串流（volume）或 `docker save` 輸出（映像）；結束後兩端各回報 `transfer_done`。
+
+容器 log（FR-APP-19）也走通道：控制面開 stream 送 `LOGS <環境> <服務|*> <行數> <起始 Unix 秒|0>\n`。agent 只讀取這個節點上該環境的 compose 專案（藍綠時為目前的 slot）的容器：`docker ps -a -q --filter label=com.docker.compose.project=…`、`docker inspect`、每個容器 `docker logs --timestamps --tail <行數> [--since]`（stdout／stderr 分開讀），依時間合併後回 `OK\n` 接一份 JSON（`ContainerLogs`，見 `GET /api/projects/{id}/logs`）並關閉 stream；參數不合法或環境不在這個節點回 `ERR …`。舊版 agent 會把這行當成 `CONNECT` 而回 `ERR expected CONNECT`。
 
 - agent 拒絕：雲端 metadata（`169.254.0.0/16`）、迴圈位址以外的控制面主機、格式錯誤的目標。
 - 同一節點重連時以新通道取代舊通道；節點被移除時通道立即中斷，Edge 對其路由回 `502`。

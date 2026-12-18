@@ -63,12 +63,17 @@ impl TunnelRegistry {
 
     /// 帶資料遷移的資料流（ADR 0049）：在節點通道開 stream 送 `XFER <id>`
     pub async fn open_transfer(&self, node: &str, id: &str) -> io::Result<tokio_yamux::StreamHandle> {
+        self.open_line(node, &format!("XFER {id}"), Duration::from_secs(10)).await
+    }
+
+    /// 在節點通道開 stream 送一行請求（`XFER`、`LOGS`），等到 `OK` 才回傳
+    pub async fn open_line(&self, node: &str, line: &str, wait: Duration) -> io::Result<tokio_yamux::StreamHandle> {
         let control = self.map.lock().unwrap_or_else(|e| e.into_inner()).get(node).map(|(_, c)| c.clone());
         let mut control = control.ok_or_else(|| io::Error::new(io::ErrorKind::NotConnected, "node tunnel not connected"))?;
         let mut stream = control.open_stream().await.map_err(io::Error::other)?;
-        tokio::time::timeout(Duration::from_secs(10), request_line(&mut stream, &format!("XFER {id}")))
+        tokio::time::timeout(wait, request_line(&mut stream, line))
             .await
-            .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "tunnel transfer timed out"))??;
+            .map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "tunnel request timed out"))??;
         Ok(stream)
     }
 

@@ -6,6 +6,7 @@
 #![forbid(unsafe_code)]
 pub mod compose;
 pub mod git;
+pub mod logs;
 pub mod policy;
 pub mod sandbox;
 

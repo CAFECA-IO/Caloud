@@ -162,10 +162,8 @@ pub async fn run_session(opts: &Options, reports: &mut Reports) -> anyhow::Resul
 
     // 通道與控制連線同生共死：任一條斷線就整個重連（docs/06 §6.1）
     let server = opts.server.clone();
-    let transfers = opts.envs.transfers.clone();
-    let mut tunnel = AbortOnDrop(tokio::spawn(
-        async move { crate::tunnel::run(&server, &node_token, transfers).await },
-    ));
+    let envs = opts.envs.clone();
+    let mut tunnel = AbortOnDrop(tokio::spawn(async move { crate::tunnel::run(&server, &node_token, envs).await }));
 
     // 環境部署的結果經這個通道送回控制面；先補送上次連線沒送出的回報
     let results_tx = reports.tx.clone();

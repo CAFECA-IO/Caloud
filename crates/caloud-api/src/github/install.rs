@@ -29,6 +29,16 @@ pub struct Repo {
     pub full_name: String,
     pub private: bool,
     pub default_branch: String,
+    /// GitHub 儲存庫說明（沒有時 null）
+    pub description: Option<String>,
+    /// 最近一次 push（Unix 秒；沒有時 null），匯入畫面依此排序
+    pub pushed_at: Option<i64>,
+}
+
+/// GitHub 的 RFC 3339 時間 → Unix 秒
+fn unix(v: &Value) -> Option<i64> {
+    let t = time::OffsetDateTime::parse(v.as_str()?, &time::format_description::well_known::Rfc3339).ok()?;
+    Some(t.unix_timestamp())
 }
 
 #[derive(Debug, Deserialize)]
@@ -251,6 +261,12 @@ pub async fn repositories(s: &AppState, me: &CurrentUser, id: i64) -> ApiResult<
                 full_name: r["full_name"].as_str()?.to_string(),
                 private: r["private"].as_bool().unwrap_or(false),
                 default_branch: r["default_branch"].as_str().unwrap_or("main").to_string(),
+                description: r["description"]
+                    .as_str()
+                    .map(str::trim)
+                    .filter(|d| !d.is_empty())
+                    .map(str::to_string),
+                pushed_at: unix(&r["pushed_at"]),
             })
         }));
         if n < 100 {
