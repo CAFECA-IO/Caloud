@@ -244,8 +244,9 @@ pub(crate) async fn place_skip(
         let largest = all.iter().flat_map(|(_, n)| n.specs.gpus.iter().map(|g| g.capacity_mb())).max();
         return Err(ApiError::Conflict(super::gpu::no_fit(&gpu.needs, largest)));
     }
-    let nodes: Vec<Candidate> = fits.iter().map(|(c, _)| c.clone()).collect();
-    let node = choose_node(&nodes, need, Target::Platform)
+    let mut nodes: Vec<Candidate> = fits.iter().map(|(c, _)| c.clone()).collect();
+    loop {
+        let node = choose_node(&nodes, need, Target::Platform)
         .ok_or_else(|| {
             ApiError::Conflict(if let Some(g) = segment {
                 format!("網段群組「{g}」沒有可用的 Runner 節點：這個環境有直連的專屬 IP，只能排在同一個群組中在線、通過自我檢查且容量足夠的節點。")
@@ -259,20 +260,56 @@ pub(crate) async fn place_skip(
         })?
         .id
         .clone();
-    let gpus = fits.into_iter().find(|(c, _)| c.id == node).map(|(_, a)| a).unwrap_or_default();
-    let index = free_index(s, &node).await?;
-    Ok(Placed { node, index, gpus })
+        match free_index(s, &node).await {
+            Ok(index) => {
+                let gpus = fits.into_iter().find(|(c, _)| c.id == node).map(|(_, a)| a).unwrap_or_default();
+                return Ok(Placed { node, index, gpus });
+            }
+            Err(ApiError::Conflict(_)) if nodes.len() > 1 => nodes.retain(|c| c.id != node),
+            Err(e) => return Err(e),
+        }
+    }
 }
 
 /// Info: (20261219 - Luphia) 節點上第一個未使用的環境網段索引
 pub(crate) async fn free_index(s: &AppState, node: &str) -> ApiResult<i64> {
+    available_index(s, node, &[]).await
+}
+
+async fn available_index(s: &AppState, node: &str, skip: &[u16]) -> ApiResult<i64> {
+    let occupied = s.agents.occupied_subnets(node);
     let used: Vec<i64> = sqlx::query_scalar("SELECT subnet_index FROM environments WHERE node = ? ORDER BY subnet_index")
         .bind(node)
         .fetch_all(&s.db)
         .await?;
     (0..=i64::from(MAX_ALLOC_INDEX))
-        .find(|i| used.binary_search(i).is_err())
+        .find(|i| used.binary_search(i).is_err() && occupied.binary_search(&(*i as u16)).is_err() && !skip.contains(&(*i as u16)))
         .ok_or_else(|| ApiError::Conflict("這個節點的環境網段已用完。".into()))
+}
+
+// Info: (20261219 - Luphia) FR-CI-08：只改派同節點尚未上線的環境，舊回應或並行占用不會覆寫原配置。
+pub(crate) async fn reassign(s: &AppState, node: &str, env_id: &str, attempted: &[u16]) -> ApiResult<Option<u16>> {
+    if !(1..=2).contains(&attempted.len()) || attempted.iter().any(|&i| i > MAX_ALLOC_INDEX) {
+        return Ok(None);
+    }
+    let previous = attempted[attempted.len() - 1];
+    let index = available_index(s, node, attempted).await?;
+    let n = sqlx::query(
+        "UPDATE OR IGNORE environments SET subnet_index = ?, updated_at = ?
+        WHERE node = ? AND subdomain = ? AND subnet_index = ?
+        AND status = 'deploying' AND running_commit IS NULL AND public_ip IS NULL AND services = '[]'
+        AND (kind != 'verify' OR EXISTS (SELECT 1 FROM verifications
+            WHERE env = environments.subdomain AND node = environments.node AND status = 'running'))",
+    )
+    .bind(index)
+    .bind(now())
+    .bind(node)
+    .bind(env_id)
+    .bind(i64::from(previous))
+    .execute(&s.db)
+    .await?
+    .rows_affected();
+    Ok((n == 1).then_some(index as u16))
 }
 
 /// Info: (20261219 - Luphia) FR-OPS-13：開出環境
@@ -371,21 +408,27 @@ pub async fn delete(s: &AppState, me: &CurrentUser, subdomain: &str) -> ApiResul
 /// Info: (20261219 - Luphia) 請 agent 清除環境；節點離線時直接移除紀錄。專案關聯一併解除（專案可隨即刪除）
 pub(crate) async fn destroy(s: &AppState, env: &Environment) -> ApiResult<()> {
     if s.agents.is_connected(&env.node) {
-        sqlx::query("UPDATE environments SET status = 'destroying', project = NULL, updated_at = ? WHERE subdomain = ?")
-            .bind(now())
-            .bind(&env.subdomain)
-            .execute(&s.db)
-            .await?;
-        s.agents.send(
-            &env.node,
-            ServerMsg::Destroy {
-                env_id: env.subdomain.clone(),
-            },
-        );
+        request_destroy(s, env).await?;
     } else {
         remove(s, env).await?;
     }
     reload_routes(s).await;
+    Ok(())
+}
+
+// Info: (20261219 - Luphia) FR-CI-08：驗證清理即使恰好斷線也不能直接釋放網段。
+pub(crate) async fn request_destroy(s: &AppState, env: &Environment) -> ApiResult<()> {
+    sqlx::query("UPDATE environments SET status = 'destroying', project = NULL, updated_at = ? WHERE subdomain = ?")
+        .bind(now())
+        .bind(&env.subdomain)
+        .execute(&s.db)
+        .await?;
+    s.agents.send(
+        &env.node,
+        ServerMsg::Destroy {
+            env_id: env.subdomain.clone(),
+        },
+    );
     Ok(())
 }
 

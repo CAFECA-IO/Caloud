@@ -185,6 +185,22 @@ pub async fn run_session(opts: &Options, reports: &mut Reports) -> anyhow::Resul
         }
     }
 
+    // Info: (20261219 - Luphia) FR-CI-08：獨立盤點，不阻塞心跳；斷線時終止該連線的盤點。
+    let networks = opts.envs.clone();
+    let network_tx = results_tx.clone();
+    let _inventory = AbortOnDrop(tokio::spawn(async move {
+        loop {
+            match networks.occupied_subnets().await {
+                Ok(occupied) => {
+                    if network_tx.send(AgentMsg::NetworkUsage { occupied }).is_err() {
+                        break;
+                    }
+                }
+                Err(e) => tracing::warn!(error = %e, "Docker network inventory unavailable"),
+            }
+            tokio::time::sleep(Duration::from_secs(60)).await;
+        }
+    }));
     let mut usage = Usage::new();
     let mut tick = tokio::time::interval(Duration::from_secs(heartbeat_secs));
     // Info: (20261219 - Luphia) 每小時清除超過保留期的殘留環境
@@ -241,6 +257,7 @@ pub async fn run_session(opts: &Options, reports: &mut Reports) -> anyhow::Resul
                             }
                         });
                     }
+                    Ok(ServerMsg::SubnetAssigned { env_id, previous, index }) => opts.envs.subnets.resolve(env_id, previous, index),
                     Ok(ServerMsg::CancelVerify { id }) => opts.envs.cancel_verify(&id),
                     Ok(ServerMsg::Stop { env_id }) => {
                         let (runner, tx) = (opts.envs.clone(), results_tx.clone());

@@ -232,6 +232,9 @@ a.c-stat:hover, button.c-stat:hover { border-color: var(--color-border-strong); 
 /* Info: (20261219 - Luphia) ───────── Code / Log / Copy / KV ───────── */
 .c-code { font-family: var(--font-mono); font-size: 0.92em; padding: 1px var(--space-1); border-radius: 4px; background: var(--color-surface-sunken); overflow-wrap: anywhere; }
 .c-log { margin: 0; padding: var(--space-3) var(--space-4); max-height: 420px; overflow: auto; font-family: var(--font-mono); font-size: var(--text-xs); line-height: 1.6; background: var(--color-surface-sunken); border: var(--border); border-radius: var(--radius-card); white-space: pre-wrap; word-break: break-all; }
+/* Info: (20261219 - Luphia) FR-RPT-05：固定閱讀區，避免新行推移周圍控制項。 */
+.c-log--report { height: min(45vh, 420px); overflow-anchor: none; scrollbar-gutter: stable; }
+.c-log--detail { white-space: pre-wrap; overflow-wrap: anywhere; }
 .c-copy { display: flex; align-items: center; gap: var(--space-2); padding: var(--space-1) var(--space-1) var(--space-1) var(--space-3); background: var(--color-surface-sunken); border: var(--border); border-radius: var(--radius-control); min-width: 0; }
 .c-copy__value { flex: 1; min-width: 0; font-family: var(--font-mono); font-size: var(--text-sm); overflow-x: auto; white-space: nowrap; }
 .c-kv { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: var(--space-2) var(--space-6); margin: 0; }

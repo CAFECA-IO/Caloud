@@ -128,7 +128,8 @@ impl<'a> Log<'a> {
         }
         self.count += 1;
         let line = match self.count {
-            n if n < MAX_LINES => line,
+            // Info: (20261219 - Luphia) FR-RPT-05：驗證由控制面滾動保存，不能在建置中途截斷。
+            n if self.verify || n < MAX_LINES => line,
             n if n == MAX_LINES => "…（log 過長，以下省略）".to_string(),
             _ => return,
         };
@@ -158,12 +159,12 @@ pub async fn run_logged(mut cmd: Command, log: &mut Log<'_>) -> anyhow::Result<(
         .stderr(Stdio::piped())
         .kill_on_drop(true);
     let mut child = cmd.spawn()?;
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<String>();
-    let pipe = |r: Box<dyn tokio::io::AsyncRead + Unpin + Send>, tx: tokio::sync::mpsc::UnboundedSender<String>| {
+    let (tx, mut rx) = tokio::sync::mpsc::channel::<String>(256);
+    let pipe = |r: Box<dyn tokio::io::AsyncRead + Unpin + Send>, tx: tokio::sync::mpsc::Sender<String>| {
         tokio::spawn(async move {
             let mut lines = BufReader::new(r).lines();
             while let Ok(Some(l)) = lines.next_line().await {
-                if tx.send(l).is_err() {
+                if tx.send(l).await.is_err() {
                     break;
                 }
             }
@@ -178,6 +179,10 @@ pub async fn run_logged(mut cmd: Command, log: &mut Log<'_>) -> anyhow::Result<(
     drop(tx);
     while let Some(l) = rx.recv().await {
         log.line(&l);
+        // Info: (20261219 - Luphia) FR-RPT-05：大量輸出分批讓出時間給控制通道，限制管線累積。
+        if log.verify && !l.trim_end().is_empty() && log.count >= MAX_LINES && log.count.is_multiple_of(100) {
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        }
     }
     let st = child.wait().await?;
     if !st.success() {
@@ -592,6 +597,14 @@ mod tests {
         assert_eq!(first.unwrap().chars().count(), MAX_LINE);
         assert!(last.unwrap().contains("省略"));
         assert_eq!(log.tail.len(), 8);
+
+        // Info: (20261219 - Luphia) FR-RPT-05：驗證的末行即使超過舊上限也要送出並遮蔽。
+        let mut verify = Log::new(Some(&tx), "e1", "build")
+            .for_verify(Some("v"))
+            .masking(&["private".into()]);
+        verify.count = MAX_LINES;
+        verify.line("last error private");
+        assert!(matches!(rx.try_recv(), Ok(AgentMsg::VerifyLog {line,..}) if line.contains("last error") && !line.contains("private")));
     }
 
     // Info: (20261219 - Luphia) ADR 0019

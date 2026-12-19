@@ -270,7 +270,7 @@ MCP 用戶端 ──POST /mcp (Bearer cld_…)──► mcp.rs ──► service
 | `verifications` | `id`（UUID） | 驗證執行（另含 GitHub check run ID、PR 編號、建置秒數，ADR 0021）：專案、commit、分支、觸發（push／manual／deploy）、狀態（queued／running／passed／failed／canceled／error）、目前階段、各階段狀態、驗證環境與節點、驗證後部署、設定指紋、未自動部署的原因、各階段起訖時間（ADR 0024）、保留到期、問題計數、時間（ADR 0020） | FR-CI-01～05、FR-RPT-01 |
 | `verification_issues` | 自增 `id` | 問題：驗證、指紋、等級、階段、規則、標題、說明、檔案與行號、程式碼片段（ADR 0028）；同一執行內指紋唯一 | FR-RPT-01、FR-RPT-02 |
 | `project_keys` | `id`（UUID） | 專案唯讀金鑰（ADR 0028）：專案、名稱、keccak256 雜湊、前 12 字元、建立者、建立／到期／最後使用時間 | FR-MCP-13 |
-| `verification_logs` | 自增 `id` | 驗證 log：驗證、階段、內容、時間；每次執行最多 2000 行 | FR-CI-02 |
+| `verification_logs` | 自增 `id` | 驗證 log：驗證、階段、內容、時間；每次執行保留最新 2000 行，依自增 id 讀取 | FR-CI-02 |
 | `build_settings` | `id`（固定 1） | 建置資源：CPU、記憶體（MB）、每位用戶每月建置分鐘（0＝不限）（ADR 0021） | FR-CI-06 |
 | `build_usage` | 自增 `id` | 建置用量：帳號（專案擁有者）、專案、類型（verify／deploy）、來源 ID、秒數、時間 | FR-CI-06 |
 | `github_pr_comments` | `(project, pr)` | PR 留言 ID（每個 PR 一則，之後更新） | FR-GH-03 |
@@ -288,7 +288,7 @@ domains（托管網域）1 ──< domains（主機名稱，parent，ON DELETE C
 projects／environments 1 ──< domains（project、env_subdomain，ON DELETE SET NULL）
 users 1 ──< nodes（owner，自有設備）
 users 1 ──< projects 1 ──< analyses（ON DELETE CASCADE）
-nodes 1 ──< environments（node, subnet_index 唯一）
+nodes 1 ──< environments（node, subnet_index 唯一，另排除 AgentHub 中該節點的 Docker 占用快照，ADR 0055）
 ```
 
 ### 狀態機：App.status

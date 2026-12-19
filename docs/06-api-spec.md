@@ -871,7 +871,7 @@ Caloud 是 `/mcp` 的 OAuth 2.1 授權伺服器（FR-MCP-14）。`<origin>` 為 
 
 **GET /api/projects/{id}/deployments** → `200 [{ "id", "env", "commit", "trigger", "status", "stage", "error", "created_by", "created_at", "finished_at", "rollback", "strategy", "strategy_reason", "kind" }]`（新到舊，最多 20 筆，ADR 0023）；`strategy`：`blue_green` 或 `recreate`，`strategy_reason` 為改用先停後啟的原因（ADR 0031）；`kind`：`production` 或 `staging`（ADR 0032）；`rollback`：可「回到這個版本」（成功、有記錄設定、不是目前執行中的版本，ADR 0024）。`trigger`：`manual`、`forced`、`push`；`status`：`in_progress`、`success`、`failure`；失敗時 `stage` 為失敗的階段。
 
-**GET /api/verifications/{id}** → `200 { "verification": Verification, "issues": [Issue], "fixed": [Issue], "previous": "uuid" | null, "logs": [ { "stage", "line", "at" } ] }`；`Issue`：
+**GET /api/verifications/{id}** → `200 { "verification": Verification, "issues": [Issue], "fixed": [Issue], "previous": "uuid" | null, "logs": [ { "id", "stage", "line", "at" } ] }`；依遞增 id 回傳最近 500 行（FR-RPT-05）。網段衝突的規則為 `infra/network_pool_overlap`，屬平台 Blocker。`Issue`：
 
 ```json
 { "fingerprint": "3fa9c0d1e2b4a5f6", "severity": "high", "stage": "static", "rule": "secret/aws-access-key",
@@ -1087,12 +1087,14 @@ Caloud 是 `/mcp` 的 OAuth 2.1 授權伺服器（FR-MCP-14）。`<origin>` 為 
 | type | 欄位 | 說明 |
 | --- | --- | --- |
 | `register` | `join_token` 或 `node_token`（擇一）、`name`、`specs`（同 Node.specs） | 必須是第一則，10 秒內未收到即關閉。首次以加入權杖註冊；之後以節點權杖重連 |
+| `network_usage` | `occupied`（環境網段索引陣列） | 連線後及每分鐘回報完整快照（FR-CI-08） |
+| `subnet_conflict` | `env_id`、`attempted`（依序嘗試的索引，末項為目前值）、`occupied` | Docker 拒絕建立重疊網路時請求改配，最多兩次 |
 | `heartbeat` | `used`（`cpu_millis`、`memory_bytes`，主機目前用量） | 每 `heartbeat_secs` 秒一次；第一則在 `ack` 後立即送出 |
 | `env_status` | `env_id`、`status`（`deploying`／`running`／`failed`／`destroyed`／`paused`／`resumed`，後兩者回應 `stop`／`start`，ADR 0026）、`stage`?（`fetch`／`build`／`release`／`start`；`failed` 時為失敗的階段）、`error`?、`services`（`[{name, ip, image?}]`；`image` 為 `up` 之後容器實際的映像，ADR 0023） | 部署進度與結果；`deploying` 只用於回報目前階段（ADR 0018） |
 | `env_log` | `env_id`、`stage`、`line` | 部署過程的輸出，逐行；每行最多 500 字、每階段最多 2000 行 |
 | `verify_stage` | `id`、`stage`、`status`（`running`／`passed`／`failed`／`skipped`） | 驗證階段（ADR 0020） |
 | `verify_issue` | `id`、`issue`（`severity`、`stage`、`rule`、`title`、`detail`、`file`?、`line`?、`snippet`?） | 驗證發現的問題；值已遮蔽。`snippet`（ADR 0028）：前後 5 行程式碼（附行號、遮蔽秘密，最多 2 KB）；`secret/*` 不附 |
-| `verify_log` | `id`、`stage`、`line` | 驗證過程的輸出；上限同 `env_log` |
+| `verify_log` | `id`、`stage`、`line` | 驗證過程的輸出，每行最多 500 字，控制面滾動保留最新 2,000 行 |
 | `verify_done` | `id`、`error`?、`kept` | 驗證結束；`kept` 表示環境保留未銷毀 |
 | `build_usage` | `kind`（`deploy`／`verify`）、`id`（環境或驗證 ID）、`secs` | 建置與沙箱累計秒數（ADR 0021）；在部署切換前與驗證結束時送出 |
 | `ip_status` | `ips`：`[{ address, ok, error? }]` | 套用 `ips` 清單後每個位址的結果（FR-OPS-19，ADR 0042）；控制面據此更新 IP 的狀態 |
@@ -1108,6 +1110,7 @@ Caloud 是 `/mcp` 的 OAuth 2.1 授權伺服器（FR-MCP-14）。`<origin>` 為 
 
 | type | 欄位 | 說明 |
 | --- | --- | --- |
+| `subnet_assigned` | `env_id`、`previous`、`index`（可為 null） | 原子改配成功才回新索引，拒絕或耗盡回 null（FR-CI-08） |
 | `ack` | `node_id`、`node_token`（只在以加入權杖註冊時出現）、`status`、`heartbeat_secs`、`envs`?（這個節點應該有的環境 ID） | 註冊成功。帶 `envs` 時，agent 先停止清單以外的環境（進行中的驗證除外；保留 volume 並記下時間），再開始心跳與接收工作（FR-OPS-21） |
 | `ips` | `release_after_secs`、`ips`：`[{ address, env_id, egress_subnet?, ports: [{ protocol, port, target_ip, target_port }] }]` | 這個節點應該有的直連 IP 完整清單（FR-OPS-19，ADR 0042）。agent 把對外介面的位址與 `CALOUD-IP-*` 規則調整成與清單一致並回報 `ip_status`；與控制面失聯超過 `release_after_secs` 時自行移除。在註冊後、分配或轉發表變更後、路由重新載入時送出；只送給有網段群組的節點 |
 | `status` | `status` | 維運者排空或恢復節點時通知 |

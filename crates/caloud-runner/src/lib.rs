@@ -5,6 +5,7 @@ pub mod client;
 pub mod envs;
 pub mod ips;
 pub mod logs;
+mod network;
 pub mod secrets;
 pub mod selfcheck;
 pub mod specs;

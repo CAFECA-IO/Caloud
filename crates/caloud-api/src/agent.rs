@@ -20,20 +20,50 @@ const MAX_MESSAGE: usize = 64 * 1024;
 
 /// Info: (20261219 - Luphia) 已連線的 agent：節點 id → 推送通道；另有等待 agent 回應的訂閱（帶資料遷移，ADR 0049）
 #[derive(Clone, Default)]
-pub struct AgentHub(Arc<Mutex<HashMap<String, mpsc::UnboundedSender<ServerMsg>>>>, Waiters);
+pub struct AgentHub(Arc<Mutex<HashMap<String, Connection>>>, Waiters);
 
 /// Info: (20261219 - Luphia) 訂閱鍵 → 收到的（節點, 訊息）
 type Waiters = Arc<Mutex<HashMap<String, mpsc::UnboundedSender<(String, AgentMsg)>>>>;
 
+struct Connection {
+    tx: mpsc::UnboundedSender<ServerMsg>,
+    occupied: Vec<u16>,
+}
+
 impl AgentHub {
+    // Info: (20261219 - Luphia) FR-OPS-11：重連後舊連線的回報不能覆蓋新清單
+    fn update_subnets(&self, id: &str, tx: &mpsc::UnboundedSender<ServerMsg>, mut indexes: Vec<u16>) -> bool {
+        indexes.retain(|i| *i <= caloud_orchestrator::sandbox::MAX_ALLOC_INDEX);
+        indexes.sort_unstable();
+        indexes.dedup();
+        let mut map = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(conn) = map.get_mut(id).filter(|c| c.tx.same_channel(tx)) {
+            conn.occupied = indexes;
+            return true;
+        }
+        false
+    }
+
+    pub(crate) fn occupied_subnets(&self, id: &str) -> Vec<u16> {
+        self.0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(id)
+            .map(|c| c.occupied.clone())
+            .unwrap_or_default()
+    }
+
     fn insert(&self, id: &str, tx: mpsc::UnboundedSender<ServerMsg>) {
-        self.0.lock().unwrap_or_else(|e| e.into_inner()).insert(id.to_string(), tx);
+        self.0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(id.to_string(), Connection { tx, occupied: Vec::new() });
     }
 
     /// Info: (20261219 - Luphia) 只移除同一條連線（同一節點可能已有較新的連線）
     fn remove(&self, id: &str, tx: &mpsc::UnboundedSender<ServerMsg>) {
         let mut map = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        if map.get(id).is_some_and(|cur| cur.same_channel(tx)) {
+        if map.get(id).is_some_and(|cur| cur.tx.same_channel(tx)) {
             map.remove(id);
         }
     }
@@ -43,7 +73,7 @@ impl AgentHub {
     }
 
     pub fn send(&self, id: &str, msg: ServerMsg) {
-        if let Some(tx) = self.0.lock().unwrap_or_else(|e| e.into_inner()).get(id) {
+        if let Some(Connection { tx, .. }) = self.0.lock().unwrap_or_else(|e| e.into_inner()).get(id) {
             let _ = tx.send(msg);
         }
     }
@@ -67,7 +97,7 @@ impl AgentHub {
 
     /// Info: (20261219 - Luphia) 中斷連線（節點被移除）：通知 agent 不要再重連
     pub fn disconnect(&self, id: &str) {
-        if let Some(tx) = self.0.lock().unwrap_or_else(|e| e.into_inner()).remove(id) {
+        if let Some(Connection { tx, .. }) = self.0.lock().unwrap_or_else(|e| e.into_inner()).remove(id) {
             let _ = tx.send(ServerMsg::Error {
                 message: "節點已被移除。".into(),
             });
@@ -174,6 +204,19 @@ async fn session(s: AppState, mut sock: WebSocket) {
             },
             incoming = sock.recv() => match incoming {
                 Some(Ok(Message::Text(t))) => match serde_json::from_str::<AgentMsg>(&t) {
+                    Ok(AgentMsg::NetworkUsage { occupied }) => { s.agents.update_subnets(&node.id, &tx, occupied); }
+                    Ok(AgentMsg::SubnetConflict { env_id, attempted, occupied }) => {
+                        let Some(&previous) = attempted.last() else { continue };
+                        if !s.agents.update_subnets(&node.id, &tx, occupied) { break; }
+                        let index = match crate::service::environments::reassign(&s, &node.id, &env_id, &attempted).await {
+                            Ok(index) => index,
+                            Err(e) => {
+                                tracing::warn!(error = ?e, %env_id, "subnet reassignment failed");
+                                None
+                            }
+                        };
+                        if !send(&mut sock, &ServerMsg::SubnetAssigned { env_id, previous, index }).await { break; }
+                    }
                     Ok(AgentMsg::Heartbeat { used }) => match admin::heartbeat(&s, &node.id, used).await {
                         Ok(true) => {}
                         Ok(false) => break,
@@ -319,4 +362,26 @@ pub fn spawn_offline_sweeper(s: AppState) {
             }
         }
     });
+}
+
+#[cfg(test)]
+mod subnet_tests {
+    use super::*;
+    // Info: (20261219 - Luphia) FR-OPS-11：不同節點與重連隔離，網路釋放後可再分配
+    #[test]
+    fn subnet_inventory_belongs_to_the_live_connection() {
+        let hub = AgentHub::default();
+        let (old, _) = mpsc::unbounded_channel();
+        let (new, _) = mpsc::unbounded_channel();
+        hub.insert("a", old.clone());
+        hub.update_subnets("a", &old, vec![2, 0, 2, 4094]);
+        assert_eq!(hub.occupied_subnets("a"), [0, 2]);
+        assert!(hub.occupied_subnets("b").is_empty());
+        hub.insert("a", new.clone());
+        hub.update_subnets("a", &old, vec![1]);
+        assert!(hub.occupied_subnets("a").is_empty());
+        hub.update_subnets("a", &new, vec![1]);
+        hub.update_subnets("a", &new, vec![]);
+        assert!(hub.occupied_subnets("a").is_empty());
+    }
 }

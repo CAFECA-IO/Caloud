@@ -423,6 +423,15 @@ pub fn valid_env_id(id: &str) -> bool {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum AgentMsg {
+    // Info: (20261219 - Luphia) FR-CI-08：只回報與 Caloud 池重疊的索引。
+    NetworkUsage {
+        occupied: Vec<u16>,
+    },
+    SubnetConflict {
+        env_id: String,
+        attempted: Vec<u16>,
+        occupied: Vec<u16>,
+    },
     Register {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         join_token: Option<String>,
@@ -639,6 +648,12 @@ pub const ORPHAN_TTL_SECS: i64 = 7 * 86_400;
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ServerMsg {
+    // Info: (20261219 - Luphia) FR-CI-08：控制面寫入成功後才允許 agent 使用新索引。
+    SubnetAssigned {
+        env_id: String,
+        previous: u16,
+        index: Option<u16>,
+    },
     Ack {
         node_id: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]

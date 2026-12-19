@@ -276,7 +276,9 @@ impl EnvRunner {
         let env_id = spec.env.id.clone();
         let marker = self.verify_marker(&env_id);
         let done = |error: Option<String>, kept: bool| {
-            let _ = std::fs::remove_file(&marker);
+            if !kept {
+                let _ = std::fs::remove_file(&marker);
+            }
             // Info: (20261219 - Luphia) ADR 0021：建置與沙箱的用量在結束前回報
             self.send_usage(Some(tx), "verify", &env_id, &spec.id);
             let _ = tx.send(AgentMsg::VerifyDone {
@@ -311,33 +313,27 @@ impl EnvRunner {
             _ = cancel_rx.wait_for(|c| *c) => None,
         };
         self.runs.lock().unwrap_or_else(|e| e.into_inner()).remove(&spec.id);
-        match result {
-            None => {
-                // Info: (20261219 - Luphia) 取消：子程序已隨 future 結束；清除以名稱標記的容器後銷毀
-                self.remove_named(&env_id).await;
-                let _ = self.destroy(&env_id).await;
+        // Info: (20261219 - Luphia) FR-CI-08：取消與正常結束共用清理，確認網路消失前保留環境供重試。
+        let err = match result {
+            None => Some("已取消".into()),
+            Some(err) if (rep.bad || err.is_some()) && spec.keep_on_failure => {
+                rep.stage("destroy", "skipped");
+                let _ = tokio::fs::remove_dir_all(self.builds_dir(&env_id)).await;
+                return done(err, true);
+            }
+            Some(err) => err,
+        };
+        rep.stage("destroy", "running");
+        self.remove_named(&env_id).await;
+        if let AgentMsg::EnvStatus { status, error, .. } = self.destroy(&env_id).await {
+            if status == "destroyed" {
                 rep.stage("destroy", "passed");
-                done(Some("已取消".into()), false);
+                return done(err, false);
             }
-            Some(err) => {
-                let failed = rep.bad || err.is_some();
-                if failed && spec.keep_on_failure {
-                    rep.stage("destroy", "skipped");
-                    let _ = tokio::fs::remove_dir_all(self.builds_dir(&env_id)).await;
-                    return done(err, true);
-                }
-                rep.stage("destroy", "running");
-                self.remove_named(&env_id).await;
-                match self.destroy(&env_id).await {
-                    AgentMsg::EnvStatus { status, error, .. } if status != "destroyed" => {
-                        rep.stage("destroy", "failed");
-                        rep.simple("low", "destroy", "destroy/failed", "驗證環境銷毀失敗", error.unwrap_or_default());
-                    }
-                    _ => rep.stage("destroy", "passed"),
-                }
-                done(err, false);
-            }
+            rep.stage("destroy", "failed");
+            rep.simple("low", "destroy", "destroy/failed", "驗證環境銷毀失敗", error.unwrap_or_default());
         }
+        done(err, true);
     }
 
     /// Info: (20261219 - Luphia) 建置與測試容器（逾時或取消時 CLI 已終止，容器要另外移除）
@@ -448,7 +444,7 @@ impl EnvRunner {
                 rep.stage("start", "running");
                 let names = crate::envs::inject_names(env);
                 let inject: Vec<(String, Vec<String>)> = built.iter().map(|s| (s.clone(), names.clone())).collect();
-                match self.try_deploy(env, yaml, &inject).await {
+                match self.deploy_with_subnet(env, yaml, &inject, Some(tx)).await {
                     Ok(s) => {
                         services = s;
                         // Info: (20261219 - Luphia) ADR 0021：發布前任務（migration、seed），失敗為 Blocker
@@ -467,7 +463,17 @@ impl EnvRunner {
                     }
                     Err(e) => {
                         rep.stage("start", "failed");
-                        rep.simple("blocker", "start", "start/failed", "服務無法啟動", short(&e.to_string()));
+                        let detail = short(&e.to_string());
+                        let (rule, title) = if detail.contains("infra/network_pool_overlap") {
+                            ("infra/network_pool_overlap", "平台網段衝突，無法建立驗證環境")
+                        } else {
+                            ("start/failed", "服務無法啟動")
+                        };
+                        let mut log = Log::new(Some(tx), id, "start").for_verify(Some(id)).masking(&rep.secrets);
+                        for line in detail.lines() {
+                            log.line(line);
+                        }
+                        rep.simple("blocker", "start", rule, title, detail);
                         false
                     }
                 }
@@ -951,6 +957,63 @@ mod tests {
             .find(|(x, _)| x == s)
             .map(|(_, st)| st.clone())
             .unwrap_or_default()
+    }
+
+    // Info: (20261219 - Luphia) FR-CI-08：連續重疊只改配兩次，殘留網路不誤報銷毀成功。
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn overlap_is_bounded_and_cleanup_is_checked() {
+        let base = std::env::temp_dir().join(format!("caloud-overlap-{}", std::process::id()));
+        let (runner, log) = fake(&base);
+        let docker = base.join("docker.sh");
+        let script = std::fs::read_to_string(&docker).unwrap();
+        std::fs::write(
+            &docker,
+            script.replacen(
+                "case \"$*\" in",
+                r#"case "$*" in
+            *' up -d --wait '*) echo 'invalid pool request: Pool overlaps with other one on this address space' >&2; exit 1;;
+            'network ls --format'*) echo 'caloud-env-v1v2v3v4v5v6v7v8';;"#,
+                1,
+            ),
+        )
+        .unwrap();
+        let v = spec("overlap");
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let observe = async {
+            let mut retries = 0;
+            let mut blocker = false;
+            while let Some(m) = rx.recv().await {
+                match m {
+                    AgentMsg::SubnetConflict { env_id, attempted, .. } => {
+                        retries += 1;
+                        assert_eq!(attempted.len(), retries);
+                        assert!(retries <= 2);
+                        let previous = *attempted.last().unwrap();
+                        runner.subnets.resolve(env_id, previous, Some(previous + 1));
+                    }
+                    AgentMsg::VerifyIssue { issue, .. } if issue.rule == "infra/network_pool_overlap" => {
+                        assert_eq!(issue.severity, "blocker");
+                        blocker = true;
+                    }
+                    AgentMsg::VerifyDone { kept, .. } => {
+                        assert!(kept && blocker);
+                        assert_eq!(retries, 2);
+                        return;
+                    }
+                    _ => {}
+                }
+            }
+            panic!("missing verification result");
+        };
+        tokio::join!(runner.verify(&v, &tx), observe);
+        assert!(runner.verify_marker(&v.env.id).exists());
+        let calls = std::fs::read_to_string(log).unwrap();
+        assert_eq!(calls.matches(" up -d --wait ").count(), 3);
+        assert_eq!(calls.matches("buildctl-daemonless").count(), 1);
+        assert!(!calls.contains("prune"));
+        assert_eq!(short("Volume Creating\nNetwork failed\nfailed"), "Volume Creating\nNetwork failed");
+        let _ = std::fs::remove_dir_all(base);
     }
 
     // Info: (20261219 - Luphia) ADR 0020：完整流程；測試失敗仍跑 smoke、logs、destroy；建置失敗略過需要環境的階段；保留環境

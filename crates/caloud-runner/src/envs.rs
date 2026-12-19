@@ -36,6 +36,7 @@ pub struct EnvRunner {
     pub osv_image: String,
     /// Info: (20261219 - Luphia) 測試用：覆寫煙霧測試與藍綠探測的目標（`host:port`）
     pub smoke_target: Option<String>,
+    pub(crate) subnets: crate::network::Assignments,
     locks: Arc<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>>,
     /// Info: (20261219 - Luphia) 進行中的驗證：ID → 取消訊號
     pub(crate) runs: Arc<Mutex<HashMap<String, tokio::sync::watch::Sender<bool>>>>,
@@ -84,8 +85,18 @@ fn failed_at(env_id: &str, stage: Option<&str>, error: String) -> AgentMsg {
 
 /// Info: (20261219 - Luphia) 錯誤訊息只取最後幾行，避免過長
 pub(crate) fn short(err: &str) -> String {
-    let lines: Vec<&str> = err.lines().filter(|l| !l.trim().is_empty()).collect();
-    let tail = lines[lines.len().saturating_sub(5)..].join("\n");
+    // Info: (20261219 - Luphia) FR-RPT-05：Compose 和 daemon 可能同時回報同一個錯誤。
+    let mut lines = Vec::new();
+    for line in err.lines().map(str::trim).filter(|l| !l.is_empty()) {
+        if lines.iter().any(|s: &&str| s.ends_with(line)) {
+            continue;
+        }
+        lines.push(line);
+        if lines.len() > 5 {
+            lines.remove(0);
+        }
+    }
+    let tail = lines.join("\n");
     tail.chars().take(1000).collect()
 }
 
@@ -148,6 +159,7 @@ impl EnvRunner {
             buildkit_image: build::BUILDKIT_IMAGE.into(),
             osv_image: crate::verify::OSV_IMAGE.into(),
             smoke_target: None,
+            subnets: Default::default(),
             locks: Default::default(),
             runs: Default::default(),
             usage: Default::default(),
@@ -243,12 +255,13 @@ impl EnvRunner {
     /// Info: (20261219 - Luphia) agent 啟動時：銷毀中斷的驗證環境，移除沒有環境的建置快取與映像；回傳清除的環境
     pub async fn cleanup_interrupted(&self) -> Vec<String> {
         let mut gone = Vec::new();
-        if let Ok(mut rd) = tokio::fs::read_dir(self.dir.with_file_name("builds")).await {
+        if let Ok(mut rd) = tokio::fs::read_dir(self.builds_dir("")).await {
             while let Ok(Some(e)) = rd.next_entry().await {
                 let id = e.file_name().to_string_lossy().into_owned();
-                if valid_env_id(&id) && tokio::fs::try_exists(self.verify_marker(&id)).await.unwrap_or(false) {
-                    self.destroy(&id).await;
-                    let _ = tokio::fs::remove_dir_all(self.builds_dir(&id)).await;
+                if valid_env_id(&id)
+                    && tokio::fs::try_exists(self.verify_marker(&id)).await.unwrap_or(false)
+                    && matches!(self.destroy(&id).await, AgentMsg::EnvStatus { status, .. } if status == "destroyed")
+                {
                     gone.push(id);
                 }
             }
@@ -488,7 +501,7 @@ impl EnvRunner {
             let mut log = Log::new(tx, &env.id, "start").masking(&secrets);
             self.blue_green(env, &compose, &inject, &built_names, &mut log).await
         } else {
-            self.try_deploy(env, &compose, &inject).await
+            self.deploy_with_subnet(env, &compose, &inject, tx).await
         };
         match res {
             Ok(services) => {
@@ -1100,6 +1113,9 @@ impl EnvRunner {
         };
         match res {
             Ok(_) => {
+                if let Err(e) = self.confirm_network_removed(env_id).await {
+                    return status(env_id, "failed", Some(short(&e.to_string())), vec![]);
+                }
                 let _ = tokio::fs::remove_dir_all(&dir).await;
                 let _ = tokio::fs::remove_dir_all(self.builds_dir(env_id)).await;
                 // Info: (20261219 - Luphia) 平臺建置的映像與建置快取（ADR 0018）

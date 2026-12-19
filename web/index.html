@@ -829,7 +829,7 @@ const short = (c) => (c ? c.slice(0, 7) : "");
 const sameCommit = (a, b) => !!a && !!b && (a.startsWith(b) || b.startsWith(a));
 /** Info: (20261219 - Luphia) 秒數 → 「6:40」 */
 const dur = (s) => (s == null || s < 0 ? "" : `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`);
-let verifyTimer = null;
+let verifyTimer = null, reportGeneration = 0;
 
 function stageBadges(stages) {
   const tone = { passed: ["check", "success", "通過"], failed: ["x", "danger", "未通過"], running: ["loader", "accent", "進行中"], skipped: ["circle", "", "略過"], pending: ["clock", "", "等待"] };
@@ -909,9 +909,10 @@ function projectState() {
 // Info: (20261219 - Luphia) FR-APP-19：比較產生的原始標記，避免瀏覽器序列化差異導致輪詢時重建節點。
 const renderedHtml = new WeakMap();
 function setChangedHtml(el, html) {
-  if (renderedHtml.get(el) === html) return;
+  if (renderedHtml.get(el) === html) return false;
   el.innerHTML = html;
   renderedHtml.set(el, html);
+  return true;
 }
 
 /** Info: (20261219 - Luphia) FR-APP-19：頁首和分頁僅在顯示內容改變時更新（ADR 0029）。 */
@@ -1462,7 +1463,7 @@ function schedulePoll(id, tab) {
   if (!active) return;
   pollTimer = setTimeout(async () => {
     if (!stillHere(id, tab)) return;
-    if (tab !== "logs" && pj.data.project.status === "analyzing") return renderProject(id);
+    if (tab && tab !== "logs" && pj.data.project.status === "analyzing") return renderProject(id);
     try { await loadProject(id); } catch { return schedulePoll(id, tab); }
     if (!stillHere(id, tab)) return;
     drawHead(id); drawGlobal();
@@ -1667,11 +1668,14 @@ function drawOverview(id, box) {
       <div class="c-version__note">${msg}</div></div></section>`);
   }
   if (c) out.push(stagingSection(id));
-  box.innerHTML = `${out.join("")}<div id="pj-flow"></div><div id="pj-todo"></div>
-    ${card("最近版本", `<ol class="c-commits" id="pj-activity"></ol>`, `<span class="l-spacer"></span><a class="u-small" href="#projects/${esc(id)}/history">全部紀錄</a>`).replace('c-card__body l-stack', "c-card__body c-card__body--flush")}`;
+  // Info: (20261219 - Luphia) FR-RPT-05：概況輪詢沿用各區塊，避免重建進行中的 log。
+  if (!$("#pj-summary", box)) box.innerHTML = `<div id="pj-summary" class="l-stack"></div><div id="pj-flow"><div id="pj-verifying"></div><div id="pj-deploying"></div></div><div id="pj-todo"></div>
+    ${card("最近版本", `<div id="pj-activity"></div>`, `<span class="l-spacer"></span><a class="u-small" href="#projects/${esc(id)}/history">全部紀錄</a>`).replace('c-card__body l-stack', "c-card__body c-card__body--flush")}`;
+  const changed = setChangedHtml($("#pj-summary"), out.join(""));
   drawFlow(id, s.running);
   drawTodo(id);
   drawActivity(id);
+  if (!changed) return;
   $("#pj-staging-deploy")?.addEventListener("click", (e) => deployStaging(id, e.currentTarget));
   $("#pj-staging-delete")?.addEventListener("click", () => deleteStaging(id));
 }
@@ -1740,7 +1744,8 @@ function drawFlow(id, run) {
   const box = $("#pj-flow"); if (!box) return;
   const d = pj.data.deployment;
   const now = Date.now() / 1000;
-  const out = [];
+  let verification = "", deployment = "", duration = "", deploySteps = "";
+  const timers = [];
   if (run) {
     const t = run.stage_times || {};
     const elapsed = now - (run.started_at || run.created_at);
@@ -1749,15 +1754,18 @@ function drawFlow(id, run) {
     const steps = VERIFY_STAGES.filter(([k]) => !["report", "destroy"].includes(k)).map(([k, label]) => {
       const st = run.stages?.[k] || "pending";
       const [s0, s1] = t[k] || [];
-      const meta = st === "running" && s0 ? dur(now - s0) : s0 && s1 ? dur(s1 - s0) : st === "skipped" ? "略過" : st === "pending" ? "等待" : "";
+      const counting = st === "running" && s0;
+      if (counting) timers.push(dur(now - s0));
+      const meta = counting ? "" : s0 && s1 ? dur(s1 - s0) : st === "skipped" ? "略過" : st === "pending" ? "等待" : "";
       const cls = st === "passed" || st === "skipped" ? "is-done" : st === "running" ? "is-current" : st === "failed" ? "is-failed" : "";
-      return `<li class="c-flow__step ${cls}" ${st === "running" ? 'aria-current="step"' : ""}><span class="c-flow__label">${label}</span><span class="c-flow__meta">${esc(meta)}</span></li>`;
+      return `<li class="c-flow__step ${cls}" ${st === "running" ? 'aria-current="step"' : ""}><span class="c-flow__label">${label}</span><span class="c-flow__meta" ${counting ? "data-elapsed" : ""}>${esc(meta)}</span></li>`;
     });
     if (run.deploy_after) steps.push(`<li class="c-flow__step"><span class="c-flow__label">部署</span><span class="c-flow__meta">通過後自動</span></li>`);
-    out.push(card(`<span class="u-mono">${esc(short(run.commit))}</span> 正在驗證`,
+    duration = `已進行 ${dur(elapsed)}${eta != null ? ` · 依最近 3 次，約還要 ${Math.max(1, Math.round(eta / 60))} 分鐘` : ""}`;
+    verification = card(`<span class="u-mono">${esc(short(run.commit))}</span> 正在驗證`,
       `<ol class="c-flow" aria-label="驗證階段">${steps.join("")}</ol>`,
-      `<span class="u-small u-muted">已進行 ${dur(elapsed)}${eta != null ? ` · 依最近 3 次，約還要 ${Math.max(1, Math.round(eta / 60))} 分鐘` : ""}</span><span class="l-spacer"></span>
-       <a class="c-btn c-btn--sm" href="#projects/${esc(id)}/verifications/${esc(run.id)}">即時 log</a><button class="c-btn c-btn--sm" id="pj-verify-cancel">${icon("stop")}<span>取消</span></button>`));
+      `<span class="u-small u-muted" id="pj-duration"></span><span class="l-spacer"></span>
+       <a class="c-btn c-btn--sm" href="#projects/${esc(id)}/verifications/${esc(run.id)}">即時 log</a><button class="c-btn c-btn--sm" id="pj-verify-cancel">${icon("stop")}<span>取消</span></button>`);
   }
   if ((d?.in_progress || d?.error) && !["paused", "resuming"].includes(d.status)) {
     const at = DEPLOY_STAGES.findIndex(([k]) => k === d.stage);
@@ -1765,22 +1773,40 @@ function drawFlow(id, run) {
       const cls = at < 0 || i < at ? "is-done" : i === at ? (d.error ? "is-failed" : "is-current") : "";
       return `<li class="c-flow__step ${cls}"><span class="c-flow__label">${label}</span></li>`;
     });
-    const logs = (d.logs || []).map((l) => `[${l.stage}] ${l.line}`);
+    deploySteps = steps.join("");
     const title = d.error ? (d.running_commit && d.status === "running" ? `部署 <span class="u-mono">${esc(short(d.target_commit))}</span> 失敗，仍在執行 <span class="u-mono">${esc(short(d.running_commit))}</span>` : `部署 <span class="u-mono">${esc(short(d.target_commit))}</span> 失敗`) : `正在部署 <span class="u-mono">${esc(short(d.target_commit))}</span>`;
     // Info: (20261219 - Luphia) ADR 0031：這次部署的策略
     const dep = pj.deps.find((x) => x.status === "in_progress" && sameCommit(x.commit, d.target_commit));
     const how = dep?.strategy === "blue_green" ? "藍綠：舊版持續服務，新版就緒後切換" : dep?.strategy === "recreate" ? `先停後啟${dep.strategy_reason ? `：${dep.strategy_reason}` : ""}` : "";
-    out.push(card(title, `${how && !d.error ? `<p class="u-small u-muted">${esc(how)}</p>` : ""}<ol class="c-flow" aria-label="部署階段">${steps.join("")}</ol>
+    deployment = card(title, `${how && !d.error ? `<p class="u-small u-muted">${esc(how)}</p>` : ""}<ol class="c-flow" aria-label="部署階段" id="pj-deploy-steps"></ol>
       ${d.error ? `<p class="c-msg c-msg--danger" role="alert">${esc(d.error)}</p>` : ""}
-      ${logs.length ? `<details ${d.error ? "open" : ""}><summary class="u-small">部署 log（最近 ${logs.length} 行）</summary><pre class="c-log" aria-label="部署 log" id="pj-log">${esc(logs.join("\n"))}</pre></details>` : ""}
+      ${d.logs?.length ? `<details ${d.error ? "open" : ""}><summary class="u-small">部署 log</summary><pre class="c-log" aria-label="部署 log" id="pj-log" tabindex="0"></pre></details>` : ""}
       ${d.subdomain && d.status !== "none" ? `<p class="u-small"><a href="#projects/${esc(id)}/logs">查看各容器的 log</a></p>` : ""}`,
-      d.error ? `<span class="l-spacer"></span><button class="c-btn c-btn--sm c-btn--primary" id="pj-retry">${icon("refresh")}<span>重新部署</span></button>` : ""));
+      d.error ? `<span class="l-spacer"></span><button class="c-btn c-btn--sm c-btn--primary" id="pj-retry">${icon("refresh")}<span>重新部署</span></button>` : "");
   }
-  box.innerHTML = out.join("");
-  box.classList.toggle("u-hidden", !out.length);
-  const log = $("#pj-log"); if (log) log.scrollTop = log.scrollHeight;
-  $("#pj-retry")?.addEventListener("click", (e) => deployProject(id, e.currentTarget));
-  $("#pj-verify-cancel")?.addEventListener("click", async (e) => {
+  box.classList.toggle("u-hidden", !verification && !deployment);
+  const changed = setChangedHtml($("#pj-deploying"), deployment);
+  if (deployment) setChangedHtml($("#pj-deploy-steps"), deploySteps);
+  const log = $("#pj-log");
+  if (log) {
+    const text = d.logs.map((l) => `[${l.stage}] ${l.line}`).join("\n");
+    const follow = atLogEnd(log) && !selectingLog(log);
+    if (text !== log.textContent && (follow || !log.textContent)) {
+      if (text.startsWith(log.textContent)) log.append(text.slice(log.textContent.length));
+      else log.textContent = text;
+      log.scrollTop = log.scrollHeight;
+    }
+    if (changed && !log.parentElement.open) log.parentElement.addEventListener("toggle", () => {
+      if (log.parentElement.open && !log.scrollTop && !selectingLog(log)) log.scrollTop = log.scrollHeight;
+    }, { once: true });
+  }
+  if (changed) $("#pj-retry")?.addEventListener("click", (e) => deployProject(id, e.currentTarget));
+  const updated = setChangedHtml($("#pj-verifying"), verification);
+  if (run) {
+    setChangedHtml($("#pj-duration"), esc(duration));
+    $$("#pj-verifying [data-elapsed]").forEach((el, i) => setChangedHtml(el, esc(timers[i])));
+  }
+  if (updated) $("#pj-verify-cancel")?.addEventListener("click", async (e) => {
     try { await busy(e.currentTarget, api(`/api/verifications/${encodeURIComponent(run.id)}/cancel`, { method: "POST" })); toast("已取消驗證"); renderProject(id); }
     catch (err) { toast(err.message, "danger"); }
   });
@@ -1804,9 +1830,9 @@ function drawTodo(id) {
   // Info: (20261219 - Luphia) ADR 0023：容器實際的映像與執行中版本不一致
   const odd = (d?.services || []).filter((x) => x.commit && d.running_commit && !d.running_commit.startsWith(x.commit) && !d.in_progress && !d.error);
   if (odd.length) item("warning", "版本", "容器版本與執行中版本不同", `<span class="u-mono">${odd.map((x) => `${esc(x.name)}：${esc(short(x.commit))}`).join("、")}</span>`, `<button class="c-btn" data-redeploy>${icon("upload")}<span>重新部署</span></button>`);
-  box.innerHTML = items.length
+  if (!setChangedHtml(box, items.length
     ? card(`需要處理 <span class="c-badge c-badge--warning">${items.length}</span>`, `<ul class="c-todo">${items.join("")}</ul>`).replace('c-card__body l-stack', "c-card__body c-card__body--flush")
-    : `<div class="c-banner c-banner--success" role="status">${icon("check")}<div class="c-banner__body"><span>目前沒有需要處理的事項。</span></div></div>`;
+    : `<div class="c-banner c-banner--success" role="status">${icon("check")}<div class="c-banner__body"><span>目前沒有需要處理的事項。</span></div></div>`)) return;
   const fixes = volumeFixes();
   $$("[data-vfix]", box).forEach((b) => b.addEventListener("click", () => openVolumeFix(id, fixes[Number(b.dataset.vfix)].volume)));
   $$("[data-deploy]", box).forEach((b) => b.addEventListener("click", () => deployCommit(id, b, b.dataset.deploy, false)));
@@ -1845,7 +1871,7 @@ function drawActivity(id) {
     const sha = run ? `<a class="c-commits__sha" href="#projects/${esc(id)}/verifications/${esc(run.id)}">${esc(short(commit))}</a>` : `<span class="c-commits__sha">${esc(short(commit))}</span>`;
     return `<li class="c-commits__item">${sha}<div class="c-commits__status">${parts.join("")}</div><span class="c-commits__time">${relTime(at)}</span></li>`;
   });
-  box.outerHTML = rows.length ? `<ol class="c-commits" id="pj-activity">${rows.join("")}</ol>` : `<div class="c-card__body"><p class="u-muted u-small" id="pj-activity">還沒有驗證或部署。</p></div>`;
+  setChangedHtml(box, rows.length ? `<ol class="c-commits">${rows.join("")}</ol>` : `<div class="c-card__body"><p class="u-muted u-small">還沒有驗證或部署。</p></div>`);
 }
 
 // Info: (20261219 - Luphia) ── 設定 ──
@@ -2230,45 +2256,128 @@ function drawHistoryTab(id, box) {
 }
 const STATUS_TEXT = { queued: "排隊中", running: "驗證中", passed: "通過", failed: "未通過", canceled: "已取消", error: "錯誤" };
 
-/** Info: (20261219 - Luphia) 驗證報告頁（FR-RPT-01～03） */
+const atLogEnd = (el) => el.scrollHeight - el.clientHeight - el.scrollTop <= 8;
+const selectingLog = (el) => {
+  const sel = window.getSelection();
+  return sel && !sel.isCollapsed && sel.containsNode(el, true);
+};
+
+// Info: (20261219 - Luphia) FR-RPT-05：舊報告保留原始匯出，畫面補上平台錯誤的處理方式。
+function reportIssue(i) {
+  if (i.rule !== "start/failed" || !/pool overlaps with other one on this address space/i.test(i.detail)) return i;
+  return { ...i, title: "平台網段衝突", rule: "infra/network_pool_overlap",
+    detail: "Docker 網段與既有網路重疊。請管理員核對 Runner 網路後重新驗證。\n" +
+      i.detail.split("\n").filter((line, n, all) => !all.slice(0, n).some((s) => s.endsWith(line))).join("\n") };
+}
+
+/** Info: (20261219 - Luphia) FR-RPT-05：首次建立報告，之後只更新變更的欄位與新增的行。 */
 async function renderReport(pid, vid) {
   clearTimeout(verifyTimer);
+  const generation = ++reportGeneration;
+  const alive = () => generation === reportGeneration && currentPage() === "projects" && pageArg() === pid && pageSub() === vid;
+  const path = `/api/verifications/${encodeURIComponent(vid)}`;
   $("#page").innerHTML = `<span class="c-skeleton"></span><span class="c-skeleton"></span>`;
   let d, project;
-  try { [d, project] = await Promise.all([api(`/api/verifications/${encodeURIComponent(vid)}`), api(`/api/projects/${encodeURIComponent(pid)}`)]); }
-  catch (err) { return ($("#page").innerHTML = pageHeader("驗證報告", "") + `<p class="c-msg c-msg--danger" role="alert">${esc(err.message)}</p><p><a href="#projects/${esc(pid)}">回到專案</a></p>`); }
-  if (pageSub() !== vid) return;
+  try { [d, project] = await Promise.all([api(path), api(`/api/projects/${encodeURIComponent(pid)}`)]); }
+  catch (err) { if (!alive()) return; return ($("#page").innerHTML = pageHeader("驗證報告", "") + `<p class="c-msg c-msg--danger" role="alert">${esc(err.message)}</p><p><a href="#projects/${esc(pid)}">回到專案</a></p>`); }
+  if (!alive()) return;
   const v = d.verification, p = project.project;
   document.title = `驗證報告 · ${p.name} · Caloud`;
-  const base = `/api/verifications/${encodeURIComponent(vid)}/report`;
+  const base = path + "/report";
   $("#page").innerHTML = pageHeader(`驗證報告：${p.name}`, `${v.commit.slice(0, 7)}（${v.branch}）· ${triggerLabel(v)} · ${new Date(v.created_at * 1000).toLocaleString("zh-TW", { hour12: false })}`,
     `<a class="c-btn" href="#projects/${esc(pid)}">回到專案</a><a class="c-btn" href="${base}?format=md" download>${icon("upload")}<span>匯出 Markdown</span></a><a class="c-btn" href="${base}?format=json" download>${icon("upload")}<span>匯出 JSON</span></a>`) +
-    `<section class="c-card"><div class="c-card__header"><h2 class="c-card__title">摘要</h2>${statusPill("verify", v.status)}</div><div class="c-card__body l-stack">
-       ${stageBadges(v.stages)}<div class="l-row">${countBadges(v.counts)}</div>
-       ${v.error ? `<p class="u-small">${esc(v.error)}</p>` : ""}
-       <p class="u-small u-muted">${d.previous ? `與同分支前次驗證比較：新增 ${d.issues.filter((i) => i.change === "new").length}、仍存在 ${d.issues.filter((i) => i.change === "existing").length}、已修正 ${d.fixed.length}。` : "這是這個分支第一次完成的驗證。"}</p></div></section>
+    `<section class="c-card"><div class="c-card__header"><h2 class="c-card__title">摘要</h2><span id="rp-status"></span></div>
+       <div class="c-card__body l-stack"><div id="rp-stages"></div><div class="l-row" id="rp-counts"></div>
+       <p class="u-small c-log--detail" id="rp-error" hidden></p><p class="u-small u-muted" id="rp-compare"></p></div></section>
      <section class="c-card"><div class="c-card__header"><h2 class="c-card__title">問題</h2>
        <div class="c-segmented" role="group" aria-label="變化篩選" id="rp-filter">${[["all", "全部"], ["new", "新增"], ["existing", "仍存在"], ["fixed", "已修正"]].map(([k, l], i) => `<button class="c-segmented__item ${i ? "" : "is-active"}" data-v="${k}" aria-pressed="${!i}">${l}</button>`).join("")}</div></div>
        <div class="c-card__body c-card__body--flush"><div class="c-table-wrap"><table class="c-table">
        <thead><tr><th>等級</th><th>階段</th><th>問題</th><th>位置</th></tr></thead><tbody id="rp-issues"></tbody></table></div></div></section>
-     <section class="c-card"><div class="c-card__header"><h2 class="c-card__title">Log</h2><span class="u-small u-muted">最近 500 行</span></div>
-       <div class="c-card__body">${d.logs.length ? `<pre class="c-log" aria-label="驗證 log">${esc(d.logs.map((l) => `[${l.stage}] ${l.line}`).join("\n"))}</pre>` : '<p class="u-muted u-small">沒有 log。</p>'}</div></section>`;
+     <section class="c-card"><div class="c-card__header"><h2 class="c-card__title">驗證 log</h2><span class="u-small u-muted">最近 500 行</span>
+       <span class="l-spacer"></span><button id="rp-live" class="c-btn c-btn--sm">暫停更新</button></div>
+       <div class="c-card__body l-stack"><pre class="c-log c-log--report" tabindex="0" aria-label="驗證 log" id="rp-log"></pre>
+       <div class="l-row"><span class="u-muted u-small" role="status" id="rp-state"></span><span class="l-spacer"></span>
+       <button class="c-btn c-btn--sm" id="rp-latest">回到最新</button></div></div></section>`;
+  let filter = "all", issueSnapshot;
   const draw = (f) => {
+    const snapshot = JSON.stringify([f, !!d.previous, d.issues, d.fixed]);
+    if (snapshot === issueSnapshot) return;
+    issueSnapshot = snapshot;
+    filter = f;
     const rows = f === "fixed" ? d.fixed.map((i) => ({ ...i, change: "fixed" })) : d.issues.filter((i) => f === "all" || i.change === f);
-    $("#rp-issues").innerHTML = rows.map((i) => `<tr>
+    const body = $("#rp-issues");
+    const old = new Map(Array.from(body.rows, (row) => [row.dataset.key, row]));
+    rows.map(reportIssue).forEach((i, n) => {
+      const key = i.fingerprint || JSON.stringify([i.rule, i.file, i.line, i.title, n]);
+      const row = old.get(key) || document.createElement("tr");
+      row.dataset.key = key;
+      old.delete(key);
+      const opened = $("details", row)?.open;
+      const changed = setChangedHtml(row, `
         <td>${statusPill("severity", i.severity)}${i.change === "new" && d.previous ? ` ${tag("plus", "accent", "新增")}` : i.change === "fixed" ? ` ${tag("check", "success", "已修正")}` : ""}</td>
         <td class="u-small">${esc(VERIFY_STAGES.find(([k]) => k === i.stage)?.[1] || i.stage)}</td>
-        <td><div class="c-table__primary">${esc(i.title)}</div>${i.detail ? `<div class="c-table__secondary">${esc(i.detail)}</div>` : ""}<div class="c-table__secondary u-mono">${esc(i.rule)}</div>${i.snippet ? `<details><summary class="u-small">程式碼</summary><pre class="c-log">${esc(i.snippet)}</pre></details>` : ""}</td>
-        <td>${i.file ? evidenceLink(p, v.commit, { file: i.file, line: i.line }) : '<span class="u-muted">—</span>'}</td></tr>`).join("")
-      || `<tr><td colspan="4">${empty({ iconName: "check", title: f === "fixed" ? "沒有已修正的問題" : "沒有問題", body: "" })}</td></tr>`;
+        <td><div class="c-table__primary">${esc(i.title)}</div>${i.detail ? `<div class="c-table__secondary c-log--detail">${esc(i.detail)}</div>` : ""}<div class="c-table__secondary u-mono">${esc(i.rule)}</div>${i.snippet ? `<details><summary class="u-small">程式碼</summary><pre class="c-log">${esc(i.snippet)}</pre></details>` : ""}</td>
+        <td>${i.file ? evidenceLink(p, v.commit, { file: i.file, line: i.line }) : '<span class="u-muted">—</span>'}</td>`);
+      if (changed && opened && $("details", row)) $("details", row).open = true;
+      if (body.rows[n] !== row) body.insertBefore(row, body.rows[n] || null);
+    });
+    old.forEach((row) => row.remove());
+    if (!rows.length) body.innerHTML = `<tr><td colspan="4">${empty({ iconName: "check", title: f === "fixed" ? "沒有已修正的問題" : "沒有問題", body: "" })}</td></tr>`;
   };
   $("#rp-filter").addEventListener("click", (e) => {
     const b = e.target.closest("[data-v]"); if (!b) return;
     $$("#rp-filter .c-segmented__item").forEach((x) => { x.classList.toggle("is-active", x === b); x.setAttribute("aria-pressed", x === b); });
     draw(b.dataset.v);
   });
-  draw("all");
-  if (["queued", "running"].includes(v.status)) verifyTimer = setTimeout(() => pageSub() === vid && renderReport(pid, vid), 3000);
+  const log = $("#rp-log"), live = $("#rp-live"), latest = $("#rp-latest");
+  let paused = false, disconnected = false, last = 0;
+  const running = () => ["queued", "running"].includes(d.verification.status);
+  const updateLog = (jump = false) => {
+    const lines = d.logs;
+    const fresh = lines.filter((l) => l.id > last);
+    const follow = jump || (!paused && atLogEnd(log) && !selectingLog(log));
+    if (follow && fresh.length) {
+      while (log.firstChild && Number(log.firstChild.dataset.id) < lines[0].id) log.firstChild.remove();
+      const fragment = document.createDocumentFragment();
+      for (const l of fresh) {
+        const row = document.createElement("span");
+        row.dataset.id = l.id;
+        row.textContent = `[${l.stage}] ${l.line}\n`;
+        fragment.append(row);
+        last = l.id;
+      }
+      log.append(fragment);
+    }
+    if (jump || (follow && fresh.length)) log.scrollTop = log.scrollHeight;
+    const pending = follow ? 0 : fresh.length;
+    latest.classList.toggle("u-hidden", !pending && atLogEnd(log));
+    setChangedHtml(latest, pending ? `↓ ${pending === 500 ? "至少 " : ""}${pending} 行新紀錄 · 回到最新` : "回到最新");
+    live.classList.toggle("u-hidden", !running() && !paused);
+    setChangedHtml(live, paused ? "繼續更新" : "暫停更新");
+    setChangedHtml($("#rp-state"), disconnected ? "連線中斷，正在重試" : paused ? "已暫停" : !lines.length ? "尚無紀錄" : !running() ? "驗證已結束" : follow ? "即時更新中" : "閱讀中");
+  };
+  log.addEventListener("scroll", () => updateLog());
+  live.addEventListener("click", () => { paused = !paused; updateLog(!paused); });
+  latest.addEventListener("click", () => { paused = false; updateLog(true); log.focus({ preventScroll: true }); });
+  const update = () => {
+    const run = d.verification;
+    setChangedHtml($("#rp-status"), statusPill("verify", run.status));
+    setChangedHtml($("#rp-stages"), stageBadges(run.stages));
+    setChangedHtml($("#rp-counts"), countBadges(run.counts));
+    $("#rp-error").hidden = !run.error;
+    setChangedHtml($("#rp-error"), esc(run.error || ""));
+    setChangedHtml($("#rp-compare"), d.previous ? `與同分支前次驗證比較：新增 ${d.issues.filter((i) => i.change === "new").length}、仍存在 ${d.issues.filter((i) => i.change === "existing").length}、已修正 ${d.fixed.length}。` : running() ? "驗證進行中" : "這是這個分支第一次完成的驗證。");
+    draw(filter);
+    updateLog();
+    if (running()) verifyTimer = setTimeout(poll, 3000);
+  };
+  async function poll() {
+    if (!alive()) return;
+    try { d = await api(path); disconnected = false; }
+    catch { disconnected = true; }
+    if (alive()) update();
+  }
+  update();
 }
 
 // Info: (20261219 - Luphia) ─────────────── 網域 FR-DOM-* / FR-UI-06 / FR-UI-07 ───────────────

@@ -185,22 +185,19 @@ pub async fn manual(s: &AppState, me: &CurrentUser, id: &str, keep: bool) -> Api
 /// Info: (20261219 - Luphia) 取消進行中的執行（不寫狀態以外的資料；agent 結束時釋放環境）
 async fn cancel_run(s: &AppState, v: &Verification, why: &str) -> ApiResult<()> {
     let n = sqlx::query(
-        "UPDATE verifications SET status = 'canceled', error = ?, finished_at = ? WHERE id = ? AND status IN ('queued', 'running')",
+        "UPDATE verifications SET status = 'canceled', error = ?, finished_at = ?, keep_until = ? WHERE id = ? AND status IN ('queued', 'running')",
     )
     .bind(why)
     .bind(now())
+    .bind(now() + KEEP_SECS)
     .bind(&v.id)
     .execute(&s.db)
     .await?
     .rows_affected();
     if n > 0 {
         notify_github(s, &v.id).await;
-        if let Some(node) = &v.node {
-            if s.agents.is_connected(node) {
-                s.agents.send(node, ServerMsg::CancelVerify { id: v.id.clone() });
-            } else {
-                release_env(s, v, false).await?;
-            }
+        if let Some(node) = v.node.as_deref().filter(|n| s.agents.is_connected(n)) {
+            s.agents.send(node, ServerMsg::CancelVerify { id: v.id.clone() });
         }
     }
     Ok(())
@@ -483,21 +480,23 @@ pub(crate) async fn on_log(s: &AppState, node: &str, id: &str, stage: &str, line
     if !VERIFY_STAGES.contains(&stage) || active(s, node, id).await.is_none() {
         return Ok(());
     }
-    let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM verification_logs WHERE verification = ?")
-        .bind(id)
-        .fetch_one(&s.db)
-        .await?;
-    if n >= MAX_LOGS {
-        return Ok(());
-    }
+    append_log(&s.db, id, stage, line).await?;
+    Ok(())
+}
+
+// Info: (20261219 - Luphia) FR-RPT-05：同一交易寫入及裁切，id 跨驗證共用，不能直接減去行數。
+async fn append_log(db: &caloud_core::db::Db, id: &str, stage: &str, line: &str) -> Result<(), sqlx::Error> {
+    let mut tx = db.begin().await?;
     sqlx::query("INSERT INTO verification_logs (verification, stage, line, at) VALUES (?, ?, ?, ?)")
         .bind(id)
         .bind(stage)
         .bind(line.chars().take(500).collect::<String>())
         .bind(now())
-        .execute(&s.db)
+        .execute(&mut *tx)
         .await?;
-    Ok(())
+    sqlx::query("DELETE FROM verification_logs WHERE verification = ?1 AND id <= (SELECT id FROM verification_logs WHERE verification = ?1 ORDER BY id DESC LIMIT 1 OFFSET ?2)")
+        .bind(id).bind(MAX_LOGS).execute(&mut *tx).await?;
+    tx.commit().await
 }
 
 async fn counts(s: &AppState, id: &str) -> ApiResult<Value> {
@@ -516,12 +515,12 @@ async fn counts(s: &AppState, id: &str) -> ApiResult<Value> {
 /// Info: (20261219 - Luphia) 刪除驗證環境紀錄；`kept` 時保留到期限
 async fn release_env(s: &AppState, v: &Verification, kept: bool) -> ApiResult<()> {
     let Some(sub) = &v.env else { return Ok(()) };
+    sqlx::query("UPDATE verifications SET keep_until = ? WHERE id = ?")
+        .bind(kept.then(|| now() + KEEP_SECS))
+        .bind(&v.id)
+        .execute(&s.db)
+        .await?;
     if kept {
-        sqlx::query("UPDATE verifications SET keep_until = ? WHERE id = ?")
-            .bind(now() + KEEP_SECS)
-            .bind(&v.id)
-            .execute(&s.db)
-            .await?;
         return Ok(());
     }
     if let Ok(e) = envs::get(s, sub).await {
@@ -537,7 +536,7 @@ pub(crate) async fn on_done(s: &AppState, node: &str, id: &str, error: Option<St
     }
     if finished(&v.status) {
         // Info: (20261219 - Luphia) 已取消或逾時：只釋放環境
-        return release_env(s, &v, false).await;
+        return release_env(s, &v, kept).await;
     }
     let c = counts(s, id).await?;
     let status = match error.as_deref() {
@@ -722,8 +721,8 @@ pub(crate) async fn detail_of(s: &AppState, v: Verification) -> ApiResult<Value>
     } else {
         vec![]
     };
-    let mut logs: Vec<(String, String, i64)> =
-        sqlx::query_as("SELECT stage, line, at FROM verification_logs WHERE verification = ? ORDER BY id DESC LIMIT ?")
+    let mut logs: Vec<(i64, String, String, i64)> =
+        sqlx::query_as("SELECT id, stage, line, at FROM verification_logs WHERE verification = ? ORDER BY id DESC LIMIT ?")
             .bind(id)
             .bind(SHOW_LOGS)
             .fetch_all(&s.db)
@@ -734,7 +733,7 @@ pub(crate) async fn detail_of(s: &AppState, v: Verification) -> ApiResult<Value>
         "issues": tagged,
         "fixed": fixed,
         "previous": prev,
-        "logs": logs.into_iter().map(|(stage, line, at)| json!({ "stage": stage, "line": line, "at": at })).collect::<Vec<_>>(),
+        "logs": logs.into_iter().map(|(id, stage, line, at)| json!({ "id": id, "stage": stage, "line": line, "at": at })).collect::<Vec<_>>(),
     }))
 }
 
@@ -853,16 +852,13 @@ pub async fn sweep(s: &AppState) -> ApiResult<()> {
         let late = t - v.started_at.unwrap_or(v.created_at) > RUN_TIMEOUT;
         if offline || late {
             let why = if offline { "Runner 節點離線" } else { "驗證逾時" };
-            sqlx::query("UPDATE verifications SET status = 'error', error = ?, finished_at = ?, stage = NULL WHERE id = ?")
-                .bind(why)
-                .bind(t)
-                .bind(&v.id)
-                .execute(&s.db)
-                .await?;
+            let changed = sqlx::query("UPDATE verifications SET status = 'error', error = ?, finished_at = ?, keep_until = ?, stage = NULL WHERE id = ? AND status IN ('queued','running')")
+                .bind(why).bind(t).bind(t + KEEP_SECS).bind(&v.id).execute(&s.db).await?.rows_affected();
+            if changed == 0 {
+                continue;
+            }
             if let Some(node) = v.node.as_deref().filter(|n| s.agents.is_connected(n)) {
                 s.agents.send(node, ServerMsg::CancelVerify { id: v.id.clone() });
-            } else {
-                release_env(s, &v, false).await?;
             }
         }
     }
@@ -871,15 +867,24 @@ pub async fn sweep(s: &AppState) -> ApiResult<()> {
         .fetch_all(&s.db)
         .await?;
     for v in expired {
+        // Info: (20261219 - Luphia) FR-CI-08：離線延後，重試前核對節點與環境類型，直到確認清理才解除保留。
+        if let Some(sub) = &v.env {
+            match envs::get(s, sub).await {
+                Ok(e) if e.kind == "verify" && Some(&e.node) == v.node.as_ref() => {
+                    if s.agents.is_connected(&e.node) {
+                        envs::request_destroy(s, &e).await?;
+                        release_env(s, &v, true).await?;
+                    }
+                    continue;
+                }
+                Ok(_) | Err(ApiError::NotFound) => {}
+                Err(e) => return Err(e),
+            }
+        }
         sqlx::query("UPDATE verifications SET keep_until = NULL WHERE id = ?")
             .bind(&v.id)
             .execute(&s.db)
             .await?;
-        if let Some(sub) = &v.env {
-            if let Ok(e) = envs::get(s, sub).await {
-                envs::destroy(s, &e).await?;
-            }
-        }
     }
     sqlx::query(
         "DELETE FROM verifications WHERE id IN (SELECT id FROM (SELECT id, ROW_NUMBER() OVER (PARTITION BY project ORDER BY created_at DESC, rowid DESC) AS n \
@@ -894,6 +899,37 @@ pub async fn sweep(s: &AppState) -> ApiResult<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Info: (20261219 - Luphia) FR-RPT-05：不同驗證交錯寫入，最後一筆啟動錯誤仍可讀取。
+    #[tokio::test]
+    async fn rolling_logs_are_isolated() {
+        let db = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::query("CREATE TABLE verification_logs(id INTEGER PRIMARY KEY, verification TEXT, stage TEXT, line TEXT, at INTEGER)")
+            .execute(&db)
+            .await
+            .unwrap();
+        sqlx::query("WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<2000) INSERT INTO verification_logs(verification,line) SELECT 'v',i FROM n").execute(&db).await.unwrap();
+        append_log(&db, "other", "build", "keep").await.unwrap();
+        append_log(&db, "v", "start", "network error").await.unwrap();
+        let rows: Vec<String> = sqlx::query_scalar("SELECT line FROM verification_logs WHERE verification='v' ORDER BY id")
+            .fetch_all(&db)
+            .await
+            .unwrap();
+        assert_eq!(rows.len(), 2000);
+        assert_eq!(rows[0], "2");
+        assert_eq!(rows[1999], "network error");
+        assert_eq!(
+            sqlx::query_scalar::<_, String>("SELECT line FROM verification_logs WHERE verification='other'")
+                .fetch_one(&db)
+                .await
+                .unwrap(),
+            "keep"
+        );
+    }
 
     // Info: (20261219 - Luphia) FR-RPT-01
     #[test]

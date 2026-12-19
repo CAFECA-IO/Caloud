@@ -16,6 +16,7 @@ fn bad(m: impl Into<String>) -> ApiError {
 /// Info: (20261219 - Luphia) 依規則前綴的修正方向
 pub fn hint_for(rule: &str) -> &'static str {
     match rule.split('/').next().unwrap_or_default() {
+        "infra" => "請平台管理員核對 Runner 的 Docker 網段占用與保留環境後再驗證，勿強制部署。",
         "secret" => "撤銷並更換這個金鑰或密碼，從程式碼與 git 歷史中移除，改用 Caloud 的秘密變數注入。",
         "vuln" => "把相依套件升級到 detail 標示的修正版本（或更新的版本），更新 lock 檔後重新驗證。",
         "test" => "專案測試失敗：用 get_logs（stage: test）找出失敗的測試與錯誤訊息，在本機重現後修正。",

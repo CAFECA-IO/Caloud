@@ -3612,6 +3612,32 @@ async fn verification_reports_gate_and_compare() {
     .await;
 
     let (_, jt) = env.call("POST", "/api/admin/nodes/join-tokens", &admin, Some(json!({}))).await;
+    // Info: (20261219 - Luphia) FR-CI-08：首次 up 遇到新占用的 /23，經 WebSocket 改配後重試。
+    let docker = env.dir.join("fake-docker.sh");
+    let script = std::fs::read_to_string(&docker).unwrap();
+    std::fs::write(
+        &docker,
+        script.replacen(
+            "#!/bin/sh",
+            r#"#!/bin/sh
+dir=$(dirname "$0")
+case "$*" in
+  'network ls -q --no-trunc') [ -f "$dir/subnets" ] && echo abc; exit 0;;
+  'network inspect '*) echo '[{"Subnet":"10.240.0.0/23"}]'; exit 0;;
+  *' up -d --wait '*)
+    for file in "$@"; do
+      case "$file" in *caloud.override.yml) grep subnet "$file" >> "$dir/subnets";; esac
+    done
+    if [ ! -f "$dir/conflict" ]; then
+      touch "$dir/conflict"
+      echo 'invalid pool request: Pool overlaps with other one on this address space' >&2
+      exit 1
+    fi;;
+esac"#,
+            1,
+        ),
+    )
+    .unwrap();
     let mut runner = EnvRunner::new(
         env.dir.join("fake-docker.sh").display().to_string(),
         env.dir.join("runner-v"),
@@ -3644,6 +3670,14 @@ async fn verification_reports_gate_and_compare() {
     assert_eq!((v1["status"].as_str(), v1["trigger"].as_str()), (Some("running"), Some("manual")));
     let vid1 = v1["id"].as_str().unwrap().to_string();
     let d1 = wait_verification(&env, &member, &vid1).await;
+    let subnets = std::fs::read_to_string(env.dir.join("subnets")).unwrap();
+    assert_eq!(subnets.lines().count(), 2, "{subnets}");
+    assert!(subnets.contains("10.240.0.0/24") && subnets.contains("10.240.2.0/24"), "{subnets}");
+    assert!(d1["logs"]
+        .as_array()
+        .unwrap()
+        .windows(2)
+        .all(|w| w[0]["id"].as_i64().unwrap() < w[1]["id"].as_i64().unwrap()));
     let r1 = &d1["verification"];
     assert_eq!(r1["status"], "failed", "{d1}");
     assert_eq!(r1["counts"]["high"], 1, "{d1}");
@@ -10228,4 +10262,40 @@ async fn app_volumes_are_handed_over_to_project() {
             "app_handover_clear_target"
         ]
     );
+}
+
+// Info: (20261219 - Luphia) FR-OPS-11：以實際 WebSocket 回報重現 Docker 占用資料庫空位，釋放後可再配置
+#[tokio::test]
+async fn verification_uses_live_runner_subnet_inventory() {
+    use futures_util::{SinkExt, StreamExt};
+    use tokio_tungstenite::tungstenite::Message;
+    let env = Env::new().await;
+    let (admin, _) = admin_and_member(&env).await;
+    env.call(
+        "POST",
+        "/api/admin/domain-pools",
+        &admin,
+        Some(json!({"root":"caloud.tw","purposes":["verify"]})),
+    )
+    .await;
+    let (mut ws, node, _) = join_fake(&env, &admin, "network-runner", "test001", false).await;
+    let body = json!({"kind":"verify","compose_yaml":"services:\n  web:\n    image: nginx\n","public_service":"web","public_port":80});
+    for (occupied, expected) in [(json!([1, 0]), 2), (json!([]), 0)] {
+        let usage = json!({"type":"network_usage","occupied":occupied});
+        ws.send(Message::Text(usage.to_string().into())).await.unwrap();
+        ws.send(Message::Ping(b"inventory".to_vec().into())).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if let Message::Pong(_) = ws.next().await.unwrap().unwrap() {
+                    break;
+                }
+            }
+        })
+        .await
+        .unwrap();
+        let (status, created) = env.call("POST", "/api/admin/environments", &admin, Some(body.clone())).await;
+        assert_eq!(status, StatusCode::CREATED, "{created}");
+        assert_eq!(created["node"], node);
+        assert_eq!(created["subnet_index"], expected);
+    }
 }
