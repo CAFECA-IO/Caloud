@@ -1,5 +1,5 @@
-//! CDN 代理位址判斷（FR-DOM-16）：萬用字元 DNS 開著 Cloudflare 代理時，查到的是 Cloudflare 的位址而不是平臺的位址，
-//! 介面據此提示改成 DNS only。網段取自 <https://www.cloudflare.com/ips/>。
+//! Info: (20261219 - Luphia) CDN 代理位址判斷（FR-DOM-16）：萬用字元 DNS 開著 Cloudflare 代理時，查到的是 Cloudflare 的位址而不是平臺的位址，
+//! Info: (20261219 - Luphia) 介面據此提示改成 DNS only。網段取自 <https://www.cloudflare.com/ips/>。
 use std::net::IpAddr;
 
 const CLOUDFLARE_V4: &[(&str, u8)] = &[
@@ -44,7 +44,7 @@ fn in_net(ip: IpAddr, net: &str, len: u8) -> bool {
     }
 }
 
-/// 位址屬於 Cloudflare 代理網段
+/// Info: (20261219 - Luphia) 位址屬於 Cloudflare 代理網段
 pub fn is_cloudflare(addr: &str) -> bool {
     let Ok(ip) = addr.trim().parse::<IpAddr>() else { return false };
     let nets = if ip.is_ipv4() { CLOUDFLARE_V4 } else { CLOUDFLARE_V6 };

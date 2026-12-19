@@ -1,7 +1,7 @@
-//! MCP 伺服器（FR-MCP-01～07，ADR 0008，規格見 docs/06-api-spec.md §5）。
+//! Info: (20261219 - Luphia) MCP 伺服器（FR-MCP-01～07，ADR 0008，規格見 docs/06-api-spec.md §5）。
 //!
-//! 只處理協定：JSON-RPC 解析、工具清單、參數檢查、結果與錯誤格式。
-//! 所有資源操作都經由 `service`，權限與稽核和 REST 完全相同。
+//! Info: (20261219 - Luphia) 只處理協定：JSON-RPC 解析、工具清單、參數檢查、結果與錯誤格式。
+//! Info: (20261219 - Luphia) 所有資源操作都經由 `service`，權限與稽核和 REST 完全相同。
 use crate::error::ApiError;
 use crate::service::{AppInput, BindInput};
 use crate::{oauth, service, tokens, AppState, CurrentUser};
@@ -13,10 +13,10 @@ use axum::Json;
 use caloud_core::model::{Role, Scope};
 use serde_json::{json, Map, Value};
 
-/// 支援的協定版本，第一個為最新
+/// Info: (20261219 - Luphia) 支援的協定版本，第一個為最新
 pub const PROTOCOL_VERSIONS: &[&str] = &["2025-11-25", "2025-06-18", "2025-03-26"];
 
-/// Member 的個人權杖（ADR 0033）：以專案流程為主
+/// Info: (20261219 - Luphia) Member 的個人權杖（ADR 0033）：以專案流程為主
 const MEMBER_INSTRUCTIONS: &str =
     "這是 Caloud MCP。Caloud 從 GitHub 儲存庫解析、驗證並部署你的專案；所有專案工具都需帶 project_id（專案 ID 見 Caloud 專案頁網址）。\n\
 建議流程：\n\
@@ -27,7 +27,7 @@ const MEMBER_INSTRUCTIONS: &str =
 自己的網域：host_domain 托管 → 請使用者設定回傳的 TXT → verify_my_domain → set_domain_host 把網域或子網域指到專案的環境（list_my_domains 的 targets 列出可指向的專案、環境與服務），再請使用者設定回傳的 CNAME 或 A 記錄。\n\
 沒有自己的網域：claim_domain 申請平臺子網域（例如 aquamind.caloud.tw，免驗證、免設定 DNS）→ set_domain_host 指到專案。";
 
-/// Admin 以上的個人權杖：系統服務（App）、網域與專案
+/// Info: (20261219 - Luphia) Admin 以上的個人權杖：系統服務（App）、網域與專案
 const INSTRUCTIONS: &str = "這是 Caloud MCP。Caloud 是自架容器托管平台：上傳 docker compose 檔建立 App 並立即部署，再把網域轉發到 App 的 service:port。\n\
 常見流程：\n\
 1. 部署：create_app（compose 不可使用 ports、privileged、主機路徑掛載、build）→ list_apps／get_app 查看狀態（deploying → running／failed）→ get_app_logs 排查（部署失敗或卡住時帶 source: \"deploy\" 看部署輸出）；部署中的 App 不能再部署或更新，先 stop_app 會中止部署。\n\
@@ -36,7 +36,7 @@ const INSTRUCTIONS: &str = "這是 Caloud MCP。Caloud 是自架容器托管平�
 用戶托管網域（指到專案環境）：host_domain → verify_my_domain → set_domain_host，或 claim_domain 申請平臺子網域後直接 set_domain_host；list_my_domains 查看狀態與可指向的目標。\n\
 專案驗證工具（get_project_status 等）需帶 project_id，用法見下方唯讀金鑰的流程。";
 
-/// `initialize` 的 serverInfo：顯示名稱「Caloud MCP」與 Caloud 標誌
+/// Info: (20261219 - Luphia) `initialize` 的 serverInfo：顯示名稱「Caloud MCP」與 Caloud 標誌
 fn server_info(origin: &str) -> Value {
     let origin = origin.trim_end_matches('/');
     json!({
@@ -51,7 +51,7 @@ fn server_info(origin: &str) -> Value {
     })
 }
 
-/// 以專案唯讀金鑰連線時的說明（FR-MCP-13，ADR 0028）
+/// Info: (20261219 - Luphia) 以專案唯讀金鑰連線時的說明（FR-MCP-13，ADR 0028）
 const AGENT_INSTRUCTIONS: &str = "Caloud MCP（專案唯讀金鑰）：這個連線只能讀取一個 Caloud 專案的驗證結果；Caloud 不會修改程式碼、不會部署，也無法由這裡觸發任何動作。\n\
 建議流程：\n\
 1. get_project_status：看線上版本、分支最新 commit 與它的驗證摘要、驗證計畫（測試與 lint 指令）。\n\
@@ -60,18 +60,18 @@ const AGENT_INSTRUCTIONS: &str = "Caloud MCP（專案唯讀金鑰）：這個連
 4. wait_for_verification 帶新的 commit 等待結果（done: false 就再呼叫），再用 get_issues 確認 fixed 與 change 欄位。\n\
 秘密外洩的問題不附程式碼片段：請撤銷並更換該秘密。";
 
-// ───────────────────────── HTTP 進入點 ─────────────────────────
+// Info: (20261219 - Luphia) ───────────────────────── HTTP 進入點 ─────────────────────────
 
-/// `POST /mcp`
+/// Info: (20261219 - Luphia) `POST /mcp`
 pub async fn post(State(s): State<AppState>, headers: HeaderMap, body: Bytes) -> Response {
-    // FR-MCP-03：防 DNS rebinding／跨站呼叫
+    // Info: (20261219 - Luphia) FR-MCP-03：防 DNS rebinding／跨站呼叫
     if let Some(origin) = headers.get(header::ORIGIN).and_then(|v| v.to_str().ok()) {
         if origin != s.cfg.public_origin {
             return (StatusCode::FORBIDDEN, Json(json!({ "error": "不允許的 Origin。" }))).into_response();
         }
     }
     let auth = headers.get(header::AUTHORIZATION).and_then(|v| v.to_str().ok());
-    // ADR 0046：401 指向受保護資源中繼資料，支援 OAuth 的用戶端據此開始授權
+    // Info: (20261219 - Luphia) ADR 0046：401 指向受保護資源中繼資料，支援 OAuth 的用戶端據此開始授權
     let unauthorized = || {
         (
             StatusCode::UNAUTHORIZED,
@@ -81,7 +81,7 @@ pub async fn post(State(s): State<AppState>, headers: HeaderMap, body: Bytes) ->
             .into_response()
     };
     let bearer = auth.and_then(|a| a.strip_prefix("Bearer ")).map(str::trim);
-    // 專案唯讀金鑰與 OAuth token 也以 cld_ 開頭，必須先判斷（ADR 0028、ADR 0046）
+    // Info: (20261219 - Luphia) 專案唯讀金鑰與 OAuth token 也以 cld_ 開頭，必須先判斷（ADR 0028、ADR 0046）
     let me = if let Some(tok) = bearer.filter(|k| k.starts_with(oauth::ACCESS_PREFIX)) {
         match oauth::authenticate(&s, tok).await {
             Ok((me, scopes)) => Caller::User(me, Some(scopes)),
@@ -114,7 +114,7 @@ pub async fn post(State(s): State<AppState>, headers: HeaderMap, body: Bytes) ->
             .into_response();
     };
     let method = obj.get("method").and_then(Value::as_str).unwrap_or_default();
-    // notification 或 response：沒有 id，接受後不回應本文
+    // Info: (20261219 - Luphia) notification 或 response：沒有 id，接受後不回應本文
     let Some(id) = obj.get("id").cloned().filter(|_| !method.is_empty()) else {
         return StatusCode::ACCEPTED.into_response();
     };
@@ -126,7 +126,7 @@ pub async fn post(State(s): State<AppState>, headers: HeaderMap, body: Bytes) ->
     Json(out).into_response()
 }
 
-/// `GET`／`DELETE /mcp`：不提供 SSE 串流與 session（ADR 0008）
+/// Info: (20261219 - Luphia) `GET`／`DELETE /mcp`：不提供 SSE 串流與 session（ADR 0008）
 pub async fn method_not_allowed() -> Response {
     (StatusCode::METHOD_NOT_ALLOWED, [(header::ALLOW, "POST")]).into_response()
 }
@@ -135,21 +135,21 @@ fn rpc_error(id: Value, code: i64, message: &str) -> Value {
     json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": message } })
 }
 
-/// JSON-RPC 協定錯誤
+/// Info: (20261219 - Luphia) JSON-RPC 協定錯誤
 struct RpcError(i64, String);
 
 fn invalid_params(msg: impl Into<String>) -> RpcError {
     RpcError(-32602, msg.into())
 }
 
-/// 呼叫者：使用者（OAuth token 與個人權杖都帶範圍，None＝不限），或專案唯讀金鑰（只能讀這個專案的驗證）
+/// Info: (20261219 - Luphia) 呼叫者：使用者（OAuth token 與個人權杖都帶範圍，None＝不限），或專案唯讀金鑰（只能讀這個專案的驗證）
 enum Caller {
     User(CurrentUser, Option<Vec<Scope>>),
     Project(String),
 }
 
 impl Caller {
-    /// 角色允許的工具（不看範圍）
+    /// Info: (20261219 - Luphia) 角色允許的工具（不看範圍）
     fn role_tools(&self) -> Vec<Tool> {
         match self {
             Caller::User(me, _) => tools()
@@ -160,7 +160,7 @@ impl Caller {
             Caller::Project(_) => agent_tools(false),
         }
     }
-    /// 範圍是否涵蓋工具（FR-MCP-09）
+    /// Info: (20261219 - Luphia) 範圍是否涵蓋工具（FR-MCP-09）
     fn in_scope(&self, t: &Tool) -> bool {
         match self {
             Caller::User(_, Some(scopes)) => {
@@ -170,7 +170,7 @@ impl Caller {
             _ => true,
         }
     }
-    /// 這個呼叫者可用的工具：角色 ∩ 範圍
+    /// Info: (20261219 - Luphia) 這個呼叫者可用的工具：角色 ∩ 範圍
     fn tools(&self) -> Vec<Tool> {
         self.role_tools().into_iter().filter(|t| self.in_scope(t)).collect()
     }
@@ -207,7 +207,7 @@ async fn dispatch(s: &AppState, me: &Caller, method: &str, params: &Value) -> Re
                 .into_iter()
                 .find(|t| t.def["name"] == name)
                 .ok_or_else(|| invalid_params(format!("未知的工具：{name}")))?;
-            // FR-MCP-09：角色允許但範圍不含的工具，說明缺少哪個範圍
+            // Info: (20261219 - Luphia) FR-MCP-09：角色允許但範圍不含的工具，說明缺少哪個範圍
             if !me.in_scope(&tool) {
                 let need = Scope::for_tool(name).map(|x| x.as_str()).unwrap_or("caloud:read");
                 let msg = format!(
@@ -246,7 +246,7 @@ async fn dispatch(s: &AppState, me: &Caller, method: &str, params: &Value) -> Re
                     "structuredContent": v,
                     "isError": false,
                 }),
-                // FR-MCP-06：業務錯誤以 isError 回傳，訊息同 REST
+                // Info: (20261219 - Luphia) FR-MCP-06：業務錯誤以 isError 回傳，訊息同 REST
                 Err(msg) => json!({ "content": [{ "type": "text", "text": msg }], "isError": true }),
             })
         }
@@ -254,7 +254,7 @@ async fn dispatch(s: &AppState, me: &Caller, method: &str, params: &Value) -> Re
     }
 }
 
-/// `GET /api/oauth/scopes`：這個使用者可用的範圍與各範圍的工具（「連接 AI 助理」頁、FR-MCP-15）
+/// Info: (20261219 - Luphia) `GET /api/oauth/scopes`：這個使用者可用的範圍與各範圍的工具（「連接 AI 助理」頁、FR-MCP-15）
 pub async fn scopes(me: CurrentUser) -> Json<Value> {
     let caller = Caller::User(me, None);
     let tools = caller.role_tools();
@@ -276,14 +276,14 @@ pub async fn scopes(me: CurrentUser) -> Json<Value> {
     Json(json!({ "scopes": list }))
 }
 
-// ───────────────────────── 工具定義 ─────────────────────────
+// Info: (20261219 - Luphia) ───────────────────────── 工具定義 ─────────────────────────
 
 struct Tool {
     def: Value,
 }
 
 fn is_admin_tool(t: &Tool) -> bool {
-    // ADR 0033：App 與網域工具只給 Admin 以上
+    // Info: (20261219 - Luphia) ADR 0033：App 與網域工具只給 Admin 以上
     matches!(
         t.def["name"].as_str(),
         Some(
@@ -334,7 +334,7 @@ const D: Hints = Hints {
     idempotent: true,
 };
 
-/// 定義一個工具；`props` 為 JSON Schema properties，`required` 為必填欄位
+/// Info: (20261219 - Luphia) 定義一個工具；`props` 為 JSON Schema properties，`required` 為必填欄位
 fn tool(name: &str, title: &str, description: &str, props: Value, required: &[&str], h: Hints) -> Tool {
     Tool {
         def: json!({
@@ -604,7 +604,7 @@ fn is_agent_tool(name: &str) -> bool {
     AGENT_TOOLS.contains(&name)
 }
 
-/// 專案驗證工具（FR-MCP-13）；`with_project` 時加上必填的 `project_id`（使用者權杖）
+/// Info: (20261219 - Luphia) 專案驗證工具（FR-MCP-13）；`with_project` 時加上必填的 `project_id`（使用者權杖）
 fn agent_tools(with_project: bool) -> Vec<Tool> {
     let vid = json!({ "type": "string", "description": "驗證 ID，可由 list_verifications 或 get_verification 取得" });
     let commit = json!({ "type": "string", "description": "commit sha，可只給前綴（至少 7 碼）" });
@@ -731,7 +731,7 @@ async fn agent_call(s: &AppState, pid: &str, name: &str, a: Args<'_>) -> CallRes
     })
 }
 
-/// 依 inputSchema 檢查必填與未知欄位（FR-MCP-06：參數錯誤為協定錯誤 -32602）
+/// Info: (20261219 - Luphia) 依 inputSchema 檢查必填與未知欄位（FR-MCP-06：參數錯誤為協定錯誤 -32602）
 fn check_arguments(def: &Value, args: &Map<String, Value>) -> Result<(), RpcError> {
     let schema = &def["inputSchema"];
     let props = schema["properties"].as_object().cloned().unwrap_or_default();
@@ -793,7 +793,7 @@ impl Args<'_> {
     }
 }
 
-/// 外層 Err：協定錯誤；內層 Err：工具執行失敗（isError）
+/// Info: (20261219 - Luphia) 外層 Err：協定錯誤；內層 Err：工具執行失敗（isError）
 type CallResult = Result<Result<Value, String>, RpcError>;
 
 fn biz<T: serde::Serialize>(r: Result<T, ApiError>) -> Result<Value, String> {
@@ -980,7 +980,7 @@ async fn call(s: &AppState, me: &CurrentUser, name: &str, a: Args<'_>) -> CallRe
 mod tests {
     use super::*;
 
-    // FR-MCP-04、FR-MCP-05：每個工具都有完整中繼資料，刪除類工具標示 destructive 且要求 confirm
+    // Info: (20261219 - Luphia) FR-MCP-04、FR-MCP-05：每個工具都有完整中繼資料，刪除類工具標示 destructive 且要求 confirm
     #[test]
     fn tool_definitions_are_complete() {
         let list: Vec<Tool> = tools().into_iter().chain(agent_tools(true)).collect();
@@ -996,7 +996,7 @@ mod tests {
             let destructive = d["annotations"]["destructiveHint"].as_bool().unwrap();
             let needs_confirm = d["inputSchema"]["required"].as_array().unwrap().contains(&json!("confirm"));
             assert_eq!(destructive, needs_confirm, "{}", d["name"]);
-            // FR-MCP-09：每個工具都屬於一個範圍；刪除類工具一律是 caloud:delete，唯讀工具是 caloud:read（使用者管理為 caloud:admin）
+            // Info: (20261219 - Luphia) FR-MCP-09：每個工具都屬於一個範圍；刪除類工具一律是 caloud:delete，唯讀工具是 caloud:read（使用者管理為 caloud:admin）
             let name = d["name"].as_str().unwrap();
             let scope = Scope::for_tool(name).unwrap_or_else(|| panic!("{name} 沒有範圍"));
             if destructive {

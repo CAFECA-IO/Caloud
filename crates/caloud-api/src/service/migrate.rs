@@ -1,6 +1,6 @@
-//! Admin 把環境遷移到指定的 Runner 節點（FR-OPS-22、FR-OPS-23，[ADR 0048](../../../../docs/adr/0048-admin-migrate.md)、
-//! [ADR 0049](../../../../docs/adr/0049-stateful-migration.md)）：先預檢（阻擋／警示），有警示時須 Admin 確認；
-//! 之後帶著 volume 與建置映像遷移：準備 → 預同步 → 凍結 → 最後同步 → 比對 → 啟動 → 切換，切換前任何失敗回到原節點。
+//! Info: (20261219 - Luphia) Admin 把環境遷移到指定的 Runner 節點（FR-OPS-22、FR-OPS-23，[ADR 0048](../../../../docs/adr/0048-admin-migrate.md)、
+//! Info: (20261219 - Luphia) [ADR 0049](../../../../docs/adr/0049-stateful-migration.md)）：先預檢（阻擋／警示），有警示時須 Admin 確認；
+//! Info: (20261219 - Luphia) 之後帶著 volume 與建置映像遷移：準備 → 預同步 → 凍結 → 最後同步 → 比對 → 啟動 → 切換，切換前任何失敗回到原節點。
 use super::admin::{get_node, Node};
 use super::deploy::{self, Target};
 use super::environments::{self as envs, Environment};
@@ -29,7 +29,7 @@ pub(super) fn issue(code: &'static str, text: impl Into<String>) -> Issue {
     Issue { code, text: text.into() }
 }
 
-/// 預檢結果（`GET …/migrate`）
+/// Info: (20261219 - Luphia) 預檢結果（`GET …/migrate`）
 #[derive(Debug, Clone, Serialize)]
 pub struct Check {
     pub env: String,
@@ -38,19 +38,19 @@ pub struct Check {
     pub blockers: Vec<Issue>,
     pub warnings: Vec<Issue>,
     pub gpus: Vec<GpuAssign>,
-    /// 原節點上的 volume 與建置映像（ADR 0049）
+    /// Info: (20261219 - Luphia) 原節點上的 volume 與建置映像（ADR 0049）
     pub volumes: Vec<SizedItem>,
     pub images: Vec<SizedItem>,
     pub total_bytes: u64,
-    /// 是否在服務運作中先預同步（合計 1 GB 以上）
+    /// Info: (20261219 - Luphia) 是否在服務運作中先預同步（合計 1 GB 以上）
     pub presync: bool,
-    /// 同網段群組直傳
+    /// Info: (20261219 - Luphia) 同網段群組直傳
     pub direct: bool,
-    /// 估計停機秒數
+    /// Info: (20261219 - Luphia) 估計停機秒數
     pub downtime_secs: u64,
 }
 
-/// 預檢與執行共用的內容
+/// Info: (20261219 - Luphia) 預檢與執行共用的內容
 struct Plan {
     check: Check,
     env: Environment,
@@ -61,7 +61,7 @@ pub(super) fn gb(bytes: u64) -> String {
     format!("{:.1} GB", bytes as f64 / (1u64 << 30) as f64)
 }
 
-/// 遷移前預檢；環境或節點不存在回 404
+/// Info: (20261219 - Luphia) 遷移前預檢；環境或節點不存在回 404
 async fn plan(s: &AppState, sub: &str, node_id: &str) -> ApiResult<Plan> {
     let e = envs::get(s, sub).await?;
     let to = get_node(s, node_id).await?;
@@ -123,7 +123,7 @@ async fn plan(s: &AppState, sub: &str, node_id: &str) -> ApiResult<Plan> {
         }
     }
 
-    // 以上線的版本與當時的設定重建（同自動搬移，ADR 0039）
+    // Info: (20261219 - Luphia) 以上線的版本與當時的設定重建（同自動搬移，ADR 0039）
     let mut target = None;
     if let (Some(k), Some(pid)) = (kind, e.project.as_deref()) {
         match load_target(s, pid, &e).await {
@@ -181,7 +181,7 @@ async fn plan(s: &AppState, sub: &str, node_id: &str) -> ApiResult<Plan> {
     } else if running_migration(s).await?.is_some() {
         blockers.push(issue("busy", "這個環境正在遷移。"));
     }
-    // ADR 0049：原節點上的 volume 與建置映像
+    // Info: (20261219 - Luphia) ADR 0049：原節點上的 volume 與建置映像
     let (mut volumes, mut images) = (vec![], vec![]);
     if blockers.is_empty() && source_online {
         match inspect(s, &e.node, &e.subdomain).await {
@@ -199,7 +199,7 @@ async fn plan(s: &AppState, sub: &str, node_id: &str) -> ApiResult<Plan> {
                     ));
                 }
             }
-            // 只搬上線版本用到的映像
+            // Info: (20261219 - Luphia) 只搬上線版本用到的映像
             let wanted: Vec<String> = built_services(&t.compose)
                 .iter()
                 .map(|svc| built_image_tag(&e.subdomain, svc, &commit))
@@ -290,14 +290,14 @@ async fn load_target(s: &AppState, pid: &str, e: &Environment) -> Result<(Projec
     Ok((p, t))
 }
 
-/// 單次遷移上限（ADR 0049）
+/// Info: (20261219 - Luphia) 單次遷移上限（ADR 0049）
 pub(super) const MAX_BYTES: u64 = 200 * (1 << 30);
-/// volume 合計達到這個大小才在服務運作中預同步
+/// Info: (20261219 - Luphia) volume 合計達到這個大小才在服務運作中預同步
 const PRESYNC_MIN: u64 = 1 << 30;
-/// 沒有實測值時的傳輸速度估計（位元組／秒）
+/// Info: (20261219 - Luphia) 沒有實測值時的傳輸速度估計（位元組／秒）
 pub(super) const RELAY_BPS: u64 = 30 * (1 << 20);
 const DIRECT_BPS: u64 = 100 * (1 << 20);
-/// 停止與啟動的估計時間（秒）
+/// Info: (20261219 - Luphia) 停止與啟動的估計時間（秒）
 const STOP_START_SECS: u64 = 90;
 
 fn minutes(secs: u64) -> String {
@@ -308,7 +308,7 @@ fn minutes(secs: u64) -> String {
     }
 }
 
-/// 停機估計：有預同步時最後只傳變更（以一成估計），否則傳全部
+/// Info: (20261219 - Luphia) 停機估計：有預同步時最後只傳變更（以一成估計），否則傳全部
 fn estimate_downtime(volume_bytes: u64, presync: bool, direct: bool) -> u64 {
     let bps = if direct { DIRECT_BPS } else { RELAY_BPS };
     let bytes = if presync { volume_bytes / 10 } else { volume_bytes };
@@ -325,12 +325,12 @@ fn compose_uses_env_file(compose: &str) -> bool {
         .is_some_and(|m| m.values().any(|v| v.get("env_file").is_some()))
 }
 
-/// 從儲存庫建置的服務（有 `build`）
+/// Info: (20261219 - Luphia) 從儲存庫建置的服務（有 `build`）
 fn built_services(compose: &str) -> Vec<String> {
     super::strategy::built_services(&compose_doc(compose))
 }
 
-/// 把建置的服務改成搬過來的映像（不帶 `build`）
+/// Info: (20261219 - Luphia) 把建置的服務改成搬過來的映像（不帶 `build`）
 fn prebuilt_compose(compose: &str, env_id: &str, commit: &str) -> Result<String, String> {
     let mut doc = compose_doc(compose);
     let services = doc
@@ -348,7 +348,7 @@ fn prebuilt_compose(compose: &str, env_id: &str, commit: &str) -> Result<String,
     serde_yaml::to_string(&doc).map_err(|e| e.to_string())
 }
 
-/// 解析器提示過、但沒有掛 volume 的持久化目錄：遷移後不會保留
+/// Info: (20261219 - Luphia) 解析器提示過、但沒有掛 volume 的持久化目錄：遷移後不會保留
 async fn unpreserved(s: &AppState, target: &Option<(Project, Target, EnvKind)>) -> Option<String> {
     let (_, t, _) = target.as_ref()?;
     let result: String = sqlx::query_scalar("SELECT result FROM analyses WHERE id = ?")
@@ -371,7 +371,7 @@ async fn unpreserved(s: &AppState, target: &Option<(Project, Target, EnvKind)>) 
     })
 }
 
-/// 正在進行的遷移（同時只能一筆）；回傳環境
+/// Info: (20261219 - Luphia) 正在進行的遷移（同時只能一筆）；回傳環境
 pub(super) async fn running_migration(s: &AppState) -> ApiResult<Option<String>> {
     Ok(
         sqlx::query_scalar("SELECT env FROM env_migrations WHERE status = 'running' LIMIT 1")
@@ -380,7 +380,7 @@ pub(super) async fn running_migration(s: &AppState) -> ApiResult<Option<String>>
     )
 }
 
-/// 送出請求並等 agent 回應（以 `req` 對應）
+/// Info: (20261219 - Luphia) 送出請求並等 agent 回應（以 `req` 對應）
 pub(super) async fn ask(s: &AppState, node: &str, req: &str, msg: ServerMsg, wait: Duration) -> Result<AgentMsg, String> {
     let mut rx = s.agents.subscribe(req);
     s.agents.send(node, msg);
@@ -423,7 +423,7 @@ pub(super) fn new_id() -> String {
     uuid::Uuid::new_v4().simple().to_string()
 }
 
-/// `GET /api/admin/environments/{subdomain}/migrate?node=`
+/// Info: (20261219 - Luphia) `GET /api/admin/environments/{subdomain}/migrate?node=`
 pub async fn check(s: &AppState, me: &CurrentUser, sub: &str, node: &str) -> ApiResult<Check> {
     me.require_admin()?;
     Ok(plan(s, sub, node).await?.check)
@@ -434,17 +434,17 @@ pub struct MigrateInput {
     pub node: String,
     #[serde(default)]
     pub confirm: bool,
-    /// 合計小於 1 GB 時仍要預同步（ADR 0049 §2）
+    /// Info: (20261219 - Luphia) 合計小於 1 GB 時仍要預同步（ADR 0049 §2）
     #[serde(default)]
     pub presync: Option<bool>,
 }
 
-/// 確認時要列出的警示（`downtime` 一律出現，不需要另外確認）
+/// Info: (20261219 - Luphia) 確認時要列出的警示（`downtime` 一律出現，不需要另外確認）
 fn needs_confirm(c: &Check) -> Vec<&Issue> {
     c.warnings.iter().filter(|w| w.code != "downtime").collect()
 }
 
-/// 遷移紀錄
+/// Info: (20261219 - Luphia) 遷移紀錄
 #[derive(Debug, Clone, Serialize, sqlx::FromRow)]
 pub struct Migration {
     pub id: String,
@@ -476,7 +476,7 @@ async fn get_migration(s: &AppState, id: &str) -> ApiResult<Migration> {
         .ok_or(ApiError::NotFound)
 }
 
-/// `GET /api/admin/environments/{subdomain}/migrations`：最近的遷移（新的在前，最多 20 筆）
+/// Info: (20261219 - Luphia) `GET /api/admin/environments/{subdomain}/migrations`：最近的遷移（新的在前，最多 20 筆）
 pub async fn list(s: &AppState, me: &CurrentUser, sub: &str) -> ApiResult<Vec<Migration>> {
     me.require_admin()?;
     Ok(sqlx::query_as(&format!(
@@ -487,10 +487,10 @@ pub async fn list(s: &AppState, me: &CurrentUser, sub: &str) -> ApiResult<Vec<Mi
     .await?)
 }
 
-/// 執行中的遷移：ID → 取消旗標
+/// Info: (20261219 - Luphia) 執行中的遷移：ID → 取消旗標
 static CANCELS: std::sync::LazyLock<Mutex<HashMap<String, Arc<AtomicBool>>>> = std::sync::LazyLock::new(Default::default);
 
-/// `POST /api/admin/migrations/{id}/cancel`：只能在凍結之前取消
+/// Info: (20261219 - Luphia) `POST /api/admin/migrations/{id}/cancel`：只能在凍結之前取消
 pub async fn cancel(s: &AppState, me: &CurrentUser, id: &str) -> ApiResult<Migration> {
     me.require_admin()?;
     let m = get_migration(s, id).await?;
@@ -516,7 +516,7 @@ pub async fn cancel(s: &AppState, me: &CurrentUser, id: &str) -> ApiResult<Migra
     get_migration(s, id).await
 }
 
-/// `POST /api/admin/environments/{subdomain}/migrate`：開始帶資料遷移，回傳遷移紀錄（之後在背景進行）
+/// Info: (20261219 - Luphia) `POST /api/admin/environments/{subdomain}/migrate`：開始帶資料遷移，回傳遷移紀錄（之後在背景進行）
 pub async fn migrate(s: &AppState, me: &CurrentUser, sub: &str, input: MigrateInput) -> ApiResult<Migration> {
     me.require_admin()?;
     let Plan { check, env: e, target } = plan(s, sub, &input.node).await?;
@@ -570,13 +570,13 @@ async fn node_name(s: &AppState, id: &str) -> ApiResult<String> {
         .unwrap_or_else(|| id.to_string()))
 }
 
-/// 遷移完成後接著部署的內容（FR-ENV-24）
+/// Info: (20261219 - Luphia) 遷移完成後接著部署的內容（FR-ENV-24）
 struct Then {
     target: Target,
     trigger: String,
 }
 
-/// 開始一筆遷移需要的內容
+/// Info: (20261219 - Luphia) 開始一筆遷移需要的內容
 struct Start {
     check: Check,
     env: Environment,
@@ -585,18 +585,18 @@ struct Start {
     kind: EnvKind,
     to: Node,
     presync: bool,
-    /// 目標節點上的分卡
+    /// Info: (20261219 - Luphia) 目標節點上的分卡
     gpus: Vec<GpuAssign>,
     by: Option<String>,
     from_name: String,
-    /// 稽核細節
+    /// Info: (20261219 - Luphia) 稽核細節
     audit_detail: String,
-    /// 自動遷移的原因（FR-ENV-24）；None 為 Admin 遷移
+    /// Info: (20261219 - Luphia) 自動遷移的原因（FR-ENV-24）；None 為 Admin 遷移
     auto: Option<String>,
     then: Option<Then>,
 }
 
-/// 寫入遷移紀錄與稽核，在背景開始遷移
+/// Info: (20261219 - Luphia) 寫入遷移紀錄與稽核，在背景開始遷移
 async fn launch(s: &AppState, st: Start) -> ApiResult<Migration> {
     let Start {
         check,
@@ -659,11 +659,11 @@ async fn launch(s: &AppState, st: Start) -> ApiResult<Migration> {
     get_migration(s, &id).await
 }
 
-/// FR-ENV-24（ADR 0053）：部署時原節點放不下新的需求（`short`），找一台放得下的節點，
-/// 先以帶資料遷移把環境搬過去，再部署新的設定。volume 合計 1 GB 以上須擁有者確認（`t.confirm_migration`）。
-/// 回傳目前的環境（遷移已在背景開始）。
+/// Info: (20261219 - Luphia) FR-ENV-24（ADR 0053）：部署時原節點放不下新的需求（`short`），找一台放得下的節點，
+/// Info: (20261219 - Luphia) 先以帶資料遷移把環境搬過去，再部署新的設定。volume 合計 1 GB 以上須擁有者確認（`t.confirm_migration`）。
+/// Info: (20261219 - Luphia) 回傳目前的環境（遷移已在背景開始）。
 ///
-/// 回傳 boxed future：遷移完成後會再呼叫部署（`Run::deploy_next`），這裡切斷 async 的遞迴型別。
+/// Info: (20261219 - Luphia) 回傳 boxed future：遷移完成後會再呼叫部署（`Run::deploy_next`），這裡切斷 async 的遞迴型別。
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn for_deploy<'a>(
     s: &'a AppState,
@@ -683,7 +683,7 @@ pub(crate) fn for_deploy<'a>(
                  請先部署上一個可用的版本讓服務恢復運作，或降低需求。"
             )));
         }
-        // FR-OPS-19：有直連 IP 的環境只能搬到同一個網段群組的節點
+        // Info: (20261219 - Luphia) FR-OPS-19：有直連 IP 的環境只能搬到同一個網段群組的節點
         let segment = super::ips::segment_for_env(s, &e.subdomain).await?;
         let gpu = super::gpu::GpuReq {
             needs: t.gpu.clone(),
@@ -696,7 +696,7 @@ pub(crate) fn for_deploy<'a>(
         let placed = match envs::place_skip(s, t.need, None, true, &gpu, segment.as_deref(), Some(&e.node)).await {
             Ok(x) => x,
             Err(ApiError::Conflict(m)) => {
-                // GPU 不足時說明需求與宣告方式；其餘沿用排程的說明
+                // Info: (20261219 - Luphia) GPU 不足時說明需求與宣告方式；其餘沿用排程的說明
                 let hint = if short.contains(&deploy::Short::Gpu) {
                     format!("需要 {}。{}", super::gpu::describe(&t.gpu), super::gpu::HOW_TO_DECLARE)
                 } else {
@@ -772,7 +772,7 @@ pub(crate) fn for_deploy<'a>(
     })
 }
 
-/// 一筆進行中的遷移
+/// Info: (20261219 - Luphia) 一筆進行中的遷移
 struct Run {
     s: AppState,
     id: String,
@@ -789,15 +789,15 @@ struct Run {
     presync: bool,
     by: Option<String>,
     cancel: Arc<AtomicBool>,
-    /// 實測（或估計）的傳輸速度
+    /// Info: (20261219 - Luphia) 實測（或估計）的傳輸速度
     bps: u64,
-    /// 自動遷移的原因（FR-ENV-24）；None 為 Admin 遷移
+    /// Info: (20261219 - Luphia) 自動遷移的原因（FR-ENV-24）；None 為 Admin 遷移
     auto: Option<String>,
-    /// 遷移完成後接著部署（FR-ENV-24）
+    /// Info: (20261219 - Luphia) 遷移完成後接著部署（FR-ENV-24）
     then: Option<Then>,
 }
 
-/// 凍結前的環境欄位（回退用）
+/// Info: (20261219 - Luphia) 凍結前的環境欄位（回退用）
 #[derive(Debug, Serialize, Deserialize)]
 struct Snapshot {
     node: String,
@@ -809,13 +809,13 @@ struct Snapshot {
     gpus: String,
 }
 
-/// 失敗發生在哪一段：決定要回退多少
+/// Info: (20261219 - Luphia) 失敗發生在哪一段：決定要回退多少
 enum Failed {
-    /// 凍結之前：原節點的服務沒有動過
+    /// Info: (20261219 - Luphia) 凍結之前：原節點的服務沒有動過
     BeforeFreeze(String),
-    /// 已凍結、還沒改到目標節點
+    /// Info: (20261219 - Luphia) 已凍結、還沒改到目標節點
     Frozen(String),
-    /// 已在目標節點部署
+    /// Info: (20261219 - Luphia) 已在目標節點部署
     Started(String),
 }
 
@@ -830,7 +830,7 @@ impl Run {
         CANCELS.lock().unwrap_or_else(|e| e.into_inner()).remove(&id);
     }
 
-    /// 遷移的稱呼（log 用）
+    /// Info: (20261219 - Luphia) 遷移的稱呼（log 用）
     fn title(&self) -> String {
         match &self.auto {
             Some(what) => format!("自動遷移（原節點放不下新的需求：{what}）"),
@@ -838,7 +838,7 @@ impl Run {
         }
     }
 
-    /// FR-ENV-24：遷移完成後，在新節點部署新的設定
+    /// Info: (20261219 - Luphia) FR-ENV-24：遷移完成後，在新節點部署新的設定
     async fn deploy_next(&self) {
         let Some(th) = &self.then else { return };
         let r = deploy::start_target_kind(
@@ -850,7 +850,7 @@ impl Run {
             self.kind,
         )
         .await;
-        // 部署會清掉先前的 log：遷移的說明補在這次部署的開頭
+        // Info: (20261219 - Luphia) 部署會清掉先前的 log：遷移的說明補在這次部署的開頭
         match r {
             Ok(_) => {
                 self.log(&format!(
@@ -901,7 +901,7 @@ impl Run {
         self.cancel.load(Ordering::SeqCst)
     }
 
-    /// 遷移中頁的進度（ADR 0049 §6）
+    /// Info: (20261219 - Luphia) 遷移中頁的進度（ADR 0049 §6）
     async fn progress(&self, stage: u8, percent: u64, remaining_bytes: u64) {
         let eta = now() + (remaining_bytes / self.bps.max(1)) as i64 + if stage < 2 { 60 } else { 30 };
         let p = MoveProgress {
@@ -921,7 +921,7 @@ impl Run {
         let s = &self.s;
         let sub = self.env.subdomain.clone();
         let commit = self.env.running_commit.clone().or(self.env.commit_sha.clone()).unwrap_or_default();
-        // 1. 準備：建置的映像
+        // Info: (20261219 - Luphia) 1. 準備：建置的映像
         self.log(&format!(
             "{}：{} → {}（{}）",
             self.title(),
@@ -938,7 +938,7 @@ impl Run {
                 .await
                 .map_err(|e| Failed::BeforeFreeze(format!("傳送映像 {} 失敗：{e}", img.name)))?;
         }
-        // 2. 預同步（服務照常運作）
+        // Info: (20261219 - Luphia) 2. 預同步（服務照常運作）
         let mut synced_level0 = false;
         if self.presync && !self.volumes.is_empty() {
             self.phase("presync").await;
@@ -962,7 +962,7 @@ impl Run {
             synced_level0 = true;
             let secs = started.elapsed().as_secs().max(1);
             if bytes > 64 << 20 {
-                // 以實測速度估計停機中的剩餘時間
+                // Info: (20261219 - Luphia) 以實測速度估計停機中的剩餘時間
                 let _ = sqlx::query("UPDATE env_migrations SET note = ? WHERE id = ?")
                     .bind(format!("預同步 {}，{} 秒", gb(bytes), secs))
                     .bind(&self.id)
@@ -974,7 +974,7 @@ impl Run {
         if self.cancelled() {
             return Err(Failed::BeforeFreeze("已取消。".into()));
         }
-        // 3. 凍結：遷移中頁、停止原節點
+        // Info: (20261219 - Luphia) 3. 凍結：遷移中頁、停止原節點
         let snap: Snapshot = {
             let row: (String, i64, String, Option<String>, String, Option<String>, String) = sqlx::query_as(
                 "SELECT node, subnet_index, status, public_ip, services, running_commit, gpus FROM environments WHERE subdomain = ?",
@@ -1039,7 +1039,7 @@ impl Run {
             Ok(Err(e)) => return Err(Failed::Frozen(format!("原節點停止服務失敗：{e}"))),
             Err(_) => return Err(Failed::Frozen("原節點停止服務逾時。".into())),
         }
-        // 4. 最後同步
+        // Info: (20261219 - Luphia) 4. 最後同步
         self.phase("sync").await;
         let level = u8::from(synced_level0);
         let n = self.volumes.len().max(1) as u64;
@@ -1059,7 +1059,7 @@ impl Run {
             .await
             .map_err(|e| Failed::Frozen(format!("同步 {} 失敗：{e}", v.name)))?;
         }
-        // 5. 比對
+        // Info: (20261219 - Luphia) 5. 比對
         self.phase("verify").await;
         for v in &self.volumes {
             let (a, b) = tokio::join!(manifest(s, &snap.node, &sub, &v.name), manifest(s, &self.to.id, &sub, &v.name));
@@ -1077,7 +1077,7 @@ impl Run {
             }
             self.log(&format!("{} 比對一致：{} 個檔案、{}", v.name, a.0, gb(a.1))).await;
         }
-        // 6. 在目標節點啟動
+        // Info: (20261219 - Luphia) 6. 在目標節點啟動
         self.phase("start").await;
         let index = envs::free_index(s, &self.to.id).await.map_err(|e| Failed::Frozen(e.to_string()))?;
         sqlx::query(
@@ -1103,7 +1103,7 @@ impl Run {
         deploy::start_target_kind(s, &self.project, t, "migrate", self.by.as_deref(), self.kind)
             .await
             .map_err(|e| Failed::Started(format!("無法在目標節點部署：{e}")))?;
-        // 部署會清掉先前的 log：補一行摘要
+        // Info: (20261219 - Luphia) 部署會清掉先前的 log：補一行摘要
         let vb: u64 = self.volumes.iter().map(|v| v.bytes).sum();
         self.log(&format!(
             "{}：{} → {}；{} 個 volume（{}）與 {} 個建置映像已同步並比對一致，在新節點啟動中",
@@ -1129,7 +1129,7 @@ impl Run {
                 return Err(Failed::Started("目標節點啟動逾時。".into()));
             }
         }
-        // 7. 切換完成：原節點標為殘留（保留 7 天）
+        // Info: (20261219 - Luphia) 7. 切換完成：原節點標為殘留（保留 7 天）
         if s.agents.is_connected(&snap.node) {
             s.agents.send(&snap.node, ServerMsg::Release { env_id: sub.clone() });
         }
@@ -1155,7 +1155,7 @@ impl Run {
         Ok(())
     }
 
-    /// 傳一項資料；volume 回傳位元組數。同網段時先試直傳，失敗改走控制面轉送（level 1 改為 level 0）
+    /// Info: (20261219 - Luphia) 傳一項資料；volume 回傳位元組數。同網段時先試直傳，失敗改走控制面轉送（level 1 改為 level 0）
     async fn transfer(&self, item: TransferItem, slot: Option<(u64, u64)>) -> Result<u64, String> {
         if self.direct {
             match self.transfer_once(item.clone(), true, slot).await {
@@ -1244,7 +1244,7 @@ impl Run {
                     spec: Box::new(spec(TransferRole::Send)),
                 },
             );
-            // 兩端登記後才接得上：ERR 時稍候重試
+            // Info: (20261219 - Luphia) 兩端登記後才接得上：ERR 時稍候重試
             let open = |node: String| {
                 let s = s.clone();
                 let id = id.clone();
@@ -1261,7 +1261,7 @@ impl Run {
             let (a, b) = tokio::join!(open(from.clone()), open(to.clone()));
             match (a, b) {
                 (Ok(mut a), Ok(b)) => Some(tokio::spawn(async move {
-                    // 寫入端只寫不讀：要處理接收端的 window update，否則送完一個視窗（256 KiB）就停住
+                    // Info: (20261219 - Luphia) 寫入端只寫不讀：要處理接收端的 window update，否則送完一個視窗（256 KiB）就停住
                     let mut b = caloud_core::tunnel::WriteOnly(b);
                     let r = tokio::io::copy(&mut a, &mut b).await;
                     let _ = tokio::io::AsyncWriteExt::shutdown(&mut b).await;
@@ -1276,7 +1276,7 @@ impl Run {
                 }
             }
         };
-        // 等兩端結束；5 分鐘沒有進度視為中斷
+        // Info: (20261219 - Luphia) 等兩端結束；5 分鐘沒有進度視為中斷
         let mut results: HashMap<String, (u64, String, Option<String>)> = HashMap::new();
         let outcome = loop {
             match tokio::time::timeout(Duration::from_secs(300), rx.recv()).await {
@@ -1327,7 +1327,7 @@ impl Run {
         Ok(a.0)
     }
 
-    /// 回退：凍結後讓原節點恢復服務；已在目標節點部署時清除目標上的環境
+    /// Info: (20261219 - Luphia) 回退：凍結後讓原節點恢復服務；已在目標節點部署時清除目標上的環境
     async fn fail(&self, f: Failed) {
         let s = &self.s;
         let sub = &self.env.subdomain;
@@ -1377,7 +1377,7 @@ impl Run {
     }
 }
 
-/// 把環境還原成凍結前的節點與欄位
+/// Info: (20261219 - Luphia) 把環境還原成凍結前的節點與欄位
 async fn restore(s: &AppState, sub: &str, snap: &Snapshot, status: &str, error: Option<&str>) {
     let _ = sqlx::query(
         "UPDATE environments SET node = ?, subnet_index = ?, status = ?, stage = 'done', error = ?, public_ip = ?, services = ?, running_commit = ?, \
@@ -1397,7 +1397,7 @@ async fn restore(s: &AppState, sub: &str, snap: &Snapshot, status: &str, error: 
     .await;
 }
 
-/// 控制面啟動時：上次沒有結束的遷移視為失敗；已凍結的環境回到原節點並標為暫停（容器已停止，按「恢復」即可啟動）
+/// Info: (20261219 - Luphia) 控制面啟動時：上次沒有結束的遷移視為失敗；已凍結的環境回到原節點並標為暫停（容器已停止，按「恢復」即可啟動）
 pub async fn recover(s: &AppState) {
     let rows: Vec<(String, String, Option<String>)> =
         sqlx::query_as("SELECT id, env, snapshot FROM env_migrations WHERE status = 'running'")
@@ -1430,7 +1430,7 @@ pub async fn recover(s: &AppState) {
 mod tests {
     use super::*;
 
-    // FR-OPS-23：建置的服務改用搬過來的映像，其他不變
+    // Info: (20261219 - Luphia) FR-OPS-23：建置的服務改用搬過來的映像，其他不變
     #[test]
     fn rewrites_built_services_to_images() {
         let c = "services:\n  web:\n    build: .\n    expose: [3000]\n  db:\n    image: postgres:17\n";
@@ -1444,7 +1444,7 @@ mod tests {
         assert!(!compose_uses_env_file(c));
     }
 
-    // FR-OPS-23：停機估計
+    // Info: (20261219 - Luphia) FR-OPS-23：停機估計
     #[test]
     fn estimates_downtime() {
         assert_eq!(estimate_downtime(0, false, false), STOP_START_SECS);

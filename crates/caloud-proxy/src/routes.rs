@@ -4,56 +4,56 @@ use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 
-/// 轉發目標
+/// Info: (20261219 - Luphia) 轉發目標
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Upstream {
-    /// HTTP：`http://host:port`；TLS 直通：`host:port`
+    /// Info: (20261219 - Luphia) HTTP：`http://host:port`；TLS 直通：`host:port`
     pub target: String,
-    /// 經此 Runner 節點的通道（FR-OPS-09）
+    /// Info: (20261219 - Luphia) 經此 Runner 節點的通道（FR-OPS-09）
     pub node: Option<String>,
-    /// 專案環境的執行中 commit：回應帶 `X-Caloud-Commit`（ADR 0023）
+    /// Info: (20261219 - Luphia) 專案環境的執行中 commit：回應帶 `X-Caloud-Commit`（ADR 0023）
     pub commit: Option<String>,
-    /// 專案已暫停：回 503（ADR 0026）
+    /// Info: (20261219 - Luphia) 專案已暫停：回 503（ADR 0026）
     pub paused: bool,
-    /// Staging 休眠中：先喚醒（ADR 0032）
+    /// Info: (20261219 - Luphia) Staging 休眠中：先喚醒（ADR 0032）
     pub sleeping: bool,
-    /// 正在其他節點重建：回 503「服務搬移中」（ADR 0039）
+    /// Info: (20261219 - Luphia) 正在其他節點重建：回 503「服務搬移中」（ADR 0039）
     pub moving: bool,
-    /// 遷移進度（FR-OPS-24）
+    /// Info: (20261219 - Luphia) 遷移進度（FR-OPS-24）
     pub moving_progress: Option<caloud_core::model::MoveProgress>,
 }
 
-/// 同一個主機名稱多久內只通知一次喚醒（ADR 0032）
+/// Info: (20261219 - Luphia) 同一個主機名稱多久內只通知一次喚醒（ADR 0032）
 const WAKE_EVERY: std::time::Duration = std::time::Duration::from_secs(30);
 
-/// hostname → upstream，無鎖讀取
+/// Info: (20261219 - Luphia) hostname → upstream，無鎖讀取
 #[derive(Default, Clone)]
 pub struct RouteTable {
     inner: Arc<ArcSwap<HashMap<String, Upstream>>>,
-    /// TLS 直通：hostname → host:port（FR-DOM-09）
+    /// Info: (20261219 - Luphia) TLS 直通：hostname → host:port（FR-DOM-09）
     passthrough: Arc<ArcSwap<HashMap<String, Upstream>>>,
-    /// ACME HTTP-01：token → key authorization
+    /// Info: (20261219 - Luphia) ACME HTTP-01：token → key authorization
     acme: Arc<ArcSwap<HashMap<String, String>>>,
     changed: Arc<tokio::sync::Notify>,
-    /// 專屬 IP → 只服務這些主機名稱（ADR 0037）；不在表中的 IP 視為共用
+    /// Info: (20261219 - Luphia) 專屬 IP → 只服務這些主機名稱（ADR 0037）；不在表中的 IP 視為共用
     ip_rules: Arc<ArcSwap<HashMap<IpAddr, IpRule>>>,
-    /// 專屬 IP 的 TCP port 轉發：監聽位址 → 目標（ADR 0041）
+    /// Info: (20261219 - Luphia) 專屬 IP 的 TCP port 轉發：監聽位址 → 目標（ADR 0041）
     forwards: Arc<ArcSwap<HashMap<SocketAddr, IpForward>>>,
-    /// 轉接容器最近一次回報：（時間, 綁不上的位址）
+    /// Info: (20261219 - Luphia) 轉接容器最近一次回報：（時間, 綁不上的位址）
     relay_report: Arc<std::sync::Mutex<Option<RelayReport>>>,
-    /// 系統路由（例：管理介面網域，ADR 0017）：每次 `replace` 都一併載入
+    /// Info: (20261219 - Luphia) 系統路由（例：管理介面網域，ADR 0017）：每次 `replace` 都一併載入
     fixed: Arc<ArcSwap<Vec<Route>>>,
-    /// 每個主機名稱最近一次請求（Unix 秒，ADR 0032）
+    /// Info: (20261219 - Luphia) 每個主機名稱最近一次請求（Unix 秒，ADR 0032）
     last_seen: Arc<std::sync::Mutex<HashMap<String, i64>>>,
-    /// 喚醒休眠的 staging：送出主機名稱（ADR 0032）
+    /// Info: (20261219 - Luphia) 喚醒休眠的 staging：送出主機名稱（ADR 0032）
     waker: Arc<std::sync::Mutex<Option<tokio::sync::mpsc::UnboundedSender<String>>>>,
     woken: Arc<std::sync::Mutex<HashMap<String, std::time::Instant>>>,
 }
 
-/// 轉接容器的回報：（時間, 綁不上的位址）
+/// Info: (20261219 - Luphia) 轉接容器的回報：（時間, 綁不上的位址）
 type RelayReport = (std::time::Instant, HashSet<SocketAddr>);
 
-/// 專屬 IP 的規則：允許的主機名稱，以及沒有 SNI 時使用的主要網域（清單的第一個）
+/// Info: (20261219 - Luphia) 專屬 IP 的規則：允許的主機名稱，以及沒有 SNI 時使用的主要網域（清單的第一個）
 #[derive(Clone, Debug, Default)]
 struct IpRule {
     hosts: HashSet<String>,
@@ -61,7 +61,7 @@ struct IpRule {
 }
 
 impl RouteTable {
-    /// HTTP 轉發目標的 base URL
+    /// Info: (20261219 - Luphia) HTTP 轉發目標的 base URL
     pub fn lookup(&self, host: &str) -> Option<String> {
         self.lookup_route(host).map(|u| u.target)
     }
@@ -70,7 +70,7 @@ impl RouteTable {
         self.inner.load().get(&normalize(host)).cloned()
     }
 
-    /// FR-DOM-09：SNI 對應的直通目標
+    /// Info: (20261219 - Luphia) FR-DOM-09：SNI 對應的直通目標
     pub fn lookup_passthrough(&self, sni: &str) -> Option<String> {
         self.lookup_passthrough_route(sni).map(|u| u.target)
     }
@@ -79,7 +79,7 @@ impl RouteTable {
         self.passthrough.load().get(&normalize(sni)).cloned()
     }
 
-    /// 設定系統路由；之後的 `replace`／`reload` 都會包含
+    /// Info: (20261219 - Luphia) 設定系統路由；之後的 `replace`／`reload` 都會包含
     pub fn set_fixed(&self, routes: Vec<Route>) {
         self.fixed.store(Arc::new(routes));
     }
@@ -128,7 +128,7 @@ impl RouteTable {
         self.changed.notify_one();
     }
 
-    /// 從資料庫重新載入（網域、App 狀態變動後呼叫）
+    /// Info: (20261219 - Luphia) 從資料庫重新載入（網域、App 狀態變動後呼叫）
     pub async fn reload(&self, db: &caloud_core::db::Db) -> anyhow::Result<()> {
         self.replace(caloud_core::db::load_routes(db).await?);
         self.set_ip_rules(caloud_core::db::load_ip_rules(db).await?);
@@ -136,7 +136,7 @@ impl RouteTable {
         Ok(())
     }
 
-    /// 設定專屬 IP 的規則：`(位址, 允許的主機名稱)`，第一個主機名稱是主要網域；格式不對的位址略過
+    /// Info: (20261219 - Luphia) 設定專屬 IP 的規則：`(位址, 允許的主機名稱)`，第一個主機名稱是主要網域；格式不對的位址略過
     pub fn set_ip_rules(&self, rules: Vec<(String, Vec<String>)>) {
         let map: HashMap<IpAddr, IpRule> = rules
             .into_iter()
@@ -153,8 +153,8 @@ impl RouteTable {
         self.ip_rules.store(Arc::new(map));
     }
 
-    /// FR-OPS-18：訪客連到的 IP 是專屬 IP 時，只服務分配對象的主機名稱。
-    /// `dst` 為 None（不是經轉接容器進來）或不是專屬 IP 時不限制
+    /// Info: (20261219 - Luphia) FR-OPS-18：訪客連到的 IP 是專屬 IP 時，只服務分配對象的主機名稱。
+    /// Info: (20261219 - Luphia) `dst` 為 None（不是經轉接容器進來）或不是專屬 IP 時不限制
     pub fn ip_allows(&self, dst: Option<IpAddr>, host: &str) -> bool {
         match dst.and_then(|ip| self.ip_rules.load().get(&ip.to_canonical()).cloned()) {
             Some(rule) => rule.hosts.contains(&normalize(host)),
@@ -162,18 +162,18 @@ impl RouteTable {
         }
     }
 
-    /// FR-OPS-18：連到專屬 IP 的 TLS 連線沒有 SNI 時，當作連到分配對象的主要網域（ADR 0037 §5）。
-    /// 共用 IP、不是經轉接容器進來、或還沒分配時為 None
+    /// Info: (20261219 - Luphia) FR-OPS-18：連到專屬 IP 的 TLS 連線沒有 SNI 時，當作連到分配對象的主要網域（ADR 0037 §5）。
+    /// Info: (20261219 - Luphia) 共用 IP、不是經轉接容器進來、或還沒分配時為 None
     pub fn ip_primary_host(&self, dst: Option<IpAddr>) -> Option<String> {
         self.ip_rules.load().get(&dst?.to_canonical())?.primary.clone()
     }
 
-    /// 設定 TCP port 轉發表（FR-OPS-18，ADR 0041）
+    /// Info: (20261219 - Luphia) 設定 TCP port 轉發表（FR-OPS-18，ADR 0041）
     pub fn set_forwards(&self, list: Vec<IpForward>) {
         self.forwards.store(Arc::new(list.into_iter().map(|f| (f.listen, f)).collect()));
     }
 
-    /// 訪客連到 `dst`（專屬 IP 與 port）時的轉發設定
+    /// Info: (20261219 - Luphia) 訪客連到 `dst`（專屬 IP 與 port）時的轉發設定
     pub fn lookup_forward(&self, dst: SocketAddr) -> Option<IpForward> {
         self.forwards
             .load()
@@ -181,19 +181,19 @@ impl RouteTable {
             .cloned()
     }
 
-    /// 轉接容器要監聽的位址（排序後）
+    /// Info: (20261219 - Luphia) 轉接容器要監聽的位址（排序後）
     pub fn forward_listeners(&self) -> Vec<SocketAddr> {
         let mut v: Vec<SocketAddr> = self.forwards.load().keys().copied().collect();
         v.sort();
         v
     }
 
-    /// 轉接容器取清單時回報綁不上的位址
+    /// Info: (20261219 - Luphia) 轉接容器取清單時回報綁不上的位址
     pub fn set_relay_report(&self, failed: HashSet<SocketAddr>) {
         *self.relay_report.lock().unwrap_or_else(|e| e.into_inner()) = Some((std::time::Instant::now(), failed));
     }
 
-    /// 這個位址是否監聽中：轉接容器 15 秒內沒有回報時為 None
+    /// Info: (20261219 - Luphia) 這個位址是否監聽中：轉接容器 15 秒內沒有回報時為 None
     pub fn forward_listening(&self, addr: SocketAddr) -> Option<bool> {
         let report = self.relay_report.lock().unwrap_or_else(|e| e.into_inner());
         let (at, failed) = report.as_ref()?;
@@ -216,7 +216,7 @@ impl RouteTable {
         self.acme.store(Arc::new(m));
     }
 
-    /// 記錄主機名稱收到請求（ADR 0032）
+    /// Info: (20261219 - Luphia) 記錄主機名稱收到請求（ADR 0032）
     pub fn touch(&self, host: &str) {
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -228,17 +228,17 @@ impl RouteTable {
             .insert(normalize(host), now);
     }
 
-    /// 取出並清空請求時間
+    /// Info: (20261219 - Luphia) 取出並清空請求時間
     pub fn take_last_seen(&self) -> HashMap<String, i64> {
         std::mem::take(&mut *self.last_seen.lock().unwrap_or_else(|e| e.into_inner()))
     }
 
-    /// 控制面接收喚醒通知的通道
+    /// Info: (20261219 - Luphia) 控制面接收喚醒通知的通道
     pub fn set_waker(&self, tx: tokio::sync::mpsc::UnboundedSender<String>) {
         *self.waker.lock().unwrap_or_else(|e| e.into_inner()) = Some(tx);
     }
 
-    /// 通知控制面喚醒；同一主機名稱 30 秒內只通知一次
+    /// Info: (20261219 - Luphia) 通知控制面喚醒；同一主機名稱 30 秒內只通知一次
     pub fn wake(&self, host: &str) {
         let host = normalize(host);
         {
@@ -253,7 +253,7 @@ impl RouteTable {
         }
     }
 
-    /// 路由表變動通知（憑證管理據此重新檢查，ADR 0016）
+    /// Info: (20261219 - Luphia) 路由表變動通知（憑證管理據此重新檢查，ADR 0016）
     pub fn changed(&self) -> Arc<tokio::sync::Notify> {
         self.changed.clone()
     }
@@ -267,7 +267,7 @@ fn normalize(host: &str) -> String {
 mod tests {
     use super::*;
 
-    // FR-DOM-04
+    // Info: (20261219 - Luphia) FR-DOM-04
     #[test]
     fn lookup_normalizes_host() {
         let t = RouteTable::default();
@@ -289,7 +289,7 @@ mod tests {
         assert_eq!(t.lookup_route("app.example.com").unwrap().node.as_deref(), Some("n1"));
     }
 
-    // ADR 0017：系統路由（管理介面網域）在每次重新載入後都保留
+    // Info: (20261219 - Luphia) ADR 0017：系統路由（管理介面網域）在每次重新載入後都保留
     #[test]
     fn fixed_routes_survive_reload() {
         let t = RouteTable::default();
@@ -320,7 +320,7 @@ mod tests {
         assert!(t.lookup("caloud.cafeca.io").is_some() && t.lookup("a.example.com").is_some());
     }
 
-    // FR-OPS-18：專屬 IP 只服務分配對象；共用 IP 與未經轉接的連線不限制
+    // Info: (20261219 - Luphia) FR-OPS-18：專屬 IP 只服務分配對象；共用 IP 與未經轉接的連線不限制
     #[test]
     fn dedicated_ip_serves_only_its_hosts() {
         let t = RouteTable::default();
@@ -339,7 +339,7 @@ mod tests {
         assert!(t.ip_allows(ip("198.51.100.1"), "other.example.com"), "共用 IP");
         assert!(t.ip_allows(None, "other.example.com"));
         assert!(t.ip_allows(ip("::ffff:203.0.113.9"), "app.example.com"));
-        // 沒有 SNI 時的主要網域
+        // Info: (20261219 - Luphia) 沒有 SNI 時的主要網域
         assert_eq!(t.ip_primary_host(ip("203.0.113.9")).as_deref(), Some("app.example.com"));
         assert_eq!(t.ip_primary_host(ip("203.0.113.10")), None, "還沒分配");
         assert_eq!(t.ip_primary_host(ip("198.51.100.1")), None, "共用 IP");

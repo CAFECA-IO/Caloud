@@ -1,5 +1,5 @@
-//! 部署策略（FR-ENV-10，[ADR 0031](../../../../docs/adr/0031-blue-green.md)）：
-//! 預設藍綠；符合條件時改用先停後啟，並說明原因。
+//! Info: (20261219 - Luphia) 部署策略（FR-ENV-10，[ADR 0031](../../../../docs/adr/0031-blue-green.md)）：
+//! Info: (20261219 - Luphia) 預設藍綠；符合條件時改用先停後啟，並說明原因。
 use super::deploy::Target;
 use super::environments::Environment;
 use crate::error::ApiResult;
@@ -13,7 +13,7 @@ use serde_yaml::Value;
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct Strategy {
     pub mode: &'static str,
-    /// 改用先停後啟的原因（藍綠時為空）
+    /// Info: (20261219 - Luphia) 改用先停後啟的原因（藍綠時為空）
     pub reasons: Vec<String>,
 }
 
@@ -23,7 +23,7 @@ impl Strategy {
     }
 }
 
-/// compose 中由儲存庫建置的服務（有 `build`）
+/// Info: (20261219 - Luphia) compose 中由儲存庫建置的服務（有 `build`）
 pub fn built_services(compose: &Value) -> Vec<String> {
     compose["services"]
         .as_mapping()
@@ -36,7 +36,7 @@ pub fn built_services(compose: &Value) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// 非建置的服務依賴建置的服務：它的 `extra_hosts` 不會跟著切換
+/// Info: (20261219 - Luphia) 非建置的服務依賴建置的服務：它的 `extra_hosts` 不會跟著切換
 fn depends_on_built(compose: &Value, built: &[String]) -> Vec<String> {
     let mut out = Vec::new();
     let Some(services) = compose["services"].as_mapping() else {
@@ -78,7 +78,7 @@ fn depends_on_built(compose: &Value, built: &[String]) -> Vec<String> {
     out
 }
 
-/// 依專案設定、環境與這次的部署目標決定策略
+/// Info: (20261219 - Luphia) 依專案設定、環境與這次的部署目標決定策略
 pub(crate) async fn decide(s: &AppState, p: &Project, env: Option<&Environment>, t: &Target) -> ApiResult<Strategy> {
     let mut reasons = Vec::new();
     let recreate = |reasons: Vec<String>| Strategy {
@@ -98,7 +98,7 @@ pub(crate) async fn decide(s: &AppState, p: &Project, env: Option<&Environment>,
     if built.is_empty() {
         return Ok(recreate(vec!["沒有從儲存庫建置的服務".into()]));
     }
-    // GPU：兩份同時執行會搶顯示記憶體
+    // Info: (20261219 - Luphia) GPU：兩份同時執行會搶顯示記憶體
     let depth = t.compose_dir.split('/').filter(|x| !x.is_empty()).count();
     if let Ok(v) = caloud_orchestrator::validate_with(&t.compose, caloud_orchestrator::Policy::platform(depth)) {
         let gpu: Vec<&String> = v.gpu_services.iter().filter(|g| built.contains(g)).collect();
@@ -106,7 +106,7 @@ pub(crate) async fn decide(s: &AppState, p: &Project, env: Option<&Environment>,
             reasons.push(format!("`{g}` 使用 GPU，兩個版本同時執行會搶顯示記憶體"));
         }
     }
-    // 以檔案保存資料（SQLite、.data 等）：兩版同時寫入會衝突
+    // Info: (20261219 - Luphia) 以檔案保存資料（SQLite、.data 等）：兩版同時寫入會衝突
     let result: Option<String> = sqlx::query_scalar("SELECT result FROM analyses WHERE id = ?")
         .bind(&t.analysis)
         .fetch_optional(&s.db)
@@ -125,7 +125,7 @@ pub(crate) async fn decide(s: &AppState, p: &Project, env: Option<&Environment>,
         }
     }
     reasons.extend(depends_on_built(&doc, &built));
-    // 節點要能再執行一份建置的服務
+    // Info: (20261219 - Luphia) 節點要能再執行一份建置的服務
     if let Some(e) = env {
         let node: Option<(i64, i64, i64, i64)> =
             sqlx::query_as("SELECT alloc_cpu, alloc_mem, assigned_cpu, assigned_mem FROM nodes WHERE id = ?")

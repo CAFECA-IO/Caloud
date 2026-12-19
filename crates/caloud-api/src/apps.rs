@@ -1,4 +1,4 @@
-//! App REST handler：只做 HTTP 轉換，邏輯在 `service`（FR-APP-*）。
+//! Info: (20261219 - Luphia) App REST handler：只做 HTTP 轉換，邏輯在 `service`（FR-APP-*）。
 use crate::error::ApiResult;
 use crate::service::AppInput;
 use crate::{service, AppState, CurrentUser};
@@ -56,7 +56,7 @@ pub async fn remove(
 pub struct LogsQuery {
     service: Option<String>,
     tail: Option<u32>,
-    /// `containers`（預設）或 `deploy`（FR-APP-17）
+    /// Info: (20261219 - Luphia) `containers`（預設）或 `deploy`（FR-APP-17）
     source: Option<String>,
 }
 
@@ -64,7 +64,7 @@ pub async fn logs(State(s): State<AppState>, me: CurrentUser, Path(id): Path<Str
     service::app_logs(&s, &me, &id, q.service.as_deref(), q.tail, q.source.as_deref()).await
 }
 
-/// FR-APP-19：容器清單與結構化 log（log 檢視器）
+/// Info: (20261219 - Luphia) FR-APP-19：容器清單與結構化 log（log 檢視器）
 pub async fn container_logs(
     State(s): State<AppState>,
     me: CurrentUser,

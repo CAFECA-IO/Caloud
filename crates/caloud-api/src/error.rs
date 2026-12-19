@@ -8,7 +8,7 @@ pub enum ApiError {
     Unauthorized,
     #[error("權限不足")]
     Forbidden,
-    /// 403，附說明
+    /// Info: (20261219 - Luphia) 403，附說明
     #[error("{0}")]
     ForbiddenMsg(String),
     #[error("找不到資源")]
@@ -17,10 +17,10 @@ pub enum ApiError {
     BadRequest(String),
     #[error("{0}")]
     Conflict(String),
-    /// 409，另帶遷移計畫（FR-ENV-24，ADR 0053）：原節點放不下，需要擁有者確認後遷移
+    /// Info: (20261219 - Luphia) 409，另帶遷移計畫（FR-ENV-24，ADR 0053）：原節點放不下，需要擁有者確認後遷移
     #[error("{message}")]
     NeedsMigration { message: String, plan: serde_json::Value },
-    /// 503：外部服務暫時無法使用（M7-36）
+    /// Info: (20261219 - Luphia) 503：外部服務暫時無法使用（M7-36）
     #[error("{0}")]
     Unavailable(String),
     #[error(transparent)]
@@ -34,7 +34,7 @@ impl From<sqlx::Error> for ApiError {
 }
 
 impl ApiError {
-    /// 給使用者看的訊息；500 固定為「伺服器錯誤」並把細節寫入 log（NFR-SEC-03）
+    /// Info: (20261219 - Luphia) 給使用者看的訊息；500 固定為「伺服器錯誤」並把細節寫入 log（NFR-SEC-03）
     pub fn public_message(&self) -> String {
         match self {
             ApiError::Internal(e) => {

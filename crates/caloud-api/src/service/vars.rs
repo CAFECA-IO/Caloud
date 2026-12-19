@@ -1,9 +1,9 @@
-//! 秘密變數（FR-ENV-05、FR-APP-11，[ADR 0019](../../../../docs/adr/0019-project-vars.md)）。
+//! Info: (20261219 - Luphia) 秘密變數（FR-ENV-05、FR-APP-11，[ADR 0019](../../../../docs/adr/0019-project-vars.md)）。
 //!
-//! - 依環境分開，以主金鑰加密保存（AAD `project_var:<專案>:<環境>:<名稱>`），只寫不讀；
-//! - 平臺產生的變數（`CALOUD_DB_PASSWORD`、compose 引用的 `CALOUD_GEN_*`）第一次部署時產生，用戶不可修改；
-//!   `CALOUD_GEN_*` 可明確重新產生，任何變數都可「產生隨機值」（FR-ENV-20，ADR 0044）；
-//! - 每次變更 `projects.vars_rev` 加 1，部署時記錄到環境，用來提示「重新部署後生效」。
+//! Info: (20261219 - Luphia) - 依環境分開，以主金鑰加密保存（AAD `project_var:<專案>:<環境>:<名稱>`），只寫不讀；
+//! Info: (20261219 - Luphia) - 平臺產生的變數（`CALOUD_DB_PASSWORD`、compose 引用的 `CALOUD_GEN_*`）第一次部署時產生，用戶不可修改；
+//! Info: (20261219 - Luphia)   `CALOUD_GEN_*` 可明確重新產生，任何變數都可「產生隨機值」（FR-ENV-20，ADR 0044）；
+//! Info: (20261219 - Luphia) - 每次變更 `projects.vars_rev` 加 1，部署時記錄到環境，用來提示「重新部署後生效」。
 use super::projects::owned;
 use crate::error::{ApiError, ApiResult};
 use crate::{AppState, CurrentUser};
@@ -14,18 +14,18 @@ use caloud_core::now;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-/// staging 沿用 production、可覆寫（ADR 0032）
+/// Info: (20261219 - Luphia) staging 沿用 production、可覆寫（ADR 0032）
 pub const ENVS: &[&str] = &["production", "staging"];
-/// 值的長度上限
+/// Info: (20261219 - Luphia) 值的長度上限
 pub const MAX_VALUE: usize = 32 * 1024;
-/// 每個環境的變數上限
+/// Info: (20261219 - Luphia) 每個環境的變數上限
 pub const MAX_VARS: i64 = 200;
-/// 平臺產生的資料庫密碼（解析器在 compose 中以 `${CALOUD_DB_PASSWORD}` 引用）
+/// Info: (20261219 - Luphia) 平臺產生的資料庫密碼（解析器在 compose 中以 `${CALOUD_DB_PASSWORD}` 引用）
 pub const DB_PASSWORD: &str = "CALOUD_DB_PASSWORD";
 const PURPOSE: &str = "project_var";
-/// 平臺產生的值的長度（ADR 0044）
+/// Info: (20261219 - Luphia) 平臺產生的值的長度（ADR 0044）
 const GEN_LEN: usize = 32;
-/// 「產生隨機值」的長度範圍
+/// Info: (20261219 - Luphia) 「產生隨機值」的長度範圍
 pub const GEN_RANGE: std::ops::RangeInclusive<usize> = 16..=128;
 
 fn bad(m: impl Into<String>) -> ApiError {
@@ -37,21 +37,21 @@ pub struct VarItem {
     pub name: String,
     pub set: bool,
     pub hint: Option<String>,
-    /// `user` | `generated` | `compose` | `image`（ADR 0024）
+    /// Info: (20261219 - Luphia) `user` | `generated` | `compose` | `image`（ADR 0024）
     pub source: &'static str,
-    /// compose `environment` 提供的值（`source: compose`；compose 本來就可見，不是秘密）
+    /// Info: (20261219 - Luphia) compose `environment` 提供的值（`source: compose`；compose 本來就可見，不是秘密）
     #[serde(skip_serializing_if = "Option::is_none")]
     pub value: Option<String>,
-    /// 確認的解析需要用戶提供
+    /// Info: (20261219 - Luphia) 確認的解析需要用戶提供
     pub needed: bool,
-    /// 程式中有預設值（選填，FR-AN-12）
+    /// Info: (20261219 - Luphia) 程式中有預設值（選填，FR-AN-12）
     pub optional: bool,
-    /// 用戶標為「不需要」
+    /// Info: (20261219 - Luphia) 用戶標為「不需要」
     pub ignored: bool,
     pub build_time: bool,
     pub evidence: Vec<Evidence>,
     pub updated_at: Option<i64>,
-    /// staging 沒有覆寫、值來自 production（ADR 0032）
+    /// Info: (20261219 - Luphia) staging 沒有覆寫、值來自 production（ADR 0032）
     pub inherited: bool,
 }
 
@@ -70,7 +70,7 @@ pub struct VarsInput {
     pub set: BTreeMap<String, String>,
     #[serde(default)]
     pub unset: Vec<String>,
-    /// 標為「不需要」（ADR 0024）
+    /// Info: (20261219 - Luphia) 標為「不需要」（ADR 0024）
     #[serde(default)]
     pub ignore: Vec<String>,
     #[serde(default)]
@@ -101,7 +101,7 @@ pub fn valid_name(n: &str) -> bool {
     n.len() <= 128 && c.next().is_some_and(|f| f.is_ascii_alphabetic() || f == '_') && c.all(|x| x.is_ascii_alphanumeric() || x == '_')
 }
 
-/// 值 ≥ 12 字元才給末 4 碼提示
+/// Info: (20261219 - Luphia) 值 ≥ 12 字元才給末 4 碼提示
 fn hint_for(v: &str) -> Option<String> {
     (v.chars().count() >= 12).then(|| caloud_core::secret::hint(v))
 }
@@ -110,7 +110,7 @@ fn aad_id(project: &str, env: &str, name: &str) -> String {
     format!("{project}:{env}:{name}")
 }
 
-/// 確認的解析與它的有效 compose
+/// Info: (20261219 - Luphia) 確認的解析與它的有效 compose
 async fn confirmed(s: &AppState, project: &str) -> ApiResult<Option<(Analysis, Option<String>)>> {
     let row: Option<(String, Option<String>)> =
         sqlx::query_as("SELECT a.result, a.compose FROM analyses a JOIN projects p ON p.confirmed_analysis = a.id WHERE p.id = ?")
@@ -124,7 +124,7 @@ async fn confirmed(s: &AppState, project: &str) -> ApiResult<Option<(Analysis, O
     }))
 }
 
-/// compose 中任一服務 `environment` 提供的值；`${NAME}`／`$NAME` 引用自己的不算（ADR 0024）
+/// Info: (20261219 - Luphia) compose 中任一服務 `environment` 提供的值；`${NAME}`／`$NAME` 引用自己的不算（ADR 0024）
 pub(crate) fn compose_env(compose: &str) -> BTreeMap<String, String> {
     let mut out = BTreeMap::new();
     let Ok(doc) = serde_yaml::from_str::<serde_yaml::Value>(compose) else {
@@ -203,14 +203,14 @@ fn blank(name: &str) -> VarItem {
     }
 }
 
-/// 解析需要的用戶變數＋已設定＋平臺產生
+/// Info: (20261219 - Luphia) 解析需要的用戶變數＋已設定＋平臺產生
 async fn items(s: &AppState, project: &str, env: &str) -> ApiResult<Vec<VarItem>> {
     let mut out: BTreeMap<String, VarItem> = BTreeMap::new();
     let mut from_compose = BTreeMap::new();
     let mut from_image: BTreeMap<String, String> = BTreeMap::new();
     if let Some((a, compose)) = confirmed(s, project).await? {
         from_compose = compose.as_deref().map(compose_env).unwrap_or_default();
-        // ADR 0044：平臺產生的變數在第一次部署前也列出（首次部署時產生）
+        // Info: (20261219 - Luphia) ADR 0044：平臺產生的變數在第一次部署前也列出（首次部署時產生）
         for name in compose.as_deref().map(generated_names).unwrap_or_default() {
             let mut it = blank(&name);
             it.source = "generated";
@@ -239,7 +239,7 @@ async fn items(s: &AppState, project: &str, env: &str) -> ApiResult<Vec<VarItem>
             );
         }
     }
-    // ADR 0032：staging 先列出 production 的用戶變數（沿用），再以 staging 的覆寫
+    // Info: (20261219 - Luphia) ADR 0032：staging 先列出 production 的用戶變數（沿用），再以 staging 的覆寫
     let mut own = rows(s, project, env).await?;
     if env == "staging" {
         let base: Vec<Row> = rows(s, project, "production").await?.into_iter().filter(|r| !r.generated).collect();
@@ -274,14 +274,14 @@ async fn items(s: &AppState, project: &str, env: &str) -> ApiResult<Vec<VarItem>
             it.source = "generated";
         }
     }
-    // ADR 0024：compose 已提供（且沒有另外設定秘密值）的變數不需要填寫
+    // Info: (20261219 - Luphia) ADR 0024：compose 已提供（且沒有另外設定秘密值）的變數不需要填寫
     for it in out.values_mut() {
         if !it.set {
             if let Some(v) = from_compose.get(&it.name) {
                 it.source = "compose";
                 it.value = Some(v.chars().take(500).collect());
             } else if let Some(v) = from_image.get(&it.name) {
-                // ADR 0024 補充：Dockerfile 最終階段的 ENV
+                // Info: (20261219 - Luphia) ADR 0024 補充：Dockerfile 最終階段的 ENV
                 it.source = "image";
                 it.value = Some(v.chars().take(500).collect());
             }
@@ -295,7 +295,7 @@ async fn items(s: &AppState, project: &str, env: &str) -> ApiResult<Vec<VarItem>
     Ok(out.into_values().collect())
 }
 
-/// `GET /api/projects/{id}/vars`
+/// Info: (20261219 - Luphia) `GET /api/projects/{id}/vars`
 pub async fn list(s: &AppState, me: &CurrentUser, id: &str, env: &str) -> ApiResult<VarList> {
     owned(s, me, id).await?;
     check_env(env)?;
@@ -306,7 +306,7 @@ pub async fn list(s: &AppState, me: &CurrentUser, id: &str, env: &str) -> ApiRes
     })
 }
 
-/// `PUT /api/projects/{id}/vars`
+/// Info: (20261219 - Luphia) `PUT /api/projects/{id}/vars`
 pub async fn update(s: &AppState, me: &CurrentUser, id: &str, input: VarsInput) -> ApiResult<VarList> {
     owned(s, me, id).await?;
     check_env(&input.env)?;
@@ -379,7 +379,7 @@ pub async fn update(s: &AppState, me: &CurrentUser, id: &str, input: VarsInput) 
         .execute(&mut *tx)
         .await?;
     tx.commit().await?;
-    // 稽核只記名稱（ADR 0019）
+    // Info: (20261219 - Luphia) 稽核只記名稱（ADR 0019）
     let mut detail = Vec::new();
     if !input.set.is_empty() {
         detail.push(format!("set {}", input.set.keys().cloned().collect::<Vec<_>>().join(",")));
@@ -398,7 +398,7 @@ pub async fn update(s: &AppState, me: &CurrentUser, id: &str, input: VarsInput) 
     list(s, me, id, env).await
 }
 
-/// ADR 0024：標記或取消「不需要」（只影響提示，不影響 `rev` 與部署注入）
+/// Info: (20261219 - Luphia) ADR 0024：標記或取消「不需要」（只影響提示，不影響 `rev` 與部署注入）
 async fn mark_ignored(s: &AppState, me: &CurrentUser, id: &str, ignore: &[String], unignore: &[String]) -> ApiResult<()> {
     for name in ignore.iter().chain(unignore) {
         if !valid_name(name) {
@@ -443,10 +443,10 @@ async fn mark_ignored(s: &AppState, me: &CurrentUser, id: &str, ignore: &[String
     Ok(())
 }
 
-/// 部署用：解密這個環境的變數；compose 用到資料庫密碼且尚未產生時產生一個
+/// Info: (20261219 - Luphia) 部署用：解密這個環境的變數；compose 用到資料庫密碼且尚未產生時產生一個
 pub(crate) async fn for_deploy(s: &AppState, project: &str, env: &str, compose: &str) -> ApiResult<Vec<EnvValue>> {
     let mut list = rows(s, project, env).await?;
-    // FR-ENV-20：compose 引用、這個環境還沒有值的平臺產生變數
+    // Info: (20261219 - Luphia) FR-ENV-20：compose 引用、這個環境還沒有值的平臺產生變數
     let to_generate: Vec<String> = generated_names(compose)
         .into_iter()
         .filter(|n| !list.iter().any(|r| &r.name == n))
@@ -482,7 +482,7 @@ pub(crate) async fn for_deploy(s: &AppState, project: &str, env: &str, compose: 
         }
         list = rows(s, project, env).await?;
     }
-    // ADR 0032：staging 沿用 production 的用戶變數，同名以 staging 覆寫
+    // Info: (20261219 - Luphia) ADR 0032：staging 沿用 production 的用戶變數，同名以 staging 覆寫
     let mut list: Vec<(String, Row)> = list.into_iter().map(|r| (env.to_string(), r)).collect();
     for r in inherit {
         if !list.iter().any(|(_, x)| x.name == r.name) {
@@ -504,8 +504,8 @@ pub(crate) async fn for_deploy(s: &AppState, project: &str, env: &str, compose: 
         .collect()
 }
 
-/// 驗證用（ADR 0020）：production 的用戶變數；資料庫密碼每次重新產生，不寫入資料庫
-/// `user`：是否帶入用戶變數（PR 驗證不帶，ADR 0021）
+/// Info: (20261219 - Luphia) 驗證用（ADR 0020）：production 的用戶變數；資料庫密碼每次重新產生，不寫入資料庫
+/// Info: (20261219 - Luphia) `user`：是否帶入用戶變數（PR 驗證不帶，ADR 0021）
 pub(crate) async fn for_verify(s: &AppState, project: &str, compose: &str, user: bool) -> ApiResult<Vec<EnvValue>> {
     let list: Vec<Row> = if user {
         rows(s, project, "production").await?.into_iter().filter(|r| !r.generated).collect()
@@ -529,7 +529,7 @@ pub(crate) async fn for_verify(s: &AppState, project: &str, compose: &str, user:
             });
         }
     }
-    // 平臺產生的變數每次驗證重新產生，不寫入資料庫（ADR 0044）
+    // Info: (20261219 - Luphia) 平臺產生的變數每次驗證重新產生，不寫入資料庫（ADR 0044）
     for name in generated_names(compose) {
         out.push(EnvValue {
             name,
@@ -549,7 +549,7 @@ pub struct GenerateInput {
     pub length: Option<usize>,
 }
 
-/// `POST /api/projects/{id}/vars/generate`（FR-ENV-20，ADR 0044）：產生隨機值並保存，值不回傳
+/// Info: (20261219 - Luphia) `POST /api/projects/{id}/vars/generate`（FR-ENV-20，ADR 0044）：產生隨機值並保存，值不回傳
 pub async fn generate(s: &AppState, me: &CurrentUser, id: &str, input: GenerateInput) -> ApiResult<VarList> {
     owned(s, me, id).await?;
     check_env(&input.env)?;
@@ -613,8 +613,8 @@ pub async fn generate(s: &AppState, me: &CurrentUser, id: &str, input: GenerateI
     list(s, me, id, env).await
 }
 
-/// FR-DOM-18（ADR 0045）：主要網址改變時，把這個環境用戶變數值中的舊主機名稱改為新的；
-/// 回傳改寫的變數名稱。平臺產生的變數與 staging 沿用自 production 的值不改。
+/// Info: (20261219 - Luphia) FR-DOM-18（ADR 0045）：主要網址改變時，把這個環境用戶變數值中的舊主機名稱改為新的；
+/// Info: (20261219 - Luphia) 回傳改寫的變數名稱。平臺產生的變數與 staging 沿用自 production 的值不改。
 pub(crate) async fn rewrite_host(s: &AppState, project: &str, env: &str, old: &str, new: &str) -> ApiResult<Vec<String>> {
     if old == new || !ENVS.contains(&env) {
         return Ok(vec![]);
@@ -655,7 +655,7 @@ pub(crate) async fn rewrite_host(s: &AppState, project: &str, env: &str, old: &s
             .bind(project)
             .execute(&s.db)
             .await?;
-        // 稽核只記名稱與主機名稱（ADR 0019）
+        // Info: (20261219 - Luphia) 稽核只記名稱與主機名稱（ADR 0019）
         audit(
             &s.db,
             None,
@@ -668,7 +668,7 @@ pub(crate) async fn rewrite_host(s: &AppState, project: &str, env: &str, old: &s
     Ok(changed)
 }
 
-/// 部署卡片：必填、未設定、不是 compose 提供、沒有標為不需要的變數（ADR 0024）
+/// Info: (20261219 - Luphia) 部署卡片：必填、未設定、不是 compose 提供、沒有標為不需要的變數（ADR 0024）
 pub(crate) async fn missing(s: &AppState, project: &str, env: &str) -> ApiResult<Vec<String>> {
     Ok(items(s, project, env)
         .await?

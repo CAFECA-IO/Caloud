@@ -1,7 +1,7 @@
-//! 平臺環境（FR-OPS-13，ADR 0015）：維運者在 Runner 開出、列出、刪除環境。
+//! Info: (20261219 - Luphia) 平臺環境（FR-OPS-13，ADR 0015）：維運者在 Runner 開出、列出、刪除環境。
 //!
-//! 控制面配置子網域 ID、節點與網段索引，經 agent 連線送出 `deploy`／`destroy`；
-//! agent 以 `env_status` 回報，running 的環境由 Edge 經通道轉發（M4-07）。
+//! Info: (20261219 - Luphia) 控制面配置子網域 ID、節點與網段索引，經 agent 連線送出 `deploy`／`destroy`；
+//! Info: (20261219 - Luphia) agent 以 `env_status` 回報，running 的環境由 Edge 經通道轉發（M4-07）。
 use super::admin::{get_node, new_env_id, Node};
 use super::gpu::GpuReq;
 use crate::error::{ApiError, ApiResult};
@@ -15,7 +15,7 @@ use caloud_orchestrator::sandbox::{self, MAX_ALLOC_INDEX};
 use caloud_orchestrator::{validate_with, Policy};
 use serde::{Deserialize, Serialize};
 
-/// 調度時每個服務保留的量（上限見 `sandbox::Limits`：1 核、1 GB；保留量較低，允許適度超賣）
+/// Info: (20261219 - Luphia) 調度時每個服務保留的量（上限見 `sandbox::Limits`：1 核、1 GB；保留量較低，允許適度超賣）
 pub const PER_SERVICE: Resources = Resources {
     cpu_millis: 250,
     memory_bytes: 512 * 1024 * 1024,
@@ -28,14 +28,14 @@ fn bad(msg: impl Into<String>) -> ApiError {
 #[derive(Debug, Clone, Serialize)]
 pub struct Environment {
     pub subdomain: String,
-    /// 專案的環境（FR-ENV-12）；維運者開的環境為 None
+    /// Info: (20261219 - Luphia) 專案的環境（FR-ENV-12）；維運者開的環境為 None
     pub project: Option<String>,
-    /// 本次部署的目標 commit（ADR 0023）
+    /// Info: (20261219 - Luphia) 本次部署的目標 commit（ADR 0023）
     pub commit_sha: Option<String>,
-    /// 健康檢查通過、正在執行的 commit 與上線時間（ADR 0023）
+    /// Info: (20261219 - Luphia) 健康檢查通過、正在執行的 commit 與上線時間（ADR 0023）
     pub running_commit: Option<String>,
     pub deployed_at: Option<i64>,
-    /// 部署階段（ADR 0018）
+    /// Info: (20261219 - Luphia) 部署階段（ADR 0018）
     pub stage: Option<String>,
     pub hostname: String,
     pub kind: String,
@@ -46,9 +46,9 @@ pub struct Environment {
     pub public_service: String,
     pub public_port: i64,
     pub services: Vec<EnvService>,
-    /// GPU 服務分到的卡（ADR 0047）
+    /// Info: (20261219 - Luphia) GPU 服務分到的卡（ADR 0047）
     pub gpus: Vec<GpuAssign>,
-    /// 所屬專案的名稱（M7-63，後台節點頁）
+    /// Info: (20261219 - Luphia) 所屬專案的名稱（M7-63，後台節點頁）
     pub project_name: Option<String>,
     pub created_by: String,
     pub created_at: i64,
@@ -134,7 +134,7 @@ pub struct EnvInput {
     pub node_id: Option<String>,
 }
 
-/// 重新計算節點的已配置量（環境合計）
+/// Info: (20261219 - Luphia) 重新計算節點的已配置量（環境合計）
 pub(crate) async fn refresh_assigned(s: &AppState, node: &str) -> ApiResult<()> {
     sqlx::query(
         "UPDATE nodes SET assigned_cpu = (SELECT COALESCE(SUM(cpu_millis), 0) FROM environments WHERE node = ?1), \
@@ -146,7 +146,7 @@ pub(crate) async fn refresh_assigned(s: &AppState, node: &str) -> ApiResult<()> 
     Ok(())
 }
 
-/// 平臺節點中通過自我檢查者（FR-OPS-12）；可限定節點；`build` 時另需建置環境（ADR 0018）
+/// Info: (20261219 - Luphia) 平臺節點中通過自我檢查者（FR-OPS-12）；可限定節點；`build` 時另需建置環境（ADR 0018）
 async fn candidates(s: &AppState, only: Option<&str>, build: bool, gpu: bool, segment: Option<&str>) -> ApiResult<Vec<(Candidate, Node)>> {
     let rows: Vec<(String,)> = sqlx::query_as("SELECT id FROM nodes WHERE owner IS NULL ORDER BY id")
         .fetch_all(&s.db)
@@ -157,14 +157,14 @@ async fn candidates(s: &AppState, only: Option<&str>, build: bool, gpu: bool, se
             continue;
         }
         let n = get_node(s, &id).await?;
-        // FR-OPS-19：有直連 IP 的環境只能排在同一個網段群組
+        // Info: (20261219 - Luphia) FR-OPS-19：有直連 IP 的環境只能排在同一個網段群組
         if segment.is_some_and(|g| n.segment.as_deref() != Some(g)) {
             continue;
         }
         if !n.specs.isolation || (build && !n.specs.buildkit) || (gpu && !n.specs.gpu_ready) || !s.agents.is_connected(&n.id) {
             continue;
         }
-        // ADR 0051：更新中的節點不接新工作
+        // Info: (20261219 - Luphia) ADR 0051：更新中的節點不接新工作
         if super::upgrade::upgrading(s, &n.id).await? {
             continue;
         }
@@ -182,7 +182,7 @@ async fn candidates(s: &AppState, only: Option<&str>, build: bool, gpu: bool, se
     Ok(out)
 }
 
-/// 調度保留量
+/// Info: (20261219 - Luphia) 調度保留量
 pub(crate) fn need_for(services: usize) -> Resources {
     let n = services as u64;
     Resources {
@@ -191,7 +191,7 @@ pub(crate) fn need_for(services: usize) -> Resources {
     }
 }
 
-/// 排程結果：節點、網段索引、GPU 服務分到的卡（ADR 0047）
+/// Info: (20261219 - Luphia) 排程結果：節點、網段索引、GPU 服務分到的卡（ADR 0047）
 #[derive(Debug, Clone)]
 pub(crate) struct Placed {
     pub node: String,
@@ -199,12 +199,12 @@ pub(crate) struct Placed {
     pub gpus: Vec<GpuAssign>,
 }
 
-/// 選節點並配置網段索引（M4-10）；有 GPU 服務時只選 GPU 就緒、每個服務都放得進某一張卡的節點（ADR 0022、0047）
+/// Info: (20261219 - Luphia) 選節點並配置網段索引（M4-10）；有 GPU 服務時只選 GPU 就緒、每個服務都放得進某一張卡的節點（ADR 0022、0047）
 pub(crate) async fn place(s: &AppState, need: Resources, only: Option<&str>, build: bool, gpu: &GpuReq<'_>) -> ApiResult<Placed> {
     place_in(s, need, only, build, gpu, None).await
 }
 
-/// 同 [`place`]；`segment` 有值時只選這個網段群組的節點（FR-OPS-19，ADR 0042）
+/// Info: (20261219 - Luphia) 同 [`place`]；`segment` 有值時只選這個網段群組的節點（FR-OPS-19，ADR 0042）
 pub(crate) async fn place_in(
     s: &AppState,
     need: Resources,
@@ -216,7 +216,7 @@ pub(crate) async fn place_in(
     place_skip(s, need, only, build, gpu, segment, None).await
 }
 
-/// 同 [`place_in`]；`skip` 有值時不選這個節點（FR-ENV-24：原節點放不下，找其他節點）
+/// Info: (20261219 - Luphia) 同 [`place_in`]；`skip` 有值時不選這個節點（FR-ENV-24：原節點放不下，找其他節點）
 pub(crate) async fn place_skip(
     s: &AppState,
     need: Resources,
@@ -228,7 +228,7 @@ pub(crate) async fn place_skip(
 ) -> ApiResult<Placed> {
     let mut all = candidates(s, only, build, gpu.any(), segment).await?;
     all.retain(|(c, _)| skip != Some(c.id.as_str()));
-    // ADR 0047：每個 GPU 服務都要放得進某一張卡
+    // Info: (20261219 - Luphia) ADR 0047：每個 GPU 服務都要放得進某一張卡
     let mut fits: Vec<(Candidate, Vec<GpuAssign>)> = Vec::new();
     for (c, n) in &all {
         if !gpu.any() {
@@ -264,7 +264,7 @@ pub(crate) async fn place_skip(
     Ok(Placed { node, index, gpus })
 }
 
-/// 節點上第一個未使用的環境網段索引
+/// Info: (20261219 - Luphia) 節點上第一個未使用的環境網段索引
 pub(crate) async fn free_index(s: &AppState, node: &str) -> ApiResult<i64> {
     let used: Vec<i64> = sqlx::query_scalar("SELECT subnet_index FROM environments WHERE node = ? ORDER BY subnet_index")
         .bind(node)
@@ -275,7 +275,7 @@ pub(crate) async fn free_index(s: &AppState, node: &str) -> ApiResult<i64> {
         .ok_or_else(|| ApiError::Conflict("這個節點的環境網段已用完。".into()))
 }
 
-/// FR-OPS-13：開出環境
+/// Info: (20261219 - Luphia) FR-OPS-13：開出環境
 pub async fn create(s: &AppState, me: &CurrentUser, input: EnvInput) -> ApiResult<Environment> {
     me.require_admin()?;
     let kind = EnvKind::parse(&input.kind).ok_or_else(|| bad("kind 需為 production、staging 或 verify。"))?;
@@ -352,7 +352,7 @@ pub async fn create(s: &AppState, me: &CurrentUser, input: EnvInput) -> ApiResul
     get(s, &subdomain).await
 }
 
-/// FR-OPS-13：刪除環境；節點在線時請 agent 清除，否則直接移除紀錄
+/// Info: (20261219 - Luphia) FR-OPS-13：刪除環境；節點在線時請 agent 清除，否則直接移除紀錄
 pub async fn delete(s: &AppState, me: &CurrentUser, subdomain: &str) -> ApiResult<()> {
     me.require_admin()?;
     let env = get(s, subdomain).await?;
@@ -368,7 +368,7 @@ pub async fn delete(s: &AppState, me: &CurrentUser, subdomain: &str) -> ApiResul
     Ok(())
 }
 
-/// 請 agent 清除環境；節點離線時直接移除紀錄。專案關聯一併解除（專案可隨即刪除）
+/// Info: (20261219 - Luphia) 請 agent 清除環境；節點離線時直接移除紀錄。專案關聯一併解除（專案可隨即刪除）
 pub(crate) async fn destroy(s: &AppState, env: &Environment) -> ApiResult<()> {
     if s.agents.is_connected(&env.node) {
         sqlx::query("UPDATE environments SET status = 'destroying', project = NULL, updated_at = ? WHERE subdomain = ?")
@@ -405,11 +405,11 @@ pub(crate) async fn reload_routes(s: &AppState) {
     if let Err(e) = s.routes.reload(&s.db).await {
         tracing::error!(error = %e, "route reload failed");
     }
-    // ADR 0042：服務 IP 或環境所在節點改變後，直連 IP 的清單跟著更新
+    // Info: (20261219 - Luphia) ADR 0042：服務 IP 或環境所在節點改變後，直連 IP 的清單跟著更新
     super::ips::push_nodes(s).await;
 }
 
-/// agent 回報（只接受該節點上的環境）
+/// Info: (20261219 - Luphia) agent 回報（只接受該節點上的環境）
 pub(crate) async fn report(
     s: &AppState,
     node: &str,
@@ -419,7 +419,7 @@ pub(crate) async fn report(
     error: Option<String>,
     services: Vec<EnvService>,
 ) -> ApiResult<()> {
-    // ADR 0049：遷移中等待原節點停止的回應，不更新環境狀態
+    // Info: (20261219 - Luphia) ADR 0049：遷移中等待原節點停止的回應，不更新環境狀態
     let key = format!("env:{env_id}@{node}");
     if s.agents.deliver(
         &key,
@@ -443,7 +443,7 @@ pub(crate) async fn report(
     };
     let t = now();
     match (status, stage.as_deref()) {
-        // ADR 0026：暫停、恢復
+        // Info: (20261219 - Luphia) ADR 0026：暫停、恢復
         ("paused", _) => {
             sqlx::query("UPDATE environments SET error = NULL, updated_at = ? WHERE subdomain = ? AND status IN ('paused', 'sleeping')")
                 .bind(t)
@@ -462,8 +462,8 @@ pub(crate) async fn report(
         }
         ("failed", Some(st @ ("pause" | "resume"))) => {
             let err: String = error.unwrap_or_else(|| "操作失敗".into()).chars().take(2000).collect();
-            // 暫停失敗：仍在執行；恢復失敗：維持暫停
-            // staging 休眠、喚醒（ADR 0032）同理
+            // Info: (20261219 - Luphia) 暫停失敗：仍在執行；恢復失敗：維持暫停
+            // Info: (20261219 - Luphia) staging 休眠、喚醒（ADR 0032）同理
             let pairs: &[(&str, &str)] = if st == "pause" {
                 &[("paused", "running"), ("sleeping", "running")]
             } else {
@@ -499,8 +499,8 @@ async fn report_deploy(
 ) -> ApiResult<()> {
     match status {
         "destroyed" => remove(s, env).await?,
-        // ADR 0018：階段變更；先停後啟進入 start 時舊版停止，路由暫時移除；
-        // 藍綠（ADR 0031）時舊版持續服務，維持 running
+        // Info: (20261219 - Luphia) ADR 0018：階段變更；先停後啟進入 start 時舊版停止，路由暫時移除；
+        // Info: (20261219 - Luphia) 藍綠（ADR 0031）時舊版持續服務，維持 running
         "deploying" => {
             let Some(stage) = stage.filter(|x| STAGES.contains(&x.as_str())) else {
                 return Ok(());
@@ -523,7 +523,7 @@ async fn report_deploy(
         "running" => {
             let ip = services.iter().find(|x| x.name == env.public_service).map(|x| x.ip.clone());
             let svc = serde_json::to_string(&services).unwrap_or_else(|_| "[]".into());
-            // 專案的環境先做健康檢查，通過後才 running（ADR 0018）；藍綠時路由隨即切到新 slot（ADR 0031）
+            // Info: (20261219 - Luphia) 專案的環境先做健康檢查，通過後才 running（ADR 0018）；藍綠時路由隨即切到新 slot（ADR 0031）
             let checked = env.project.is_some();
             let blue_green = checked && env.status == "running" && deploy_strategy(s, env_id).await? == STRATEGY_BLUE_GREEN;
             let n = sqlx::query(
@@ -546,7 +546,7 @@ async fn report_deploy(
         }
         _ => {
             let err: String = error.unwrap_or_else(|| "部署失敗".into()).chars().take(2000).collect();
-            // 取得原始碼、建置、發布前任務失敗時，舊版仍在執行（ADR 0018）；藍綠的 start 失敗也是（ADR 0031）
+            // Info: (20261219 - Luphia) 取得原始碼、建置、發布前任務失敗時，舊版仍在執行（ADR 0018）；藍綠的 start 失敗也是（ADR 0031）
             let keep = env.status == "running" && matches!(stage.as_deref(), Some("fetch" | "build" | "release" | "start"));
             sqlx::query("UPDATE environments SET status = ?, stage = COALESCE(?, stage), error = ?, updated_at = ? WHERE subdomain = ?")
                 .bind(if keep { "running" } else { "failed" })
@@ -556,7 +556,7 @@ async fn report_deploy(
                 .bind(env_id)
                 .execute(&s.db)
                 .await?;
-            // ADR 0023：部署紀錄與 GitHub Deployments
+            // Info: (20261219 - Luphia) ADR 0023：部署紀錄與 GitHub Deployments
             if env.project.is_some() {
                 super::deploy::finish(s, env_id, false, stage.as_deref().or(env.stage.as_deref()), Some(&err), keep).await;
             }
@@ -565,7 +565,7 @@ async fn report_deploy(
     Ok(())
 }
 
-/// 環境進行中部署的策略（ADR 0031）；沒有紀錄時為空字串
+/// Info: (20261219 - Luphia) 環境進行中部署的策略（ADR 0031）；沒有紀錄時為空字串
 async fn deploy_strategy(s: &AppState, env_id: &str) -> ApiResult<String> {
     Ok(sqlx::query_scalar::<_, Option<String>>(
         "SELECT strategy FROM deployments WHERE env = ? AND status = 'in_progress' ORDER BY created_at DESC, rowid DESC LIMIT 1",
@@ -577,7 +577,7 @@ async fn deploy_strategy(s: &AppState, env_id: &str) -> ApiResult<String> {
     .unwrap_or_default())
 }
 
-/// 部署 log（ADR 0018 §3）：只接受該節點上的環境；每個環境保留最近 2000 行
+/// Info: (20261219 - Luphia) 部署 log（ADR 0018 §3）：只接受該節點上的環境；每個環境保留最近 2000 行
 pub(crate) async fn add_log(s: &AppState, node: Option<&str>, env_id: &str, stage: &str, line: &str) -> ApiResult<()> {
     if !STAGES.contains(&stage) {
         return Ok(());

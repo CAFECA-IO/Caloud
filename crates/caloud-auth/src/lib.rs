@@ -1,11 +1,11 @@
-//! Sign in with CAFECA — Rust 伺服器端驗證。
+//! Info: (20261219 - Luphia) Sign in with CAFECA — Rust 伺服器端驗證。
 //!
-//! 依 CAFECA 官方規格（README 第 4 節）實作：
-//! 1. 檢查 domain / nonce / chainId / expiresAt
-//! 2. 計算 EIP-712 `SignIn` hash（domain = `CAFECA Sign-In` v1, verifyingContract = account）
-//! 3. `eth_call` 呼叫 `account.isValidSignature(hash, signature)`，需回傳 `0x1626ba7e`
+//! Info: (20261219 - Luphia) 依 CAFECA 官方規格（README 第 4 節）實作：
+//! Info: (20261219 - Luphia) 1. 檢查 domain / nonce / chainId / expiresAt
+//! Info: (20261219 - Luphia) 2. 計算 EIP-712 `SignIn` hash（domain = `CAFECA Sign-In` v1, verifyingContract = account）
+//! Info: (20261219 - Luphia) 3. `eth_call` 呼叫 `account.isValidSignature(hash, signature)`，需回傳 `0x1626ba7e`
 //!
-//! 驗證完全在本機完成，只依賴公開 RPC，不需要 CAFECA API key。
+//! Info: (20261219 - Luphia) 驗證完全在本機完成，只依賴公開 RPC，不需要 CAFECA API key。
 #![forbid(unsafe_code)]
 
 use alloy_primitives::{Address, Bytes, FixedBytes, U256};
@@ -48,17 +48,17 @@ pub enum AuthError {
     BadSignature,
     #[error("格式錯誤：{0}")]
     Malformed(String),
-    /// CAFECA 設定或鏈 RPC 都無法使用（FR-AUTH-01、M7-36）
+    /// Info: (20261219 - Luphia) CAFECA 設定或鏈 RPC 都無法使用（FR-AUTH-01、M7-36）
     #[error("CAFECA 驗證服務暫時無法使用（{0}），請稍後再試。")]
     Unavailable(String),
 }
 
-/// 錯誤訊息只取第一行、最多 120 字
+/// Info: (20261219 - Luphia) 錯誤訊息只取第一行、最多 120 字
 fn short_err(e: &str) -> String {
     e.lines().next().unwrap_or_default().chars().take(120).collect()
 }
 
-/// JSON-RPC 回應：有 `result` 依 ERC-1271 判斷；revert 為無效簽章；其他錯誤表示節點無法使用
+/// Info: (20261219 - Luphia) JSON-RPC 回應：有 `result` 依 ERC-1271 判斷；revert 為無效簽章；其他錯誤表示節點無法使用
 fn rpc_verdict(v: &serde_json::Value) -> Result<bool, String> {
     if let Some(out) = v.get("result").and_then(|r| r.as_str()) {
         let out = hex::decode(out.trim_start_matches("0x")).unwrap_or_default();
@@ -66,14 +66,14 @@ fn rpc_verdict(v: &serde_json::Value) -> Result<bool, String> {
     }
     let err = &v["error"];
     let msg = err["message"].as_str().unwrap_or_default();
-    // 帳戶尚未部署或簽章格式錯：eth_call revert（code 3 或訊息含 revert）
+    // Info: (20261219 - Luphia) 帳戶尚未部署或簽章格式錯：eth_call revert（code 3 或訊息含 revert）
     if err["code"] == 3 || msg.to_ascii_lowercase().contains("revert") {
         return Ok(false);
     }
     Err(format!("RPC 錯誤：{}", short_err(if msg.is_empty() { "沒有 result" } else { msg })))
 }
 
-/// `<wallet>/.well-known/cafeca-configuration`
+/// Info: (20261219 - Luphia) `<wallet>/.well-known/cafeca-configuration`
 #[derive(Debug, Clone, Deserialize)]
 pub struct CafecaConfiguration {
     pub issuer: String,
@@ -86,7 +86,7 @@ pub struct ChainInfo {
     pub rpc: String,
 }
 
-/// 錢包交回的登入回應（前端原封不動 POST 給後端）
+/// Info: (20261219 - Luphia) 錢包交回的登入回應（前端原封不動 POST 給後端）
 #[derive(Debug, Clone, Deserialize, Serialize)]
 pub struct SignInResponse {
     pub v: u8,
@@ -121,16 +121,16 @@ pub struct SignInMessage {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct VerifiedSignIn {
-    /// 身分合約地址（小寫 0x…），即使用者唯一 ID
+    /// Info: (20261219 - Luphia) 身分合約地址（小寫 0x…），即使用者唯一 ID
     pub account: String,
-    /// 由錢包查詢確認過的代稱
+    /// Info: (20261219 - Luphia) 由錢包查詢確認過的代稱
     pub handle: Option<String>,
 }
 
 pub struct CafecaVerifier {
     wallet: String,
     rpc_override: Option<String>,
-    /// 主要 RPC 無法使用時依序嘗試（`CALOUD_CAFECA_RPC_FALLBACKS`）
+    /// Info: (20261219 - Luphia) 主要 RPC 無法使用時依序嘗試（`CALOUD_CAFECA_RPC_FALLBACKS`）
     rpc_fallbacks: Vec<String>,
     http: reqwest::Client,
     config: OnceCell<CafecaConfiguration>,
@@ -150,7 +150,7 @@ impl CafecaVerifier {
         }
     }
 
-    /// 備用 RPC 端點（M7-36）
+    /// Info: (20261219 - Luphia) 備用 RPC 端點（M7-36）
     pub fn with_fallbacks(mut self, urls: Vec<String>) -> Self {
         self.rpc_fallbacks = urls;
         self
@@ -170,7 +170,7 @@ impl CafecaVerifier {
             .await
     }
 
-    /// 驗證登入回應。`domain` 為本站 origin，`nonce` 為本站發出且已從儲存中**取出作廢**的 nonce。
+    /// Info: (20261219 - Luphia) 驗證登入回應。`domain` 為本站 origin，`nonce` 為本站發出且已從儲存中**取出作廢**的 nonce。
     pub async fn verify(&self, res: &SignInResponse, domain: &str, nonce: &str, now: u64) -> Result<VerifiedSignIn, AuthError> {
         if let Some(e) = &res.error {
             return Err(AuthError::Wallet(e.clone()));
@@ -232,7 +232,7 @@ impl CafecaVerifier {
         })
     }
 
-    /// `Ok(true/false)`：節點回答了（revert 視為無效簽章）；`Err`：這個節點無法使用（HTTP 錯誤、逾時、回應不是 JSON、節點錯誤）
+    /// Info: (20261219 - Luphia) `Ok(true/false)`：節點回答了（revert 視為無效簽章）；`Err`：這個節點無法使用（HTTP 錯誤、逾時、回應不是 JSON、節點錯誤）
     async fn is_valid_signature(&self, rpc: &str, account: Address, hash: FixedBytes<32>, sig: Bytes) -> Result<bool, String> {
         let data = isValidSignatureCall { hash, signature: sig }.abi_encode();
         let body = serde_json::json!({
@@ -273,7 +273,7 @@ impl CafecaVerifier {
     }
 }
 
-/// EIP-712 `hashTypedData({ name: "CAFECA Sign-In", version: "1", chainId, verifyingContract: account }, SignIn, msg)`
+/// Info: (20261219 - Luphia) EIP-712 `hashTypedData({ name: "CAFECA Sign-In", version: "1", chainId, verifyingContract: account }, SignIn, msg)`
 pub fn signin_hash(msg: &SignInMessage, chain_id: u64, account: Address) -> FixedBytes<32> {
     let domain = Eip712Domain::new(
         Some(Cow::Borrowed("CAFECA Sign-In")),
@@ -295,20 +295,20 @@ pub fn signin_hash(msg: &SignInMessage, chain_id: u64, account: Address) -> Fixe
     .eip712_signing_hash(&domain)
 }
 
-/// 128-bit 隨機 nonce，base64url 無補齊（22 字元，符合 `[A-Za-z0-9_-]{8,128}`）
+/// Info: (20261219 - Luphia) 128-bit 隨機 nonce，base64url 無補齊（22 字元，符合 `[A-Za-z0-9_-]{8,128}`）
 pub fn new_nonce() -> String {
     let b: [u8; 16] = rand::random();
     base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(b)
 }
 
-/// 256-bit session token
+/// Info: (20261219 - Luphia) 256-bit session token
 pub fn new_token() -> String {
     let b: [u8; 32] = rand::random();
     base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(b)
 }
 
-/// FR-ENV-07：隨機子網域 ID 候選值：`a-z0-9`、以字母開頭，長度 `len`（≥ 1）。
-/// 是否同時含字母與數字、是否撞到保留字由 `caloud_core::subdomain::validate_id` 檢查，不符就重抽。
+/// Info: (20261219 - Luphia) FR-ENV-07：隨機子網域 ID 候選值：`a-z0-9`、以字母開頭，長度 `len`（≥ 1）。
+/// Info: (20261219 - Luphia) 是否同時含字母與數字、是否撞到保留字由 `caloud_core::subdomain::validate_id` 檢查，不符就重抽。
 pub fn new_subdomain_id(len: usize) -> String {
     use rand::Rng;
     const LETTERS: &[u8] = b"abcdefghijklmnopqrstuvwxyz";
@@ -322,7 +322,7 @@ pub fn new_subdomain_id(len: usize) -> String {
     id
 }
 
-/// FR-ENV-05、FR-ENV-20：秘密變數的隨機值，`A-Za-z0-9`、長度 `len`（OsRng，均勻分布；ADR 0044）
+/// Info: (20261219 - Luphia) FR-ENV-05、FR-ENV-20：秘密變數的隨機值，`A-Za-z0-9`、長度 `len`（OsRng，均勻分布；ADR 0044）
 pub fn new_secret(len: usize) -> String {
     use rand::Rng;
     const ALNUM: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
@@ -334,7 +334,7 @@ pub fn new_secret(len: usize) -> String {
 mod tests {
     use super::*;
 
-    // FR-ENV-20
+    // Info: (20261219 - Luphia) FR-ENV-20
     #[test]
     fn secrets_are_alphanumeric_and_distinct() {
         let a = new_secret(32);
@@ -344,7 +344,7 @@ mod tests {
         assert_eq!(new_secret(128).len(), 128);
     }
 
-    // FR-ENV-07
+    // Info: (20261219 - Luphia) FR-ENV-07
     #[test]
     fn subdomain_ids_have_requested_shape() {
         for len in [8, 12, 16] {
@@ -356,14 +356,14 @@ mod tests {
         assert_ne!(new_subdomain_id(16), new_subdomain_id(16));
     }
 
-    // FR-AUTH-02
+    // Info: (20261219 - Luphia) FR-AUTH-02
     #[test]
     fn nonce_format() {
         let n = new_nonce();
         assert!(n.len() >= 8 && n.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_'));
     }
 
-    // FR-AUTH-01
+    // Info: (20261219 - Luphia) FR-AUTH-01
     #[test]
     fn hash_is_deterministic_and_domain_bound() {
         let m = SignInMessage {
@@ -382,7 +382,7 @@ mod tests {
         other.domain = "https://evil.example".into();
         assert_ne!(signin_hash(&m, 8018, a), signin_hash(&other, 8018, a));
         assert_ne!(signin_hash(&m, 8018, a), signin_hash(&m, 1, a));
-        // 與 viem `hashTypedData`（CAFECA 官方 SDK 所用）交叉比對的測試向量
+        // Info: (20261219 - Luphia) 與 viem `hashTypedData`（CAFECA 官方 SDK 所用）交叉比對的測試向量
         assert_eq!(
             format!("{:#x}", signin_hash(&m, 8018, a)),
             "0xe553c2ed057012dc24ac0ad9a029b0ff85fe18f21d0779494105fc9eb1b5f8b4"

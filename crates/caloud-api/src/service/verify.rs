@@ -1,9 +1,9 @@
-//! 驗證與報告（M6，[ADR 0020](../../../../docs/adr/0020-verification.md)）。
+//! Info: (20261219 - Luphia) 驗證與報告（M6，[ADR 0020](../../../../docs/adr/0020-verification.md)）。
 //!
-//! - `start`：配置 verify 環境（16 字元、不進路由），取消同分支的舊執行，送 `Verify` 給 agent；
-//! - agent 回報階段、問題、log 與結束；控制面負責 `analyze` 與 `report`：去重、判定、與前次比較；
-//! - 通過且 `deploy_after` 時接著部署；失敗且要求保留時 30 分鐘後銷毀；
-//! - 背景巡檢：逾時或節點離線判為 error、到期的保留環境、每個專案保留最近 50 次。
+//! Info: (20261219 - Luphia) - `start`：配置 verify 環境（16 字元、不進路由），取消同分支的舊執行，送 `Verify` 給 agent；
+//! Info: (20261219 - Luphia) - agent 回報階段、問題、log 與結束；控制面負責 `analyze` 與 `report`：去重、判定、與前次比較；
+//! Info: (20261219 - Luphia) - 通過且 `deploy_after` 時接著部署；失敗且要求保留時 30 分鐘後銷毀；
+//! Info: (20261219 - Luphia) - 背景巡檢：逾時或節點離線判為 error、到期的保留環境、每個專案保留最近 50 次。
 use super::deploy;
 use super::environments as envs;
 use super::projects::owned;
@@ -19,15 +19,15 @@ use serde_json::{json, Map, Value};
 use std::collections::HashSet;
 use std::time::Duration;
 
-/// 整體逾時（ADR 0020）
+/// Info: (20261219 - Luphia) 整體逾時（ADR 0020）
 pub const RUN_TIMEOUT: i64 = 45 * 60;
-/// 失敗時保留環境的時間（FR-CI-05）
+/// Info: (20261219 - Luphia) 失敗時保留環境的時間（FR-CI-05）
 pub const KEEP_SECS: i64 = 30 * 60;
-/// 每個專案保留的執行數
+/// Info: (20261219 - Luphia) 每個專案保留的執行數
 pub const KEEP_RUNS: i64 = 50;
-/// 每次執行保留的 log 行數
+/// Info: (20261219 - Luphia) 每次執行保留的 log 行數
 const MAX_LOGS: i64 = 2000;
-/// 報告與專案頁顯示的 log 行數
+/// Info: (20261219 - Luphia) 報告與專案頁顯示的 log 行數
 const SHOW_LOGS: i64 = 500;
 
 fn conflict(m: impl Into<String>) -> ApiError {
@@ -66,11 +66,11 @@ pub struct Verification {
     pub check_run_id: Option<i64>,
     pub pr_number: Option<i64>,
     pub build_secs: i64,
-    /// 通過後沒有自動部署的原因（ADR 0024）
+    /// Info: (20261219 - Luphia) 通過後沒有自動部署的原因（ADR 0024）
     pub deploy_note: Option<String>,
     #[serde(serialize_with = "as_json")]
     pub stage_times: String,
-    /// 驗證時的設定指紋（ADR 0024）
+    /// Info: (20261219 - Luphia) 驗證時的設定指紋（ADR 0024）
     #[serde(skip)]
     pub settings: Option<String>,
 }
@@ -89,7 +89,7 @@ pub struct IssueRow {
     pub detail: String,
     pub file: Option<String>,
     pub line: Option<i64>,
-    /// ADR 0028
+    /// Info: (20261219 - Luphia) ADR 0028
     pub snippet: Option<String>,
 }
 
@@ -97,7 +97,7 @@ fn finished(status: &str) -> bool {
     matches!(status, "passed" | "failed" | "canceled" | "error")
 }
 
-/// 指紋：`sha256(stage|rule|file|正規化 title)` 前 16 碼（FR-RPT-01）
+/// Info: (20261219 - Luphia) 指紋：`sha256(stage|rule|file|正規化 title)` 前 16 碼（FR-RPT-01）
 pub fn fingerprint(i: &Issue) -> String {
     let title: String = i
         .title
@@ -112,7 +112,7 @@ pub fn fingerprint(i: &Issue) -> String {
     hex::encode(&d.as_ref()[..8])
 }
 
-/// 有 Blocker 或 High 即失敗
+/// Info: (20261219 - Luphia) 有 Blocker 或 High 即失敗
 pub fn verdict(counts: &Value) -> &'static str {
     let n = |k: &str| counts[k].as_i64().unwrap_or(0);
     if n("blocker") + n("high") > 0 {
@@ -130,14 +130,14 @@ pub(crate) async fn get(s: &AppState, id: &str) -> ApiResult<Verification> {
         .ok_or(ApiError::NotFound)
 }
 
-/// 驗證的專案必須屬於自己（或 admin+）
+/// Info: (20261219 - Luphia) 驗證的專案必須屬於自己（或 admin+）
 async fn owned_run(s: &AppState, me: &CurrentUser, id: &str) -> ApiResult<Verification> {
     let v = get(s, id).await?;
     owned(s, me, &v.project).await?;
     Ok(v)
 }
 
-/// 驗證時的設定指紋；舊紀錄沒有時由它的解析計算（ADR 0024）
+/// Info: (20261219 - Luphia) 驗證時的設定指紋；舊紀錄沒有時由它的解析計算（ADR 0024）
 async fn run_settings(s: &AppState, v_settings: Option<String>, analysis: &str) -> ApiResult<Option<String>> {
     if v_settings.is_some() {
         return Ok(v_settings);
@@ -149,7 +149,7 @@ async fn run_settings(s: &AppState, v_settings: Option<String>, analysis: &str) 
     Ok(row.as_ref().and_then(deploy::settings_key))
 }
 
-/// 部署關卡：這個 commit 在相同設定（設定指紋，ADR 0024）下已通過驗證
+/// Info: (20261219 - Luphia) 部署關卡：這個 commit 在相同設定（設定指紋，ADR 0024）下已通過驗證
 pub(crate) async fn passed(s: &AppState, project: &str, commit: &str, settings: &str) -> ApiResult<bool> {
     let runs: Vec<(Option<String>, String)> = sqlx::query_as(
         "SELECT settings, analysis FROM verifications WHERE project = ? AND commit_sha = ? AND status = 'passed' AND trigger != 'pr'",
@@ -166,7 +166,7 @@ pub(crate) async fn passed(s: &AppState, project: &str, commit: &str, settings: 
     Ok(false)
 }
 
-/// `POST /api/projects/{id}/verify`
+/// Info: (20261219 - Luphia) `POST /api/projects/{id}/verify`
 pub async fn manual(s: &AppState, me: &CurrentUser, id: &str, keep: bool) -> ApiResult<Verification> {
     let p = owned(s, me, id).await?;
     start(
@@ -182,7 +182,7 @@ pub async fn manual(s: &AppState, me: &CurrentUser, id: &str, keep: bool) -> Api
     .await
 }
 
-/// 取消進行中的執行（不寫狀態以外的資料；agent 結束時釋放環境）
+/// Info: (20261219 - Luphia) 取消進行中的執行（不寫狀態以外的資料；agent 結束時釋放環境）
 async fn cancel_run(s: &AppState, v: &Verification, why: &str) -> ApiResult<()> {
     let n = sqlx::query(
         "UPDATE verifications SET status = 'canceled', error = ?, finished_at = ? WHERE id = ? AND status IN ('queued', 'running')",
@@ -206,8 +206,8 @@ async fn cancel_run(s: &AppState, v: &Verification, why: &str) -> ApiResult<()> 
     Ok(())
 }
 
-/// 開始一次驗證；`via`：稽核來源（`via=web`、`via=github`…）
-#[allow(clippy::too_many_arguments)] // 觸發來源各自需要的參數；PR 另帶 (number, head)
+/// Info: (20261219 - Luphia) 開始一次驗證；`via`：稽核來源（`via=web`、`via=github`…）
+#[allow(clippy::too_many_arguments)] // Info: (20261219 - Luphia) 觸發來源各自需要的參數；PR 另帶 (number, head)
 pub(crate) async fn start(
     s: &AppState,
     p: &Project,
@@ -222,10 +222,10 @@ pub(crate) async fn start(
         ApiError::Conflict(m) => ApiError::Conflict(m.replace("部署", "驗證")),
         other => other,
     })?;
-    // ADR 0021：建置分鐘上限
+    // Info: (20261219 - Luphia) ADR 0021：建置分鐘上限
     super::build::check_quota(s, &p.owner).await?;
     let build = super::build::limits(s).await?;
-    // PR 驗證：以確認的設定驗證 head commit；不部署、不注入用戶變數
+    // Info: (20261219 - Luphia) PR 驗證：以確認的設定驗證 head commit；不部署、不注入用戶變數
     let (branch, git_ref, pr_number) = match &pr {
         Some((n, head)) => {
             t.commit = head.clone();
@@ -239,7 +239,7 @@ pub(crate) async fn start(
         ),
     };
     let deploy_after = deploy_after && pr.is_none();
-    // FR-CI-04：同分支的舊執行取消
+    // Info: (20261219 - Luphia) FR-CI-04：同分支的舊執行取消
     let running: Vec<Verification> =
         sqlx::query_as("SELECT * FROM verifications WHERE project = ? AND branch = ? AND status IN ('queued', 'running')")
             .bind(&p.id)
@@ -251,7 +251,7 @@ pub(crate) async fn start(
     }
 
     let need = t.need;
-    // ADR 0047：驗證略過同專案 production／staging 的 GPU 配置
+    // Info: (20261219 - Luphia) ADR 0047：驗證略過同專案 production／staging 的 GPU 配置
     let envs::Placed { node, index, gpus } = envs::place(s, need, None, true, &deploy::envs_gpu(&t.gpu, &p.id, true)).await?;
     let (subdomain, hostname) = super::admin::new_env_id(s, EnvKind::Verify).await?;
     let vars = super::vars::for_verify(s, &p.id, &t.compose, pr.is_none()).await?;
@@ -276,7 +276,7 @@ pub(crate) async fn start(
     }
     let owner = actor.map(str::to_string).unwrap_or_else(|| p.owner.clone());
     let mut tx = s.db.begin().await?;
-    // 驗證環境：不屬於專案（不受 production 唯一限制）、不進路由
+    // Info: (20261219 - Luphia) 驗證環境：不屬於專案（不受 production 唯一限制）、不進路由
     sqlx::query(
         "INSERT INTO environments (subdomain, hostname, kind, node, subnet_index, compose, public_service, public_port, cpu_millis, memory_bytes, \
          status, created_by, created_at, updated_at, commit_sha, gpus) VALUES (?, ?, 'verify', ?, ?, ?, ?, ?, ?, ?, 'deploying', ?, ?, ?, ?, ?)",
@@ -396,7 +396,7 @@ pub(crate) async fn start(
     let detail = format!("{via}; {trigger} {} {}", branch, t.commit.chars().take(12).collect::<String>());
     audit(&s.db, actor, "project_verify", Some(&p.id), Some(detail.trim_start_matches("; "))).await;
     let v = get(s, &id).await?;
-    // ADR 0021：GitHub check run（背景，失敗只記 log）
+    // Info: (20261219 - Luphia) ADR 0021：GitHub check run（背景，失敗只記 log）
     if p.installation_id.is_some() {
         let (s2, p2, v2) = (s.clone(), p.clone(), v.clone());
         tokio::spawn(async move {
@@ -430,7 +430,7 @@ async fn insert_issue(tx: &mut sqlx::SqliteConnection, run: &str, i: &Issue) -> 
     .bind(i.detail.chars().take(1000).collect::<String>())
     .bind(i.file.as_ref().map(|f| f.chars().take(300).collect::<String>()))
     .bind(i.line.map(i64::from))
-    // 秘密外洩的問題不保存片段（ADR 0028）
+    // Info: (20261219 - Luphia) 秘密外洩的問題不保存片段（ADR 0028）
     .bind(
         i.snippet
             .as_ref()
@@ -442,7 +442,7 @@ async fn insert_issue(tx: &mut sqlx::SqliteConnection, run: &str, i: &Issue) -> 
     Ok(())
 }
 
-/// agent 的回報只接受該節點上、仍在進行中的執行
+/// Info: (20261219 - Luphia) agent 的回報只接受該節點上、仍在進行中的執行
 async fn active(s: &AppState, node: &str, id: &str) -> Option<Verification> {
     let v = get(s, id).await.ok()?;
     (v.node.as_deref() == Some(node) && v.status == "running").then_some(v)
@@ -455,7 +455,7 @@ pub(crate) async fn on_stage(s: &AppState, node: &str, id: &str, stage: &str, st
     if active(s, node, id).await.is_none() {
         return Ok(());
     }
-    // ADR 0024：各階段的開始與結束時間（running 記開始；結束時補上開始，略過的階段兩者相同）
+    // Info: (20261219 - Luphia) ADR 0024：各階段的開始與結束時間（running 記開始；結束時補上開始，略過的階段兩者相同）
     sqlx::query(
         "UPDATE verifications SET stages = json_set(stages, '$.' || ?1, ?2), stage = CASE WHEN ?2 = 'running' THEN ?1 ELSE stage END, \
          stage_times = CASE WHEN ?2 = 'running' THEN json_set(stage_times, '$.' || ?1, json_array(?4, NULL)) \
@@ -513,7 +513,7 @@ async fn counts(s: &AppState, id: &str) -> ApiResult<Value> {
     Ok(Value::Object(m))
 }
 
-/// 刪除驗證環境紀錄；`kept` 時保留到期限
+/// Info: (20261219 - Luphia) 刪除驗證環境紀錄；`kept` 時保留到期限
 async fn release_env(s: &AppState, v: &Verification, kept: bool) -> ApiResult<()> {
     let Some(sub) = &v.env else { return Ok(()) };
     if kept {
@@ -536,7 +536,7 @@ pub(crate) async fn on_done(s: &AppState, node: &str, id: &str, error: Option<St
         return Ok(());
     }
     if finished(&v.status) {
-        // 已取消或逾時：只釋放環境
+        // Info: (20261219 - Luphia) 已取消或逾時：只釋放環境
         return release_env(s, &v, false).await;
     }
     let c = counts(s, id).await?;
@@ -577,7 +577,7 @@ pub(crate) async fn on_done(s: &AppState, node: &str, id: &str, error: Option<St
             .fetch_one(&s.db)
             .await
         {
-            // 確認的設定（設定指紋）在驗證期間沒有變（ADR 0024）
+            // Info: (20261219 - Luphia) 確認的設定（設定指紋）在驗證期間沒有變（ADR 0024）
             let now_settings = deploy::confirmed(s, &p).await.ok().as_ref().and_then(deploy::settings_key);
             let ran = run_settings(s, v.settings.clone(), &v.analysis).await?;
             let note = if now_settings.is_none() || now_settings != ran {
@@ -604,7 +604,7 @@ pub(crate) async fn on_done(s: &AppState, node: &str, id: &str, error: Option<St
     Ok(())
 }
 
-/// ADR 0021：完成 GitHub check run 與 PR 留言（背景）
+/// Info: (20261219 - Luphia) ADR 0021：完成 GitHub check run 與 PR 留言（背景）
 async fn notify_github(s: &AppState, id: &str) {
     let Ok(v) = get(s, id).await else { return };
     let Ok(p) = sqlx::query_as::<_, Project>("SELECT * FROM projects WHERE id = ?")
@@ -627,7 +627,7 @@ async fn notify_github(s: &AppState, id: &str) {
     tokio::spawn(async move { crate::github::checks::complete(&s2, &p, &v, &list).await });
 }
 
-/// `GET /api/projects/{id}/verifications`
+/// Info: (20261219 - Luphia) `GET /api/projects/{id}/verifications`
 pub async fn list(s: &AppState, me: &CurrentUser, project: &str) -> ApiResult<Vec<Verification>> {
     owned(s, me, project).await?;
     Ok(
@@ -639,7 +639,7 @@ pub async fn list(s: &AppState, me: &CurrentUser, project: &str) -> ApiResult<Ve
     )
 }
 
-/// 專案頁：最近一次與目標 commit 是否已通過
+/// Info: (20261219 - Luphia) 專案頁：最近一次與目標 commit 是否已通過
 pub(crate) async fn summary(s: &AppState, p: &Project) -> ApiResult<Value> {
     let latest: Option<Verification> =
         sqlx::query_as("SELECT * FROM verifications WHERE project = ? ORDER BY created_at DESC, rowid DESC LIMIT 1")
@@ -650,7 +650,7 @@ pub(crate) async fn summary(s: &AppState, p: &Project) -> ApiResult<Value> {
         Ok(t) => passed(s, &p.id, &t.commit, &t.settings).await?,
         Err(_) => false,
     };
-    // ADR 0024：最近 3 次已結束驗證的平均耗時（預估剩餘時間）
+    // Info: (20261219 - Luphia) ADR 0024：最近 3 次已結束驗證的平均耗時（預估剩餘時間）
     let avg: Option<f64> = sqlx::query_scalar(
         "SELECT AVG(finished_at - started_at) FROM (SELECT finished_at, started_at FROM verifications \
          WHERE project = ? AND status IN ('passed', 'failed') AND trigger != 'pr' AND started_at IS NOT NULL AND finished_at IS NOT NULL \
@@ -672,7 +672,7 @@ async fn issues(s: &AppState, id: &str) -> ApiResult<Vec<IssueRow>> {
     .await?)
 }
 
-/// 同分支上一次完成的執行（FR-RPT-02）
+/// Info: (20261219 - Luphia) 同分支上一次完成的執行（FR-RPT-02）
 async fn previous(s: &AppState, v: &Verification) -> ApiResult<Option<String>> {
     Ok(sqlx::query_scalar(
         "SELECT id FROM verifications WHERE project = ? AND branch = ? AND status IN ('passed', 'failed') AND created_at <= ? AND id != ? \
@@ -686,13 +686,13 @@ async fn previous(s: &AppState, v: &Verification) -> ApiResult<Option<String>> {
     .await?)
 }
 
-/// `GET /api/verifications/{id}`
+/// Info: (20261219 - Luphia) `GET /api/verifications/{id}`
 pub async fn detail(s: &AppState, me: &CurrentUser, id: &str) -> ApiResult<Value> {
     let v = owned_run(s, me, id).await?;
     detail_of(s, v).await
 }
 
-/// 一次驗證的詳細資料（呼叫端已確認權限；ADR 0028 的 MCP 工具共用）
+/// Info: (20261219 - Luphia) 一次驗證的詳細資料（呼叫端已確認權限；ADR 0028 的 MCP 工具共用）
 pub(crate) async fn detail_of(s: &AppState, v: Verification) -> ApiResult<Value> {
     let id = v.id.clone();
     let id = id.as_str();
@@ -738,7 +738,7 @@ pub(crate) async fn detail_of(s: &AppState, v: Verification) -> ApiResult<Value>
     }))
 }
 
-/// `POST /api/verifications/{id}/cancel`
+/// Info: (20261219 - Luphia) `POST /api/verifications/{id}/cancel`
 pub async fn cancel(s: &AppState, me: &CurrentUser, id: &str) -> ApiResult<()> {
     let v = owned_run(s, me, id).await?;
     if finished(&v.status) {
@@ -756,13 +756,13 @@ pub async fn cancel(s: &AppState, me: &CurrentUser, id: &str) -> ApiResult<()> {
     Ok(())
 }
 
-/// Markdown 報告（FR-RPT-03）
+/// Info: (20261219 - Luphia) Markdown 報告（FR-RPT-03）
 pub async fn report_md(s: &AppState, me: &CurrentUser, id: &str) -> ApiResult<String> {
     let v = owned_run(s, me, id).await?;
     report_md_of(s, v).await
 }
 
-/// Markdown 報告（呼叫端已確認權限）
+/// Info: (20261219 - Luphia) Markdown 報告（呼叫端已確認權限）
 pub(crate) async fn report_md_of(s: &AppState, v: Verification) -> ApiResult<String> {
     let d = detail_of(s, v).await?;
     let v = &d["verification"];
@@ -829,7 +829,7 @@ pub(crate) async fn report_md_of(s: &AppState, v: Verification) -> ApiResult<Str
     Ok(md)
 }
 
-/// 背景巡檢（每分鐘）
+/// Info: (20261219 - Luphia) 背景巡檢（每分鐘）
 pub fn spawn_sweeper(s: AppState) {
     tokio::spawn(async move {
         let mut tick = tokio::time::interval(Duration::from_secs(60));
@@ -842,7 +842,7 @@ pub fn spawn_sweeper(s: AppState) {
     });
 }
 
-/// 逾時或節點離線 → error；到期的保留環境 → destroy；每個專案保留最近 50 次
+/// Info: (20261219 - Luphia) 逾時或節點離線 → error；到期的保留環境 → destroy；每個專案保留最近 50 次
 pub async fn sweep(s: &AppState) -> ApiResult<()> {
     let t = now();
     let running: Vec<Verification> = sqlx::query_as("SELECT * FROM verifications WHERE status IN ('queued', 'running')")
@@ -895,7 +895,7 @@ pub async fn sweep(s: &AppState) -> ApiResult<()> {
 mod tests {
     use super::*;
 
-    // FR-RPT-01
+    // Info: (20261219 - Luphia) FR-RPT-01
     #[test]
     fn fingerprints_and_verdict() {
         let i = |title: &str, file: Option<&str>| Issue {

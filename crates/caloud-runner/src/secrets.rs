@@ -1,8 +1,8 @@
-//! 秘密外洩掃描（ADR 0020 `static` 階段）：以內建規則比對儲存庫檔案，回報只含規則、位置與遮蔽後的片段。
+//! Info: (20261219 - Luphia) 秘密外洩掃描（ADR 0020 `static` 階段）：以內建規則比對儲存庫檔案，回報只含規則、位置與遮蔽後的片段。
 use caloud_core::agent::Issue;
 use std::path::Path;
 
-/// 一條規則：前綴＋允許的字元＋最短長度（前綴之後）
+/// Info: (20261219 - Luphia) 一條規則：前綴＋允許的字元＋最短長度（前綴之後）
 struct Rule {
     id: &'static str,
     title: &'static str,
@@ -80,7 +80,7 @@ const RULES: &[Rule] = &[
     },
 ];
 
-/// 不掃描的目錄
+/// Info: (20261219 - Luphia) 不掃描的目錄
 const SKIP_DIRS: &[&str] = &[
     ".git",
     "node_modules",
@@ -95,7 +95,7 @@ const SKIP_DIRS: &[&str] = &[
     "venv",
     "coverage",
 ];
-/// 範例與鎖定檔
+/// Info: (20261219 - Luphia) 範例與鎖定檔
 const SKIP_FILES: &[&str] = &[
     ".env.example",
     ".env.sample",
@@ -111,7 +111,7 @@ const MAX_FILE: u64 = 1024 * 1024;
 const MAX_FILES: usize = 20_000;
 const MAX_ISSUES: usize = 100;
 
-/// 前 4、後 4 字元
+/// Info: (20261219 - Luphia) 前 4、後 4 字元
 pub fn redact(s: &str) -> String {
     let c: Vec<char> = s.chars().collect();
     if c.len() <= 8 {
@@ -124,7 +124,7 @@ pub fn redact(s: &str) -> String {
     )
 }
 
-/// 把一行中命中秘密規則的片段換成遮蔽後的值（ADR 0028：問題的程式碼片段）
+/// Info: (20261219 - Luphia) 把一行中命中秘密規則的片段換成遮蔽後的值（ADR 0028：問題的程式碼片段）
 pub fn mask_line(line: &str) -> String {
     if line.contains("PRIVATE KEY-----") {
         return "[私鑰已遮蔽]".into();
@@ -136,7 +136,7 @@ pub fn mask_line(line: &str) -> String {
     out
 }
 
-/// 一行中命中的 (規則, 片段)
+/// Info: (20261219 - Luphia) 一行中命中的 (規則, 片段)
 fn scan_line(line: &str) -> Vec<(&'static Rule, String)> {
     let mut out = Vec::new();
     for r in RULES {
@@ -144,7 +144,7 @@ fn scan_line(line: &str) -> Vec<(&'static Rule, String)> {
             let mut start = 0;
             while let Some(i) = line[start..].find(p) {
                 let at = start + i;
-                // 前一個字元若是英數，代表是更長字串的一部分（例：`XAKIA…`）
+                // Info: (20261219 - Luphia) 前一個字元若是英數，代表是更長字串的一部分（例：`XAKIA…`）
                 let prev_ok = line[..at].chars().next_back().is_none_or(|c| !c.is_ascii_alphanumeric());
                 let rest: String = line[at + p.len()..].chars().take_while(|c| (r.charset)(*c)).collect();
                 if prev_ok && rest.chars().count() >= r.min {
@@ -167,13 +167,13 @@ fn scan_line(line: &str) -> Vec<(&'static Rule, String)> {
     out
 }
 
-/// 測試、範例目錄的命中降為 Low
+/// Info: (20261219 - Luphia) 測試、範例目錄的命中降為 Low
 fn is_fixture(rel: &str) -> bool {
     rel.split('/')
         .any(|c| ["test", "tests", "__tests__", "fixtures", "spec", "examples", "example", "testdata"].contains(&c))
 }
 
-/// 掃描儲存庫
+/// Info: (20261219 - Luphia) 掃描儲存庫
 pub fn scan(repo: &Path) -> Vec<Issue> {
     let mut out = Vec::new();
     let mut stack = vec![repo.to_path_buf()];
@@ -229,7 +229,7 @@ pub fn scan(repo: &Path) -> Vec<Issue> {
 mod tests {
     use super::*;
 
-    // ADR 0020：命中、誤判、遮蔽
+    // Info: (20261219 - Luphia) ADR 0020：命中、誤判、遮蔽
     #[test]
     fn finds_and_redacts_secrets() {
         let base = std::env::temp_dir().join(format!("caloud-secrets-{}", std::process::id()));

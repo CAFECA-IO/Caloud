@@ -1,13 +1,13 @@
-//! 帶資料遷移的資料傳輸（FR-OPS-23，[ADR 0049](../../../docs/adr/0049-stateful-migration.md)）。
+//! Info: (20261219 - Luphia) 帶資料遷移的資料傳輸（FR-OPS-23，[ADR 0049](../../../docs/adr/0049-stateful-migration.md)）。
 //!
-//! 控制面先以 `transfer` 登記一次傳輸（`id` 同時是一次性憑證），之後：
-//! - 經控制面轉送：控制面在通道開 `XFER <id>` stream，[`Transfers::serve_stream`] 在這條 stream 上送出或收下資料；
-//! - 同網段直傳：接收端在 `lan_addr` 開暫時的埠（只接受指定來源的一次連線，TLS 自簽憑證、指紋經控制面交給送出端），
-//!   送出端連上、核對指紋並出示 `id` 後傳輸。
+//! Info: (20261219 - Luphia) 控制面先以 `transfer` 登記一次傳輸（`id` 同時是一次性憑證），之後：
+//! Info: (20261219 - Luphia) - 經控制面轉送：控制面在通道開 `XFER <id>` stream，[`Transfers::serve_stream`] 在這條 stream 上送出或收下資料；
+//! Info: (20261219 - Luphia) - 同網段直傳：接收端在 `lan_addr` 開暫時的埠（只接受指定來源的一次連線，TLS 自簽憑證、指紋經控制面交給送出端），
+//! Info: (20261219 - Luphia)   送出端連上、核對指紋並出示 `id` 後傳輸。
 //!
-//! volume 以一次性的輔助容器（`--network none`、送出端唯讀）執行 GNU tar `--listed-incremental`：
-//! level 0 為完整快照，level 1 只含變更並記錄刪除。建置的映像以 `docker save`／`docker load` 傳送。
-//! 兩端都回報位元組數與資料流的 SHA-256，由控制面比對；檔案清單摘要另以 `manifest` 計算。
+//! Info: (20261219 - Luphia) volume 以一次性的輔助容器（`--network none`、送出端唯讀）執行 GNU tar `--listed-incremental`：
+//! Info: (20261219 - Luphia) level 0 為完整快照，level 1 只含變更並記錄刪除。建置的映像以 `docker save`／`docker load` 傳送。
+//! Info: (20261219 - Luphia) 兩端都回報位元組數與資料流的 SHA-256，由控制面比對；檔案清單摘要另以 `manifest` 計算。
 use caloud_core::agent::{valid_env_id, AgentMsg, SizedItem, TransferItem, TransferRole, TransferSpec};
 use caloud_core::tunnel::{read_line, write_line};
 use std::collections::HashMap;
@@ -20,9 +20,9 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::process::Command;
 use tokio::sync::mpsc::UnboundedSender;
 
-/// 輔助容器的映像：需要 GNU tar、findutils、coreutils（`runner-setup.sh` 預先拉取並固定 digest）
+/// Info: (20261219 - Luphia) 輔助容器的映像：需要 GNU tar、findutils、coreutils（`runner-setup.sh` 預先拉取並固定 digest）
 pub use caloud_orchestrator::transfer::HELPER_IMAGE;
-/// 直傳的接收端最多等多久
+/// Info: (20261219 - Luphia) 直傳的接收端最多等多久
 const LISTEN_WAIT: Duration = Duration::from_secs(600);
 const PROGRESS_EVERY: Duration = Duration::from_secs(2);
 const BUF: usize = 256 * 1024;
@@ -32,16 +32,16 @@ pub struct TransferConfig {
     pub docker_bin: String,
     pub iptables_bin: String,
     pub helper_image: String,
-    /// 增量快照（`.snar`）的目錄：`<目錄>/<環境>/<volume>.snar`
+    /// Info: (20261219 - Luphia) 增量快照（`.snar`）的目錄：`<目錄>/<環境>/<volume>.snar`
     pub state_dir: PathBuf,
-    /// 直傳的接收端位址；None 時不能直傳
+    /// Info: (20261219 - Luphia) 直傳的接收端位址；None 時不能直傳
     pub lan_addr: Option<IpAddr>,
 }
 
-/// 已登記的傳輸與回報結果的通道
+/// Info: (20261219 - Luphia) 已登記的傳輸與回報結果的通道
 type Pending = (TransferSpec, UnboundedSender<AgentMsg>);
 
-/// 已登記、等待 stream 的傳輸；clone 共用同一份狀態
+/// Info: (20261219 - Luphia) 已登記、等待 stream 的傳輸；clone 共用同一份狀態
 #[derive(Clone)]
 pub struct Transfers {
     cfg: Arc<TransferConfig>,
@@ -58,7 +58,7 @@ fn done(id: &str, bytes: u64, sha256: String, error: Option<String>) -> AgentMsg
     }
 }
 
-/// compose 為環境建立的 volume 名稱：`caloud-env-<環境>_<名稱>`
+/// Info: (20261219 - Luphia) compose 為環境建立的 volume 名稱：`caloud-env-<環境>_<名稱>`
 fn volume_key<'a>(env_id: &str, volume: &'a str) -> Result<&'a str, String> {
     let key = volume
         .strip_prefix(&format!("caloud-env-{env_id}_"))
@@ -69,7 +69,7 @@ fn volume_key<'a>(env_id: &str, volume: &'a str) -> Result<&'a str, String> {
     Ok(key)
 }
 
-/// 只接受這個環境建置的映像，格式 `caloud-env/<環境>/<服務>:<標籤>`
+/// Info: (20261219 - Luphia) 只接受這個環境建置的映像，格式 `caloud-env/<環境>/<服務>:<標籤>`
 fn check_image(env_id: &str, image: &str) -> Result<(), String> {
     let rest = image
         .strip_prefix(&format!("caloud-env/{env_id}/"))
@@ -81,7 +81,7 @@ fn check_image(env_id: &str, image: &str) -> Result<(), String> {
     }
 }
 
-/// 登記前的檢查（不信任內容格式，即使來自控制面）
+/// Info: (20261219 - Luphia) 登記前的檢查（不信任內容格式，即使來自控制面）
 pub fn validate(spec: &TransferSpec, now: i64) -> Result<(), String> {
     if spec.id.len() < 32 || spec.id.len() > 64 || !spec.id.chars().all(|c| c.is_ascii_hexdigit()) {
         return Err("傳輸 ID 格式錯誤。".into());
@@ -131,7 +131,7 @@ impl Transfers {
         &self.cfg
     }
 
-    /// `transfer`：檢查後登記；直傳立即開始監聽或連線。錯誤以 `transfer_done` 回報
+    /// Info: (20261219 - Luphia) `transfer`：檢查後登記；直傳立即開始監聽或連線。錯誤以 `transfer_done` 回報
     pub fn register(&self, spec: TransferSpec, tx: UnboundedSender<AgentMsg>) {
         if let Err(e) = validate(&spec, caloud_core::now()) {
             let _ = tx.send(done(&spec.id, 0, String::new(), Some(e)));
@@ -171,7 +171,7 @@ impl Transfers {
         self.tasks.lock().unwrap().insert(id, task.abort_handle());
     }
 
-    /// `cancel_transfer`
+    /// Info: (20261219 - Luphia) `cancel_transfer`
     pub fn cancel(&self, id: &str) {
         self.pending.lock().unwrap().remove(id);
         if let Some(t) = self.tasks.lock().unwrap().remove(id) {
@@ -179,7 +179,7 @@ impl Transfers {
         }
     }
 
-    /// 通道上的 `XFER <id>`：只能用一次；未登記或已使用回 `ERR`
+    /// Info: (20261219 - Luphia) 通道上的 `XFER <id>`：只能用一次；未登記或已使用回 `ERR`
     pub async fn serve_stream<S: AsyncRead + AsyncWrite + Unpin>(&self, id: &str, mut s: S) -> std::io::Result<()> {
         let found = self.pending.lock().unwrap().remove(id);
         let Some((spec, tx)) = found.filter(|(sp, _)| matches!(sp.role, TransferRole::Send | TransferRole::Receive)) else {
@@ -198,7 +198,7 @@ impl Transfers {
         Ok(())
     }
 
-    /// 依角色送出或收下；回傳（位元組數, SHA-256）
+    /// Info: (20261219 - Luphia) 依角色送出或收下；回傳（位元組數, SHA-256）
     async fn run<S: AsyncRead + AsyncWrite + Unpin>(
         &self,
         spec: &TransferSpec,
@@ -206,7 +206,7 @@ impl Transfers {
         tx: &UnboundedSender<AgentMsg>,
     ) -> Result<(u64, String), String> {
         if spec.role.sends() {
-            // 只寫不讀：經 yamux 時要處理對方的 window update（見 WriteOnly）
+            // Info: (20261219 - Luphia) 只寫不讀：經 yamux 時要處理對方的 window update（見 WriteOnly）
             self.export(spec, &mut caloud_core::tunnel::WriteOnly(io), tx).await
         } else {
             self.import(spec, io, tx).await
@@ -217,7 +217,7 @@ impl Transfers {
         self.cfg.state_dir.join(env_id)
     }
 
-    /// 送出：輔助容器（或 `docker save`）的 stdout → `out`
+    /// Info: (20261219 - Luphia) 送出：輔助容器（或 `docker save`）的 stdout → `out`
     async fn export<W: AsyncWrite + Unpin>(
         &self,
         spec: &TransferSpec,
@@ -268,7 +268,7 @@ impl Transfers {
         Ok((bytes, sha))
     }
 
-    /// 收下：`input` → 輔助容器（或 `docker load`）的 stdin
+    /// Info: (20261219 - Luphia) 收下：`input` → 輔助容器（或 `docker load`）的 stdin
     async fn import<R: AsyncRead + Unpin>(
         &self,
         spec: &TransferSpec,
@@ -280,7 +280,7 @@ impl Transfers {
             TransferItem::Volume { name, level } => {
                 let key = volume_key(&spec.env_id, name)?;
                 self.ensure_volume(&spec.env_id, name, key).await?;
-                // level 0：先清空，保證與來源相同；level 1 依增量資訊套用刪除
+                // Info: (20261219 - Luphia) level 0：先清空，保證與來源相同；level 1 依增量資訊套用刪除
                 let script = format!(
                     "{}tar --extract --file=- --numeric-owner --listed-incremental=/dev/null -C /data",
                     if *level == 0 { "find /data -mindepth 1 -delete && " } else { "" }
@@ -313,7 +313,7 @@ impl Transfers {
             return Err(format!("匯入失敗：{}", err.trim()));
         }
         if let TransferItem::Image { image } = &spec.item {
-            // docker load 可能載入其他標籤：只接受預期的映像
+            // Info: (20261219 - Luphia) docker load 可能載入其他標籤：只接受預期的映像
             let loaded: Vec<&str> = out
                 .lines()
                 .filter_map(|l| l.strip_prefix("Loaded image: "))
@@ -347,7 +347,7 @@ impl Transfers {
         Ok(String::from_utf8_lossy(&out.stdout).into_owned())
     }
 
-    /// 送出端：volume 必須存在且屬於這個環境的 compose 專案
+    /// Info: (20261219 - Luphia) 送出端：volume 必須存在且屬於這個環境的 compose 專案
     async fn check_volume_label(&self, env_id: &str, name: &str) -> Result<(), String> {
         volume_key(env_id, name)?;
         let label = self
@@ -366,7 +366,7 @@ impl Transfers {
         Ok(())
     }
 
-    /// 接收端：沒有就以 compose 的標籤建立，之後 `docker compose up` 會沿用
+    /// Info: (20261219 - Luphia) 接收端：沒有就以 compose 的標籤建立，之後 `docker compose up` 會沿用
     async fn ensure_volume(&self, env_id: &str, name: &str, key: &str) -> Result<(), String> {
         if self.check_volume_label(env_id, name).await.is_ok() {
             return Ok(());
@@ -385,7 +385,7 @@ impl Transfers {
         self.check_volume_label(env_id, name).await
     }
 
-    /// `inspect`：環境的 volume 與建置映像大小
+    /// Info: (20261219 - Luphia) `inspect`：環境的 volume 與建置映像大小
     pub async fn inspect(&self, env_id: &str) -> Result<(Vec<SizedItem>, Vec<SizedItem>), String> {
         if !valid_env_id(env_id) {
             return Err("環境 ID 格式錯誤。".into());
@@ -456,7 +456,7 @@ impl Transfers {
         Ok((volumes, images))
     }
 
-    /// `manifest`：volume 的檔案清單摘要（兩端各算一次由控制面比對）
+    /// Info: (20261219 - Luphia) `manifest`：volume 的檔案清單摘要（兩端各算一次由控制面比對）
     pub async fn manifest(&self, env_id: &str, volume: &str) -> Result<(u64, u64, String), String> {
         self.check_volume_label(env_id, volume).await?;
         let out = tokio::time::timeout(
@@ -479,7 +479,7 @@ impl Transfers {
         Ok(summarize_manifest(&String::from_utf8_lossy(&out.stdout)))
     }
 
-    // ───────────── 同網段直傳 ─────────────
+    // Info: (20261219 - Luphia) ───────────── 同網段直傳 ─────────────
 
     async fn receive_direct(&self, spec: &TransferSpec, allow_from: IpAddr, tx: &UnboundedSender<AgentMsg>) -> Result<(), String> {
         let ip = self.cfg.lan_addr.ok_or("這個節點沒有網段位址，不能直傳。")?;
@@ -504,7 +504,7 @@ impl Transfers {
                 Ok(Err(e)) => break Err(e.to_string()),
                 Err(_) => break Err("等待直傳連線逾時。".to_string()),
             };
-            // 只接受指定來源；其他連線直接關閉，繼續等
+            // Info: (20261219 - Luphia) 只接受指定來源；其他連線直接關閉，繼續等
             if peer.ip() != allow_from {
                 tracing::warn!(%peer, "transfer connection from unexpected address");
                 continue;
@@ -547,7 +547,7 @@ impl Transfers {
     }
 }
 
-/// 從 `r` 複製到 `w`，計算 SHA-256 並定時回報進度
+/// Info: (20261219 - Luphia) 從 `r` 複製到 `w`，計算 SHA-256 並定時回報進度
 async fn pump<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
     id: &str,
     r: &mut R,
@@ -578,7 +578,7 @@ async fn pump<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
     Ok((total, hex::encode(ctx.finish().as_ref())))
 }
 
-/// 讀完子程序的輸出，保留最後 4 KB（錯誤訊息用）
+/// Info: (20261219 - Luphia) 讀完子程序的輸出，保留最後 4 KB（錯誤訊息用）
 fn tail<R: AsyncRead + Unpin + Send + 'static>(r: Option<R>) -> tokio::task::JoinHandle<String> {
     tokio::spawn(async move {
         let Some(mut r) = r else { return String::new() };
@@ -598,7 +598,7 @@ fn tail<R: AsyncRead + Unpin + Send + 'static>(r: Option<R>) -> tokio::task::Joi
     })
 }
 
-/// 這次傳輸的自簽憑證；回傳（acceptor, 憑證 SHA-256 hex）
+/// Info: (20261219 - Luphia) 這次傳輸的自簽憑證；回傳（acceptor, 憑證 SHA-256 hex）
 fn self_signed_acceptor() -> Result<(tokio_rustls::TlsAcceptor, String), String> {
     let key = rcgen::KeyPair::generate().map_err(|e| e.to_string())?;
     let cert = rcgen::CertificateParams::new(vec!["caloud-transfer".to_string()])
@@ -614,13 +614,13 @@ fn self_signed_acceptor() -> Result<(tokio_rustls::TlsAcceptor, String), String>
         .with_no_client_auth()
         .with_single_cert(vec![der], key)
         .map_err(|e| e.to_string())?;
-    // 接收端不送 TLS 1.3 session ticket：送出端只寫不讀，未讀的 ticket 留在送出端的 socket，
-    // 關閉時 Linux 會送 RST，接收端還沒讀完就收到「Connection reset by peer」
+    // Info: (20261219 - Luphia) 接收端不送 TLS 1.3 session ticket：送出端只寫不讀，未讀的 ticket 留在送出端的 socket，
+    // Info: (20261219 - Luphia) 關閉時 Linux 會送 RST，接收端還沒讀完就收到「Connection reset by peer」
     cfg.send_tls13_tickets = 0;
     Ok((tokio_rustls::TlsAcceptor::from(Arc::new(cfg)), fingerprint))
 }
 
-/// 只接受指紋相符的憑證（不使用 CA）
+/// Info: (20261219 - Luphia) 只接受指紋相符的憑證（不使用 CA）
 #[derive(Debug)]
 struct Pinned {
     fingerprint: Vec<u8>,
@@ -637,7 +637,7 @@ impl rustls::client::danger::ServerCertVerifier for Pinned {
         _now: rustls_pki_types::UnixTime,
     ) -> Result<rustls::client::danger::ServerCertVerified, rustls::Error> {
         let got = ring::digest::digest(&ring::digest::SHA256, end_entity.as_ref());
-        // 指紋是公開資訊，一般比較即可
+        // Info: (20261219 - Luphia) 指紋是公開資訊，一般比較即可
         if got.as_ref() == self.fingerprint.as_slice() {
             Ok(rustls::client::danger::ServerCertVerified::assertion())
         } else {
@@ -680,7 +680,7 @@ fn pinned_connector(fingerprint: &str) -> Result<tokio_rustls::TlsConnector, Str
     Ok(tokio_rustls::TlsConnector::from(Arc::new(cfg)))
 }
 
-/// 直傳時暫時放行的防火牆規則（`INPUT` 第一條，加註傳輸 ID）；加不上時照樣嘗試（主機可能沒有擋）
+/// Info: (20261219 - Luphia) 直傳時暫時放行的防火牆規則（`INPUT` 第一條，加註傳輸 ID）；加不上時照樣嘗試（主機可能沒有擋）
 struct FirewallRule {
     bin: String,
     args: Option<Vec<String>>,
@@ -761,7 +761,7 @@ mod tests {
         }
     }
 
-    // FR-OPS-23：只接受這個環境的 volume 與建置映像、格式正確的 ID 與直傳參數
+    // Info: (20261219 - Luphia) FR-OPS-23：只接受這個環境的 volume 與建置映像、格式正確的 ID 與直傳參數
     #[test]
     fn validates_specs() {
         let now = caloud_core::now();
@@ -801,7 +801,7 @@ mod tests {
         assert!(validate(&spec(vol(1), bad_from), now).is_err());
     }
 
-    // FR-OPS-23：清單摘要只依內容；檔案數與位元組數只算一般檔案
+    // Info: (20261219 - Luphia) FR-OPS-23：清單摘要只依內容；檔案數與位元組數只算一般檔案
     #[test]
     fn summarizes_manifest() {
         let out = "d 755 0:0 .\nf 644 999:999 12 1700000000 ./a.txt\nl 0:0 ./b -> a.txt\nf 600 0:0 30 1700000001 ./c\n";
@@ -812,8 +812,8 @@ mod tests {
         assert_ne!(summarize_manifest(&out.replace("644", "640")).2, digest);
     }
 
-    /// 假 docker：`run … tar --create` 輸出 volume 檔案內容，`run … sh -c … tar --extract` 把 stdin 寫到目標檔；
-    /// `volume inspect` 回 compose 標籤
+    /// Info: (20261219 - Luphia) 假 docker：`run … tar --create` 輸出 volume 檔案內容，`run … sh -c … tar --extract` 把 stdin 寫到目標檔；
+    /// Info: (20261219 - Luphia) `volume inspect` 回 compose 標籤
     #[cfg(unix)]
     fn fake(dir: &std::path::Path) -> TransferConfig {
         use std::os::unix::fs::PermissionsExt;
@@ -842,7 +842,7 @@ mod tests {
         }
     }
 
-    /// 一條 yamux stream：控制面端（client，已送出 `XFER` 行）與 agent 端（server，已讀掉該行），同正式環境的通道
+    /// Info: (20261219 - Luphia) 一條 yamux stream：控制面端（client，已送出 `XFER` 行）與 agent 端（server，已讀掉該行），同正式環境的通道
     async fn yamux_stream() -> (tokio_yamux::StreamHandle, tokio_yamux::StreamHandle) {
         use futures_util::StreamExt;
         let (c, a) = tokio::io::duplex(64 * 1024);
@@ -875,7 +875,7 @@ mod tests {
         }
     }
 
-    // FR-OPS-23：經控制面轉送——兩端各一條 stream，資料與雜湊一致；ID 只能用一次
+    // Info: (20261219 - Luphia) FR-OPS-23：經控制面轉送——兩端各一條 stream，資料與雜湊一致；ID 只能用一次
     #[cfg(unix)]
     #[tokio::test]
     async fn relays_volume_between_two_nodes() {
@@ -889,7 +889,7 @@ mod tests {
         let (tx_b, mut rx_b) = tokio::sync::mpsc::unbounded_channel();
         src.register(spec(vol(0), TransferRole::Send), tx_a);
         dst.register(spec(vol(0), TransferRole::Receive), tx_b);
-        // 控制面的角色：經真正的 yamux 通道各開一條 stream，接在一起（資料大於 yamux 視窗 256 KiB，2026-12-18 曾停在一個視窗）
+        // Info: (20261219 - Luphia) 控制面的角色：經真正的 yamux 通道各開一條 stream，接在一起（資料大於 yamux 視窗 256 KiB，2026-12-18 曾停在一個視窗）
         let (mut a_ctrl, a_agent) = yamux_stream().await;
         let (mut b_ctrl, b_agent) = yamux_stream().await;
         let s2 = src.clone();
@@ -921,13 +921,13 @@ mod tests {
             log_b.contains("find /data -mindepth 1 -delete") && log_b.contains("--listed-incremental=/dev/null"),
             "{log_b}"
         );
-        // 已使用的 ID 不能再用
+        // Info: (20261219 - Luphia) 已使用的 ID 不能再用
         let (mut c, agent) = tokio::io::duplex(1024);
         src.serve_stream(ID, agent).await.unwrap();
         assert!(read_line(&mut c).await.unwrap().starts_with("ERR"));
     }
 
-    // FR-OPS-23：同網段直傳——接收端只接受指定來源、TLS 指紋相符、出示 ID 後才收資料
+    // Info: (20261219 - Luphia) FR-OPS-23：同網段直傳——接收端只接受指定來源、TLS 指紋相符、出示 ID 後才收資料
     #[cfg(unix)]
     #[tokio::test]
     async fn direct_transfer_with_pinned_tls() {
@@ -951,7 +951,7 @@ mod tests {
             AgentMsg::TransferListening { addr, fingerprint, .. } => (addr, fingerprint),
             m => panic!("{m:?}"),
         };
-        // 指紋不符：送出端拒絕
+        // Info: (20261219 - Luphia) 指紋不符：送出端拒絕
         let (tx_bad, mut rx_bad) = tokio::sync::mpsc::unbounded_channel();
         let mut bad = spec(
             vol(1),
@@ -963,7 +963,7 @@ mod tests {
         bad.id = "f".repeat(32);
         src.register(bad, tx_bad);
         assert!(wait_done(&mut rx_bad).await.2.unwrap().contains("TLS"));
-        // 正確的指紋與 ID
+        // Info: (20261219 - Luphia) 正確的指紋與 ID
         let (tx_a, mut rx_a) = tokio::sync::mpsc::unbounded_channel();
         src.register(spec(vol(1), TransferRole::SendDirect { addr, fingerprint: fp }), tx_a);
         let a = wait_done(&mut rx_a).await;
@@ -975,7 +975,7 @@ mod tests {
         assert!(!log_b.contains("-mindepth 1 -delete"), "level 1 不清空：{log_b}");
     }
 
-    /// 用本機的 GNU tar／find 跑輔助容器裡的同一組指令（沒有 GNU 工具時略過，例如 macOS）
+    /// Info: (20261219 - Luphia) 用本機的 GNU tar／find 跑輔助容器裡的同一組指令（沒有 GNU 工具時略過，例如 macOS）
     #[cfg(unix)]
     fn gnu_tools() -> bool {
         let tar = std::process::Command::new("tar").arg("--version").output();
@@ -992,7 +992,7 @@ mod tests {
         String::from_utf8_lossy(&o.stdout).into_owned()
     }
 
-    // FR-OPS-23：預同步（level 0）＋最後同步（level 1，含刪除與修改）後，兩端清單摘要相同
+    // Info: (20261219 - Luphia) FR-OPS-23：預同步（level 0）＋最後同步（level 1，含刪除與修改）後，兩端清單摘要相同
     #[cfg(unix)]
     #[test]
     fn incremental_tar_roundtrip_keeps_manifest() {
@@ -1028,7 +1028,7 @@ mod tests {
         };
         tar(true);
         assert_eq!(manifest(&a), manifest(&b), "level 0");
-        // 服務照常運作時的變更：新增、修改、刪除
+        // Info: (20261219 - Luphia) 服務照常運作時的變更：新增、修改、刪除
         std::fs::remove_file(a.join("gone.txt")).unwrap();
         std::fs::write(a.join("sub/db.bin"), vec![9u8; 120_000]).unwrap();
         std::fs::write(a.join("new.txt"), "new").unwrap();
@@ -1038,7 +1038,7 @@ mod tests {
         assert!(!b.join("gone.txt").exists());
     }
 
-    // FR-OPS-23：映像只接受預期的標籤
+    // Info: (20261219 - Luphia) FR-OPS-23：映像只接受預期的標籤
     #[cfg(unix)]
     #[tokio::test]
     async fn image_load_must_match() {

@@ -1,6 +1,6 @@
-//! AI Agent 讀取驗證結果（FR-MCP-13，[ADR 0028](../../../../docs/adr/0028-agent-read-keys.md)）。
+//! Info: (20261219 - Luphia) AI Agent 讀取驗證結果（FR-MCP-13，[ADR 0028](../../../../docs/adr/0028-agent-read-keys.md)）。
 //!
-//! 全部唯讀；呼叫端（MCP）已確認可以讀取 `project`。
+//! Info: (20261219 - Luphia) 全部唯讀；呼叫端（MCP）已確認可以讀取 `project`。
 use super::verify::{self, Verification};
 use crate::error::{ApiError, ApiResult};
 use crate::AppState;
@@ -13,7 +13,7 @@ fn bad(m: impl Into<String>) -> ApiError {
     ApiError::BadRequest(m.into())
 }
 
-/// 依規則前綴的修正方向
+/// Info: (20261219 - Luphia) 依規則前綴的修正方向
 pub fn hint_for(rule: &str) -> &'static str {
     match rule.split('/').next().unwrap_or_default() {
         "secret" => "撤銷並更換這個金鑰或密碼，從程式碼與 git 歷史中移除，改用 Caloud 的秘密變數注入。",
@@ -37,7 +37,7 @@ async fn project(s: &AppState, pid: &str) -> ApiResult<Project> {
         .ok_or(ApiError::NotFound)
 }
 
-/// 屬於這個專案的驗證
+/// Info: (20261219 - Luphia) 屬於這個專案的驗證
 async fn run(s: &AppState, pid: &str, vid: &str) -> ApiResult<Verification> {
     let v = verify::get(s, vid).await.map_err(|_| ApiError::NotFound)?;
     (v.project == pid).then_some(v).ok_or(ApiError::NotFound)
@@ -51,7 +51,7 @@ fn check_prefix(commit: &str) -> ApiResult<String> {
     Ok(c)
 }
 
-/// 某個 commit 最近一次驗證（含 PR）
+/// Info: (20261219 - Luphia) 某個 commit 最近一次驗證（含 PR）
 async fn by_commit(s: &AppState, pid: &str, commit: &str) -> ApiResult<Option<Verification>> {
     let c = check_prefix(commit)?;
     Ok(sqlx::query_as(
@@ -71,7 +71,7 @@ fn summary(v: &Verification) -> Value {
     j
 }
 
-/// `get_project_status`
+/// Info: (20261219 - Luphia) `get_project_status`
 pub async fn status(s: &AppState, pid: &str) -> ApiResult<Value> {
     let p = project(s, pid).await?;
     let sub: Option<String> = sqlx::query_scalar("SELECT subdomain FROM environments WHERE project = ? AND kind = 'production'")
@@ -101,7 +101,7 @@ pub async fn status(s: &AppState, pid: &str) -> ApiResult<Value> {
             .map(|r| r["verify"].clone()),
         None => None,
     };
-    // ADR 0045：網址為主要網址
+    // Info: (20261219 - Luphia) ADR 0045：網址為主要網址
     let staging = match super::staging::staging(s, pid).await? {
         Some(e) => {
             let host = super::primary::public_host(s, &e.subdomain, &e.hostname).await?;
@@ -130,7 +130,7 @@ pub async fn status(s: &AppState, pid: &str) -> ApiResult<Value> {
     }))
 }
 
-/// `list_verifications`
+/// Info: (20261219 - Luphia) `list_verifications`
 pub async fn list(s: &AppState, pid: &str, commit: Option<&str>, branch: Option<&str>, limit: Option<i64>) -> ApiResult<Value> {
     let limit = limit.unwrap_or(10).clamp(1, 50);
     let commit = commit.map(check_prefix).transpose()?;
@@ -147,7 +147,7 @@ pub async fn list(s: &AppState, pid: &str, commit: Option<&str>, branch: Option<
     Ok(json!({ "verifications": rows.iter().map(summary).collect::<Vec<_>>() }))
 }
 
-/// `get_verification`
+/// Info: (20261219 - Luphia) `get_verification`
 pub async fn get(s: &AppState, pid: &str, vid: Option<&str>, commit: Option<&str>) -> ApiResult<Value> {
     let v = match (vid, commit) {
         (Some(id), _) => run(s, pid, id).await?,
@@ -175,7 +175,7 @@ pub async fn get(s: &AppState, pid: &str, vid: Option<&str>, commit: Option<&str
 
 const SEV_ORDER: [&str; 4] = ["low", "medium", "high", "blocker"];
 
-/// `get_issues`
+/// Info: (20261219 - Luphia) `get_issues`
 pub async fn issues(
     s: &AppState,
     pid: &str,
@@ -212,7 +212,7 @@ pub async fn issues(
     Ok(json!({ "issues": list, "fixed": d["fixed"] }))
 }
 
-/// `get_logs`
+/// Info: (20261219 - Luphia) `get_logs`
 pub async fn logs(s: &AppState, pid: &str, vid: &str, stage: Option<&str>, contains: Option<&str>, tail: Option<i64>) -> ApiResult<Value> {
     run(s, pid, vid).await?;
     let tail = tail.unwrap_or(200).clamp(1, 2000);
@@ -230,7 +230,7 @@ pub async fn logs(s: &AppState, pid: &str, vid: &str, stage: Option<&str>, conta
     Ok(json!({ "logs": rows.into_iter().map(|(stage, line, at)| json!({ "stage": stage, "line": line, "at": at })).collect::<Vec<_>>() }))
 }
 
-/// `wait_for_verification`：等這個 commit 的驗證結束（最多 55 秒）
+/// Info: (20261219 - Luphia) `wait_for_verification`：等這個 commit 的驗證結束（最多 55 秒）
 pub async fn wait(s: &AppState, pid: &str, commit: &str, timeout_secs: Option<i64>) -> ApiResult<Value> {
     check_prefix(commit)?;
     let timeout = timeout_secs.unwrap_or(30).clamp(1, 55);
@@ -253,7 +253,7 @@ pub async fn wait(s: &AppState, pid: &str, commit: &str, timeout_secs: Option<i6
     }
 }
 
-/// `get_report`
+/// Info: (20261219 - Luphia) `get_report`
 pub async fn report(s: &AppState, pid: &str, vid: &str) -> ApiResult<Value> {
     let v = run(s, pid, vid).await?;
     Ok(json!({ "markdown": verify::report_md_of(s, v).await? }))

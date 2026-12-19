@@ -1,6 +1,6 @@
-//! 系統服務的 volume 交給專案（FR-OPS-30，ADR 0054）：控制面在主機上把系統服務的具名 volume 打成 tar 串流，
-//! 經節點通道送給專案 production 環境所在的 agent（沿用帶資料遷移的接收流程，ADR 0049），
-//! 兩端以資料流的 SHA-256 與檔案清單比對。只複製資料；來源不動，成功後不做任何自動的後續動作。
+//! Info: (20261219 - Luphia) 系統服務的 volume 交給專案（FR-OPS-30，ADR 0054）：控制面在主機上把系統服務的具名 volume 打成 tar 串流，
+//! Info: (20261219 - Luphia) 經節點通道送給專案 production 環境所在的 agent（沿用帶資料遷移的接收流程，ADR 0049），
+//! Info: (20261219 - Luphia) 兩端以資料流的 SHA-256 與檔案清單比對。只複製資料；來源不動，成功後不做任何自動的後續動作。
 use super::admin::get_node;
 use super::deploy;
 use super::migrate::{ask, gb, issue, new_id, running_migration, Issue, MAX_BYTES, RELAY_BPS};
@@ -18,10 +18,10 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-/// 一次最多搬幾個 volume
+/// Info: (20261219 - Luphia) 一次最多搬幾個 volume
 const MAX_VOLUMES: usize = 16;
 
-/// 來源（系統服務的 volume 名稱）與目標（專案 compose 裡的 volume 名稱）
+/// Info: (20261219 - Luphia) 來源（系統服務的 volume 名稱）與目標（專案 compose 裡的 volume 名稱）
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq, Eq)]
 pub struct Pair {
     pub from: String,
@@ -35,7 +35,7 @@ pub struct Input {
     pub volumes: Vec<Pair>,
 }
 
-/// 一個 volume 的對應與來源的大小
+/// Info: (20261219 - Luphia) 一個 volume 的對應與來源的大小
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Item {
     pub from: String,
@@ -44,19 +44,19 @@ pub struct Item {
     pub files: u64,
 }
 
-/// 預檢結果
+/// Info: (20261219 - Luphia) 預檢結果
 #[derive(Debug, Serialize)]
 pub struct Check {
-    /// 系統服務 compose 裡宣告的具名 volume
+    /// Info: (20261219 - Luphia) 系統服務 compose 裡宣告的具名 volume
     pub app_volumes: Vec<String>,
-    /// 專案 production 環境的 compose 裡宣告的具名 volume（沒有環境時為空）
+    /// Info: (20261219 - Luphia) 專案 production 環境的 compose 裡宣告的具名 volume（沒有環境時為空）
     pub project_volumes: Vec<String>,
-    /// 目標環境與節點（找得到時）
+    /// Info: (20261219 - Luphia) 目標環境與節點（找得到時）
     pub env: Option<String>,
     pub node: Option<String>,
     pub volumes: Vec<Item>,
     pub total_bytes: u64,
-    /// 預估傳輸時間（秒；經控制面轉送）
+    /// Info: (20261219 - Luphia) 預估傳輸時間（秒；經控制面轉送）
     pub eta_secs: u64,
     pub blockers: Vec<Issue>,
 }
@@ -69,13 +69,13 @@ pub struct Handover {
     pub env: String,
     pub node: String,
     pub volumes: Vec<Item>,
-    /// `prepare`｜`transfer`｜`verify`｜`clear`｜`done`
+    /// Info: (20261219 - Luphia) `prepare`｜`transfer`｜`verify`｜`clear`｜`done`
     pub phase: String,
-    /// `running`｜`done`｜`failed`｜`canceled`
+    /// Info: (20261219 - Luphia) `running`｜`done`｜`failed`｜`canceled`
     pub status: String,
     pub bytes_total: i64,
     pub bytes_done: i64,
-    /// 這次寫入過、失敗後尚未清空的目標 volume
+    /// Info: (20261219 - Luphia) 這次寫入過、失敗後尚未清空的目標 volume
     pub written: Vec<String>,
     pub error: Option<String>,
     pub created_by: Option<String>,
@@ -83,7 +83,7 @@ pub struct Handover {
     pub finished_at: Option<i64>,
 }
 
-/// 資料列：`volumes`、`written` 以 JSON 文字儲存
+/// Info: (20261219 - Luphia) 資料列：`volumes`、`written` 以 JSON 文字儲存
 #[derive(sqlx::FromRow)]
 struct Row {
     id: String,
@@ -128,7 +128,7 @@ impl From<Row> for Handover {
 const COLUMNS: &str =
     "id, app, project, env, node, volumes, phase, status, bytes_total, bytes_done, written, error, created_by, started_at, finished_at";
 
-/// compose 頂層宣告的具名 volume
+/// Info: (20261219 - Luphia) compose 頂層宣告的具名 volume
 fn compose_volumes(compose: &str) -> Vec<String> {
     let doc: serde_yaml::Value = serde_yaml::from_str(compose).unwrap_or_default();
     doc.get("volumes")
@@ -158,7 +158,7 @@ async fn running(s: &AppState) -> ApiResult<Option<String>> {
         .await?)
 }
 
-/// 目標 volume 是否沒有任何檔案（不存在也算）：以 agent 的清單查詢；查不出來時回傳原因
+/// Info: (20261219 - Luphia) 目標 volume 是否沒有任何檔案（不存在也算）：以 agent 的清單查詢；查不出來時回傳原因
 async fn target_empty(s: &AppState, node: &str, env: &str, name: &str) -> Result<bool, String> {
     let req = new_id();
     let msg = ServerMsg::Manifest {
@@ -171,7 +171,7 @@ async fn target_empty(s: &AppState, node: &str, env: &str, name: &str) -> Result
         Ok(AgentMsg::ManifestDone { error: Some(e), .. }) => Err(e),
         Ok(AgentMsg::ManifestDone { files, .. }) => Ok(files == 0),
         Ok(_) => Err("回應格式錯誤。".into()),
-        // 60 秒內算不完：裡面一定有資料
+        // Info: (20261219 - Luphia) 60 秒內算不完：裡面一定有資料
         Err(_) => Ok(false),
     }
 }
@@ -202,7 +202,7 @@ async fn plan(s: &AppState, app_id: &str, input: &Input) -> ApiResult<Plan> {
         blockers.push(issue("busy", "有環境正在遷移，請等它完成。"));
     }
 
-    // 目標：專案的 production 環境，已部署過而且暫停中
+    // Info: (20261219 - Luphia) 目標：專案的 production 環境，已部署過而且暫停中
     let env = deploy::env_of(s, &project.id, EnvKind::Production).await?;
     let mut project_volumes = Vec::new();
     let mut node_name = None;
@@ -239,7 +239,7 @@ async fn plan(s: &AppState, app_id: &str, input: &Input) -> ApiResult<Plan> {
         }
     }
 
-    // volume 的對應
+    // Info: (20261219 - Luphia) volume 的對應
     let mut items = Vec::new();
     if input.volumes.is_empty() {
         blockers.push(issue("volumes", "請選擇要搬的 volume。"));
@@ -322,7 +322,7 @@ async fn plan(s: &AppState, app_id: &str, input: &Input) -> ApiResult<Plan> {
         node: node_name,
         volumes: items,
         total_bytes,
-        // 傳輸之外，每個 volume 兩端各算一次清單（以相同的速度估計）
+        // Info: (20261219 - Luphia) 傳輸之外，每個 volume 兩端各算一次清單（以相同的速度估計）
         eta_secs: total_bytes / RELAY_BPS * 2 + 30,
         blockers,
     };
@@ -334,7 +334,7 @@ async fn plan(s: &AppState, app_id: &str, input: &Input) -> ApiResult<Plan> {
     })
 }
 
-/// `POST /api/admin/apps/{id}/handover/check`
+/// Info: (20261219 - Luphia) `POST /api/admin/apps/{id}/handover/check`
 pub async fn check(s: &AppState, me: &CurrentUser, app_id: &str, input: Input) -> ApiResult<Check> {
     me.require_admin()?;
     Ok(plan(s, app_id, &input).await?.check)
@@ -348,7 +348,7 @@ async fn get(s: &AppState, id: &str) -> ApiResult<Handover> {
     row.map(Handover::from).ok_or(ApiError::NotFound)
 }
 
-/// `GET /api/admin/apps/{id}/handovers`：最近的搬遷（新的在前，最多 20 筆）
+/// Info: (20261219 - Luphia) `GET /api/admin/apps/{id}/handovers`：最近的搬遷（新的在前，最多 20 筆）
 pub async fn list(s: &AppState, me: &CurrentUser, app_id: &str) -> ApiResult<Vec<Handover>> {
     me.require_admin()?;
     let rows: Vec<Row> = sqlx::query_as(&format!(
@@ -360,10 +360,10 @@ pub async fn list(s: &AppState, me: &CurrentUser, app_id: &str) -> ApiResult<Vec
     Ok(rows.into_iter().map(Handover::from).collect())
 }
 
-/// 進行中搬遷的取消旗標
+/// Info: (20261219 - Luphia) 進行中搬遷的取消旗標
 static CANCELS: std::sync::LazyLock<Mutex<HashMap<String, Arc<AtomicBool>>>> = std::sync::LazyLock::new(Default::default);
 
-/// `POST /api/admin/handovers/{id}/cancel`：取消進行中的搬遷（視為失敗，清空已寫入的目標）
+/// Info: (20261219 - Luphia) `POST /api/admin/handovers/{id}/cancel`：取消進行中的搬遷（視為失敗，清空已寫入的目標）
 pub async fn cancel(s: &AppState, me: &CurrentUser, id: &str) -> ApiResult<Handover> {
     me.require_admin()?;
     let h = get(s, id).await?;
@@ -377,7 +377,7 @@ pub async fn cancel(s: &AppState, me: &CurrentUser, id: &str) -> ApiResult<Hando
     get(s, id).await
 }
 
-/// `POST /api/admin/apps/{id}/handover`：預檢通過後在背景開始
+/// Info: (20261219 - Luphia) `POST /api/admin/apps/{id}/handover`：預檢通過後在背景開始
 pub async fn start(s: &AppState, me: &CurrentUser, app_id: &str, input: Input) -> ApiResult<Handover> {
     me.require_admin()?;
     let Plan { check, app, env, node } = plan(s, app_id, &input).await?;
@@ -436,7 +436,7 @@ pub async fn start(s: &AppState, me: &CurrentUser, app_id: &str, input: Input) -
     get(s, &id).await
 }
 
-/// `POST /api/admin/handovers/{id}/clear`：清空失敗或取消後留下的目標 volume
+/// Info: (20261219 - Luphia) `POST /api/admin/handovers/{id}/clear`：清空失敗或取消後留下的目標 volume
 pub async fn clear(s: &AppState, me: &CurrentUser, id: &str) -> ApiResult<Handover> {
     me.require_admin()?;
     let h = get(s, id).await?;
@@ -481,14 +481,14 @@ pub async fn clear(s: &AppState, me: &CurrentUser, id: &str) -> ApiResult<Handov
 #[derive(Debug, Default, Deserialize)]
 pub struct ClearInput {
     pub project_id: String,
-    /// 專案 compose 裡的 volume 名稱
+    /// Info: (20261219 - Luphia) 專案 compose 裡的 volume 名稱
     pub volume: String,
     #[serde(default)]
     pub confirm: bool,
 }
 
-/// `POST /api/admin/apps/{id}/handover/clear-target`：清空專案的一個 volume（刪除裡面全部的資料）。
-/// 專案第一次部署時服務通常已經在 volume 裡寫了初始資料，搬遷前要先明確清空；需要 `confirm: true`。
+/// Info: (20261219 - Luphia) `POST /api/admin/apps/{id}/handover/clear-target`：清空專案的一個 volume（刪除裡面全部的資料）。
+/// Info: (20261219 - Luphia) 專案第一次部署時服務通常已經在 volume 裡寫了初始資料，搬遷前要先明確清空；需要 `confirm: true`。
 pub async fn clear_volume(s: &AppState, me: &CurrentUser, app_id: &str, input: ClearInput) -> ApiResult<serde_json::Value> {
     me.require_admin()?;
     let app = get_app(s, app_id).await?;
@@ -546,8 +546,8 @@ async fn set_written(s: &AppState, id: &str, written: &[String]) {
         .await;
 }
 
-/// 控制面 → agent 的一次傳輸：agent 以 `receive` 收下（level 0 先清空），兩端的位元組數與 SHA-256 必須一致。
-/// `write` 把資料寫進 stream，回傳（位元組數, SHA-256）。
+/// Info: (20261219 - Luphia) 控制面 → agent 的一次傳輸：agent 以 `receive` 收下（level 0 先清空），兩端的位元組數與 SHA-256 必須一致。
+/// Info: (20261219 - Luphia) `write` 把資料寫進 stream，回傳（位元組數, SHA-256）。
 async fn send_to_agent<F, Fut>(s: &AppState, node: &str, env: &str, target: &str, write: F) -> Result<u64, String>
 where
     F: FnOnce(caloud_core::tunnel::WriteOnly<tokio_yamux::StreamHandle>) -> Fut,
@@ -580,7 +580,7 @@ where
         s.agents.unsubscribe(&id);
         m
     };
-    // agent 登記後才接得上：ERR 時稍候重試
+    // Info: (20261219 - Luphia) agent 登記後才接得上：ERR 時稍候重試
     let mut stream = None;
     for _ in 0..50 {
         match s.tunnels.open_transfer(node, &id).await {
@@ -594,14 +594,14 @@ where
     let Some(stream) = stream else {
         return Err(fail("無法開啟到節點的資料流。".into()));
     };
-    // 寫入端只寫不讀：要處理接收端的 window update（ADR 0049 補充）
+    // Info: (20261219 - Luphia) 寫入端只寫不讀：要處理接收端的 window update（ADR 0049 補充）
     let (sent, mut w) = write(caloud_core::tunnel::WriteOnly(stream)).await;
     let _ = tokio::io::AsyncWriteExt::shutdown(&mut w).await;
     let (bytes, sha) = match sent {
         Ok(x) => x,
         Err(m) => return Err(fail(m)),
     };
-    // 等 agent 收完；5 分鐘沒有消息視為中斷
+    // Info: (20261219 - Luphia) 等 agent 收完；5 分鐘沒有消息視為中斷
     let got = loop {
         match tokio::time::timeout(Duration::from_secs(300), rx.recv()).await {
             Ok(Some((_, AgentMsg::TransferDone { bytes, sha256, error, .. }))) => break Ok((bytes, sha256, error)),
@@ -624,7 +624,7 @@ where
     Ok(bytes)
 }
 
-/// 清空目標 volume：送一份空的 level 0 封存
+/// Info: (20261219 - Luphia) 清空目標 volume：送一份空的 level 0 封存
 async fn clear_target(s: &AppState, hv: &HostVolumes, node: &str, env: &str, to: &str) -> Result<(), String> {
     let target = format!("caloud-env-{env}_{to}");
     send_to_agent(s, node, env, &target, |mut w| async move {
@@ -635,7 +635,7 @@ async fn clear_target(s: &AppState, hv: &HostVolumes, node: &str, env: &str, to:
     .map(|_| ())
 }
 
-/// 一筆進行中的搬遷
+/// Info: (20261219 - Luphia) 一筆進行中的搬遷
 struct Run {
     s: AppState,
     id: String,
@@ -679,7 +679,7 @@ impl Run {
             if self.cancelled() {
                 return Err("已取消。".into());
             }
-            // 狀態在這段期間不能改變：系統服務停止、專案暫停
+            // Info: (20261219 - Luphia) 狀態在這段期間不能改變：系統服務停止、專案暫停
             let app_status: Option<String> = sqlx::query_scalar("SELECT status FROM apps WHERE id = ?")
                 .bind(&self.app.id)
                 .fetch_optional(&s.db)
@@ -695,12 +695,12 @@ impl Run {
             }
 
             self.phase("transfer").await;
-            // 先記下會寫入的目標：之後任何失敗都知道要清空哪些
+            // Info: (20261219 - Luphia) 先記下會寫入的目標：之後任何失敗都知道要清空哪些
             written.push(item.to.clone());
             set_written(s, &self.id, &written).await;
             let target = format!("caloud-env-{}_{}", self.env, item.to);
             let sent = Arc::new(AtomicU64::new(0));
-            // 進度：另一個工作每 2 秒把累計位元組數寫進資料庫
+            // Info: (20261219 - Luphia) 進度：另一個工作每 2 秒把累計位元組數寫進資料庫
             let ticker = {
                 let (db, id, sent) = (s.db.clone(), self.id.clone(), sent.clone());
                 tokio::spawn(async move {
@@ -736,7 +736,7 @@ impl Run {
                 .execute(&s.db)
                 .await;
 
-            // 兩端各算檔案清單摘要，一致才算完成
+            // Info: (20261219 - Luphia) 兩端各算檔案清單摘要，一致才算完成
             self.phase("verify").await;
             let src = self
                 .hv
@@ -782,7 +782,7 @@ impl Run {
         .await;
     }
 
-    /// 失敗或取消：清空這次寫入的目標 volume；來源不動
+    /// Info: (20261219 - Luphia) 失敗或取消：清空這次寫入的目標 volume；來源不動
     async fn fail(&self, error: String) {
         let s = &self.s;
         let cancelled = self.cancelled();
@@ -828,7 +828,7 @@ impl Run {
     }
 }
 
-/// 控制面啟動時：上次執行中的搬遷已經中斷，標為失敗；目標可能留有不完整的資料，由 Admin 在後台清空
+/// Info: (20261219 - Luphia) 控制面啟動時：上次執行中的搬遷已經中斷，標為失敗；目標可能留有不完整的資料，由 Admin 在後台清空
 pub async fn recover(s: &AppState) {
     let r = sqlx::query(
         "UPDATE app_handovers SET status = 'failed', error = '搬遷因 Caloud 重新啟動而中斷；目標 volume 可能留有不完整的資料，請清空後再試。', \
@@ -846,7 +846,7 @@ pub async fn recover(s: &AppState) {
 mod tests {
     use super::compose_volumes;
 
-    // FR-OPS-30：只列出 compose 頂層宣告的具名 volume
+    // Info: (20261219 - Luphia) FR-OPS-30：只列出 compose 頂層宣告的具名 volume
     #[test]
     fn compose_volumes_lists_top_level_names() {
         let y = "services:\n  node:\n    image: x\n    volumes: [chain3:/data, ./host:/h]\nvolumes:\n  chain3:\n  drone2: {}\n";

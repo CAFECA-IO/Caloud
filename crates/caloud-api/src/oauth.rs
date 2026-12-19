@@ -1,9 +1,9 @@
-//! MCP 的 OAuth 2.1 授權伺服器（FR-MCP-14，[ADR 0046](../../../docs/adr/0046-mcp-oauth.md)，規格見 docs/06 §3.9）。
+//! Info: (20261219 - Luphia) MCP 的 OAuth 2.1 授權伺服器（FR-MCP-14，[ADR 0046](../../../docs/adr/0046-mcp-oauth.md)，規格見 docs/06 §3.9）。
 //!
-//! - 用戶端只以 Client ID Metadata Document（CIMD）識別，不開放動態註冊
-//! - 授權頁由伺服器輸出、不含 JavaScript；登入沿用管理介面的 CAFECA 登入
-//! - 一律 PKCE S256；access token 1 小時，refresh token 每次輪替並偵測重放；授權 30 天未使用即失效
-//! - token 不透明，只存 keccak256 雜湊
+//! Info: (20261219 - Luphia) - 用戶端只以 Client ID Metadata Document（CIMD）識別，不開放動態註冊
+//! Info: (20261219 - Luphia) - 授權頁由伺服器輸出、不含 JavaScript；登入沿用管理介面的 CAFECA 登入
+//! Info: (20261219 - Luphia) - 一律 PKCE S256；access token 1 小時，refresh token 每次輪替並偵測重放；授權 30 天未使用即失效
+//! Info: (20261219 - Luphia) - token 不透明，只存 keccak256 雜湊
 use crate::auth::{hash_token, session_user};
 use crate::error::{ApiError, ApiResult};
 use crate::{AppState, CurrentUser};
@@ -36,12 +36,12 @@ fn origin(s: &AppState) -> &str {
     s.cfg.public_origin.trim_end_matches('/')
 }
 
-/// 受保護資源：使用者在 MCP 用戶端輸入的網址
+/// Info: (20261219 - Luphia) 受保護資源：使用者在 MCP 用戶端輸入的網址
 pub fn resource(s: &AppState) -> String {
     format!("{}/mcp", origin(s))
 }
 
-/// `/mcp` 未授權時的 `WWW-Authenticate`
+/// Info: (20261219 - Luphia) `/mcp` 未授權時的 `WWW-Authenticate`
 pub fn www_authenticate(s: &AppState) -> String {
     format!(
         "Bearer resource_metadata=\"{}/.well-known/oauth-protected-resource/mcp\", scope=\"{}\"",
@@ -54,7 +54,7 @@ fn scopes_supported() -> Vec<&'static str> {
     Scope::ALL.iter().map(Scope::as_str).collect()
 }
 
-// ───────────────────────── 中繼資料 ─────────────────────────
+// Info: (20261219 - Luphia) ───────────────────────── 中繼資料 ─────────────────────────
 
 fn public_json(v: Value) -> Response {
     let mut r = Json(v).into_response();
@@ -64,7 +64,7 @@ fn public_json(v: Value) -> Response {
     r
 }
 
-/// `GET /.well-known/oauth-protected-resource[/mcp]`（RFC 9728）
+/// Info: (20261219 - Luphia) `GET /.well-known/oauth-protected-resource[/mcp]`（RFC 9728）
 pub async fn protected_resource(State(s): State<AppState>) -> Response {
     public_json(json!({
         "resource": resource(&s),
@@ -75,7 +75,7 @@ pub async fn protected_resource(State(s): State<AppState>) -> Response {
     }))
 }
 
-/// `GET /.well-known/oauth-authorization-server`（RFC 8414）；沒有 `registration_endpoint`
+/// Info: (20261219 - Luphia) `GET /.well-known/oauth-authorization-server`（RFC 8414）；沒有 `registration_endpoint`
 pub async fn authorization_server(State(s): State<AppState>) -> Response {
     let o = origin(&s);
     public_json(json!({
@@ -94,7 +94,7 @@ pub async fn authorization_server(State(s): State<AppState>) -> Response {
     }))
 }
 
-// ───────────────────────── 用戶端（CIMD） ─────────────────────────
+// Info: (20261219 - Luphia) ───────────────────────── 用戶端（CIMD） ─────────────────────────
 
 #[derive(Debug, Clone)]
 pub struct Client {
@@ -103,12 +103,12 @@ pub struct Client {
     pub redirect_uris: Vec<String>,
 }
 
-/// 開發模式（public origin 不是 https）允許 http 與本機位址的 CIMD，方便本機測試；正式環境一律 https 且只連公開位址
+/// Info: (20261219 - Luphia) 開發模式（public origin 不是 https）允許 http 與本機位址的 CIMD，方便本機測試；正式環境一律 https 且只連公開位址
 fn dev_mode(s: &AppState) -> bool {
     !s.cfg.public_origin.starts_with("https://")
 }
 
-/// CIMD 只連公開位址（防 SSRF）
+/// Info: (20261219 - Luphia) CIMD 只連公開位址（防 SSRF）
 pub fn public_ip(ip: IpAddr) -> bool {
     match ip {
         IpAddr::V4(v4) => {
@@ -133,7 +133,7 @@ pub fn public_ip(ip: IpAddr) -> bool {
     }
 }
 
-/// `client_id` 必須是 https 網址（開發模式也接受 http），有路徑、沒有帳密與 fragment
+/// Info: (20261219 - Luphia) `client_id` 必須是 https 網址（開發模式也接受 http），有路徑、沒有帳密與 fragment
 fn parse_client_id(s: &AppState, client_id: &str) -> Result<Url, String> {
     let u = Url::parse(client_id).map_err(|_| "client_id 不是有效的網址。".to_string())?;
     let scheme_ok = u.scheme() == "https" || (dev_mode(s) && u.scheme() == "http");
@@ -153,7 +153,7 @@ struct ClientRow {
     redirect_uris: String,
 }
 
-/// 取得用戶端：24 小時內的快取，否則抓取 CIMD
+/// Info: (20261219 - Luphia) 取得用戶端：24 小時內的快取，否則抓取 CIMD
 pub async fn fetch_client(s: &AppState, client_id: &str) -> Result<Client, String> {
     let url = parse_client_id(s, client_id)?;
     let cached: Option<ClientRow> =
@@ -188,7 +188,7 @@ pub async fn fetch_client(s: &AppState, client_id: &str) -> Result<Client, Strin
     Ok(client)
 }
 
-/// 下載 CIMD：先解析位址並檢查，再固定連到檢查過的位址（防 DNS rebinding）；不跟隨轉址、3 秒、16 KB
+/// Info: (20261219 - Luphia) 下載 CIMD：先解析位址並檢查，再固定連到檢查過的位址（防 DNS rebinding）；不跟隨轉址、3 秒、16 KB
 async fn download(s: &AppState, url: &Url) -> Result<Vec<u8>, String> {
     let fail = || "無法取得用戶端的 Client ID Metadata Document，請確認應用程式的設定。".to_string();
     let host = url.host_str().ok_or_else(fail)?.to_string();
@@ -266,7 +266,7 @@ fn parse_metadata(client_id: &str, url: &Url, doc: &[u8]) -> Result<Client, Stri
     })
 }
 
-/// 回呼網址必須完全相同；loopback（`http://localhost`、`http://127.0.0.1`）比對時忽略埠號（RFC 8252 §7.3）
+/// Info: (20261219 - Luphia) 回呼網址必須完全相同；loopback（`http://localhost`、`http://127.0.0.1`）比對時忽略埠號（RFC 8252 §7.3）
 pub fn redirect_allowed(registered: &[String], given: &str) -> bool {
     let Ok(g) = Url::parse(given) else { return false };
     if g.fragment().is_some() {
@@ -282,7 +282,7 @@ pub fn redirect_allowed(registered: &[String], given: &str) -> bool {
     })
 }
 
-/// 授權頁 `form-action` 要允許的回呼 origin
+/// Info: (20261219 - Luphia) 授權頁 `form-action` 要允許的回呼 origin
 fn redirect_origin(redirect_uri: &str) -> String {
     match Url::parse(redirect_uri) {
         Ok(u) if u.scheme() == "http" && matches!(u.host_str(), Some("localhost" | "127.0.0.1" | "[::1]")) => {
@@ -293,20 +293,20 @@ fn redirect_origin(redirect_uri: &str) -> String {
     }
 }
 
-// ───────────────────────── 授權請求 ─────────────────────────
+// Info: (20261219 - Luphia) ───────────────────────── 授權請求 ─────────────────────────
 
-/// 驗證過的授權請求
+/// Info: (20261219 - Luphia) 驗證過的授權請求
 struct AuthRequest {
     client: Client,
     redirect_uri: String,
     code_challenge: String,
     state: Option<String>,
     resource: String,
-    /// 用戶端要求的範圍（未指定時為全部）；實際列出時再與角色取交集
+    /// Info: (20261219 - Luphia) 用戶端要求的範圍（未指定時為全部）；實際列出時再與角色取交集
     requested: Vec<Scope>,
 }
 
-/// 只能顯示在頁面上的錯誤（不轉址），或要轉址回用戶端的錯誤
+/// Info: (20261219 - Luphia) 只能顯示在頁面上的錯誤（不轉址），或要轉址回用戶端的錯誤
 enum AuthError {
     Page(String),
     Redirect {
@@ -369,7 +369,7 @@ async fn validate(s: &AppState, q: &HashMap<String, String>) -> Result<AuthReque
     })
 }
 
-/// 這個使用者在授權頁可勾選的範圍：要求的 ∩ 角色可用的，且一定含 `caloud:read`
+/// Info: (20261219 - Luphia) 這個使用者在授權頁可勾選的範圍：要求的 ∩ 角色可用的，且一定含 `caloud:read`
 fn offered(req: &AuthRequest, role: Role) -> Vec<Scope> {
     let avail = Scope::available(role);
     let mut v: Vec<Scope> = req.requested.iter().copied().filter(|x| avail.contains(x)).collect();
@@ -413,7 +413,7 @@ fn error_response(s: &AppState, e: AuthError) -> Response {
     }
 }
 
-/// 表單綁定 session 與這次授權參數的 CSRF 值；攻擊者不知道 session 就算不出來
+/// Info: (20261219 - Luphia) 表單綁定 session 與這次授權參數的 CSRF 值；攻擊者不知道 session 就算不出來
 fn csrf_value(session_hash: &str, req: &AuthRequest) -> String {
     hash_token(&format!(
         "caloud-oauth-csrf\n{session_hash}\n{}\n{}\n{}\n{}\n{}",
@@ -425,14 +425,14 @@ fn csrf_value(session_hash: &str, req: &AuthRequest) -> String {
     ))
 }
 
-/// `GET /oauth/authorize`
+/// Info: (20261219 - Luphia) `GET /oauth/authorize`
 pub async fn authorize_page(State(s): State<AppState>, headers: HeaderMap, Query(q): Query<HashMap<String, String>>) -> Response {
     let req = match validate(&s, &q).await {
         Ok(r) => r,
         Err(e) => return error_response(&s, e),
     };
     let Some((user, session_hash)) = session_user(&s, &headers).await else {
-        // session cookie 為 SameSite=Strict，從其他網站跳轉過來時不會帶上；交給管理介面確認登入後再導回
+        // Info: (20261219 - Luphia) session cookie 為 SameSite=Strict，從其他網站跳轉過來時不會帶上；交給管理介面確認登入後再導回
         let back = format!("/oauth/authorize?{}", encode_query(&q));
         let mut u = Url::parse(&format!("{}/", origin(&s))).expect("public origin");
         u.query_pairs_mut().append_pair("next", &back);
@@ -489,7 +489,7 @@ fn consent_page(req: &AuthRequest, user: &User, session_hash: &str, q: &HashMap<
             hidden.push_str(&format!("<input type=\"hidden\" name=\"{k}\" value=\"{}\">", esc(v)));
         }
     }
-    // 用戶端原本要求的範圍：送出時據此限制可勾選的範圍
+    // Info: (20261219 - Luphia) 用戶端原本要求的範圍：送出時據此限制可勾選的範圍
     if let Some(v) = q.get("scope") {
         hidden.push_str(&format!("<input type=\"hidden\" name=\"requested_scope\" value=\"{}\">", esc(v)));
     }
@@ -534,7 +534,7 @@ fn consent_page(req: &AuthRequest, user: &User, session_hash: &str, q: &HashMap<
     page(StatusCode::OK, "授權應用程式", &body, &redirect_origin(&req.redirect_uri))
 }
 
-/// `POST /oauth/authorize`：授權頁的表單
+/// Info: (20261219 - Luphia) `POST /oauth/authorize`：授權頁的表單
 pub async fn authorize_submit(
     State(s): State<AppState>,
     headers: HeaderMap,
@@ -544,7 +544,7 @@ pub async fn authorize_submit(
     let Ok(Form(fields)) = form else {
         return forbidden("表單格式不正確。");
     };
-    // 跨站送出：來源必須是本站
+    // Info: (20261219 - Luphia) 跨站送出：來源必須是本站
     if !same_origin_form(&s, &headers) {
         return forbidden("不允許的來源，請從授權頁重新操作。");
     }
@@ -585,7 +585,7 @@ pub async fn authorize_submit(
         pairs.insert(0, ("error", "access_denied"));
         return redirect_with(&req.redirect_uri, &pairs);
     }
-    // 只接受授權頁列出的範圍；caloud:read 一定包含
+    // Info: (20261219 - Luphia) 只接受授權頁列出的範圍；caloud:read 一定包含
     let offer = offered(&req, role);
     let mut granted: Vec<Scope> = offer.iter().copied().filter(|x| *x == Scope::Read || chosen.contains(x)).collect();
     granted.sort();
@@ -622,8 +622,8 @@ pub async fn authorize_submit(
     redirect_with(&req.redirect_uri, &pairs)
 }
 
-/// 表單是否從本站送出：`Origin` 等於本站；瀏覽器送出 `Origin: null` 或沒帶時，
-/// 改看 `Sec-Fetch-Site: same-origin`（瀏覽器設定、網頁無法偽造）
+/// Info: (20261219 - Luphia) 表單是否從本站送出：`Origin` 等於本站；瀏覽器送出 `Origin: null` 或沒帶時，
+/// Info: (20261219 - Luphia) 改看 `Sec-Fetch-Site: same-origin`（瀏覽器設定、網頁無法偽造）
 fn same_origin_form(s: &AppState, headers: &HeaderMap) -> bool {
     let get = |h: header::HeaderName| headers.get(h).and_then(|v| v.to_str().ok());
     match get(header::ORIGIN) {
@@ -632,7 +632,7 @@ fn same_origin_form(s: &AppState, headers: &HeaderMap) -> bool {
     }
 }
 
-// ───────────────────────── token ─────────────────────────
+// Info: (20261219 - Luphia) ───────────────────────── token ─────────────────────────
 
 fn oauth_error(status: StatusCode, error: &str, description: &str) -> Response {
     let mut r = (status, Json(json!({ "error": error, "error_description": description }))).into_response();
@@ -661,7 +661,7 @@ fn pkce_ok(verifier: &str, challenge: &str) -> bool {
     base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(digest.as_ref()) == challenge
 }
 
-/// 撤銷整個授權與它的所有 token
+/// Info: (20261219 - Luphia) 撤銷整個授權與它的所有 token
 async fn revoke_grant(s: &AppState, grant_id: &str, reason: &str) {
     let r = sqlx::query("UPDATE oauth_grants SET revoked_at = ?, revoked_reason = ? WHERE id = ? AND revoked_at IS NULL")
         .bind(now())
@@ -697,7 +697,7 @@ async fn revoke_grant(s: &AppState, grant_id: &str, reason: &str) {
     }
 }
 
-/// 發一組 access／refresh token
+/// Info: (20261219 - Luphia) 發一組 access／refresh token
 async fn issue(s: &AppState, grant_id: &str, scopes: &str) -> ApiResult<Response> {
     let access = format!("{ACCESS_PREFIX}{}", caloud_auth::new_token());
     let refresh = format!("{REFRESH_PREFIX}{}", caloud_auth::new_token());
@@ -756,7 +756,7 @@ async fn active_role(s: &AppState, account: &str) -> bool {
     role.and_then(|r| Role::parse(&r)).is_some_and(|r| r.can_deploy())
 }
 
-/// `POST /oauth/token`（只接受 `application/x-www-form-urlencoded`）
+/// Info: (20261219 - Luphia) `POST /oauth/token`（只接受 `application/x-www-form-urlencoded`）
 pub async fn token(State(s): State<AppState>, form: Result<Form<HashMap<String, String>>, FormRejection>) -> Response {
     let Ok(Form(f)) = form else {
         return oauth_error(
@@ -796,7 +796,7 @@ async fn exchange_code(s: &AppState, f: &HashMap<String, String>) -> ApiResult<R
         return Ok(invalid_grant("授權碼無效"));
     };
     if c.used_at.is_some() {
-        // 授權碼重放：撤銷由它發出的授權
+        // Info: (20261219 - Luphia) 授權碼重放：撤銷由它發出的授權
         if let Some(g) = &c.grant_id {
             revoke_grant(s, g, "replay").await;
         }
@@ -819,7 +819,7 @@ async fn exchange_code(s: &AppState, f: &HashMap<String, String>) -> ApiResult<R
     if !active_role(s, &c.account).await {
         return Ok(invalid_grant("帳戶目前無法使用"));
     }
-    // 標記已使用：只有第一個請求會成功
+    // Info: (20261219 - Luphia) 標記已使用：只有第一個請求會成功
     let used = sqlx::query("UPDATE oauth_codes SET used_at = ? WHERE code_hash = ? AND used_at IS NULL")
         .bind(now())
         .bind(&code_hash)
@@ -828,7 +828,7 @@ async fn exchange_code(s: &AppState, f: &HashMap<String, String>) -> ApiResult<R
     if used.rows_affected() != 1 {
         return Ok(invalid_grant("授權碼已使用過"));
     }
-    // 同一使用者對同一用戶端只保留最新的授權
+    // Info: (20261219 - Luphia) 同一使用者對同一用戶端只保留最新的授權
     let old: Vec<String> = sqlx::query_scalar("SELECT id FROM oauth_grants WHERE account = ? AND client_id = ? AND revoked_at IS NULL")
         .bind(&c.account)
         .bind(&c.client_id)
@@ -880,7 +880,7 @@ async fn refresh(s: &AppState, f: &HashMap<String, String>) -> ApiResult<Respons
         return Ok(invalid_grant("refresh token 無效"));
     };
     if revoked.is_some() {
-        // 已輪替的 refresh token 再被使用：視為外洩
+        // Info: (20261219 - Luphia) 已輪替的 refresh token 再被使用：視為外洩
         revoke_grant(s, &grant_id, "replay").await;
         return Ok(invalid_grant("refresh token 已失效"));
     }
@@ -918,7 +918,7 @@ async fn refresh(s: &AppState, f: &HashMap<String, String>) -> ApiResult<Respons
     issue(s, &g.id, &g.scopes).await
 }
 
-/// `POST /oauth/revoke`（RFC 7009）：撤銷 token 所屬的整個授權；token 不存在也回 200
+/// Info: (20261219 - Luphia) `POST /oauth/revoke`（RFC 7009）：撤銷 token 所屬的整個授權；token 不存在也回 200
 pub async fn revoke(State(s): State<AppState>, form: Result<Form<HashMap<String, String>>, FormRejection>) -> Response {
     let Ok(Form(f)) = form else {
         return oauth_error(
@@ -940,7 +940,7 @@ pub async fn revoke(State(s): State<AppState>, form: Result<Form<HashMap<String,
     StatusCode::OK.into_response()
 }
 
-// ───────────────────────── /mcp 驗證 ─────────────────────────
+// Info: (20261219 - Luphia) ───────────────────────── /mcp 驗證 ─────────────────────────
 
 #[derive(sqlx::FromRow)]
 struct AccessOwner {
@@ -951,7 +951,7 @@ struct AccessOwner {
     user: User,
 }
 
-/// 驗證 `Bearer cld_at_…`：回傳使用者與授權的範圍；授權 30 天未使用、撤銷或帳戶停用時無效
+/// Info: (20261219 - Luphia) 驗證 `Bearer cld_at_…`：回傳使用者與授權的範圍；授權 30 天未使用、撤銷或帳戶停用時無效
 pub async fn authenticate(s: &AppState, token: &str) -> ApiResult<(CurrentUser, Vec<Scope>)> {
     let t = now();
     let row: Option<AccessOwner> = sqlx::query_as(
@@ -990,7 +990,7 @@ pub async fn authenticate(s: &AppState, token: &str) -> ApiResult<(CurrentUser, 
     ))
 }
 
-// ───────────────────────── 授權管理（FR-MCP-15） ─────────────────────────
+// Info: (20261219 - Luphia) ───────────────────────── 授權管理（FR-MCP-15） ─────────────────────────
 
 #[derive(Serialize, sqlx::FromRow)]
 pub struct Grant {
@@ -1007,7 +1007,7 @@ pub struct Grant {
     last_used_at: i64,
 }
 
-/// `GET /api/oauth/grants`：自己仍有效的授權
+/// Info: (20261219 - Luphia) `GET /api/oauth/grants`：自己仍有效的授權
 pub async fn list_grants(State(s): State<AppState>, me: CurrentUser) -> ApiResult<Json<Vec<Grant>>> {
     let mut rows: Vec<Grant> = sqlx::query_as(
         "SELECT id, client_id, client_name, scopes AS scopes_raw, created_at, last_used_at FROM oauth_grants
@@ -1027,7 +1027,7 @@ pub async fn list_grants(State(s): State<AppState>, me: CurrentUser) -> ApiResul
     Ok(Json(rows))
 }
 
-/// `DELETE /api/oauth/grants/{id}`
+/// Info: (20261219 - Luphia) `DELETE /api/oauth/grants/{id}`
 pub async fn delete_grant(State(s): State<AppState>, me: CurrentUser, Path(id): Path<String>) -> ApiResult<StatusCode> {
     let owned: Option<String> = sqlx::query_scalar("SELECT id FROM oauth_grants WHERE id = ? AND account = ? AND revoked_at IS NULL")
         .bind(&id)
@@ -1041,7 +1041,7 @@ pub async fn delete_grant(State(s): State<AppState>, me: CurrentUser, Path(id): 
     Ok(StatusCode::NO_CONTENT)
 }
 
-// ───────────────────────── 授權頁 HTML ─────────────────────────
+// Info: (20261219 - Luphia) ───────────────────────── 授權頁 HTML ─────────────────────────
 
 fn esc(s: &str) -> String {
     s.replace('&', "&amp;")
@@ -1058,7 +1058,7 @@ fn notice(msg: &str) -> String {
     )
 }
 
-/// 伺服器輸出的精簡頁面：只用設計系統的 CSS，不含 JavaScript
+/// Info: (20261219 - Luphia) 伺服器輸出的精簡頁面：只用設計系統的 CSS，不含 JavaScript
 fn page(status: StatusCode, title: &str, body: &str, form_target: &str) -> Response {
     let html = format!(
         "<!doctype html><html lang=\"zh-Hant\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\
@@ -1077,7 +1077,7 @@ fn page(status: StatusCode, title: &str, body: &str, form_target: &str) -> Respo
         h.insert(header::CONTENT_SECURITY_POLICY, v);
     }
     h.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    // 不可用 no-referrer：瀏覽器會把表單的 Origin 送成 null；same-origin 同樣不會把網址帶給回呼網站
+    // Info: (20261219 - Luphia) 不可用 no-referrer：瀏覽器會把表單的 Origin 送成 null；same-origin 同樣不會把網址帶給回呼網站
     h.insert(header::REFERRER_POLICY, HeaderValue::from_static("same-origin"));
     r
 }
@@ -1086,7 +1086,7 @@ fn page(status: StatusCode, title: &str, body: &str, form_target: &str) -> Respo
 mod tests {
     use super::*;
 
-    // FR-MCP-14：CIMD 只連公開位址
+    // Info: (20261219 - Luphia) FR-MCP-14：CIMD 只連公開位址
     #[test]
     fn screens_private_addresses() {
         for ip in [
@@ -1109,7 +1109,7 @@ mod tests {
         }
     }
 
-    // FR-MCP-14：回呼網址完全比對；loopback 忽略埠號
+    // Info: (20261219 - Luphia) FR-MCP-14：回呼網址完全比對；loopback 忽略埠號
     #[test]
     fn matches_redirect_uris() {
         let reg = vec![
@@ -1131,7 +1131,7 @@ mod tests {
         assert!(redirect_origin("http://localhost:3118/callback").contains("http://localhost:*"));
     }
 
-    // FR-MCP-14：PKCE S256（RFC 7636 附錄 B 的範例）
+    // Info: (20261219 - Luphia) FR-MCP-14：PKCE S256（RFC 7636 附錄 B 的範例）
     #[test]
     fn verifies_pkce() {
         let verifier = "dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk";

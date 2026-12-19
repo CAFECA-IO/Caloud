@@ -1,4 +1,4 @@
-//! 節點權杖的本機保存（docs/07 §4：檔案權限 0600）。
+//! Info: (20261219 - Luphia) 節點權杖的本機保存（docs/07 §4：檔案權限 0600）。
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -9,7 +9,7 @@ pub struct NodeState {
     pub node_token: String,
 }
 
-/// 預設目錄：`$HOME/.caloud-agent`
+/// Info: (20261219 - Luphia) 預設目錄：`$HOME/.caloud-agent`
 pub fn default_dir() -> PathBuf {
     std::env::var_os("HOME")
         .map(PathBuf::from)
@@ -54,7 +54,7 @@ pub fn save(dir: &Path, st: &NodeState) -> anyhow::Result<()> {
 mod tests {
     use super::*;
 
-    // FR-OPS-04
+    // Info: (20261219 - Luphia) FR-OPS-04
     #[test]
     fn saves_token_privately_and_loads_it_back() {
         let dir = std::env::temp_dir().join(format!("caloud-agent-test-{}", std::process::id()));

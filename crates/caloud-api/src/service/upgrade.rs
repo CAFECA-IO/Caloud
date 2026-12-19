@@ -1,9 +1,9 @@
-//! 從管理介面更新 Runner（FR-OPS-28、FR-OPS-29，[ADR 0051](../../../../docs/adr/0051-runner-upgrade.md)）。
+//! Info: (20261219 - Luphia) 從管理介面更新 Runner（FR-OPS-28、FR-OPS-29，[ADR 0051](../../../../docs/adr/0051-runner-upgrade.md)）。
 //!
-//! 一次只更新一台：`queued`（批次排隊）→ `waiting`（等節點上進行中的工作完成）→ `running`（已送出 `upgrade`）
-//! → `done`／`failed`／`rolled_back`；`queued`、`waiting` 可取消。更新中的節點不接新工作。
-//! 新 agent 以控制面的版本重新連線且隔離自我檢查通過即完成；agent 回報失敗、換回舊版或 10 分鐘內沒有完成即失敗，
-//! 同一批次其餘節點停止。自動更新每天在設定的當地時間建立一個批次。
+//! Info: (20261219 - Luphia) 一次只更新一台：`queued`（批次排隊）→ `waiting`（等節點上進行中的工作完成）→ `running`（已送出 `upgrade`）
+//! Info: (20261219 - Luphia) → `done`／`failed`／`rolled_back`；`queued`、`waiting` 可取消。更新中的節點不接新工作。
+//! Info: (20261219 - Luphia) 新 agent 以控制面的版本重新連線且隔離自我檢查通過即完成；agent 回報失敗、換回舊版或 10 分鐘內沒有完成即失敗，
+//! Info: (20261219 - Luphia) 同一批次其餘節點停止。自動更新每天在設定的當地時間建立一個批次。
 use super::admin::{get_node, Node};
 use crate::error::{ApiError, ApiResult};
 use crate::{AppState, CurrentUser};
@@ -14,10 +14,10 @@ use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::time::Duration;
 
-/// 送出更新後多久沒有完成視為失敗（腳本最多等 3 分鐘，另含下載與套用設定）
+/// Info: (20261219 - Luphia) 送出更新後多久沒有完成視為失敗（腳本最多等 3 分鐘，另含下載與套用設定）
 pub const RUNNING_TIMEOUT_SECS: i64 = 10 * 60;
 const SWEEP_EVERY: Duration = Duration::from_secs(10);
-/// 自動更新只在設定時間後的這段時間內開始（控制面停機錯過時，隔天再做）
+/// Info: (20261219 - Luphia) 自動更新只在設定時間後的這段時間內開始（控制面停機錯過時，隔天再做）
 const AUTO_WINDOW_SECS: i64 = 3 * 3600;
 
 const ACTIVE: &str = "('queued', 'waiting', 'running')";
@@ -44,7 +44,7 @@ pub struct NodeUpgrade {
     pub finished_at: Option<i64>,
 }
 
-/// 控制面提供給 Runner 的 agent 執行檔（ADR 0018 補充）
+/// Info: (20261219 - Luphia) 控制面提供給 Runner 的 agent 執行檔（ADR 0018 補充）
 pub fn agent_binary(s: &AppState) -> Option<PathBuf> {
     if let Some(p) = &s.cfg.agent_binary {
         return Some(p.clone());
@@ -61,7 +61,7 @@ async fn agent_sha256(s: &AppState) -> Option<String> {
     (bytes.starts_with(b"\x7fELF")).then(|| hex::encode(ring::digest::digest(&ring::digest::SHA256, &bytes)))
 }
 
-/// 節點的 agent 是否與控制面同版
+/// Info: (20261219 - Luphia) 節點的 agent 是否與控制面同版
 pub fn up_to_date(specs: &NodeSpecs) -> bool {
     specs.agent_commit.as_deref() == Some(build::COMMIT)
 }
@@ -70,7 +70,7 @@ fn capable(specs: &NodeSpecs) -> bool {
     specs.capabilities.iter().any(|c| c == CAP_UPGRADE)
 }
 
-// ───────────────────────── 前置檢查 ─────────────────────────
+// Info: (20261219 - Luphia) ───────────────────────── 前置檢查 ─────────────────────────
 
 #[derive(Debug, Clone, Serialize)]
 pub struct Blocker {
@@ -91,16 +91,16 @@ pub struct Preflight {
     pub name: String,
     pub current: Option<String>,
     pub target: String,
-    /// 不能更新的原因
+    /// Info: (20261219 - Luphia) 不能更新的原因
     pub blockers: Vec<Blocker>,
-    /// 節點上進行中的工作：更新會等它們完成
+    /// Info: (20261219 - Luphia) 節點上進行中的工作：更新會等它們完成
     pub busy: Vec<String>,
-    /// 舊版 agent：在主機上手動執行的指令
+    /// Info: (20261219 - Luphia) 舊版 agent：在主機上手動執行的指令
     #[serde(skip_serializing_if = "Option::is_none")]
     pub manual_command: Option<String>,
 }
 
-/// 節點上進行中的工作（部署、驗證、遷移）；更新要等它們完成
+/// Info: (20261219 - Luphia) 節點上進行中的工作（部署、驗證、遷移）；更新要等它們完成
 pub async fn busy(s: &AppState, node: &str) -> ApiResult<Vec<String>> {
     let mut out = Vec::new();
     let deploys: Vec<(String, String)> = sqlx::query_as(
@@ -134,7 +134,7 @@ async fn active_for(s: &AppState, node: &str) -> ApiResult<Option<NodeUpgrade>> 
     .await?)
 }
 
-/// 節點是否正在更新（`running`）：不接新工作
+/// Info: (20261219 - Luphia) 節點是否正在更新（`running`）：不接新工作
 pub(crate) async fn upgrading(s: &AppState, node: &str) -> ApiResult<bool> {
     let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM node_upgrades WHERE node = ? AND status = 'running'")
         .bind(node)
@@ -186,7 +186,7 @@ async fn check(s: &AppState, n: &Node, have_agent: bool) -> ApiResult<Preflight>
     })
 }
 
-/// `GET /api/admin/nodes/{id}/upgrade`
+/// Info: (20261219 - Luphia) `GET /api/admin/nodes/{id}/upgrade`
 pub async fn preflight(s: &AppState, me: &CurrentUser, id: &str) -> ApiResult<Preflight> {
     me.require_admin()?;
     let n = get_node(s, id).await?;
@@ -240,7 +240,7 @@ fn kick(s: &AppState) {
     });
 }
 
-/// `POST /api/admin/nodes/{id}/upgrade`：有進行中的工作時等它們完成
+/// Info: (20261219 - Luphia) `POST /api/admin/nodes/{id}/upgrade`：有進行中的工作時等它們完成
 pub async fn request(s: &AppState, me: &CurrentUser, id: &str) -> ApiResult<NodeUpgrade> {
     me.require_admin()?;
     let n = get_node(s, id).await?;
@@ -267,7 +267,7 @@ pub async fn request(s: &AppState, me: &CurrentUser, id: &str) -> ApiResult<Node
     Ok(u)
 }
 
-/// 批次更新的節點順序：沒有環境的先，環境少的先，有 GPU 的最後
+/// Info: (20261219 - Luphia) 批次更新的節點順序：沒有環境的先，環境少的先，有 GPU 的最後
 async fn batch_order(s: &AppState) -> ApiResult<Vec<Node>> {
     let ids: Vec<String> = sqlx::query_scalar("SELECT id FROM nodes WHERE owner IS NULL")
         .fetch_all(&s.db)
@@ -299,7 +299,7 @@ async fn create_batch(s: &AppState, trigger: &str, by: Option<&str>) -> ApiResul
     Ok(out)
 }
 
-/// `POST /api/admin/nodes/upgrade`：依序更新全部需要更新的平臺節點
+/// Info: (20261219 - Luphia) `POST /api/admin/nodes/upgrade`：依序更新全部需要更新的平臺節點
 pub async fn request_all(s: &AppState, me: &CurrentUser) -> ApiResult<Vec<NodeUpgrade>> {
     me.require_admin()?;
     let list = create_batch(s, "batch", Some(&me.0.account)).await?;
@@ -320,7 +320,7 @@ pub async fn request_all(s: &AppState, me: &CurrentUser) -> ApiResult<Vec<NodeUp
     Ok(list)
 }
 
-/// `POST /api/admin/node-upgrades/{id}/cancel`：只能取消尚未送出的更新
+/// Info: (20261219 - Luphia) `POST /api/admin/node-upgrades/{id}/cancel`：只能取消尚未送出的更新
 pub async fn cancel(s: &AppState, me: &CurrentUser, id: &str) -> ApiResult<NodeUpgrade> {
     me.require_admin()?;
     let u = get(s, id).await?;
@@ -345,7 +345,7 @@ pub async fn cancel(s: &AppState, me: &CurrentUser, id: &str) -> ApiResult<NodeU
     get(s, id).await
 }
 
-/// `GET /api/admin/node-upgrades`：進行中的與最近 50 筆
+/// Info: (20261219 - Luphia) `GET /api/admin/node-upgrades`：進行中的與最近 50 筆
 pub async fn list(s: &AppState, me: &CurrentUser) -> ApiResult<Vec<NodeUpgrade>> {
     me.require_admin()?;
     Ok(sqlx::query_as(&format!(
@@ -355,7 +355,7 @@ pub async fn list(s: &AppState, me: &CurrentUser) -> ApiResult<Vec<NodeUpgrade>>
     .await?)
 }
 
-/// 節點列表用：進行中的或 24 小時內最近一筆
+/// Info: (20261219 - Luphia) 節點列表用：進行中的或 24 小時內最近一筆
 pub(crate) async fn latest_for(s: &AppState, node: &str) -> ApiResult<Option<NodeUpgrade>> {
     if let Some(u) = active_for(s, node).await? {
         return Ok(Some(u));
@@ -369,7 +369,7 @@ pub(crate) async fn latest_for(s: &AppState, node: &str) -> ApiResult<Option<Nod
     )
 }
 
-// ───────────────────────── 進行 ─────────────────────────
+// Info: (20261219 - Luphia) ───────────────────────── 進行 ─────────────────────────
 
 async fn finish(s: &AppState, u: &NodeUpgrade, status: &str, error: Option<&str>) -> ApiResult<()> {
     let r = sqlx::query("UPDATE node_upgrades SET status = ?, error = ?, finished_at = ? WHERE id = ? AND status = 'running'")
@@ -413,10 +413,10 @@ async fn running(s: &AppState) -> ApiResult<Option<NodeUpgrade>> {
     )
 }
 
-/// 同一時間只有一個 `advance`：背景掃描與請求後的推進同時執行時，可能各自把不同的節點送出更新
+/// Info: (20261219 - Luphia) 同一時間只有一個 `advance`：背景掃描與請求後的推進同時執行時，可能各自把不同的節點送出更新
 static ADVANCE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-/// 推進佇列：一次只有一台在更新；等待中的節點沒有進行中的工作時送出更新
+/// Info: (20261219 - Luphia) 推進佇列：一次只有一台在更新；等待中的節點沒有進行中的工作時送出更新
 pub async fn advance(s: &AppState, t: i64) -> ApiResult<()> {
     let _one = ADVANCE.lock().await;
     advance_locked(s, t).await
@@ -477,7 +477,7 @@ async fn advance_locked(s: &AppState, t: i64) -> ApiResult<()> {
             .await?;
         return Ok(());
     }
-    // 控制面重新部署後版本變了：以目前版本為目標
+    // Info: (20261219 - Luphia) 控制面重新部署後版本變了：以目前版本為目標
     if next.to_commit != build::COMMIT {
         sqlx::query("UPDATE node_upgrades SET to_commit = ? WHERE id = ?")
             .bind(build::COMMIT)
@@ -537,7 +537,7 @@ async fn advance_locked(s: &AppState, t: i64) -> ApiResult<()> {
     Ok(())
 }
 
-/// agent 回報更新已啟動或無法啟動
+/// Info: (20261219 - Luphia) agent 回報更新已啟動或無法啟動
 pub async fn on_status(s: &AppState, node: &str, id: &str, status: &str, error: Option<String>) -> ApiResult<()> {
     let Ok(u) = get(s, id).await else { return Ok(()) };
     if u.node != node || u.status != "running" {
@@ -550,7 +550,7 @@ pub async fn on_status(s: &AppState, node: &str, id: &str, status: &str, error: 
     Ok(())
 }
 
-/// agent 重新註冊：新版且自我檢查通過即完成；舊版帶著這次更新的結果時依結果結束
+/// Info: (20261219 - Luphia) agent 重新註冊：新版且自我檢查通過即完成；舊版帶著這次更新的結果時依結果結束
 pub async fn on_register(s: &AppState, node: &str, specs: &NodeSpecs) -> ApiResult<()> {
     let u: Option<NodeUpgrade> = sqlx::query_as("SELECT * FROM node_upgrades WHERE node = ? AND status = 'running'")
         .bind(node)
@@ -572,12 +572,12 @@ pub async fn on_register(s: &AppState, node: &str, specs: &NodeSpecs) -> ApiResu
     Ok(())
 }
 
-// ───────────────────────── 自動更新 ─────────────────────────
+// Info: (20261219 - Luphia) ───────────────────────── 自動更新 ─────────────────────────
 
 #[derive(Debug, Clone, Serialize, Deserialize, sqlx::FromRow)]
 pub struct Settings {
     pub auto_enabled: bool,
-    /// 當地時間 `HH:MM`
+    /// Info: (20261219 - Luphia) 當地時間 `HH:MM`
     pub auto_time: String,
     pub utc_offset_minutes: i64,
     pub last_auto_date: Option<String>,
@@ -591,7 +591,7 @@ async fn settings(s: &AppState) -> ApiResult<Settings> {
     )
 }
 
-/// `GET /api/admin/upgrade-settings`
+/// Info: (20261219 - Luphia) `GET /api/admin/upgrade-settings`
 pub async fn get_settings(s: &AppState, me: &CurrentUser) -> ApiResult<Settings> {
     me.require_admin()?;
     settings(s).await
@@ -605,7 +605,7 @@ pub struct SettingsBody {
     pub utc_offset_minutes: Option<i64>,
 }
 
-/// `HH:MM` → 當天第幾分鐘
+/// Info: (20261219 - Luphia) `HH:MM` → 當天第幾分鐘
 pub fn parse_time(v: &str) -> Option<i64> {
     if v.len() != 5 {
         return None;
@@ -615,7 +615,7 @@ pub fn parse_time(v: &str) -> Option<i64> {
     ((0..24).contains(&h) && (0..60).contains(&m)).then_some(h * 60 + m)
 }
 
-/// `PUT /api/admin/upgrade-settings`
+/// Info: (20261219 - Luphia) `PUT /api/admin/upgrade-settings`
 pub async fn set_settings(s: &AppState, me: &CurrentUser, b: SettingsBody) -> ApiResult<Settings> {
     me.require_admin()?;
     if parse_time(&b.auto_time).is_none() {
@@ -643,11 +643,11 @@ pub async fn set_settings(s: &AppState, me: &CurrentUser, b: SettingsBody) -> Ap
     settings(s).await
 }
 
-/// 當地日期（YYYY-MM-DD）與當天第幾秒
+/// Info: (20261219 - Luphia) 當地日期（YYYY-MM-DD）與當天第幾秒
 pub fn local_day(t: i64, offset_minutes: i64) -> (String, i64) {
     let local = t + offset_minutes * 60;
     let days = local.div_euclid(86_400);
-    // Howard Hinnant 的 civil_from_days
+    // Info: (20261219 - Luphia) Howard Hinnant 的 civil_from_days
     let z = days + 719_468;
     let era = z.div_euclid(146_097);
     let doe = z - era * 146_097;
@@ -660,7 +660,7 @@ pub fn local_day(t: i64, offset_minutes: i64) -> (String, i64) {
     (format!("{y:04}-{m:02}-{d:02}"), local.rem_euclid(86_400))
 }
 
-/// 到了設定時間（之後 3 小時內）且今天還沒做過：建立自動更新批次
+/// Info: (20261219 - Luphia) 到了設定時間（之後 3 小時內）且今天還沒做過：建立自動更新批次
 pub async fn auto(s: &AppState, t: i64) -> ApiResult<Option<usize>> {
     let st = settings(s).await?;
     let Some(at) = parse_time(&st.auto_time) else { return Ok(None) };
@@ -694,7 +694,7 @@ pub async fn auto(s: &AppState, t: i64) -> ApiResult<Option<usize>> {
     Ok(Some(list.len()))
 }
 
-/// 控制面重新啟動：送出中的更新無法確認是否完成，由 `advance` 依節點回報的版本判斷（逾時則失敗）
+/// Info: (20261219 - Luphia) 控制面重新啟動：送出中的更新無法確認是否完成，由 `advance` 依節點回報的版本判斷（逾時則失敗）
 pub fn spawn(s: AppState) {
     tokio::spawn(async move {
         let mut tick = tokio::time::interval(SWEEP_EVERY);
@@ -715,7 +715,7 @@ pub fn spawn(s: AppState) {
 mod tests {
     use super::*;
 
-    // FR-OPS-29：當地時間與日期
+    // Info: (20261219 - Luphia) FR-OPS-29：當地時間與日期
     #[test]
     fn local_time_and_date() {
         assert_eq!(parse_time("03:00"), Some(180));
@@ -723,7 +723,7 @@ mod tests {
         assert_eq!(parse_time("3:00"), None);
         assert_eq!(parse_time("24:00"), None);
         assert_eq!(parse_time("ab:cd"), None);
-        // 2026-12-13T19:00:00Z = 台北 2026-12-14 03:00
+        // Info: (20261219 - Luphia) 2026-12-13T19:00:00Z = 台北 2026-12-14 03:00
         let t = 1_797_188_400;
         assert_eq!(local_day(t, 480), ("2026-12-14".to_string(), 3 * 3600));
         assert_eq!(local_day(t, 0).0, "2026-12-13");

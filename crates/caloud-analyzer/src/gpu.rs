@@ -1,16 +1,16 @@
-//! GPU 偵測（FR-ENV-13，ADR 0022）
+//! Info: (20261219 - Luphia) GPU 偵測（FR-ENV-13，ADR 0022）
 //!
-//! - compose 已宣告 GPU：說明顯示記憶體需求或獨占一張卡（ADR 0047）；
-//! - 解析器產生的 compose（Dockerfile、語言範本）：依 CUDA 基底映像與 GPU 依賴加上 GPU 宣告，列為低信心待確認；
-//! - 用戶自己的 compose 沒宣告但有訊號：建議自行加上，不修改用戶檔案。
+//! Info: (20261219 - Luphia) - compose 已宣告 GPU：說明顯示記憶體需求或獨占一張卡（ADR 0047）；
+//! Info: (20261219 - Luphia) - 解析器產生的 compose（Dockerfile、語言範本）：依 CUDA 基底映像與 GPU 依賴加上 GPU 宣告，列為低信心待確認；
+//! Info: (20261219 - Luphia) - 用戶自己的 compose 沒宣告但有訊號：建議自行加上，不修改用戶檔案。
 use crate::{build_dockerfile, runtime, Confidence, Ctx, Evidence, Source};
 use serde_yaml::{Mapping, Value};
 
-/// GPU 依賴（套件名稱或前綴）
+/// Info: (20261219 - Luphia) GPU 依賴（套件名稱或前綴）
 const GPU_DEPS: &[&str] = &["onnxruntime-gpu", "onnxruntime-node-gpu", "@tensorflow/tfjs-node-gpu"];
 const GPU_DEP_PREFIXES: &[&str] = &["cupy-cuda"];
 
-/// Dockerfile 的 `FROM` 是否為 CUDA 基底映像
+/// Info: (20261219 - Luphia) Dockerfile 的 `FROM` 是否為 CUDA 基底映像
 pub(crate) fn cuda_base(line: &str) -> bool {
     let l = line.trim().to_ascii_lowercase();
     let Some(rest) = l.strip_prefix("from ") else { return false };
@@ -21,7 +21,7 @@ pub(crate) fn cuda_base(line: &str) -> bool {
         || (image.starts_with("tensorflow/tensorflow") && image.contains("gpu"))
 }
 
-/// 服務是否已宣告 GPU
+/// Info: (20261219 - Luphia) 服務是否已宣告 GPU
 pub(crate) fn declared(svc: &Mapping) -> bool {
     svc.get("deploy")
         .and_then(|d| d.get("resources"))
@@ -60,7 +60,7 @@ pub(crate) fn apply(cx: &mut Ctx, doc: &mut Value, source: &Source, compose_dir:
     for (name, svc) in svcs.iter_mut() {
         let name = name.as_str().unwrap_or_default().to_string();
         let Some(svc) = svc.as_mapping_mut() else { continue };
-        // FR-ENV-21：顯示記憶體宣告（ADR 0047）
+        // Info: (20261219 - Luphia) FR-ENV-21：顯示記憶體宣告（ADR 0047）
         let memory = caloud_orchestrator::sandbox::gpu_memory_mb(&name, &Value::Mapping(svc.clone()));
         if declared(svc) {
             let text = match &memory {
@@ -88,7 +88,7 @@ pub(crate) fn apply(cx: &mut Ctx, doc: &mut Value, source: &Source, compose_dir:
         if !svc.contains_key("build") || svc.contains_key("profiles") {
             continue;
         }
-        // 訊號：Dockerfile 的 CUDA 基底映像；語言依賴只算在第一個 App 服務
+        // Info: (20261219 - Luphia) 訊號：Dockerfile 的 CUDA 基底映像；語言依賴只算在第一個 App 服務
         let mut ev = Vec::new();
         let mut what = Vec::new();
         if let Some((file, text)) = build_dockerfile(cx, svc, compose_dir) {

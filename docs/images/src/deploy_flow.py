@@ -26,7 +26,7 @@ s.rect(180, 190, 240, 34, "warnbg", 6)
 s.text(300, 212, "不合規 → 400，指出 service 與欄位", "s warn", 11, "middle")
 s.line([(300, 176), (300, 190)], "ln")
 
-# 轉發
+# Info: (20261219 - Luphia) 轉發
 s.text(24, 262, "轉發", "b m", 13)
 y = 276
 s.rect(24, y, 160, 64, "box"); s.text(40, y + 27, "訪客", "b", 13); s.text(40, y + 48, "blog.example.com", "m s mono", 11)

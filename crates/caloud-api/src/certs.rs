@@ -1,9 +1,9 @@
-//! 憑證管理背景任務（ADR 0016，FR-OPS-10、FR-DOM-05）。
+//! Info: (20261219 - Luphia) 憑證管理背景任務（ADR 0016，FR-OPS-10、FR-DOM-05）。
 //!
-//! - 網域池設有 Cloudflare 權杖 → `root`＋`*.root` 一張（DNS-01）
-//! - 已驗證、非直通、綁定運作中 App 的網域 → 每個網域一張（HTTP-01）
-//! - 每 6 小時掃描；路由表變動或網域池變更時也會觸發
-//! - 到期前 30 天續簽；失敗退避 1 小時起、每次加倍、最多 24 小時；一次只處理一張
+//! Info: (20261219 - Luphia) - 網域池設有 Cloudflare 權杖 → `root`＋`*.root` 一張（DNS-01）
+//! Info: (20261219 - Luphia) - 已驗證、非直通、綁定運作中 App 的網域 → 每個網域一張（HTTP-01）
+//! Info: (20261219 - Luphia) - 每 6 小時掃描；路由表變動或網域池變更時也會觸發
+//! Info: (20261219 - Luphia) - 到期前 30 天續簽；失敗退避 1 小時起、每次加倍、最多 24 小時；一次只處理一張
 use crate::cloudflare::Cloudflare;
 use crate::AppState;
 use caloud_core::db::audit;
@@ -21,10 +21,10 @@ const SCAN_EVERY: Duration = Duration::from_secs(6 * 3600);
 const RENEW_BEFORE: i64 = 30 * 86400;
 const BACKOFF_MIN: i64 = 3600;
 const BACKOFF_MAX: i64 = 86400;
-/// 用途：Cloudflare 權杖的 AAD（`caloud_core::secret`）
+/// Info: (20261219 - Luphia) 用途：Cloudflare 權杖的 AAD（`caloud_core::secret`）
 pub const TOKEN_PURPOSE: &str = "cloudflare_token";
 
-/// 需要的一張憑證
+/// Info: (20261219 - Luphia) 需要的一張憑證
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Want {
     pub name: String,
@@ -47,7 +47,7 @@ impl Kind {
     }
 }
 
-/// `GET /api/admin/certificates`
+/// Info: (20261219 - Luphia) `GET /api/admin/certificates`
 #[derive(Debug, Serialize)]
 pub struct Certificate {
     pub name: String,
@@ -63,7 +63,7 @@ pub struct Certificate {
     pub updated_at: i64,
 }
 
-/// 啟動：載入既有憑證檔，背景掃描
+/// Info: (20261219 - Luphia) 啟動：載入既有憑證檔，背景掃描
 pub fn spawn(s: AppState) {
     s.certs.load_dir(&cert_dir(&s.cfg.data_dir, s.cfg.acme_staging));
     let changed = s.routes.changed();
@@ -75,7 +75,7 @@ pub fn spawn(s: AppState) {
             tokio::select! {
                 _ = tokio::time::sleep(SCAN_EVERY) => {}
                 _ = changed.notified() => {
-                    // 合併短時間內的多次變動
+                    // Info: (20261219 - Luphia) 合併短時間內的多次變動
                     tokio::time::sleep(Duration::from_secs(2)).await;
                 }
             }
@@ -83,12 +83,12 @@ pub fn spawn(s: AppState) {
     });
 }
 
-/// 網域池權杖設定後等，要求立即重新檢查
+/// Info: (20261219 - Luphia) 網域池權杖設定後等，要求立即重新檢查
 pub fn kick(s: &AppState) {
     s.routes.changed().notify_one();
 }
 
-/// 目前應該有的憑證
+/// Info: (20261219 - Luphia) 目前應該有的憑證
 pub async fn wanted(s: &AppState) -> anyhow::Result<Vec<Want>> {
     let mut out = Vec::new();
     let pools: Vec<(String,)> = sqlx::query_as(
@@ -103,7 +103,7 @@ pub async fn wanted(s: &AppState) -> anyhow::Result<Vec<Want>> {
             kind: Kind::Dns01,
         });
     }
-    // ADR 0017：管理介面網域（系統路由）以 HTTP-01 申請
+    // Info: (20261219 - Luphia) ADR 0017：管理介面網域（系統路由）以 HTTP-01 申請
     if let Some(host) = s.cfg.public_host() {
         if !out.iter().any(|w| covers(&w.names, &host)) {
             out.push(Want {
@@ -130,7 +130,7 @@ pub async fn wanted(s: &AppState) -> anyhow::Result<Vec<Want>> {
     .fetch_all(&s.db)
     .await?;
     for (host,) in domains {
-        // 已由網域池 wildcard 或其他項目涵蓋的不另外申請
+        // Info: (20261219 - Luphia) 已由網域池 wildcard 或其他項目涵蓋的不另外申請
         if out.iter().any(|w| covers(&w.names, &host)) {
             continue;
         }
@@ -184,11 +184,11 @@ pub async fn list(s: &AppState) -> anyhow::Result<Vec<Certificate>> {
         .collect())
 }
 
-/// 掃描一次並處理需要簽發的憑證（背景任務與測試共用）
+/// Info: (20261219 - Luphia) 掃描一次並處理需要簽發的憑證（背景任務與測試共用）
 pub async fn scan(s: &AppState) -> anyhow::Result<()> {
     let wants = wanted(s).await?;
     let rows = list(s).await?;
-    // 不再需要的憑證：移除紀錄、記憶體與檔案
+    // Info: (20261219 - Luphia) 不再需要的憑證：移除紀錄、記憶體與檔案
     for r in rows.iter().filter(|r| !wants.iter().any(|w| w.name == r.name)) {
         sqlx::query("DELETE FROM certificates WHERE name = ?")
             .bind(&r.name)
@@ -236,7 +236,7 @@ pub async fn scan(s: &AppState) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// 沒有紀錄、名稱改變、不是 issued、換了 staging／production、快到期或記憶體裡沒有 → 要簽
+/// Info: (20261219 - Luphia) 沒有紀錄、名稱改變、不是 issued、換了 staging／production、快到期或記憶體裡沒有 → 要簽
 fn needs_issue(s: &AppState, w: &Want, row: Option<&Certificate>, t: i64) -> bool {
     let Some(r) = row else { return true };
     r.names != w.names
@@ -288,7 +288,7 @@ async fn set_domain_status(s: &AppState, w: &Want, status: &str) {
     }
 }
 
-// ───────────────────────── ACME ─────────────────────────
+// Info: (20261219 - Luphia) ───────────────────────── ACME ─────────────────────────
 
 fn directory(s: &AppState) -> String {
     if let Some(d) = &s.cfg.acme_directory {
@@ -315,7 +315,7 @@ fn acme_dir(s: &AppState) -> PathBuf {
         .join(if s.cfg.acme_staging { "staging" } else { "production" })
 }
 
-/// 讀取或建立 ACME 帳號（金鑰檔權限 0600）
+/// Info: (20261219 - Luphia) 讀取或建立 ACME 帳號（金鑰檔權限 0600）
 async fn account(s: &AppState, email: &str) -> anyhow::Result<Account> {
     let path = acme_dir(s).join("account.json");
     if let Ok(raw) = std::fs::read_to_string(&path) {
@@ -338,7 +338,7 @@ async fn account(s: &AppState, email: &str) -> anyhow::Result<Account> {
     Ok(account)
 }
 
-/// 寫檔，權限 0600
+/// Info: (20261219 - Luphia) 寫檔，權限 0600
 fn write_private(path: &Path, content: &str) -> anyhow::Result<()> {
     use std::io::Write;
     if let Some(dir) = path.parent() {
@@ -354,19 +354,19 @@ fn write_private(path: &Path, content: &str) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// 一個 challenge 的設定資料
+/// Info: (20261219 - Luphia) 一個 challenge 的設定資料
 struct Pending {
-    /// 不含 `*.` 的網域
+    /// Info: (20261219 - Luphia) 不含 `*.` 的網域
     domain: String,
     token: String,
     key_auth: String,
     dns_value: String,
 }
 
-/// 已設定的 challenge 回應，結束時清除
+/// Info: (20261219 - Luphia) 已設定的 challenge 回應，結束時清除
 #[derive(Default)]
 struct Cleanup {
-    txt: Vec<(String, String)>, // (zone id, record id)
+    txt: Vec<(String, String)>, // Info: (20261219 - Luphia) (zone id, record id)
     tokens: Vec<String>,
 }
 
@@ -408,7 +408,7 @@ async fn issue(s: &AppState, w: &Want, email: &str) -> anyhow::Result<i64> {
 
     let mut cleanup = Cleanup::default();
     let r = respond_and_finalize(s, w, &mut order, &pending, &mut cleanup).await;
-    // 不論成功與否都清除 challenge 回應
+    // Info: (20261219 - Luphia) 不論成功與否都清除 challenge 回應
     for t in &cleanup.tokens {
         s.routes.remove_acme_challenge(t);
     }
@@ -437,7 +437,7 @@ async fn issue(s: &AppState, w: &Want, email: &str) -> anyhow::Result<i64> {
     Ok(not_after)
 }
 
-/// 設定 challenge 回應 → set_ready → 等待 → finalize，回傳（憑證鏈, 私鑰）
+/// Info: (20261219 - Luphia) 設定 challenge 回應 → set_ready → 等待 → finalize，回傳（憑證鏈, 私鑰）
 async fn respond_and_finalize(
     s: &AppState,
     w: &Want,
@@ -498,7 +498,7 @@ async fn respond_and_finalize(
     Ok((chain, key))
 }
 
-/// 盡量取得各 challenge 的錯誤訊息
+/// Info: (20261219 - Luphia) 盡量取得各 challenge 的錯誤訊息
 async fn challenge_errors(order: &mut instant_acme::Order) -> String {
     let mut out = Vec::new();
     let mut auths = order.authorizations();
@@ -518,7 +518,7 @@ async fn challenge_errors(order: &mut instant_acme::Order) -> String {
     }
 }
 
-/// 以 DoH 確認 TXT 已可查到（最多 3 分鐘）
+/// Info: (20261219 - Luphia) 以 DoH 確認 TXT 已可查到（最多 3 分鐘）
 async fn wait_txt(s: &AppState, pending: &[Pending]) -> anyhow::Result<()> {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(180);
     loop {
@@ -559,7 +559,7 @@ async fn txt_visible(s: &AppState, name: &str, value: &str) -> bool {
         .is_some_and(|a| a.iter().any(|r| r["data"].as_str().is_some_and(|t| t.trim_matches('"') == value)))
 }
 
-/// 解開網域池的 Cloudflare 權杖，回傳（權杖, zone id）
+/// Info: (20261219 - Luphia) 解開網域池的 Cloudflare 權杖，回傳（權杖, zone id）
 pub(crate) async fn pool_token(s: &AppState, root: &str) -> anyhow::Result<(String, String)> {
     let key = s
         .master_key

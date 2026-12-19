@@ -1,24 +1,24 @@
-//! 平臺環境沙箱（FR-OPS-11、ADR 0015）：每個環境以 gVisor 執行，獨立的 `cld<索引>` bridge 與固定網段。
+//! Info: (20261219 - Luphia) 平臺環境沙箱（FR-OPS-11、ADR 0015）：每個環境以 gVisor 執行，獨立的 `cld<索引>` bridge 與固定網段。
 //!
-//! gVisor 下 Docker 內建 DNS 不能用，所以服務使用固定 IP，名稱以 `extra_hosts` 寫入，
-//! 並掛載 agent 產生的 `resolv.conf`。控制面與 agent 共用這裡的計算，結果一致。
+//! Info: (20261219 - Luphia) gVisor 下 Docker 內建 DNS 不能用，所以服務使用固定 IP，名稱以 `extra_hosts` 寫入，
+//! Info: (20261219 - Luphia) 並掛載 agent 產生的 `resolv.conf`。控制面與 agent 共用這裡的計算，結果一致。
 use crate::policy::ValidatedCompose;
 use serde_yaml::value::{Tag, TaggedValue};
 use serde_yaml::{Mapping, Value};
 use std::net::Ipv4Addr;
 
-/// gVisor runtime 在 daemon.json 的名稱
+/// Info: (20261219 - Luphia) gVisor runtime 在 daemon.json 的名稱
 pub const RUNTIME: &str = "runsc";
-/// GPU 服務的 runtime：同一個 runsc，帶 `--nvproxy`（ADR 0022）
+/// Info: (20261219 - Luphia) GPU 服務的 runtime：同一個 runsc，帶 `--nvproxy`（ADR 0022）
 pub const RUNTIME_GPU: &str = "runsc-gpu";
-/// GPU 以 CDI 裝置掛入（`runner-setup.sh` 產生 `/etc/cdi/caloud-gpu.json`，ADR 0022）
+/// Info: (20261219 - Luphia) GPU 以 CDI 裝置掛入（`runner-setup.sh` 產生 `/etc/cdi/caloud-gpu.json`，ADR 0022）
 pub const GPU_DEVICE: &str = "caloud.dev/gpu=all";
-/// 注入 GPU 服務的配置量（MB，ADR 0047）
+/// Info: (20261219 - Luphia) 注入 GPU 服務的配置量（MB，ADR 0047）
 pub const GPU_MEMORY_VAR: &str = "CALOUD_GPU_MEMORY_MB";
-/// `x-caloud.gpu_memory` 的下限（MB，ADR 0047）
+/// Info: (20261219 - Luphia) `x-caloud.gpu_memory` 的下限（MB，ADR 0047）
 pub const MIN_GPU_MEMORY_MB: u64 = 256;
 
-/// 分到第 `index` 張卡時的 CDI 裝置（`nvidia-ctk cdi generate` 預設以索引命名，ADR 0047）
+/// Info: (20261219 - Luphia) 分到第 `index` 張卡時的 CDI 裝置（`nvidia-ctk cdi generate` 預設以索引命名，ADR 0047）
 pub fn gpu_device(index: Option<u32>) -> String {
     match index {
         Some(i) => format!("caloud.dev/gpu={i}"),
@@ -26,7 +26,7 @@ pub fn gpu_device(index: Option<u32>) -> String {
     }
 }
 
-/// 服務宣告的顯示記憶體（`x-caloud.gpu_memory`，FR-ENV-21，ADR 0047）：沒有宣告為 None，格式錯誤回傳說明
+/// Info: (20261219 - Luphia) 服務宣告的顯示記憶體（`x-caloud.gpu_memory`，FR-ENV-21，ADR 0047）：沒有宣告為 None，格式錯誤回傳說明
 pub fn gpu_memory_mb(name: &str, svc: &Value) -> Result<Option<u64>, String> {
     let Some(v) = svc.get("x-caloud").and_then(|x| x.get("gpu_memory")) else {
         return Ok(None);
@@ -40,7 +40,7 @@ pub fn gpu_memory_mb(name: &str, svc: &Value) -> Result<Option<u64>, String> {
     }
 }
 
-/// 每個 GPU 服務宣告的顯示記憶體（依 compose 順序，ADR 0047）
+/// Info: (20261219 - Luphia) 每個 GPU 服務宣告的顯示記憶體（依 compose 順序，ADR 0047）
 pub fn gpu_memory(compose: &ValidatedCompose) -> Result<Vec<(String, Option<u64>)>, String> {
     compose
         .services
@@ -50,12 +50,12 @@ pub fn gpu_memory(compose: &ValidatedCompose) -> Result<Vec<(String, Option<u64>
         .collect()
 }
 
-/// 是否有服務宣告 GPU（ADR 0022）
+/// Info: (20261219 - Luphia) 是否有服務宣告 GPU（ADR 0022）
 pub fn needs_gpu(compose: &ValidatedCompose) -> bool {
     !compose.gpu_services.is_empty()
 }
 
-/// 未經政策檢查的 compose 是否有服務宣告 GPU（agent 端用；compose 已由控制面檢查過）
+/// Info: (20261219 - Luphia) 未經政策檢查的 compose 是否有服務宣告 GPU（agent 端用；compose 已由控制面檢查過）
 pub fn declares_gpu(yaml: &str) -> bool {
     serde_yaml::from_str::<Value>(yaml)
         .ok()
@@ -71,7 +71,7 @@ pub fn declares_gpu(yaml: &str) -> bool {
         })
 }
 
-/// 清掉用戶的 GPU 宣告（Docker 的 `--gpus` 要重啟 daemon 才能用），改由 CDI 裝置掛入所有 GPU（分時共用）
+/// Info: (20261219 - Luphia) 清掉用戶的 GPU 宣告（Docker 的 `--gpus` 要重啟 daemon 才能用），改由 CDI 裝置掛入所有 GPU（分時共用）
 fn reset(v: Value) -> Value {
     Value::Tagged(Box::new(TaggedValue {
         tag: Tag::new("reset"),
@@ -79,7 +79,7 @@ fn reset(v: Value) -> Value {
     }))
 }
 
-/// override 的 `deploy`：GPU 改以 CDI 裝置掛入（移除 reservations.devices）；移除原本的 resources.limits
+/// Info: (20261219 - Luphia) override 的 `deploy`：GPU 改以 CDI 裝置掛入（移除 reservations.devices）；移除原本的 resources.limits
 fn deploy_override(gpu: bool, reset_limits: bool) -> Value {
     let mut resources = Mapping::new();
     if gpu {
@@ -94,22 +94,22 @@ fn deploy_override(gpu: bool, reset_limits: bool) -> Value {
     deploy.insert("resources".into(), Value::Mapping(resources));
     Value::Mapping(deploy)
 }
-/// 環境網段的索引上限（`10.240.0.0/12` 共 4096 個 /24）
+/// Info: (20261219 - Luphia) 環境網段的索引上限（`10.240.0.0/12` 共 4096 個 /24）
 pub const MAX_INDEX: u16 = 4095;
-/// 保留給自我檢查探測環境的索引（控制面不配置）
+/// Info: (20261219 - Luphia) 保留給自我檢查探測環境的索引（控制面不配置）
 pub const PROBE_INDEXES: [u16; 2] = [4094, 4095];
-/// 控制面可配置的最大索引
+/// Info: (20261219 - Luphia) 控制面可配置的最大索引
 pub const MAX_ALLOC_INDEX: u16 = 4093;
-/// 環境內服務的固定 IP 從 `.10` 起
+/// Info: (20261219 - Luphia) 環境內服務的固定 IP 從 `.10` 起
 const FIRST_HOST: u8 = 10;
-/// 環境內最多服務數（.10–.253）
+/// Info: (20261219 - Luphia) 環境內最多服務數（.10–.253）
 pub const MAX_SERVICES: usize = 122;
-/// 藍綠的 slot B（ADR 0031）：IP 從 `FIRST_HOST + MAX_SERVICES` 起
+/// Info: (20261219 - Luphia) 藍綠的 slot B（ADR 0031）：IP 從 `FIRST_HOST + MAX_SERVICES` 起
 const SLOT_B_OFFSET: u8 = MAX_SERVICES as u8;
-/// override 中環境網路的鍵
+/// Info: (20261219 - Luphia) override 中環境網路的鍵
 const NET_KEY: &str = "caloud_env";
 
-/// 一個環境的網段
+/// Info: (20261219 - Luphia) 一個環境的網段
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EnvNet {
     pub index: u16,
@@ -124,7 +124,7 @@ impl EnvNet {
         (240 + (self.index >> 8) as u8, (self.index & 0xff) as u8)
     }
 
-    /// 例：索引 0 → `10.240.0.0/24`，索引 300 → `10.241.44.0/24`
+    /// Info: (20261219 - Luphia) 例：索引 0 → `10.240.0.0/24`，索引 300 → `10.241.44.0/24`
     pub fn subnet(&self) -> String {
         let (b, c) = self.octets();
         format!("10.{b}.{c}.0/24")
@@ -135,12 +135,12 @@ impl EnvNet {
         Ipv4Addr::new(10, b, c, 1)
     }
 
-    /// Linux 介面名稱（≤ 15 字元），防火牆以 `cld+` 比對
+    /// Info: (20261219 - Luphia) Linux 介面名稱（≤ 15 字元），防火牆以 `cld+` 比對
     pub fn bridge(&self) -> String {
         format!("cld{:x}", self.index)
     }
 
-    /// 第 n 個服務（從 0 起）的固定 IP
+    /// Info: (20261219 - Luphia) 第 n 個服務（從 0 起）的固定 IP
     pub fn service_ip(&self, n: usize) -> Option<Ipv4Addr> {
         (n < MAX_SERVICES).then(|| {
             let (b, c) = self.octets();
@@ -148,7 +148,7 @@ impl EnvNet {
         })
     }
 
-    /// 藍綠 slot B 中第 n 個服務的固定 IP（ADR 0031）
+    /// Info: (20261219 - Luphia) 藍綠 slot B 中第 n 個服務的固定 IP（ADR 0031）
     pub fn service_ip_b(&self, n: usize) -> Option<Ipv4Addr> {
         (n < MAX_SERVICES).then(|| {
             let (b, c) = self.octets();
@@ -157,13 +157,13 @@ impl EnvNet {
     }
 }
 
-/// 每個服務的資源上限
+/// Info: (20261219 - Luphia) 每個服務的資源上限
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Limits {
     pub cpus: f64,
     pub memory_mb: u64,
     pub pids: u32,
-    /// GPU 服務分到的卡與配置量（ADR 0047）；None 掛全部的卡
+    /// Info: (20261219 - Luphia) GPU 服務分到的卡與配置量（ADR 0047）；None 掛全部的卡
     pub gpu: Option<(u32, u64)>,
 }
 
@@ -178,7 +178,7 @@ impl Default for Limits {
     }
 }
 
-/// compose 中服務宣告的資源（ADR 0025）
+/// Info: (20261219 - Luphia) compose 中服務宣告的資源（ADR 0025）
 #[derive(Debug, Clone, PartialEq)]
 pub struct Declared {
     pub service: String,
@@ -186,7 +186,7 @@ pub struct Declared {
     pub cpus: Option<f64>,
 }
 
-/// `12g`、`512m`、`1.5G`、`1073741824` → MB（無條件捨去）
+/// Info: (20261219 - Luphia) `12g`、`512m`、`1.5G`、`1073741824` → MB（無條件捨去）
 pub fn parse_memory_mb(v: &Value) -> Option<u64> {
     let bytes = match v {
         Value::Number(n) => n.as_f64()?,
@@ -219,7 +219,7 @@ fn parse_cpus(v: &Value) -> Option<f64> {
     (c.is_finite() && c >= 0.0).then_some(c)
 }
 
-/// 各服務在 compose 宣告的記憶體與 CPU（`mem_limit`／`cpus` 或 `deploy.resources.limits`，兩者皆有取較小值）
+/// Info: (20261219 - Luphia) 各服務在 compose 宣告的記憶體與 CPU（`mem_limit`／`cpus` 或 `deploy.resources.limits`，兩者皆有取較小值）
 pub fn declared_limits(compose: &ValidatedCompose) -> Vec<Declared> {
     let min_opt = |a: Option<f64>, b: Option<f64>| match (a, b) {
         (Some(x), Some(y)) => Some(x.min(y)),
@@ -249,12 +249,12 @@ pub fn declared_limits(compose: &ValidatedCompose) -> Vec<Declared> {
         .collect()
 }
 
-/// 環境的 compose project 名稱
+/// Info: (20261219 - Luphia) 環境的 compose project 名稱
 pub fn project(env_id: &str) -> String {
     format!("caloud-env-{env_id}")
 }
 
-/// M4 的環境只接受 image（建置在 M6）
+/// Info: (20261219 - Luphia) M4 的環境只接受 image（建置在 M6）
 pub fn check_image_only(compose: &ValidatedCompose) -> Result<(), String> {
     for name in &compose.services {
         let svc = &compose.doc["services"][name.as_str()];
@@ -271,7 +271,7 @@ pub fn check_image_only(compose: &ValidatedCompose) -> Result<(), String> {
     Ok(())
 }
 
-/// 服務名稱與固定 IP（依 compose 中的順序）
+/// Info: (20261219 - Luphia) 服務名稱與固定 IP（依 compose 中的順序）
 pub fn service_ips(compose: &ValidatedCompose, net: &EnvNet) -> Vec<(String, Ipv4Addr)> {
     compose
         .services
@@ -288,13 +288,13 @@ fn overriding(v: Value) -> Value {
     }))
 }
 
-/// 產生環境的 override：gVisor、只接環境網路、固定 IP、名稱解析、資源上限
+/// Info: (20261219 - Luphia) 產生環境的 override：gVisor、只接環境網路、固定 IP、名稱解析、資源上限
 pub fn env_override(env_id: &str, compose: &ValidatedCompose, net: &EnvNet, limits: Limits) -> Result<String, String> {
     env_override_with(env_id, compose, net, limits, &[])
 }
 
-/// 同 [`env_override`]，並在 `inject` 列出的服務加上 `environment: [名稱…]`（只有名稱，值由
-/// `docker compose` 的行程環境變數提供，ADR 0019）
+/// Info: (20261219 - Luphia) 同 [`env_override`]，並在 `inject` 列出的服務加上 `environment: [名稱…]`（只有名稱，值由
+/// Info: (20261219 - Luphia) `docker compose` 的行程環境變數提供，ADR 0019）
 pub fn env_override_with(
     env_id: &str,
     compose: &ValidatedCompose,
@@ -305,7 +305,7 @@ pub fn env_override_with(
     env_override_limits(env_id, compose, net, limits, &[], inject)
 }
 
-/// 同 [`env_override_with`]，`per_service` 列出的服務改用各自的上限（ADR 0025）
+/// Info: (20261219 - Luphia) 同 [`env_override_with`]，`per_service` 列出的服務改用各自的上限（ADR 0025）
 pub fn env_override_limits(
     env_id: &str,
     compose: &ValidatedCompose,
@@ -317,7 +317,7 @@ pub fn env_override_limits(
     env_override_slot(env_id, compose, net, limits, per_service, inject, None)
 }
 
-/// 藍綠（ADR 0031）：服務名稱與 IP；`slot_b` 為建置的服務時，它們改用 slot B 的 IP
+/// Info: (20261219 - Luphia) 藍綠（ADR 0031）：服務名稱與 IP；`slot_b` 為建置的服務時，它們改用 slot B 的 IP
 pub fn slot_ips(compose: &ValidatedCompose, net: &EnvNet, slot_b: Option<&[String]>) -> Vec<(String, Ipv4Addr)> {
     compose
         .services
@@ -330,8 +330,8 @@ pub fn slot_ips(compose: &ValidatedCompose, net: &EnvNet, slot_b: Option<&[Strin
         .collect()
 }
 
-/// 同 [`env_override_limits`]。`slot_b` 有值時產生 slot B 的 override（ADR 0031）：只含這些建置的服務、
-/// 使用 slot B 的 IP、接上主專案已建立的環境網路（external）
+/// Info: (20261219 - Luphia) 同 [`env_override_limits`]。`slot_b` 有值時產生 slot B 的 override（ADR 0031）：只含這些建置的服務、
+/// Info: (20261219 - Luphia) 使用 slot B 的 IP、接上主專案已建立的環境網路（external）
 pub fn env_override_slot(
     env_id: &str,
     compose: &ValidatedCompose,
@@ -350,7 +350,7 @@ pub fn env_override_slot(
         let mut svc = Mapping::new();
         let limits = per_service.iter().find(|(s, _)| s == name).map(|(_, l)| *l).unwrap_or(limits);
         let gpu = compose.gpu_services.contains(name);
-        // 原本的 deploy.resources.limits 由 mem_limit／cpus 取代，避免兩者不一致（ADR 0025）
+        // Info: (20261219 - Luphia) 原本的 deploy.resources.limits 由 mem_limit／cpus 取代，避免兩者不一致（ADR 0025）
         let had_limits = orig
             .get("deploy")
             .and_then(|d| d.get("resources"))
@@ -361,7 +361,7 @@ pub fn env_override_slot(
         }
         if gpu {
             svc.insert("runtime".into(), RUNTIME_GPU.into());
-            // ADR 0047：只掛分到的那張卡
+            // Info: (20261219 - Luphia) ADR 0047：只掛分到的那張卡
             svc.insert(
                 "devices".into(),
                 Value::Sequence(vec![gpu_device(limits.gpu.map(|(i, _)| i)).into()]),
@@ -373,7 +373,7 @@ pub fn env_override_slot(
         addr.insert("ipv4_address".into(), ip.to_string().into());
         let mut nets = Mapping::new();
         nets.insert(NET_KEY.into(), Value::Mapping(addr));
-        // 不論原本接哪些網路，一律只接環境網路
+        // Info: (20261219 - Luphia) 不論原本接哪些網路，一律只接環境網路
         svc.insert("networks".into(), overriding(Value::Mapping(nets)));
         svc.insert("extra_hosts".into(), Value::Sequence(hosts.clone()));
         svc.insert("dns".into(), overriding(Value::Sequence(vec![])));
@@ -427,13 +427,13 @@ pub fn env_override_slot(
     serde_yaml::to_string(&Value::Mapping(root)).map_err(|e| e.to_string())
 }
 
-/// slot B 的 compose 專案名稱（ADR 0031）
+/// Info: (20261219 - Luphia) slot B 的 compose 專案名稱（ADR 0031）
 pub fn project_b(env_id: &str) -> String {
     format!("{}-b", project(env_id))
 }
 
-/// slot B 的基礎 compose（ADR 0031）：只留建置的服務；`depends_on`、`links` 只保留同為建置的服務；
-/// 具名 volume 指向主專案的 volume（external），兩個 slot 共用資料；不帶頂層 networks
+/// Info: (20261219 - Luphia) slot B 的基礎 compose（ADR 0031）：只留建置的服務；`depends_on`、`links` 只保留同為建置的服務；
+/// Info: (20261219 - Luphia) 具名 volume 指向主專案的 volume（external），兩個 slot 共用資料；不帶頂層 networks
 pub fn slot_b_compose(env_id: &str, compose: &ValidatedCompose, built: &[String]) -> Result<String, String> {
     let mut root = Mapping::new();
     let mut services = Mapping::new();
@@ -478,7 +478,7 @@ pub fn slot_b_compose(env_id: &str, compose: &ValidatedCompose, built: &[String]
     serde_yaml::to_string(&Value::Mapping(root)).map_err(|e| e.to_string())
 }
 
-/// 環境的 resolv.conf（外部 DNS）
+/// Info: (20261219 - Luphia) 環境的 resolv.conf（外部 DNS）
 pub fn resolv_conf(dns: &[String]) -> String {
     let mut s: String = dns.iter().map(|d| format!("nameserver {d}\n")).collect();
     s.push_str("options ndots:0\n");
@@ -490,7 +490,7 @@ mod tests {
     use super::*;
     use crate::policy::{validate_with, Policy};
 
-    // FR-OPS-11、ADR 0015
+    // Info: (20261219 - Luphia) FR-OPS-11、ADR 0015
     #[test]
     fn env_net_layout() {
         let n = EnvNet::new(0).unwrap();
@@ -512,8 +512,8 @@ mod tests {
         assert!(PROBE_INDEXES.iter().all(|i| *i > MAX_ALLOC_INDEX));
     }
 
-    // FR-OPS-11、ADR 0015：gVisor、只接環境網路、固定 IP、名稱解析
-    // ADR 0031：slot B 只含建置的服務、用 slot B 的 IP、接主專案的網路與 volume
+    // Info: (20261219 - Luphia) FR-OPS-11、ADR 0015：gVisor、只接環境網路、固定 IP、名稱解析
+    // Info: (20261219 - Luphia) ADR 0031：slot B 只含建置的服務、用 slot B 的 IP、接主專案的網路與 volume
     #[test]
     fn slot_b_compose_and_override() {
         let y = "services:\n  db:\n    image: postgres:16\n    volumes: [pg:/var/lib/postgresql/data]\n  web:\n    image: caloud-env/k2m9xq7a/web:1\n    depends_on: [db, worker]\n    volumes: [objects:/data]\n  worker:\n    image: caloud-env/k2m9xq7a/worker:1\n    depends_on:\n      db: {condition: service_healthy}\nvolumes:\n  pg: {}\n  objects: {name: shared-objects}\n";
@@ -545,7 +545,7 @@ mod tests {
         assert_eq!(hosts, ["db:10.240.3.10", "web:10.240.3.133", "worker:10.240.3.134"]);
         assert_eq!(o["services"]["web"]["labels"]["io.caloud.slot"], "b");
         assert_eq!(project_b("k2m9xq7a"), "caloud-env-k2m9xq7a-b");
-        // slot A：與原本相同
+        // Info: (20261219 - Luphia) slot A：與原本相同
         let a: Value = serde_yaml::from_str(&env_override_limits("k2m9xq7a", &c, &net, Limits::default(), &[], &[]).unwrap()).unwrap();
         assert_eq!(a["services"]["web"]["networks"]["caloud_env"]["ipv4_address"], "10.240.3.11");
         assert!(a["networks"]["caloud_env"].get("external").is_none());
@@ -556,7 +556,7 @@ mod tests {
         let y = "services:\n  web:\n    image: nginx:1.27\n    networks: [front]\n  db:\n    image: postgres:16\n    restart: always\nnetworks:\n  front: {}\n";
         let c = validate_with(y, Policy::platform(0)).unwrap();
         let o = env_override("k2m9xq7a4tz1", &c, &EnvNet::new(5).unwrap(), Limits::default()).unwrap();
-        // ADR 0019：只有指定的服務加上變數名稱，不含值
+        // Info: (20261219 - Luphia) ADR 0019：只有指定的服務加上變數名稱，不含值
         let inj = env_override_with(
             "k2m9xq7a4tz1",
             &c,
@@ -602,7 +602,7 @@ mod tests {
         assert!(!needs_gpu(&c));
     }
 
-    // ADR 0022：只有宣告 GPU 的服務用 runsc-gpu，宣告改為 CDI 裝置
+    // Info: (20261219 - Luphia) ADR 0022：只有宣告 GPU 的服務用 runsc-gpu，宣告改為 CDI 裝置
     #[test]
     fn gpu_services_use_nvproxy_runtime() {
         let y = "services:\n  infer:\n    image: x\n    deploy: {resources: {limits: {cpus: '2'}, reservations: {devices: [{capabilities: [gpu], device_ids: ['3']}]}}}\n  web:\n    image: y\n";
@@ -619,7 +619,7 @@ mod tests {
         assert!(declares_gpu(y) && !declares_gpu("services: {web: {image: y}}") && !declares_gpu("::"));
     }
 
-    // FR-ENV-21：顯示記憶體宣告、只掛分到的卡並注入配置量
+    // Info: (20261219 - Luphia) FR-ENV-21：顯示記憶體宣告、只掛分到的卡並注入配置量
     #[test]
     fn gpu_memory_declaration_and_single_card() {
         let y = "services:\n  llm:\n    image: x\n    environment: [A=1]\n    deploy: {resources: {reservations: {devices: [{capabilities: [gpu]}]}}}\n    x-caloud: {gpu_memory: 12g}\n  tts:\n    image: x\n    deploy: {resources: {reservations: {devices: [{capabilities: [gpu]}]}}}\n  web:\n    image: y\n    x-caloud: {gpu_memory: 4g}\n";
@@ -654,10 +654,10 @@ mod tests {
         assert_eq!(d["services"]["llm"]["devices"][0], "caloud.dev/gpu=1");
         assert_eq!(d["services"]["llm"]["environment"][0], "SECRET");
         assert_eq!(d["services"]["llm"]["environment"][1], "CALOUD_GPU_MEMORY_MB=12288");
-        // 沒有分卡資訊的 GPU 服務維持全部的卡、不注入
+        // Info: (20261219 - Luphia) 沒有分卡資訊的 GPU 服務維持全部的卡、不注入
         assert_eq!(d["services"]["tts"]["devices"][0], GPU_DEVICE);
         assert!(d["services"]["tts"].get("environment").is_none());
-        // 非 GPU 服務即使有分卡資訊也不掛
+        // Info: (20261219 - Luphia) 非 GPU 服務即使有分卡資訊也不掛
         let per = vec![(
             "web".to_string(),
             Limits {
@@ -670,7 +670,7 @@ mod tests {
         assert!(d["services"]["web"].get("devices").is_none() && d["services"]["web"].get("environment").is_none());
     }
 
-    // ADR 0025：compose 宣告的資源、各服務的上限
+    // Info: (20261219 - Luphia) ADR 0025：compose 宣告的資源、各服務的上限
     #[test]
     fn declared_and_per_service_limits() {
         let mb = |s: &str| parse_memory_mb(&Value::String(s.into()));

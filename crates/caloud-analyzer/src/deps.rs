@@ -1,4 +1,4 @@
-//! 附加服務（資料庫、快取）與環境變數（設計稿 §6「附加服務」「環境變數」）。
+//! Info: (20261219 - Luphia) 附加服務（資料庫、快取）與環境變數（設計稿 §6「附加服務」「環境變數」）。
 use crate::{Confidence, Ctx, EnvVar, Evidence, Provider};
 use serde_yaml::{Mapping, Value};
 
@@ -38,12 +38,12 @@ impl Db {
 
 pub(crate) struct DbNeed {
     pub kind: Db,
-    /// App 讀取連線字串的變數名稱
+    /// Info: (20261219 - Luphia) App 讀取連線字串的變數名稱
     pub env: String,
     pub evidence: Evidence,
 }
 
-/// 由平臺產生的秘密值
+/// Info: (20261219 - Luphia) 由平臺產生的秘密值
 pub const DB_PASSWORD: &str = "CALOUD_DB_PASSWORD";
 
 fn image_base(image: &str) -> &str {
@@ -60,7 +60,7 @@ fn m(pairs: &[(&str, Value)]) -> Value {
     Value::Mapping(pairs.iter().map(|(k, v)| (Value::from(*k), v.clone())).collect())
 }
 
-/// 加入資料庫服務並把連線字串注入 App；已有同類服務時不重複加入。回傳平臺提供的變數名稱
+/// Info: (20261219 - Luphia) 加入資料庫服務並把連線字串注入 App；已有同類服務時不重複加入。回傳平臺提供的變數名稱
 pub(crate) fn add_databases(cx: &mut Ctx, doc: &mut Value, app: &str, needs: &[DbNeed]) -> Vec<String> {
     let mut provided = Vec::new();
     let mut volumes: Vec<String> = Vec::new();
@@ -198,15 +198,15 @@ pub(crate) fn add_databases(cx: &mut Ctx, doc: &mut Value, app: &str, needs: &[D
     provided
 }
 
-/// 一律由平臺提供的變數
+/// Info: (20261219 - Luphia) 一律由平臺提供的變數
 const PLATFORM_VARS: &[&str] = &["PORT", "PUBLIC_URL", "NODE_ENV", "HOSTNAME", "CALOUD_HOST", "CALOUD_ORIGIN"];
 
-/// 收集環境變數（.env 範例檔＋程式碼，見 [`crate::runtime::scan_code`]）並分類提供者
+/// Info: (20261219 - Luphia) 收集環境變數（.env 範例檔＋程式碼，見 [`crate::runtime::scan_code`]）並分類提供者
 pub(crate) fn scan_env(cx: &mut Ctx, platform: &[String]) -> Vec<EnvVar> {
     let public = crate::runtime::uses_public_prefix(cx.fs);
     let found = cx.code().env.clone();
     let code = cx.code();
-    // 只出現在 `.env` 範例檔（程式中找不到讀取處）時無法判斷，視為選填（ADR 0024 補充）
+    // Info: (20261219 - Luphia) 只出現在 `.env` 範例檔（程式中找不到讀取處）時無法判斷，視為選填（ADR 0024 補充）
     let optional = |name: &str| !code.required.contains(name);
     let var = |name: String, provider: Provider, evidence: Vec<Evidence>| EnvVar {
         optional: optional(&name),
@@ -220,7 +220,7 @@ pub(crate) fn scan_env(cx: &mut Ctx, platform: &[String]) -> Vec<EnvVar> {
     let mut out: Vec<EnvVar> = found
         .into_iter()
         .map(|(name, evidence)| {
-            // FR-AN-07：目錄變數的預設值已掛 volume，不需要用戶提供
+            // Info: (20261219 - Luphia) FR-AN-07：目錄變數的預設值已掛 volume，不需要用戶提供
             let defaulted = cx.code().writes.iter().any(|w| w.why == format!("`{name}` 預設值"));
             let provider = if PLATFORM_VARS.contains(&name.as_str()) || platform.contains(&name) || defaulted {
                 Provider::Platform
@@ -238,11 +238,11 @@ pub(crate) fn scan_env(cx: &mut Ctx, platform: &[String]) -> Vec<EnvVar> {
     out
 }
 
-/// 平臺產生的變數名稱前綴（ADR 0044）
+/// Info: (20261219 - Luphia) 平臺產生的變數名稱前綴（ADR 0044）
 pub const GEN_PREFIX: &str = "CALOUD_GEN_";
 
-/// FR-ENV-05、FR-ENV-20：compose 引用、由平臺產生值的變數：`CALOUD_DB_PASSWORD` 與 `CALOUD_GEN_<名稱>`
-/// （`${NAME}`、`${NAME:-…}` 或 `$NAME`；`<名稱>` 為 `[A-Z0-9_]+`），依名稱排序、不重複
+/// Info: (20261219 - Luphia) FR-ENV-05、FR-ENV-20：compose 引用、由平臺產生值的變數：`CALOUD_DB_PASSWORD` 與 `CALOUD_GEN_<名稱>`
+/// Info: (20261219 - Luphia) （`${NAME}`、`${NAME:-…}` 或 `$NAME`；`<名稱>` 為 `[A-Z0-9_]+`），依名稱排序、不重複
 pub fn generated_names(compose: &str) -> Vec<String> {
     let mut out = std::collections::BTreeSet::new();
     let b = compose.as_bytes();
@@ -263,7 +263,7 @@ pub fn generated_names(compose: &str) -> Vec<String> {
     out.into_iter().collect()
 }
 
-/// compose 中引用平臺產生的變數時，加入「平臺產生」的項目
+/// Info: (20261219 - Luphia) compose 中引用平臺產生的變數時，加入「平臺產生」的項目
 pub(crate) fn generated(compose: &str) -> Vec<EnvVar> {
     generated_names(compose)
         .into_iter()

@@ -1,15 +1,15 @@
-// Caloud Design System — 前端共用函式與圖示
-// 規格：docs/05-components.md §A.4。功能相同的邏輯不得在頁面中重寫。
+// Info: (20261219 - Luphia) Caloud Design System — 前端共用函式與圖示
+// Info: (20261219 - Luphia) 規格：docs/05-components.md §A.4。功能相同的邏輯不得在頁面中重寫。
 "use strict";
 
 const UI = (() => {
   const $ = (s, root = document) => root.querySelector(s);
   const $$ = (s, root = document) => Array.from(root.querySelectorAll(s));
 
-  /** HTML 轉義：所有插入 innerHTML 的動態值都必須經過 */
+  /** Info: (20261219 - Luphia) HTML 轉義：所有插入 innerHTML 的動態值都必須經過 */
   const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 
-  /** 呼叫後端；非 2xx 時 throw Error(伺服器訊息) */
+  /** Info: (20261219 - Luphia) 呼叫後端；非 2xx 時 throw Error(伺服器訊息) */
   async function api(path, opts = {}) {
     let r;
     try {
@@ -17,29 +17,29 @@ const UI = (() => {
     } catch {
       throw new Error("無法連線到伺服器，請檢查網路後再試。");
     }
-    // ADR 0023：伺服器已換版（回應的 X-Caloud-Build 與載入時不同）
+    // Info: (20261219 - Luphia) ADR 0023：伺服器已換版（回應的 X-Caloud-Build 與載入時不同）
     const build = r.headers.get("x-caloud-build");
     const mine = document.querySelector('meta[name="caloud-build"]')?.content;
     if (build && mine && build !== mine) window.dispatchEvent(new CustomEvent("caloud:stale", { detail: build }));
     if (r.status === 204) return null;
     const ct = r.headers.get("content-type") || "";
-    // 202 可能沒有本體（例如 App 部署），也可能帶回資源（例如匯入專案、部署專案）
+    // Info: (20261219 - Luphia) 202 可能沒有本體（例如 App 部署），也可能帶回資源（例如匯入專案、部署專案）
     if (r.status === 202 && !ct.includes("json")) return null;
     const data = ct.includes("json") ? await r.json() : await r.text();
     if (!r.ok) {
       const e = new Error((data && data.error) || (typeof data === "string" && data) || "伺服器錯誤，請稍後再試。");
       e.status = r.status;
-      // 錯誤回應的其他欄位（例如 FR-ENV-24 的 needs_migration）
+      // Info: (20261219 - Luphia) 錯誤回應的其他欄位（例如 FR-ENV-24 的 needs_migration）
       e.data = data && typeof data === "object" ? data : null;
       throw e;
     }
     return data;
   }
 
-  /** Unix 秒 → 完整本地時間 */
+  /** Info: (20261219 - Luphia) Unix 秒 → 完整本地時間 */
   const ts = (t) => new Date(t * 1000).toLocaleString("zh-TW", { hour12: false });
 
-  /** Unix 秒 → 相對時間（「3 分鐘前」）；完整時間放在 title */
+  /** Info: (20261219 - Luphia) Unix 秒 → 相對時間（「3 分鐘前」）；完整時間放在 title */
   function relTime(t) {
     const diff = Math.round(Date.now() / 1000 - t);
     const rtf = new Intl.RelativeTimeFormat("zh-TW", { numeric: "auto" });
@@ -48,7 +48,7 @@ const UI = (() => {
     return `<time title="${esc(ts(t))}">剛剛</time>`;
   }
 
-  // 狀態文字與色調：docs/04-design-language.md §6.3
+  // Info: (20261219 - Luphia) 狀態文字與色調：docs/04-design-language.md §6.3
   const STATUS = {
     app: { running: ["運作中", "success"], deploying: ["部署中", "warning", true], failed: ["失敗", "danger"], stopped: ["已停止", ""] },
     domain: { true: ["已驗證", "success"], false: ["待驗證", "warning"] },
@@ -66,7 +66,7 @@ const UI = (() => {
     ip: { pending: ["尚未檢查", "warning"], ready: ["可用", "success"], unreachable: ["連不到", "danger"] },
     forward: { true: ["監聽中", "success"], false: ["監聽失敗", "danger"], null: ["未知", ""] },
   };
-  // 狀態圖示的例外（ADR 0029 §5）；其餘依色調
+  // Info: (20261219 - Luphia) 狀態圖示的例外（ADR 0029 §5）；其餘依色調
   const STATUS_ICON = {
     app: { stopped: "stop" },
     domain: { false: "clock" },
@@ -84,20 +84,20 @@ const UI = (() => {
   };
   const TONE_ICON = { success: "check", danger: "x", warning: "alert", accent: "info", "": "circle" };
 
-  /** 只有圖示的標籤：文字在 aria-label 與滑過／聚焦時的浮動 Tooltip（ADR 0029 §5） */
+  /** Info: (20261219 - Luphia) 只有圖示的標籤：文字在 aria-label 與滑過／聚焦時的浮動 Tooltip（ADR 0029 §5） */
   function tag(iconName, tone, label, { pulse = false } = {}) {
     const cls = ["c-badge", "c-badge--icon", tone && `c-badge--${tone}`, pulse && "c-badge--pulse"].filter(Boolean).join(" ");
     return `<span class="${cls}" role="img" tabindex="0" aria-label="${esc(label)}" data-tip="${esc(label)}">${icon(iconName)}</span>`;
   }
 
-  /** 產生 Badge（StatusPill）HTML；kind 為 app／domain／route／hosted／host／tls／role／project／confidence／deploy／node／ip／verify／severity */
+  /** Info: (20261219 - Luphia) 產生 Badge（StatusPill）HTML；kind 為 app／domain／route／hosted／host／tls／role／project／confidence／deploy／node／ip／verify／severity */
   function statusPill(kind, value) {
     const [label, tone = "", pulse] = STATUS[kind][String(value)] || [String(value), ""];
     const name = STATUS_ICON[kind]?.[String(value)] || (pulse ? "loader" : TONE_ICON[tone] || "circle");
     return tag(name, tone, label, { pulse: !!pulse });
   }
 
-  /** 頁面層級的浮動 Tooltip：顯示任何帶 data-tip 元素的文字，不會被捲動區域裁掉 */
+  /** Info: (20261219 - Luphia) 頁面層級的浮動 Tooltip：顯示任何帶 data-tip 元素的文字，不會被捲動區域裁掉 */
   function initTips() {
     const tip = document.createElement("div");
     tip.className = "c-tooltip c-tooltip--float";
@@ -121,12 +121,12 @@ const UI = (() => {
   }
   if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", initTips); else initTips();
 
-  /** 在 InlineMessage 顯示錯誤；err 為 null 時清除 */
+  /** Info: (20261219 - Luphia) 在 InlineMessage 顯示錯誤；err 為 null 時清除 */
   function showMsg(el, err) {
     el.textContent = err ? err.code || err.message || String(err) : "";
   }
 
-  /** Toast：成功或失敗的短暫回饋（4 秒） */
+  /** Info: (20261219 - Luphia) Toast：成功或失敗的短暫回饋（4 秒） */
   function toast(message, tone = "success") {
     let region = $(".c-toast-region");
     if (!region) {
@@ -143,7 +143,9 @@ const UI = (() => {
     setTimeout(() => el.remove(), 4000);
   }
 
-  /** ConfirmDialog：回傳 Promise<boolean>。不得使用 window.confirm。
+  /**
+   * Info: (20261219 - Luphia)
+   * ConfirmDialog：回傳 Promise<boolean>。不得使用 window.confirm。
    *  html：已轉義的內容（取代 body）；setup(dialog)：綁定事件；wide：較寬的對話框 */
   function confirmDialog({ title, body = "", html, confirmText, tone = "danger", wide = false, setup, typeToConfirm }) {
     const d = document.createElement("dialog");
@@ -163,12 +165,12 @@ const UI = (() => {
     });
   }
 
-  /** Switch：開關型設定（ADR 0024） */
+  /** Info: (20261219 - Luphia) Switch：開關型設定（ADR 0024） */
   const switchHtml = ({ id, label, hint = "", checked = false }) =>
     `<label class="c-switch"><span class="c-switch__text"><span>${esc(label)}</span>${hint ? `<span class="u-small u-muted">${esc(hint)}</span>` : ""}</span>` +
     `<input type="checkbox" role="switch" id="${esc(id)}" ${checked ? "checked" : ""}><span class="c-switch__track" aria-hidden="true"></span></label>`;
 
-  /** 逐行差異（LCS）的 c-diff HTML；相同的行只保留變動附近 3 行 */
+  /** Info: (20261219 - Luphia) 逐行差異（LCS）的 c-diff HTML；相同的行只保留變動附近 3 行 */
   function diffLines(before, after) {
     const a = String(before ?? "").replace(/\n$/, "").split("\n"), b = String(after ?? "").replace(/\n$/, "").split("\n");
     const n = a.length, m = b.length;
@@ -192,7 +194,7 @@ const UI = (() => {
     return `<pre class="c-diff" aria-label="修改內容">${out}</pre>`;
   }
 
-  /** Drawer：從右側滑出的面板。回傳 { el, body, footer, close } */
+  /** Info: (20261219 - Luphia) Drawer：從右側滑出的面板。回傳 { el, body, footer, close } */
   function drawer({ title, subtitle = "", onClose }) {
     const d = document.createElement("dialog");
     d.className = "c-drawer";
@@ -209,7 +211,7 @@ const UI = (() => {
     return { el: d, body: $(".c-drawer__body", d), footer: $(".c-drawer__footer", d), close };
   }
 
-  /** 執行期間停用按鈕並顯示「處理中…」 */
+  /** Info: (20261219 - Luphia) 執行期間停用按鈕並顯示「處理中…」 */
   async function busy(button, promise) {
     if (!button) return promise;
     const html = button.innerHTML;
@@ -219,26 +221,26 @@ const UI = (() => {
     try { return await promise; } finally { button.disabled = false; button.classList.remove("is-loading"); button.innerHTML = html; }
   }
 
-  /** 複製文字到剪貼簿並以 Toast 回饋 */
+  /** Info: (20261219 - Luphia) 複製文字到剪貼簿並以 Toast 回饋 */
   async function copy(text, label = "內容") {
     try { await navigator.clipboard.writeText(text); toast(`已複製${label}`); }
     catch { toast("瀏覽器不允許自動複製，請手動選取。", "danger"); }
   }
 
-  /** CopyField HTML */
+  /** Info: (20261219 - Luphia) CopyField HTML */
   const copyField = (value, label) =>
     `<div class="c-copy"><span class="c-copy__value">${esc(value)}</span><button class="c-btn c-btn--ghost c-btn--icon c-btn--sm" data-copy="${esc(value)}" data-copy-label="${esc(label || "")}" aria-label="複製${esc(label || "")}">${icon("copy")}</button></div>`;
   document.addEventListener("click", (e) => { const b = e.target.closest("[data-copy]"); if (b) copy(b.dataset.copy, b.dataset.copyLabel); });
 
-  /** EmptyState HTML */
+  /** Info: (20261219 - Luphia) EmptyState HTML */
   const empty = ({ iconName = "inbox", title, body = "", action = "" }) =>
     `<div class="c-empty">${icon(iconName)}<div class="c-empty__title">${esc(title)}</div>${body ? `<p>${esc(body)}</p>` : ""}${action}</div>`;
 
-  /** 表格載入中的 Skeleton 列 */
+  /** Info: (20261219 - Luphia) 表格載入中的 Skeleton 列 */
   const skeletonRows = (cols, rows = 3) =>
     Array.from({ length: rows }, () => `<tr>${Array.from({ length: cols }, () => `<td><span class="c-skeleton"></span></td>`).join("")}</tr>`).join("");
 
-  // 圖示：24×24 線條圖示，stroke 跟隨文字色。新增圖示需同步更新 docs/05 §A.5
+  // Info: (20261219 - Luphia) 圖示：24×24 線條圖示，stroke 跟隨文字色。新增圖示需同步更新 docs/05 §A.5
   const ICONS = {
     home: '<path d="M3 11l9-7 9 7"/><path d="M5 10v10h14V10"/>',
     branch: '<circle cx="6" cy="5" r="2"/><circle cx="6" cy="19" r="2"/><circle cx="18" cy="7" r="2"/><path d="M6 7v10"/><path d="M18 9c0 4-6 4-12 8"/>',
@@ -276,10 +278,10 @@ const UI = (() => {
     pause: '<rect x="7" y="5" width="3.5" height="14" rx="1"/><rect x="13.5" y="5" width="3.5" height="14" rx="1"/>',
     bolt: '<path d="M13 3L5 14h6l-1 7 8-11h-6l1-7z"/>',
   };
-  /** 圖示 SVG 字串；裝飾用時 aria-hidden */
+  /** Info: (20261219 - Luphia) 圖示 SVG 字串；裝飾用時 aria-hidden */
   const icon = (name) => `<svg class="c-icon" viewBox="0 0 24 24" aria-hidden="true">${ICONS[name] || ""}</svg>`;
 
-  /** 主題（淺色／深色／跟隨系統），記在本機 */
+  /** Info: (20261219 - Luphia) 主題（淺色／深色／跟隨系統），記在本機 */
   function initTheme() {
     let t = null;
     try { t = localStorage.getItem("caloud.theme"); } catch {}

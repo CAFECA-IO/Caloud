@@ -1,19 +1,19 @@
-//! volume 傳輸的共用部分（ADR 0049），以及控制面主機上系統服務 volume 的匯出（FR-OPS-30，ADR 0054）。
+//! Info: (20261219 - Luphia) volume 傳輸的共用部分（ADR 0049），以及控制面主機上系統服務 volume 的匯出（FR-OPS-30，ADR 0054）。
 //!
-//! - 清單腳本與摘要：agent（`caloud-runner::transfer`）與控制面共用，兩端算出的摘要才能比對
-//! - [`HostVolumes`]：控制面在主機上以輔助容器查詢、匯出系統服務的具名 volume；agent 不經過這裡
+//! Info: (20261219 - Luphia) - 清單腳本與摘要：agent（`caloud-runner::transfer`）與控制面共用，兩端算出的摘要才能比對
+//! Info: (20261219 - Luphia) - [`HostVolumes`]：控制面在主機上以輔助容器查詢、匯出系統服務的具名 volume；agent 不經過這裡
 use std::process::Stdio;
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::process::Command;
 
-/// 輔助容器的預設映像；正式環境以 digest 指定（`CALOUD_HELPER_IMAGE`）
+/// Info: (20261219 - Luphia) 輔助容器的預設映像；正式環境以 digest 指定（`CALOUD_HELPER_IMAGE`）
 pub const HELPER_IMAGE: &str = "debian:bookworm-slim";
 
 const BUF: usize = 256 * 1024;
 const PROGRESS_EVERY: Duration = Duration::from_secs(2);
 
-/// 輔助容器的 shell 腳本：檔案清單（目錄與連結不比對大小與修改時間）與內容雜湊，以 C 語系排序
+/// Info: (20261219 - Luphia) 輔助容器的 shell 腳本：檔案清單（目錄與連結不比對大小與修改時間）與內容雜湊，以 C 語系排序
 pub const MANIFEST_SCRIPT: &str = "cd /data && { \
 find . -xdev -type d -printf 'd %m %U:%G %p\\n'; \
 find . -xdev -type f -printf 'f %m %U:%G %s %Ts %p\\n'; \
@@ -21,7 +21,7 @@ find . -xdev -type l -printf 'l %U:%G %p -> %l\\n'; \
 find . -xdev ! -type d ! -type f ! -type l -printf 'o %y %m %U:%G %p\\n'; \
 } | LC_ALL=C sort && find . -xdev -type f -print0 | LC_ALL=C sort -z | xargs -0 -r sha256sum";
 
-/// 由清單輸出算出（檔案數、位元組數、摘要）
+/// Info: (20261219 - Luphia) 由清單輸出算出（檔案數、位元組數、摘要）
 pub fn summarize_manifest(out: &str) -> (u64, u64, String) {
     let mut files = 0;
     let mut bytes = 0;
@@ -35,21 +35,21 @@ pub fn summarize_manifest(out: &str) -> (u64, u64, String) {
     (files, bytes, hex::encode(digest.as_ref()))
 }
 
-/// compose 檔裡的 volume 名稱是否可以放進 docker 的 volume 名稱與指令參數
+/// Info: (20261219 - Luphia) compose 檔裡的 volume 名稱是否可以放進 docker 的 volume 名稱與指令參數
 pub fn valid_volume_key(key: &str) -> bool {
     !key.is_empty() && key.len() <= 64 && key.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'))
 }
 
-/// 匯出用的 tar 指令（輔助容器內）：增量格式的完整快照，接收端以 `--listed-incremental=/dev/null` 解開（同 ADR 0049）。
-/// 快照檔寫在容器內的暫存路徑，用完即丟。
+/// Info: (20261219 - Luphia) 匯出用的 tar 指令（輔助容器內）：增量格式的完整快照，接收端以 `--listed-incremental=/dev/null` 解開（同 ADR 0049）。
+/// Info: (20261219 - Luphia) 快照檔寫在容器內的暫存路徑，用完即丟。
 const EXPORT_SCRIPT: &str = "tar --create --file=- --numeric-owner --sparse --listed-incremental=/tmp/caloud.snar --level=0 -C /data .";
-/// 空的封存：送給接收端（level 0 會先清空）即清空目標 volume
+/// Info: (20261219 - Luphia) 空的封存：送給接收端（level 0 會先清空）即清空目標 volume
 const EMPTY_SCRIPT: &str = "mkdir -p /e && tar --create --file=- --listed-incremental=/tmp/caloud.snar --level=0 -C /e .";
-/// 大小（位元組）與檔案數，各一行
+/// Info: (20261219 - Luphia) 大小（位元組）與檔案數，各一行
 const SIZE_SCRIPT: &str = "du -sb /data | cut -f1; find /data -xdev -type f | wc -l";
 
-/// 控制面主機上，系統服務（compose 專案 `caloud-<id 前 12 碼>`）的具名 volume。
-/// 只接受標籤屬於該 compose 專案的 volume；輔助容器一律 `--network none`、來源唯讀、不記 log。
+/// Info: (20261219 - Luphia) 控制面主機上，系統服務（compose 專案 `caloud-<id 前 12 碼>`）的具名 volume。
+/// Info: (20261219 - Luphia) 只接受標籤屬於該 compose 專案的 volume；輔助容器一律 `--network none`、來源唯讀、不記 log。
 #[derive(Debug, Clone)]
 pub struct HostVolumes {
     pub docker_bin: String,
@@ -57,7 +57,7 @@ pub struct HostVolumes {
 }
 
 impl HostVolumes {
-    /// docker 的 volume 名稱：`<compose 專案>_<名稱>`
+    /// Info: (20261219 - Luphia) docker 的 volume 名稱：`<compose 專案>_<名稱>`
     pub fn name(project: &str, key: &str) -> String {
         format!("{project}_{key}")
     }
@@ -80,7 +80,7 @@ impl HostVolumes {
         Ok(String::from_utf8_lossy(&out.stdout).into_owned())
     }
 
-    /// volume 必須存在，而且屬於這個 compose 專案
+    /// Info: (20261219 - Luphia) volume 必須存在，而且屬於這個 compose 專案
     pub async fn check(&self, project: &str, key: &str) -> Result<String, String> {
         if !valid_volume_key(key) {
             return Err(format!("volume 名稱 `{key}` 格式錯誤。"));
@@ -116,7 +116,7 @@ impl HostVolumes {
         a
     }
 
-    /// （位元組數, 檔案數）
+    /// Info: (20261219 - Luphia) （位元組數, 檔案數）
     pub async fn size(&self, project: &str, key: &str) -> Result<(u64, u64), String> {
         let name = self.check(project, key).await?;
         let mut args = self.helper(&name, false);
@@ -127,7 +127,7 @@ impl HostVolumes {
         Ok((nums.next().unwrap_or(0), nums.next().unwrap_or(0)))
     }
 
-    /// 檔案清單摘要：（檔案數, 位元組數, 摘要），與 agent 的 `manifest` 相同的算法
+    /// Info: (20261219 - Luphia) 檔案清單摘要：（檔案數, 位元組數, 摘要），與 agent 的 `manifest` 相同的算法
     pub async fn manifest(&self, project: &str, key: &str) -> Result<(u64, u64, String), String> {
         let name = self.check(project, key).await?;
         let mut args = self.helper(&name, false);
@@ -140,7 +140,7 @@ impl HostVolumes {
         Ok(summarize_manifest(&out))
     }
 
-    /// 把 volume 的 tar 串流寫進 `out`；回傳（位元組數, SHA-256）。`progress` 約每 2 秒收到累計位元組數，回傳 false 即中止
+    /// Info: (20261219 - Luphia) 把 volume 的 tar 串流寫進 `out`；回傳（位元組數, SHA-256）。`progress` 約每 2 秒收到累計位元組數，回傳 false 即中止
     pub async fn export<W: AsyncWrite + Unpin>(
         &self,
         project: &str,
@@ -154,7 +154,7 @@ impl HostVolumes {
         self.stream(args, out, progress).await
     }
 
-    /// 把空的封存寫進 `out`（清空目標 volume 用）
+    /// Info: (20261219 - Luphia) 把空的封存寫進 `out`（清空目標 volume 用）
     pub async fn export_empty<W: AsyncWrite + Unpin>(&self, out: &mut W) -> Result<(u64, String), String> {
         let args: Vec<String> = [
             "run",
@@ -232,7 +232,7 @@ async fn pump<R: AsyncRead + Unpin, W: AsyncWrite + Unpin>(
     Ok((total, hex::encode(ctx.finish().as_ref())))
 }
 
-/// 讀完子程序的輸出，保留最後 4 KB（錯誤訊息用）
+/// Info: (20261219 - Luphia) 讀完子程序的輸出，保留最後 4 KB（錯誤訊息用）
 fn tail<R: AsyncRead + Unpin + Send + 'static>(r: Option<R>) -> tokio::task::JoinHandle<String> {
     tokio::spawn(async move {
         let Some(mut r) = r else { return String::new() };
@@ -255,7 +255,7 @@ fn tail<R: AsyncRead + Unpin + Send + 'static>(r: Option<R>) -> tokio::task::Joi
 mod tests {
     use super::*;
 
-    // FR-OPS-23：清單摘要只算一般檔案的數量與大小
+    // Info: (20261219 - Luphia) FR-OPS-23：清單摘要只算一般檔案的數量與大小
     #[test]
     fn manifest_summary_counts_regular_files() {
         let out = "d 755 0:0 .\nf 600 1000:1000 12 1797000000 ./keys/a\nf 644 0:0 30 1797000001 ./b\nl 0:0 ./c -> b\nabc  ./b\n";
@@ -266,7 +266,7 @@ mod tests {
         assert_eq!(summarize_manifest("d 755 0:0 .\n").0, 0);
     }
 
-    // FR-OPS-30：volume 名稱只接受安全的字元；docker 的名稱為 <compose 專案>_<名稱>
+    // Info: (20261219 - Luphia) FR-OPS-30：volume 名稱只接受安全的字元；docker 的名稱為 <compose 專案>_<名稱>
     #[test]
     fn volume_names_are_checked() {
         assert!(valid_volume_key("chain3") && valid_volume_key("pg-data_1.bak"));
@@ -276,7 +276,7 @@ mod tests {
         assert_eq!(HostVolumes::name("caloud-e716f80cdce1", "chain3"), "caloud-e716f80cdce1_chain3");
     }
 
-    // FR-OPS-30：匯出把子程序的輸出原封寫出，並回傳位元組數與 SHA-256；不屬於這個專案的 volume 不匯出
+    // Info: (20261219 - Luphia) FR-OPS-30：匯出把子程序的輸出原封寫出，並回傳位元組數與 SHA-256；不屬於這個專案的 volume 不匯出
     #[tokio::test]
     async fn export_streams_and_refuses_foreign_volumes() {
         let dir = std::env::temp_dir().join(format!("caloud-hv-{}", std::process::id()));

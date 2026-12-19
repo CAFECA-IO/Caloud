@@ -12,7 +12,7 @@ use tokio::net::TcpListener;
 
 type Body = BoxBody<Bytes, hyper::Error>;
 
-/// 共用的轉發狀態（`:80` 與 `:443` 終結後的連線）
+/// Info: (20261219 - Luphia) 共用的轉發狀態（`:80` 與 `:443` 終結後的連線）
 #[derive(Clone)]
 pub(crate) struct Proxy {
     pub routes: RouteTable,
@@ -31,8 +31,8 @@ impl Proxy {
         }
     }
 
-    /// 以 HTTP/1 或 h2 服務一條連線；`https` 為 Edge 終結 TLS 後的連線；
-    /// `dst` 為訪客連到的 IP（經轉接容器進來時才有，ADR 0040）
+    /// Info: (20261219 - Luphia) 以 HTTP/1 或 h2 服務一條連線；`https` 為 Edge 終結 TLS 後的連線；
+    /// Info: (20261219 - Luphia) `dst` 為訪客連到的 IP（經轉接容器進來時才有，ADR 0040）
     pub(crate) async fn serve_conn<I>(self, io: I, peer: SocketAddr, https: bool, dst: Option<IpAddr>)
     where
         I: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin + Send + 'static,
@@ -47,15 +47,15 @@ impl Proxy {
     }
 }
 
-/// HTTP 反向代理（`:80`）。TLS 見 `passthrough::serve_tls`。
+/// Info: (20261219 - Luphia) HTTP 反向代理（`:80`）。TLS 見 `passthrough::serve_tls`。
 ///
-/// 上游在 Runner 節點上時經 `tunnels` 轉發（M4-07）；WebSocket／HTTP Upgrade 兩種上游都支援（FR-DOM-06）。
-/// host 有 Edge 憑證時回 308 轉 HTTPS（FR-DOM-05，ADR 0016）。
+/// Info: (20261219 - Luphia) 上游在 Runner 節點上時經 `tunnels` 轉發（M4-07）；WebSocket／HTTP Upgrade 兩種上游都支援（FR-DOM-06）。
+/// Info: (20261219 - Luphia) host 有 Edge 憑證時回 308 轉 HTTPS（FR-DOM-05，ADR 0016）。
 pub async fn serve_http(addr: SocketAddr, routes: RouteTable, tunnels: TunnelRegistry, certs: CertStore) -> anyhow::Result<()> {
     serve_listener(TcpListener::bind(addr).await?, routes, tunnels, certs).await
 }
 
-/// 同 [`serve_http`]，但使用已綁定的 listener（測試用 port 0）
+/// Info: (20261219 - Luphia) 同 [`serve_http`]，但使用已綁定的 listener（測試用 port 0）
 pub async fn serve_listener(listener: TcpListener, routes: RouteTable, tunnels: TunnelRegistry, certs: CertStore) -> anyhow::Result<()> {
     let proxy = Proxy::new(routes, tunnels, certs);
     tracing::info!(addr = %listener.local_addr()?, "proxy listening");
@@ -65,7 +65,7 @@ pub async fn serve_listener(listener: TcpListener, routes: RouteTable, tunnels: 
     }
 }
 
-/// 轉接容器連進來的內部 HTTP port（ADR 0040）：每條連線以 PROXY protocol v2 標頭開頭，來源必須在 `trusted` 內
+/// Info: (20261219 - Luphia) 轉接容器連進來的內部 HTTP port（ADR 0040）：每條連線以 PROXY protocol v2 標頭開頭，來源必須在 `trusted` 內
 pub async fn serve_relay_http_listener(
     listener: TcpListener,
     routes: RouteTable,
@@ -87,7 +87,7 @@ pub async fn serve_relay_http_listener(
     }
 }
 
-/// 回應訪客連到的 IP，供後台檢查固定 IP 是否經轉接容器送達（FR-OPS-16）
+/// Info: (20261219 - Luphia) 回應訪客連到的 IP，供後台檢查固定 IP 是否經轉接容器送達（FR-OPS-16）
 pub const IP_CHECK_PATH: &str = "/.well-known/caloud-ip";
 
 async fn handle(
@@ -100,7 +100,7 @@ async fn handle(
     if req.uri().path() == IP_CHECK_PATH {
         return Ok(text(StatusCode::OK, dst.map_or_else(|| "unknown".to_string(), |ip| ip.to_string())));
     }
-    // ACME HTTP-01：Caloud 自己的 token 優先；不認得的 token 依 Host 轉給 App（App 自行申請憑證，ADR 0009）
+    // Info: (20261219 - Luphia) ACME HTTP-01：Caloud 自己的 token 優先；不認得的 token 依 Host 轉給 App（App 自行申請憑證，ADR 0009）
     if let Some(token) = req.uri().path().strip_prefix("/.well-known/acme-challenge/") {
         if let Some(k) = p.routes.acme_challenge(token) {
             return Ok(text(StatusCode::OK, k));
@@ -114,26 +114,26 @@ async fn handle(
         .or_else(|| req.uri().authority().map(|a| a.as_str()))
         .unwrap_or_default()
         .to_string();
-    // 瀏覽器拿到狀態頁，API 與 curl 維持純文字（pages.rs）
+    // Info: (20261219 - Luphia) 瀏覽器拿到狀態頁，API 與 curl 維持純文字（pages.rs）
     let html = pages::wants_html(req.headers().get(ACCEPT).and_then(|v| v.to_str().ok()));
 
-    // FR-OPS-18：專屬 IP 只服務分配對象的網域
+    // Info: (20261219 - Luphia) FR-OPS-18：專屬 IP 只服務分配對象的網域
     if !p.routes.ip_allows(dst, &host) {
         let plain = text(StatusCode::NOT_FOUND, format!("這個 IP 不提供此網域：{host}"));
         return Ok(page_or(html, Page::NotFound, &host, plain));
     }
-    // FR-DOM-05：有 Edge 憑證的網域一律走 HTTPS
+    // Info: (20261219 - Luphia) FR-DOM-05：有 Edge 憑證的網域一律走 HTTPS
     if !https && p.certs.has_cert(&host) {
         return Ok(redirect_https(&host, &req));
     }
 
     let Some(mut up) = p.routes.lookup_route(&host) else {
-        // FR-DOM-07
+        // Info: (20261219 - Luphia) FR-DOM-07
         let plain = text(StatusCode::NOT_FOUND, format!("此網域尚未綁定運作中的 App：{host}"));
         return Ok(page_or(html, Page::NotFound, &host, plain));
     };
-    // ADR 0039：節點離線、正在其他節點重建
-    // FR-OPS-24：瀏覽器看到「服務遷移中」頁（ADR 0049）
+    // Info: (20261219 - Luphia) ADR 0039：節點離線、正在其他節點重建
+    // Info: (20261219 - Luphia) FR-OPS-24：瀏覽器看到「服務遷移中」頁（ADR 0049）
     if up.moving {
         let mut r = text(StatusCode::SERVICE_UNAVAILABLE, "服務搬移中，請稍後再試。".into());
         r.headers_mut()
@@ -141,7 +141,7 @@ async fn handle(
         return Ok(page_or(html, Page::Migrating(up.moving_progress), &host, r));
     }
     p.routes.touch(&host);
-    // ADR 0032：休眠中的 staging——通知喚醒，最多等 25 秒
+    // Info: (20261219 - Luphia) ADR 0032：休眠中的 staging——通知喚醒，最多等 25 秒
     if up.sleeping {
         p.routes.wake(&host);
         let deadline = tokio::time::Instant::now() + WAKE_WAIT;
@@ -156,7 +156,7 @@ async fn handle(
                 _ => return Ok(waking_page()),
             }
         }
-        // 容器啟動後 App 可能還沒開始監聽：等到連得上
+        // Info: (20261219 - Luphia) 容器啟動後 App 可能還沒開始監聽：等到連得上
         let target = host_port(&up.target);
         while p.tunnels.dial(up.node.as_deref(), &target).await.is_err() {
             if tokio::time::Instant::now() >= deadline {
@@ -165,14 +165,14 @@ async fn handle(
             tokio::time::sleep(std::time::Duration::from_millis(500)).await;
         }
     }
-    // ADR 0026：專案暫停中
+    // Info: (20261219 - Luphia) ADR 0026：專案暫停中
     if up.paused {
         let mut r = text(StatusCode::SERVICE_UNAVAILABLE, "此服務暫停中，請稍後再試。".into());
         r.headers_mut().insert(RETRY_AFTER, HeaderValue::from_static("3600"));
         return Ok(page_or(html, Page::Paused, &host, r));
     }
 
-    // h2 進來的請求一律以 HTTP/1.1 轉給上游（:authority → Host）
+    // Info: (20261219 - Luphia) h2 進來的請求一律以 HTTP/1.1 轉給上游（:authority → Host）
     *req.version_mut() = Version::HTTP_11;
     let h = req.headers_mut();
     if !h.contains_key(HOST) {
@@ -207,7 +207,7 @@ async fn handle(
     }
 }
 
-/// ADR 0023：專案環境的回應帶執行中的 commit（覆寫 App 自己送的同名標頭）
+/// Info: (20261219 - Luphia) ADR 0023：專案環境的回應帶執行中的 commit（覆寫 App 自己送的同名標頭）
 fn with_commit(mut res: Response<Body>, up: &Upstream) -> Response<Body> {
     if let Some(v) = up.commit.as_deref().and_then(|c| HeaderValue::from_str(c).ok()) {
         res.headers_mut().insert("x-caloud-commit", v);
@@ -215,7 +215,7 @@ fn with_commit(mut res: Response<Body>, up: &Upstream) -> Response<Body> {
     res
 }
 
-/// 308 到 `https://<host 去掉 port><path>`
+/// Info: (20261219 - Luphia) 308 到 `https://<host 去掉 port><path>`
 fn redirect_https<B>(host: &str, req: &Request<B>) -> Response<Body> {
     let bare = host
         .rsplit_once(':')
@@ -238,7 +238,7 @@ fn is_upgrade<B>(req: &Request<B>) -> bool {
             .any(|v| v.split(',').any(|t| t.trim().eq_ignore_ascii_case("upgrade")))
 }
 
-/// `http://host:port[/]` → `host:port`（沒寫 port 時補 80）
+/// Info: (20261219 - Luphia) `http://host:port[/]` → `host:port`（沒寫 port 時補 80）
 fn host_port(target: &str) -> String {
     let t = target.strip_prefix("http://").unwrap_or(target);
     let t = t.split('/').next().unwrap_or(t);
@@ -249,7 +249,7 @@ fn host_port(target: &str) -> String {
     }
 }
 
-/// 自建單一 HTTP/1 連線轉發（經通道或直接 TCP），支援 Upgrade。
+/// Info: (20261219 - Luphia) 自建單一 HTTP/1 連線轉發（經通道或直接 TCP），支援 Upgrade。
 async fn forward_conn(mut req: Request<Incoming>, up: &Upstream, tunnels: &TunnelRegistry) -> Response<Body> {
     let target = host_port(&up.target);
     let io = match tunnels.dial(up.node.as_deref(), &target).await {
@@ -308,7 +308,7 @@ async fn forward_conn(mut req: Request<Incoming>, up: &Upstream, tunnels: &Tunne
     res.map(|b| b.boxed())
 }
 
-/// Edge 自己產生的 502（連不到 App）；App 自己回的 502 不帶這個標記，原樣轉給訪客
+/// Info: (20261219 - Luphia) Edge 自己產生的 502（連不到 App）；App 自己回的 502 不帶這個標記，原樣轉給訪客
 #[derive(Clone, Copy)]
 struct EdgeFailure;
 
@@ -319,7 +319,7 @@ fn bad_gateway() -> Response<Body> {
     r
 }
 
-/// Edge 產生的 502 換成服務異常頁（FR-DOM-07）
+/// Info: (20261219 - Luphia) Edge 產生的 502 換成服務異常頁（FR-DOM-07）
 fn edge_failure_page(res: Response<Body>, html: bool, host: &str) -> Response<Body> {
     if res.extensions().get::<EdgeFailure>().is_some() {
         page_or(html, Page::BadGateway, host, res)
@@ -328,7 +328,7 @@ fn edge_failure_page(res: Response<Body>, html: bool, host: &str) -> Response<Bo
     }
 }
 
-/// 瀏覽器回狀態頁（沿用純文字回應的狀態碼與標頭），其他回 `plain`
+/// Info: (20261219 - Luphia) 瀏覽器回狀態頁（沿用純文字回應的狀態碼與標頭），其他回 `plain`
 fn page_or(html: bool, page: Page, host: &str, plain: Response<Body>) -> Response<Body> {
     if !html {
         return plain;
@@ -347,10 +347,10 @@ fn page_or(html: bool, page: Page, host: &str, plain: Response<Body>) -> Respons
     r
 }
 
-/// 休眠中的 staging 最多等多久（ADR 0032）
+/// Info: (20261219 - Luphia) 休眠中的 staging 最多等多久（ADR 0032）
 const WAKE_WAIT: std::time::Duration = std::time::Duration::from_secs(25);
 
-/// 喚醒中：不含環境的任何資訊，5 秒後自動重新整理
+/// Info: (20261219 - Luphia) 喚醒中：不含環境的任何資訊，5 秒後自動重新整理
 fn waking_page() -> Response<Body> {
     let html = "<!doctype html><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width\"><meta http-equiv=\"refresh\" content=\"5\"><title>正在喚醒</title><p>正在喚醒測試環境，通常在一分鐘內完成。這個頁面會自動重新整理。</p>";
     let mut r = text(StatusCode::SERVICE_UNAVAILABLE, html.into());
@@ -370,7 +370,7 @@ fn text(status: StatusCode, body: String) -> Response<Body> {
 mod tests {
     use super::{host_port, text, with_commit, StatusCode, Upstream};
 
-    // ADR 0023：專案環境的回應帶執行中版本
+    // Info: (20261219 - Luphia) ADR 0023：專案環境的回應帶執行中版本
     #[test]
     fn adds_commit_header_for_project_environments() {
         let up = |commit: Option<&str>| Upstream {

@@ -1,14 +1,14 @@
-//! FR-OPS-04：偵測節點規格與目前用量。
+//! Info: (20261219 - Luphia) FR-OPS-04：偵測節點規格與目前用量。
 use caloud_core::agent::{GpuInfo, NodeSpecs};
 use caloud_core::placement::Resources;
 use std::path::{Path, PathBuf};
 use sysinfo::{Disks, System};
 
-/// Docker 資料目錄；磁碟可用空間以它所在的磁碟計算
+/// Info: (20261219 - Luphia) Docker 資料目錄；磁碟可用空間以它所在的磁碟計算
 pub const DOCKER_ROOT: &str = "/var/lib/docker";
 
-/// 偵測目前主機的規格
-/// `scripts/runner-setup.sh` 安裝 runsc 的位置（ADR 0015）
+/// Info: (20261219 - Luphia) 偵測目前主機的規格
+/// Info: (20261219 - Luphia) `scripts/runner-setup.sh` 安裝 runsc 的位置（ADR 0015）
 pub const GVISOR_RUNSC: &str = "/usr/local/lib/caloud/gvisor/runsc";
 
 pub fn detect() -> NodeSpecs {
@@ -29,26 +29,26 @@ pub fn detect() -> NodeSpecs {
         os: System::long_os_version().unwrap_or_else(|| std::env::consts::OS.to_string()),
         gvisor: on_path("runsc") || Path::new(GVISOR_RUNSC).exists(),
         buildkit: on_path("buildctl") || on_path("docker-buildx") || Path::new("/usr/libexec/docker/cli-plugins/docker-buildx").exists(),
-        // 由自我檢查填入（FR-OPS-12）
+        // Info: (20261219 - Luphia) 由自我檢查填入（FR-OPS-12）
         isolation: false,
         self_check: None,
         agent_version: env!("CARGO_PKG_VERSION").to_string(),
-        // ADR 0023
+        // Info: (20261219 - Luphia) ADR 0023
         agent_commit: Some(caloud_core::build::COMMIT.to_string()),
         gpus,
         gpu_driver,
-        // 由自我檢查填入（ADR 0022）
+        // Info: (20261219 - Luphia) 由自我檢查填入（ADR 0022）
         gpu_ready: false,
         gpu_check: None,
-        // ADR 0049：同網段直傳用
+        // Info: (20261219 - Luphia) ADR 0049：同網段直傳用
         lan_addr: lan_addr(),
-        // client 註冊時填入（ADR 0051）
+        // Info: (20261219 - Luphia) client 註冊時填入（ADR 0051）
         capabilities: vec![],
         upgrade: None,
     }
 }
 
-/// 對外的網段位址（ADR 0049）：`CALOUD_LAN_ADDR` 優先，否則取預設路由的來源位址（UDP connect 不送出封包）
+/// Info: (20261219 - Luphia) 對外的網段位址（ADR 0049）：`CALOUD_LAN_ADDR` 優先，否則取預設路由的來源位址（UDP connect 不送出封包）
 pub fn lan_addr() -> Option<String> {
     if let Ok(v) = std::env::var("CALOUD_LAN_ADDR") {
         return v.parse::<std::net::IpAddr>().ok().map(|ip| ip.to_string());
@@ -59,7 +59,7 @@ pub fn lan_addr() -> Option<String> {
     (!ip.is_unspecified() && !ip.is_loopback()).then(|| ip.to_string())
 }
 
-/// ADR 0022：以 `nvidia-smi` 偵測 NVIDIA GPU；沒有 nvidia-smi 或執行失敗時視為沒有 GPU
+/// Info: (20261219 - Luphia) ADR 0022：以 `nvidia-smi` 偵測 NVIDIA GPU；沒有 nvidia-smi 或執行失敗時視為沒有 GPU
 pub fn detect_gpus() -> (Vec<GpuInfo>, Option<String>) {
     let out = std::process::Command::new("nvidia-smi")
         .args(["--query-gpu=name,memory.total,driver_version", "--format=csv,noheader,nounits"])
@@ -70,7 +70,7 @@ pub fn detect_gpus() -> (Vec<GpuInfo>, Option<String>) {
     }
 }
 
-/// `NVIDIA GeForce RTX 4060 Ti, 16380, 580.178.04` 每行一張
+/// Info: (20261219 - Luphia) `NVIDIA GeForce RTX 4060 Ti, 16380, 580.178.04` 每行一張
 pub fn parse_nvidia_smi(out: &str) -> (Vec<GpuInfo>, Option<String>) {
     let mut gpus = Vec::new();
     let mut driver = None;
@@ -91,7 +91,7 @@ pub fn parse_nvidia_smi(out: &str) -> (Vec<GpuInfo>, Option<String>) {
     (gpus, driver)
 }
 
-/// 目前用量：CPU（millicores）與記憶體
+/// Info: (20261219 - Luphia) 目前用量：CPU（millicores）與記憶體
 pub struct Usage {
     sys: System,
 }
@@ -121,7 +121,7 @@ impl Usage {
     }
 }
 
-/// 以「掛載點為目標路徑最長前綴」的磁碟計算可用空間；找不到則 0
+/// Info: (20261219 - Luphia) 以「掛載點為目標路徑最長前綴」的磁碟計算可用空間；找不到則 0
 pub fn disk_free(mounts: &[(PathBuf, u64)], target: &Path) -> u64 {
     mounts
         .iter()
@@ -131,7 +131,7 @@ pub fn disk_free(mounts: &[(PathBuf, u64)], target: &Path) -> u64 {
         .unwrap_or(0)
 }
 
-/// 執行檔是否在 PATH 上
+/// Info: (20261219 - Luphia) 執行檔是否在 PATH 上
 pub fn on_path(bin: &str) -> bool {
     std::env::var_os("PATH")
         .map(|p| std::env::split_paths(&p).any(|d| d.join(bin).is_file()))
@@ -142,7 +142,7 @@ pub fn on_path(bin: &str) -> bool {
 mod tests {
     use super::*;
 
-    // FR-OPS-04
+    // Info: (20261219 - Luphia) FR-OPS-04
     #[test]
     fn disk_free_uses_longest_matching_mount() {
         let mounts = vec![
@@ -156,7 +156,7 @@ mod tests {
         assert_eq!(disk_free(&[], Path::new("/var/lib/docker")), 0);
     }
 
-    // ADR 0022
+    // Info: (20261219 - Luphia) ADR 0022
     #[test]
     fn parses_nvidia_smi() {
         let (g, d) = parse_nvidia_smi("NVIDIA GeForce RTX 4060 Ti, 16380, 580.178.04\nNVIDIA A10, 23028, 580.178.04\n\n");
@@ -173,7 +173,7 @@ mod tests {
         assert_eq!(parse_nvidia_smi("x, [N/A], 1\n").0, vec![]);
     }
 
-    // FR-OPS-04
+    // Info: (20261219 - Luphia) FR-OPS-04
     #[test]
     fn detects_this_host() {
         let s = detect();

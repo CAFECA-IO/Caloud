@@ -1,6 +1,6 @@
-//! GPU 顯示記憶體需求與依卡排程（FR-ENV-21，[ADR 0047](../../../../docs/adr/0047-gpu-memory.md)）：
-//! GPU 服務以 `x-caloud.gpu_memory` 宣告需要的顯示記憶體（未宣告＝獨占一張卡），
-//! 排程時每個服務分到一張放得下的卡，記在 `environments.gpus`。
+//! Info: (20261219 - Luphia) GPU 顯示記憶體需求與依卡排程（FR-ENV-21，[ADR 0047](../../../../docs/adr/0047-gpu-memory.md)）：
+//! Info: (20261219 - Luphia) GPU 服務以 `x-caloud.gpu_memory` 宣告需要的顯示記憶體（未宣告＝獨占一張卡），
+//! Info: (20261219 - Luphia) 排程時每個服務分到一張放得下的卡，記在 `environments.gpus`。
 use super::deploy;
 use super::projects::owned;
 use crate::error::{ApiError, ApiResult};
@@ -16,10 +16,10 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use serde_yaml::{Mapping, Value as Yaml};
 
-/// 設定頁可填的上限（256 GB）
+/// Info: (20261219 - Luphia) 設定頁可填的上限（256 GB）
 const MAX_GPU_MEMORY_MB: u64 = 262_144;
 
-/// compose 中 GPU 服務的顯示記憶體需求；格式錯誤回傳說明
+/// Info: (20261219 - Luphia) compose 中 GPU 服務的顯示記憶體需求；格式錯誤回傳說明
 pub fn needs(v: &ValidatedCompose) -> Result<Vec<GpuNeed>, String> {
     Ok(gpu_memory(v)?
         .into_iter()
@@ -27,18 +27,18 @@ pub fn needs(v: &ValidatedCompose) -> Result<Vec<GpuNeed>, String> {
         .collect())
 }
 
-/// 計算節點上各卡已配置量時要略過的環境
+/// Info: (20261219 - Luphia) 計算節點上各卡已配置量時要略過的環境
 #[derive(Debug, Clone, Copy, Default)]
 pub(crate) struct Exclude<'a> {
-    /// 重新部署的環境本身
+    /// Info: (20261219 - Luphia) 重新部署的環境本身
     pub env: Option<&'a str>,
-    /// 驗證：略過同專案 production／staging 的配置（ADR 0047 §2）
+    /// Info: (20261219 - Luphia) 驗證：略過同專案 production／staging 的配置（ADR 0047 §2）
     pub project: Option<&'a str>,
-    /// production／staging：略過同專案驗證環境的配置
+    /// Info: (20261219 - Luphia) production／staging：略過同專案驗證環境的配置
     pub verify_of: Option<&'a str>,
 }
 
-/// 排程的 GPU 需求；`needs` 為空表示沒有 GPU 服務
+/// Info: (20261219 - Luphia) 排程的 GPU 需求；`needs` 為空表示沒有 GPU 服務
 #[derive(Debug, Clone, Default)]
 pub(crate) struct GpuReq<'a> {
     pub needs: Vec<GpuNeed>,
@@ -59,7 +59,7 @@ pub(crate) fn to_json(a: &[GpuAssign]) -> String {
     serde_json::to_string(a).unwrap_or_else(|_| "[]".into())
 }
 
-/// 環境目前分到的卡
+/// Info: (20261219 - Luphia) 環境目前分到的卡
 pub(crate) async fn of_env(s: &AppState, env: &str) -> ApiResult<Vec<GpuAssign>> {
     let j: Option<String> = sqlx::query_scalar("SELECT gpus FROM environments WHERE subdomain = ?")
         .bind(env)
@@ -68,10 +68,10 @@ pub(crate) async fn of_env(s: &AppState, env: &str) -> ApiResult<Vec<GpuAssign>>
     Ok(j.map(|j| parse(&j)).unwrap_or_default())
 }
 
-/// （子網域、專案、種類、分卡 JSON、驗證所屬專案）
+/// Info: (20261219 - Luphia) （子網域、專案、種類、分卡 JSON、驗證所屬專案）
 type EnvGpuRow = (String, Option<String>, String, String, Option<String>);
 
-/// 節點上各卡的容量與已配置量
+/// Info: (20261219 - Luphia) 節點上各卡的容量與已配置量
 pub(crate) async fn cards(s: &AppState, node: &str, specs: &NodeSpecs, ex: Exclude<'_>) -> ApiResult<Vec<GpuCard>> {
     let rows: Vec<EnvGpuRow> = sqlx::query_as(
         "SELECT e.subdomain, e.project, e.kind, e.gpus, (SELECT v.project FROM verifications v WHERE v.env = e.subdomain LIMIT 1) \
@@ -98,10 +98,10 @@ fn gb(mb: u64) -> String {
     format!("{} GB", s.strip_suffix(".0").unwrap_or(&s))
 }
 
-/// 宣告方式的說明（錯誤訊息共用）
+/// Info: (20261219 - Luphia) 宣告方式的說明（錯誤訊息共用）
 pub(crate) const HOW_TO_DECLARE: &str = "宣告方式：在 compose 的服務加上 `x-caloud: { gpu_memory: 12g }`（也可寫 8192m），或在專案「設定」分頁的「GPU 顯示記憶體」填寫；不宣告的服務獨占一張卡。";
 
-/// 需求的說明：「`llm` 12 GB、`tts` 獨占一張卡」
+/// Info: (20261219 - Luphia) 需求的說明：「`llm` 12 GB、`tts` 獨占一張卡」
 pub(crate) fn describe(needs: &[GpuNeed]) -> String {
     needs
         .iter()
@@ -113,7 +113,7 @@ pub(crate) fn describe(needs: &[GpuNeed]) -> String {
         .join("、")
 }
 
-/// 沒有節點放得下時的說明；`largest`：GPU 就緒節點上最大一張卡
+/// Info: (20261219 - Luphia) 沒有節點放得下時的說明；`largest`：GPU 就緒節點上最大一張卡
 pub(crate) fn no_fit(needs: &[GpuNeed], largest: Option<u64>) -> String {
     if let (Some(n), Some(max)) = (needs.iter().filter(|n| n.memory_mb.is_some()).max_by_key(|n| n.memory_mb), largest) {
         let m = n.memory_mb.unwrap_or_default();
@@ -133,7 +133,7 @@ pub(crate) fn no_fit(needs: &[GpuNeed], largest: Option<u64>) -> String {
     )
 }
 
-/// 專案頁的 `gpu`
+/// Info: (20261219 - Luphia) 專案頁的 `gpu`
 pub async fn view(s: &AppState, p: &Project, compose: Option<&ValidatedCompose>) -> ApiResult<Value> {
     let services: Vec<Value> = match compose {
         None => vec![],
@@ -172,7 +172,7 @@ pub async fn view(s: &AppState, p: &Project, compose: Option<&ValidatedCompose>)
     Ok(json!({ "services": services, "assigned": assigned, "largest_card_mb": largest_card(s).await? }))
 }
 
-/// 平臺 GPU 就緒節點上最大一張卡
+/// Info: (20261219 - Luphia) 平臺 GPU 就緒節點上最大一張卡
 pub(crate) async fn largest_card(s: &AppState) -> ApiResult<Option<u64>> {
     let specs: Vec<String> = sqlx::query_scalar("SELECT specs FROM nodes WHERE owner IS NULL")
         .fetch_all(&s.db)
@@ -185,7 +185,7 @@ pub(crate) async fn largest_card(s: &AppState) -> ApiResult<Option<u64>> {
         .max())
 }
 
-/// 後台節點頁：每張卡的總量、已配置量與使用中的環境
+/// Info: (20261219 - Luphia) 後台節點頁：每張卡的總量、已配置量與使用中的環境
 pub(crate) async fn usage(s: &AppState, node: &str, specs: &NodeSpecs) -> ApiResult<Vec<Value>> {
     if specs.gpus.is_empty() {
         return Ok(vec![]);
@@ -216,7 +216,7 @@ pub(crate) async fn usage(s: &AppState, node: &str, specs: &NodeSpecs) -> ApiRes
         .collect())
 }
 
-/// 在 compose 中設定（或移除）服務的 `x-caloud.gpu_memory`
+/// Info: (20261219 - Luphia) 在 compose 中設定（或移除）服務的 `x-caloud.gpu_memory`
 pub fn patch(compose: &str, service: &str, memory_mb: Option<u64>) -> Result<String, String> {
     let mut doc: Yaml = serde_yaml::from_str(compose).map_err(|e| format!("compose 格式錯誤：{e}"))?;
     let svc = doc
@@ -266,7 +266,7 @@ fn bad(m: impl Into<String>) -> ApiError {
     ApiError::BadRequest(m.into())
 }
 
-/// `PUT /api/projects/{id}/gpu`：寫進確認的 compose，下次部署生效
+/// Info: (20261219 - Luphia) `PUT /api/projects/{id}/gpu`：寫進確認的 compose，下次部署生效
 pub async fn set(s: &AppState, me: &CurrentUser, id: &str, input: GpuInput) -> ApiResult<Value> {
     let p = owned(s, me, id).await?;
     let c = deploy::confirmed(s, &p).await?;
@@ -302,7 +302,7 @@ pub async fn set(s: &AppState, me: &CurrentUser, id: &str, input: GpuInput) -> A
     let v = validate_with(&after, Policy::platform(depth)).map_err(|e| bad(e.to_string()))?;
     needs(&v).map_err(bad)?;
     if after != before {
-        // 先固定舊驗證的設定指紋，再改確認的 compose（同 volume 修正，ADR 0024）
+        // Info: (20261219 - Luphia) 先固定舊驗證的設定指紋，再改確認的 compose（同 volume 修正，ADR 0024）
         deploy::freeze_settings(s, &c).await?;
         sqlx::query("UPDATE analyses SET compose = ? WHERE id = ?")
             .bind(&after)
@@ -327,7 +327,7 @@ mod tests {
 
     const C: &str = "services:\n  llm:\n    image: x\n    deploy: {resources: {reservations: {devices: [{capabilities: [gpu]}]}}}\n  web:\n    image: y\n";
 
-    // FR-ENV-21
+    // Info: (20261219 - Luphia) FR-ENV-21
     #[test]
     fn patch_sets_and_removes_gpu_memory() {
         let out = patch(C, "llm", Some(12_288)).unwrap();
@@ -341,13 +341,13 @@ mod tests {
         );
         let back = patch(&out, "llm", None).unwrap();
         assert!(!back.contains("x-caloud"), "{back}");
-        // 其他 x-caloud 欄位保留
+        // Info: (20261219 - Luphia) 其他 x-caloud 欄位保留
         let other = out.replace("gpu_memory: 12288m", "gpu_memory: 12288m\n      note: keep");
         assert!(patch(&other, "llm", None).unwrap().contains("note: keep"));
         assert!(patch(C, "nope", Some(1024)).unwrap_err().contains("沒有服務"));
     }
 
-    // FR-ENV-21
+    // Info: (20261219 - Luphia) FR-ENV-21
     #[test]
     fn explains_why_nothing_fits() {
         let n = |s: &str, m: Option<u64>| GpuNeed {

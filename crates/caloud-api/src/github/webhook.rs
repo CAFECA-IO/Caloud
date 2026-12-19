@@ -1,4 +1,4 @@
-//! GitHub webhook（FR-GH-02，ADR 0017）：驗簽、去重、事件分派。
+//! Info: (20261219 - Luphia) GitHub webhook（FR-GH-02，ADR 0017）：驗簽、去重、事件分派。
 use super::app::creds;
 use crate::AppState;
 use axum::http::{HeaderMap, StatusCode};
@@ -6,11 +6,11 @@ use caloud_core::db::audit;
 use caloud_core::now;
 use serde_json::Value;
 
-/// 本體上限
+/// Info: (20261219 - Luphia) 本體上限
 pub const MAX_BODY: usize = 5 * 1024 * 1024;
 const KEEP_DELIVERIES: i64 = 7 * 86400;
 
-/// `sha256=<hex>` 以常數時間比較
+/// Info: (20261219 - Luphia) `sha256=<hex>` 以常數時間比較
 pub fn verify(secret: &str, body: &[u8], sig_header: Option<&str>) -> bool {
     let Some(hex_sig) = sig_header.and_then(|h| h.strip_prefix("sha256=")) else {
         return false;
@@ -24,7 +24,7 @@ fn header<'a>(h: &'a HeaderMap, k: &str) -> Option<&'a str> {
     h.get(k).and_then(|v| v.to_str().ok())
 }
 
-/// 回傳狀態碼與給 GitHub 看的簡短訊息
+/// Info: (20261219 - Luphia) 回傳狀態碼與給 GitHub 看的簡短訊息
 pub async fn handle(s: &AppState, headers: &HeaderMap, body: &[u8]) -> (StatusCode, &'static str) {
     let c = match creds(s).await {
         Ok(Some(c)) => c,
@@ -79,7 +79,7 @@ async fn dispatch(s: &AppState, event: &str, v: &Value) -> anyhow::Result<()> {
                         .await?;
                     s.github.forget_token(id);
                 }
-                // 權杖的權限在簽發時固定：接受新權限後丟掉快取，下次重新簽發
+                // Info: (20261219 - Luphia) 權杖的權限在簽發時固定：接受新權限後丟掉快取，下次重新簽發
                 "new_permissions_accepted" => s.github.forget_token(id),
                 "suspend" | "unsuspend" => {
                     sqlx::query("UPDATE github_installations SET suspended = ? WHERE id = ?")
@@ -93,7 +93,7 @@ async fn dispatch(s: &AppState, event: &str, v: &Value) -> anyhow::Result<()> {
             }
             audit(&s.db, None, "github_installation", Some(&id.to_string()), Some(action)).await;
         }
-        // ADR 0021：以專案分支為 base 的 PR → PR 驗證（不重新解析、不部署、不注入用戶變數）
+        // Info: (20261219 - Luphia) ADR 0021：以專案分支為 base 的 PR → PR 驗證（不重新解析、不部署、不注入用戶變數）
         "pull_request" => {
             let Some(id) = installation else { return Ok(()) };
             if !["opened", "synchronize", "reopened"].contains(&action) {
@@ -172,7 +172,7 @@ async fn dispatch(s: &AppState, event: &str, v: &Value) -> anyhow::Result<()> {
                     Some(&format!("via=github; {event} {branch}")),
                 )
                 .await;
-                // ADR 0018：push 到已部署的分支時，解析後自動重新部署
+                // Info: (20261219 - Luphia) ADR 0018：push 到已部署的分支時，解析後自動重新部署
                 crate::service::projects::spawn_analysis(s.clone(), p, event == "push");
             }
         }
@@ -185,10 +185,10 @@ async fn dispatch(s: &AppState, event: &str, v: &Value) -> anyhow::Result<()> {
 mod tests {
     use super::verify;
 
-    // FR-GH-02
+    // Info: (20261219 - Luphia) FR-GH-02
     #[test]
     fn verifies_hmac_signature() {
-        // GitHub 文件的範例：secret "It's a Secret to Everybody"、body "Hello, World!"
+        // Info: (20261219 - Luphia) GitHub 文件的範例：secret "It's a Secret to Everybody"、body "Hello, World!"
         let sig = "sha256=757107ea0eb2509fc211221cce984b8a37570b6d7586c22c46f4379c8b043e17";
         assert!(verify("It's a Secret to Everybody", b"Hello, World!", Some(sig)));
         assert!(!verify("It's a Secret to Everybody", b"Hello, World?", Some(sig)));

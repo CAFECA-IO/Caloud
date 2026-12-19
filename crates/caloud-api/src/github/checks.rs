@@ -1,6 +1,6 @@
-//! GitHub Checks 與 PR 留言（FR-GH-03，[ADR 0021](../../../../docs/adr/0021-checks-quota-release.md)）。
+//! Info: (20261219 - Luphia) GitHub Checks 與 PR 留言（FR-GH-03，[ADR 0021](../../../../docs/adr/0021-checks-quota-release.md)）。
 //!
-//! 只限以 GitHub 安裝匯入的專案；API 失敗只記錄 log，不影響驗證。
+//! Info: (20261219 - Luphia) 只限以 GitHub 安裝匯入的專案；API 失敗只記錄 log，不影響驗證。
 use super::app::{gh_patch, gh_post, installation_token};
 use crate::service::verify::Verification;
 use crate::AppState;
@@ -8,7 +8,7 @@ use caloud_core::model::Project;
 use serde_json::{json, Value};
 
 pub const CHECK_NAME: &str = "Caloud 驗證";
-/// 留言中用來辨識自己的標記
+/// Info: (20261219 - Luphia) 留言中用來辨識自己的標記
 const MARKER: &str = "<!-- caloud-verification -->";
 
 pub(crate) async fn auth(s: &AppState, p: &Project) -> Option<(String, String)> {
@@ -21,7 +21,7 @@ pub(crate) async fn auth(s: &AppState, p: &Project) -> Option<(String, String)> 
     Some((format!("Bearer {token}"), repo))
 }
 
-/// 報告頁網址
+/// Info: (20261219 - Luphia) 報告頁網址
 pub fn report_url(s: &AppState, v: &Verification) -> String {
     format!(
         "{}/#projects/{}/verifications/{}",
@@ -31,7 +31,7 @@ pub fn report_url(s: &AppState, v: &Verification) -> String {
     )
 }
 
-/// 驗證結果 → check run conclusion
+/// Info: (20261219 - Luphia) 驗證結果 → check run conclusion
 pub fn conclusion(status: &str) -> &'static str {
     match status {
         "passed" => "success",
@@ -41,7 +41,7 @@ pub fn conclusion(status: &str) -> &'static str {
     }
 }
 
-/// 摘要（GitHub 上限 65535 字）
+/// Info: (20261219 - Luphia) 摘要（GitHub 上限 65535 字）
 pub fn summary(s: &AppState, v: &Verification, issues: &[Value]) -> (String, String) {
     let c: Value = serde_json::from_str(&v.counts).unwrap_or_default();
     let n = |k: &str| c[k].as_i64().unwrap_or(0);
@@ -83,7 +83,7 @@ pub fn summary(s: &AppState, v: &Verification, issues: &[Value]) -> (String, Str
     (title, body.chars().take(60_000).collect())
 }
 
-/// 驗證開始：建立 in_progress 的 check run，回傳 ID
+/// Info: (20261219 - Luphia) 驗證開始：建立 in_progress 的 check run，回傳 ID
 pub async fn create(s: &AppState, p: &Project, v: &Verification) -> Option<i64> {
     let (auth, repo) = auth(s, p).await?;
     let r = gh_post(
@@ -102,7 +102,7 @@ pub async fn create(s: &AppState, p: &Project, v: &Verification) -> Option<i64> 
     r["id"].as_i64()
 }
 
-/// 驗證結束：完成 check run；PR 驗證另更新留言
+/// Info: (20261219 - Luphia) 驗證結束：完成 check run；PR 驗證另更新留言
 pub async fn complete(s: &AppState, p: &Project, v: &Verification, issues: &[Value]) {
     let Some((auth, repo)) = auth(s, p).await else { return };
     let (title, body) = summary(s, v, issues);

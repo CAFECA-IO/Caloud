@@ -1,4 +1,6 @@
-/* Caloud Design System — 語意 Token（正式風格：企業儀表板，ADR 0007）
+/**
+ * Info: (20261219 - Luphia)
+ * Caloud Design System — 語意 Token（正式風格：企業儀表板，ADR 0007）
  * 規格：docs/04-design-language.md §2.2–2.3。
  * 三個區塊都必須定義完整的語意 Token（scripts/check-docs.sh 檢查）：
  *   1. 淺色（含字體、圓角等非色彩 Token）

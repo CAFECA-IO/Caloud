@@ -1,4 +1,4 @@
-# README 圖示的共用繪圖工具：顏色取自 docs/04-design-language.md（企業儀表板），以 prefers-color-scheme 支援深色
+# Info: (20261219 - Luphia) README 圖示的共用繪圖工具：顏色取自 docs/04-design-language.md（企業儀表板），以 prefers-color-scheme 支援深色
 from xml.sax.saxutils import escape as x
 STYLE = '''<style>
   .bg{fill:#ffffff}

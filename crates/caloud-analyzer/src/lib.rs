@@ -1,7 +1,7 @@
-//! 服務自動解析（設計稿 §6，FR-AN-01～06，[ADR 0014](../../docs/adr/0014-analyzer-crate.md)）。
+//! Info: (20261219 - Luphia) 服務自動解析（設計稿 §6，FR-AN-01～06，[ADR 0014](../../docs/adr/0014-analyzer-crate.md)）。
 //!
-//! 輸入儲存庫目錄與根目錄，輸出通過平臺政策（docs/07 §3.6）的 compose 與解析報告。
-//! 只讀檔，不執行儲存庫內任何程式。
+//! Info: (20261219 - Luphia) 輸入儲存庫目錄與根目錄，輸出通過平臺政策（docs/07 §3.6）的 compose 與解析報告。
+//! Info: (20261219 - Luphia) 只讀檔，不執行儲存庫內任何程式。
 #![forbid(unsafe_code)]
 
 mod compose;
@@ -22,11 +22,11 @@ use std::path::Path;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Options {
-    /// 子目錄作為專案根目錄（monorepo，FR-AN-06）；"" 為儲存庫根目錄
+    /// Info: (20261219 - Luphia) 子目錄作為專案根目錄（monorepo，FR-AN-06）；"" 為儲存庫根目錄
     pub root: String,
 }
 
-/// 信心度（FR-AN-04）
+/// Info: (20261219 - Luphia) 信心度（FR-AN-04）
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Confidence {
@@ -35,7 +35,7 @@ pub enum Confidence {
     Low,
 }
 
-/// 判斷依據：儲存庫相對路徑與行號
+/// Info: (20261219 - Luphia) 判斷依據：儲存庫相對路徑與行號
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Evidence {
     pub file: String,
@@ -44,24 +44,24 @@ pub struct Evidence {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Finding {
-    /// 機器可讀的類型，例：`source`、`port`、`database`、`ports_removed`
+    /// Info: (20261219 - Luphia) 機器可讀的類型，例：`source`、`port`、`database`、`ports_removed`
     pub key: String,
     pub message: String,
     pub confidence: Confidence,
     pub evidence: Vec<Evidence>,
-    /// `persistent_dir`：可一鍵加上具名 volume 的位置（ADR 0024）
+    /// Info: (20261219 - Luphia) `persistent_dir`：可一鍵加上具名 volume 的位置（ADR 0024）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub volume: Option<VolumeFix>,
 }
 
-/// 持久化目錄的掛載位置（服務、容器內絕對路徑）
+/// Info: (20261219 - Luphia) 持久化目錄的掛載位置（服務、容器內絕對路徑）
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VolumeFix {
     pub service: String,
     pub target: String,
 }
 
-/// 解析來源（設計稿 §6 的順序）
+/// Info: (20261219 - Luphia) 解析來源（設計稿 §6 的順序）
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Source {
@@ -87,22 +87,22 @@ pub struct ServiceInfo {
     pub name: String,
     pub role: Role,
     pub port: Option<u16>,
-    /// 對外服務（Edge 路由到這個服務）
+    /// Info: (20261219 - Luphia) 對外服務（Edge 路由到這個服務）
     pub public: bool,
-    /// 宣告 GPU（ADR 0022）
+    /// Info: (20261219 - Luphia) 宣告 GPU（ADR 0022）
     #[serde(default)]
     pub gpu: bool,
 }
 
-/// 環境變數由誰提供
+/// Info: (20261219 - Luphia) 環境變數由誰提供
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Provider {
-    /// 平臺自動填入（PORT、DATABASE_URL…）
+    /// Info: (20261219 - Luphia) 平臺自動填入（PORT、DATABASE_URL…）
     Platform,
-    /// 平臺產生的秘密值（資料庫密碼）
+    /// Info: (20261219 - Luphia) 平臺產生的秘密值（資料庫密碼）
     Generated,
-    /// 需要用戶提供
+    /// Info: (20261219 - Luphia) 需要用戶提供
     User,
 }
 
@@ -111,16 +111,16 @@ pub struct EnvVar {
     pub name: String,
     pub provider: Provider,
     pub evidence: Vec<Evidence>,
-    /// 建置時寫入前端（FR-AN-09）
+    /// Info: (20261219 - Luphia) 建置時寫入前端（FR-AN-09）
     #[serde(default)]
     pub build_time: bool,
-    /// 值隨環境不同（網址、origin 類）：staging 與 production 需各自建置
+    /// Info: (20261219 - Luphia) 值隨環境不同（網址、origin 類）：staging 與 production 需各自建置
     #[serde(default)]
     pub varies_by_env: bool,
-    /// 程式中有預設值，不設定也能執行（FR-AN-12）
+    /// Info: (20261219 - Luphia) 程式中有預設值，不設定也能執行（FR-AN-12）
     #[serde(default)]
     pub optional: bool,
-    /// build 服務的 Dockerfile 最終階段以 `ENV` 提供的值（ADR 0024 補充）
+    /// Info: (20261219 - Luphia) build 服務的 Dockerfile 最終階段以 `ENV` 提供的值（ADR 0024 補充）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub image_value: Option<String>,
 }
@@ -128,30 +128,30 @@ pub struct EnvVar {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Analysis {
     pub source: Source,
-    /// 分析根目錄（儲存庫相對路徑）
+    /// Info: (20261219 - Luphia) 分析根目錄（儲存庫相對路徑）
     pub root: String,
-    /// compose 所在目錄（儲存庫相對路徑）；build context 以此為基準
+    /// Info: (20261219 - Luphia) compose 所在目錄（儲存庫相對路徑）；build context 以此為基準
     pub compose_dir: String,
-    /// 通過 `prepare_platform` 的 compose；有 `errors` 時為 None
+    /// Info: (20261219 - Luphia) 通過 `prepare_platform` 的 compose；有 `errors` 時為 None
     pub compose: Option<String>,
     pub services: Vec<ServiceInfo>,
     pub env: Vec<EnvVar>,
     pub findings: Vec<Finding>,
-    /// 阻擋項：必須修改儲存庫或覆寫 compose 才能繼續
+    /// Info: (20261219 - Luphia) 阻擋項：必須修改儲存庫或覆寫 compose 才能繼續
     pub errors: Vec<String>,
-    /// 有低信心項目，第一次驗證前需用戶確認（FR-AN-04）
+    /// Info: (20261219 - Luphia) 有低信心項目，第一次驗證前需用戶確認（FR-AN-04）
     pub needs_confirmation: bool,
-    /// 驗證計畫（ADR 0020）；舊資料沒有這個欄位
+    /// Info: (20261219 - Luphia) 驗證計畫（ADR 0020）；舊資料沒有這個欄位
     #[serde(default)]
     pub verify: VerifyPlan,
 }
 
-/// 解析過程的累積狀態
+/// Info: (20261219 - Luphia) 解析過程的累積狀態
 pub(crate) struct Ctx<'a> {
     pub fs: &'a RepoFs,
     pub findings: Vec<Finding>,
     pub errors: Vec<String>,
-    /// 程式碼只掃一次（環境變數、持久化共用）
+    /// Info: (20261219 - Luphia) 程式碼只掃一次（環境變數、持久化共用）
     code: std::cell::OnceCell<runtime::CodeScan>,
 }
 
@@ -178,7 +178,7 @@ impl Ctx<'_> {
     }
 }
 
-/// 平臺 compose 的服務名稱與角色
+/// Info: (20261219 - Luphia) 平臺 compose 的服務名稱與角色
 fn image_role(image: &str) -> Role {
     let name = image
         .rsplit('/')
@@ -194,7 +194,7 @@ fn image_role(image: &str) -> Role {
     }
 }
 
-/// 解析儲存庫（FR-AN-01～06）
+/// Info: (20261219 - Luphia) 解析儲存庫（FR-AN-01～06）
 pub fn analyze(repo: &Path, opts: &Options) -> Analysis {
     let Some(fs) = RepoFs::new(repo, &opts.root) else {
         return Analysis {
@@ -219,21 +219,21 @@ pub fn analyze(repo: &Path, opts: &Options) -> Analysis {
 
     let plan = compose::plan(&mut cx);
     let (source, compose_dir, mut doc, mut app_env) = (plan.source, plan.compose_dir, plan.doc, plan.app_env);
-    // M5-08：用戶自己的 Dockerfile 與 compose 只檢查、不修改
+    // Info: (20261219 - Luphia) M5-08：用戶自己的 Dockerfile 與 compose 只檢查、不修改
     if let Some(doc) = &doc {
         if matches!(source, Source::Compose { .. } | Source::Dockerfile { .. } | Source::Override { .. }) {
             check_existing(&mut cx, doc, &compose_dir);
         }
     }
 
-    // FR-AN-11：連到其他服務的本機位址改為服務名稱（ports 移除前，才知道服務提供哪些 port）
+    // Info: (20261219 - Luphia) FR-AN-11：連到其他服務的本機位址改為服務名稱（ports 移除前，才知道服務提供哪些 port）
     if let Some(doc) = doc.as_mut() {
         app_env.extend(links::apply(&mut cx, doc));
-        // ADR 0022：GPU 宣告與偵測
+        // Info: (20261219 - Luphia) ADR 0022：GPU 宣告與偵測
         gpu::apply(&mut cx, doc, &source, &compose_dir);
     }
 
-    // 平臺政策（07 §3.6）：ports、env_file 轉換後檢查
+    // Info: (20261219 - Luphia) 平臺政策（07 §3.6）：ports、env_file 轉換後檢查
     let depth = compose_dir.split('/').filter(|s| !s.is_empty()).count();
     let mut services = Vec::new();
     let mut compose_out = None;
@@ -280,7 +280,7 @@ pub fn analyze(repo: &Path, opts: &Options) -> Analysis {
 
     choose_public(&mut cx, &mut services);
     let mut env = deps::scan_env(&mut cx, &app_env);
-    // ADR 0024 補充：Dockerfile 最終階段的 ENV 已提供值
+    // Info: (20261219 - Luphia) ADR 0024 補充：Dockerfile 最終階段的 ENV 已提供值
     if let Some(svcs) = doc.as_ref().and_then(|d| d.get("services")).and_then(Value::as_mapping) {
         let mut image: std::collections::BTreeMap<String, String> = Default::default();
         for s in svcs.values().filter_map(Value::as_mapping) {
@@ -323,7 +323,7 @@ pub fn analyze(repo: &Path, opts: &Options) -> Analysis {
     }
 }
 
-/// FR-AN-09：建置時變數與隨環境不同者
+/// Info: (20261219 - Luphia) FR-AN-09：建置時變數與隨環境不同者
 fn note_build_env(cx: &mut Ctx, env: &[EnvVar], template: bool) {
     let build: Vec<&EnvVar> = env.iter().filter(|e| e.build_time).collect();
     if build.is_empty() {
@@ -357,12 +357,12 @@ fn note_build_env(cx: &mut Ctx, env: &[EnvVar], template: bool) {
     }
 }
 
-/// compose／Dockerfile 來源（M5-08）：build 服務的 Dockerfile 是否安裝所需系統套件、是否掛載持久化目錄
+/// Info: (20261219 - Luphia) compose／Dockerfile 來源（M5-08）：build 服務的 Dockerfile 是否安裝所需系統套件、是否掛載持久化目錄
 fn check_existing(cx: &mut Ctx, doc: &Value, compose_dir: &str) {
     let Some(svcs) = doc.get("services").and_then(Value::as_mapping) else {
         return;
     };
-    // 範本產生的服務（dockerfile_inline）已在範本處理
+    // Info: (20261219 - Luphia) 範本產生的服務（dockerfile_inline）已在範本處理
     let builds: Vec<(String, Mapping)> = svcs
         .iter()
         .filter_map(|(n, s)| {
@@ -384,7 +384,7 @@ fn check_existing(cx: &mut Ctx, doc: &Value, compose_dir: &str) {
         if let Some((file, text)) = &df {
             runtime::check_dockerfile(&mut findings, name, file, text, &needs);
         }
-        // 單一 build 服務才能確定資料屬於誰
+        // Info: (20261219 - Luphia) 單一 build 服務才能確定資料屬於誰
         if builds.len() != 1 {
             continue;
         }
@@ -442,7 +442,7 @@ fn check_existing(cx: &mut Ctx, doc: &Value, compose_dir: &str) {
     cx.findings.extend(findings);
 }
 
-/// build 服務在儲存庫內的 Dockerfile（路徑、內容）
+/// Info: (20261219 - Luphia) build 服務在儲存庫內的 Dockerfile（路徑、內容）
 fn build_dockerfile(cx: &Ctx, svc: &Mapping, compose_dir: &str) -> Option<(String, String)> {
     let build = svc.get("build")?;
     let (context, dockerfile) = match build {
@@ -460,7 +460,7 @@ fn build_dockerfile(cx: &Ctx, svc: &Mapping, compose_dir: &str) -> Option<(Strin
     Some((cx.fs.display(&rel), text))
 }
 
-/// Dockerfile 最終階段（含它 `FROM` 的前面階段）以 `ENV` 設定的變數
+/// Info: (20261219 - Luphia) Dockerfile 最終階段（含它 `FROM` 的前面階段）以 `ENV` 設定的變數
 pub(crate) fn dockerfile_env(text: &str) -> std::collections::BTreeMap<String, String> {
     use std::collections::BTreeMap;
     let joined = text.replace("\\\r\n", " ").replace("\\\n", " ");
@@ -489,7 +489,7 @@ pub(crate) fn dockerfile_env(text: &str) -> std::collections::BTreeMap<String, S
                 let Some((_, env)) = stages.last_mut() else { continue };
                 let rest = rest.trim();
                 if !rest.contains('=') || rest.split_whitespace().next().is_some_and(|f| !f.contains('=')) {
-                    // 舊語法 `ENV KEY value`
+                    // Info: (20261219 - Luphia) 舊語法 `ENV KEY value`
                     if let Some((k, v)) = rest.split_once(char::is_whitespace) {
                         env.insert(k.to_string(), v.trim().to_string());
                     }
@@ -505,7 +505,7 @@ pub(crate) fn dockerfile_env(text: &str) -> std::collections::BTreeMap<String, S
     stages.pop().map(|(_, e)| e).unwrap_or_default()
 }
 
-/// `A=1 B="x y" C='z'` → 名稱與值
+/// Info: (20261219 - Luphia) `A=1 B="x y" C='z'` → 名稱與值
 fn env_pairs(s: &str) -> Vec<(String, String)> {
     let mut out = Vec::new();
     let mut chars = s.chars().peekable();
@@ -546,7 +546,7 @@ fn env_pairs(s: &str) -> Vec<(String, String)> {
     out
 }
 
-/// 儲存庫中 compose 原文（找依據行號用）
+/// Info: (20261219 - Luphia) 儲存庫中 compose 原文（找依據行號用）
 fn compose_text(cx: &Ctx, source: &Source) -> String {
     let file = match source {
         Source::Override { file } | Source::Compose { file } => file,
@@ -563,7 +563,7 @@ fn compose_file_label(source: &Source) -> String {
     }
 }
 
-/// 從 compose 讀出服務、角色與 port
+/// Info: (20261219 - Luphia) 從 compose 讀出服務、角色與 port
 fn describe_services(cx: &Ctx, doc: &Value, removed_ports: &[(String, String)], compose_dir: &str) -> Vec<ServiceInfo> {
     let Some(svcs) = doc.get("services").and_then(Value::as_mapping) else {
         return vec![];
@@ -625,7 +625,7 @@ fn env_value(env: &Value, key: &str) -> Option<String> {
     }
 }
 
-/// `3000`、`8080:3000`、`127.0.0.1:80:3000/tcp`、`{target: 5432}` 的容器 port
+/// Info: (20261219 - Luphia) `3000`、`8080:3000`、`127.0.0.1:80:3000/tcp`、`{target: 5432}` 的容器 port
 pub(crate) fn container_port(spec: &str) -> Option<u16> {
     let s = spec.trim();
     if let Some(t) = s.split("target:").nth(1) {
@@ -641,7 +641,7 @@ pub(crate) fn container_port(spec: &str) -> Option<u16> {
     s.rsplit(':').next()?.split('-').next()?.parse().ok()
 }
 
-/// 由儲存庫內 Dockerfile 的 EXPOSE 取得 port
+/// Info: (20261219 - Luphia) 由儲存庫內 Dockerfile 的 EXPOSE 取得 port
 fn build_expose(cx: &Ctx, svc: &Mapping, compose_dir: &str) -> Option<u16> {
     let build = svc.get("build")?;
     if let Some(inline) = build.get("dockerfile_inline").and_then(Value::as_str) {
@@ -655,14 +655,14 @@ fn build_expose(cx: &Ctx, svc: &Mapping, compose_dir: &str) -> Option<u16> {
         ),
         _ => return None,
     };
-    // compose_dir 為儲存庫相對路徑；fs 以根目錄為基準
+    // Info: (20261219 - Luphia) compose_dir 為儲存庫相對路徑；fs 以根目錄為基準
     let root = cx.fs.root();
     let base = compose_dir.strip_prefix(root).unwrap_or(compose_dir).trim_start_matches('/');
     let rel = normalize_join(&[base, context, dockerfile])?;
     templates::expose_port(&cx.fs.read(&rel)?)
 }
 
-/// 合併相對路徑並處理 `..`；超出根目錄回傳 None
+/// Info: (20261219 - Luphia) 合併相對路徑並處理 `..`；超出根目錄回傳 None
 pub(crate) fn normalize_join(parts: &[&str]) -> Option<String> {
     let mut out: Vec<&str> = Vec::new();
     for p in parts {
@@ -679,7 +679,7 @@ pub(crate) fn normalize_join(parts: &[&str]) -> Option<String> {
     Some(out.join("/"))
 }
 
-/// 選對外服務（設計稿 §6「對外服務」）
+/// Info: (20261219 - Luphia) 選對外服務（設計稿 §6「對外服務」）
 fn choose_public(cx: &mut Ctx, services: &mut [ServiceInfo]) {
     const NAMES: &[&str] = &["web", "frontend", "app", "www", "site", "server", "api"];
     let apps: Vec<usize> = (0..services.len())

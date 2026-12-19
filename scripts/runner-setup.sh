@@ -1,32 +1,32 @@
 #!/usr/bin/env bash
-# Runner 主機設定（ADR 0015、ADR 0018、FR-OPS-11）：gVisor runtime、環境防火牆、建置環境與 agent 服務。
+# Info: (20261219 - Luphia) Runner 主機設定（ADR 0015、ADR 0018、FR-OPS-11）：gVisor runtime、環境防火牆、建置環境與 agent 服務。
 #
-#   curl -fsSL https://<控制面>/runner-setup.sh -o runner-setup.sh
-#   sudo bash runner-setup.sh install --server https://<控制面> --join <加入權杖> [--work-dir <建置目錄>]
-#                                            # 缺少的套件（Docker、NVIDIA 驅動與 toolkit 等）自動安裝；
-#                                            # agent 從控制面下載（與控制面同一版本），安裝並啟動 agent 服務
-#   sudo scripts/runner-setup.sh install [--agent <caloud-agent 執行檔>]
-#                                            # 只安裝 Runner 環境，或以本機的 agent 執行檔安裝
-#   sudo runner-setup.sh upgrade --server <控制面> --id <更新 id> --commit <版本> --expect <agent SHA-256>
-#                                            # 遠端更新（ADR 0051，由 agent 以 systemd-run 執行）：不安裝套件，
-#                                            # 套用主機設定、換 agent，等新 agent 連上並通過自我檢查，否則換回舊版
-#   sudo scripts/runner-setup.sh status      # 顯示目前狀態
-#   sudo scripts/runner-setup.sh uninstall   # 完整移除（含 agent 服務、節點權杖、建置網路與映像）
-#   sudo scripts/runner-setup.sh containerd-dir --dir <目錄>
-#                                            # 把 containerd 的資料（映像、建置快取）搬到較大的磁碟；會停止 Docker（ADR 0018 補充）
+# Info: (20261219 - Luphia)   curl -fsSL https://<控制面>/runner-setup.sh -o runner-setup.sh
+# Info: (20261219 - Luphia)   sudo bash runner-setup.sh install --server https://<控制面> --join <加入權杖> [--work-dir <建置目錄>]
+# Info: (20261219 - Luphia)                                            # 缺少的套件（Docker、NVIDIA 驅動與 toolkit 等）自動安裝；
+# Info: (20261219 - Luphia)                                            # agent 從控制面下載（與控制面同一版本），安裝並啟動 agent 服務
+# Info: (20261219 - Luphia)   sudo scripts/runner-setup.sh install [--agent <caloud-agent 執行檔>]
+# Info: (20261219 - Luphia)                                            # 只安裝 Runner 環境，或以本機的 agent 執行檔安裝
+# Info: (20261219 - Luphia)   sudo runner-setup.sh upgrade --server <控制面> --id <更新 id> --commit <版本> --expect <agent SHA-256>
+# Info: (20261219 - Luphia)                                            # 遠端更新（ADR 0051，由 agent 以 systemd-run 執行）：不安裝套件，
+# Info: (20261219 - Luphia)                                            # 套用主機設定、換 agent，等新 agent 連上並通過自我檢查，否則換回舊版
+# Info: (20261219 - Luphia)   sudo scripts/runner-setup.sh status      # 顯示目前狀態
+# Info: (20261219 - Luphia)   sudo scripts/runner-setup.sh uninstall   # 完整移除（含 agent 服務、節點權杖、建置網路與映像）
+# Info: (20261219 - Luphia)   sudo scripts/runner-setup.sh containerd-dir --dir <目錄>
+# Info: (20261219 - Luphia)                                            # 把 containerd 的資料（映像、建置快取）搬到較大的磁碟；會停止 Docker（ADR 0018 補充）
 #
-# 函式名稱以 do_ 開頭，避免遮蔽同名指令（例如 install）。
-# 只動 Caloud 自己的檔案與 chain：
-#   /usr/local/lib/caloud/gvisor/            runsc 與 gvisor-bin/
-#   /etc/docker/daemon.json                  只合併 runtimes.runsc 與（有 GPU 時）runtimes.runsc-gpu（預設 runtime 不變）
-#   缺少時安裝（apt）：ca-certificates curl gnupg iptables python3 pciutils；
-#     Docker 官方 apt 套件庫的 docker-ce（/etc/apt/keyrings/docker.asc、/etc/apt/sources.list.d/docker.list）
-#   有 NVIDIA GPU 時（ADR 0022）：Ubuntu 的 nvidia-headless-<分支>-server-open（gVisor 支援的最新分支）、
-#     NVIDIA 官方 apt 套件 nvidia-container-toolkit、/etc/cdi/caloud-gpu.json
-#   iptables CALOUD-ENV-FWD（DOCKER-USER）、CALOUD-ENV-IN（INPUT）
-#   /etc/systemd/system/caloud-firewall.service  開機還原規則
-#   docker 網路 caloud-build（bridge cldbuild，10.239.0.0/24）與 BuildKit 映像（ADR 0018）
-#   /etc/systemd/system/caloud-agent.service、/etc/caloud/agent.env、/var/lib/caloud-agent/
+# Info: (20261219 - Luphia) 函式名稱以 do_ 開頭，避免遮蔽同名指令（例如 install）。
+# Info: (20261219 - Luphia) 只動 Caloud 自己的檔案與 chain：
+# Info: (20261219 - Luphia)   /usr/local/lib/caloud/gvisor/            runsc 與 gvisor-bin/
+# Info: (20261219 - Luphia)   /etc/docker/daemon.json                  只合併 runtimes.runsc 與（有 GPU 時）runtimes.runsc-gpu（預設 runtime 不變）
+# Info: (20261219 - Luphia)   缺少時安裝（apt）：ca-certificates curl gnupg iptables python3 pciutils；
+# Info: (20261219 - Luphia)     Docker 官方 apt 套件庫的 docker-ce（/etc/apt/keyrings/docker.asc、/etc/apt/sources.list.d/docker.list）
+# Info: (20261219 - Luphia)   有 NVIDIA GPU 時（ADR 0022）：Ubuntu 的 nvidia-headless-<分支>-server-open（gVisor 支援的最新分支）、
+# Info: (20261219 - Luphia)     NVIDIA 官方 apt 套件 nvidia-container-toolkit、/etc/cdi/caloud-gpu.json
+# Info: (20261219 - Luphia)   iptables CALOUD-ENV-FWD（DOCKER-USER）、CALOUD-ENV-IN（INPUT）
+# Info: (20261219 - Luphia)   /etc/systemd/system/caloud-firewall.service  開機還原規則
+# Info: (20261219 - Luphia)   docker 網路 caloud-build（bridge cldbuild，10.239.0.0/24）與 BuildKit 映像（ADR 0018）
+# Info: (20261219 - Luphia)   /etc/systemd/system/caloud-agent.service、/etc/caloud/agent.env、/var/lib/caloud-agent/
 set -euo pipefail
 
 GVISOR_VERSION="20261130.0"
@@ -40,25 +40,25 @@ UNIT=/etc/systemd/system/caloud-firewall.service
 AGENT_UNIT=/etc/systemd/system/caloud-agent.service
 AGENT_ENV=/etc/caloud/agent.env
 AGENT_STATE=/var/lib/caloud-agent
-# 建置與驗證沙箱（ADR 0018、ADR 0020）：介面名稱符合 cld+，沿用環境防火牆
+# Info: (20261219 - Luphia) 建置與驗證沙箱（ADR 0018、ADR 0020）：介面名稱符合 cld+，沿用環境防火牆
 BUILD_NET=caloud-build
 BUILD_SUBNET=10.239.0.0/24
 BUILDKIT_IMAGE="moby/buildkit@sha256:5987568f92dafbfb679879de59c1cd8d26597f5f6635c314e166164e2615870c"
-# 驗證的相依套件漏洞掃描（ADR 0020）：osv-scanner v2.3.0
+# Info: (20261219 - Luphia) 驗證的相依套件漏洞掃描（ADR 0020）：osv-scanner v2.3.0
 OSV_IMAGE="ghcr.io/google/osv-scanner@sha256:6421cdd773a54fad5fd991895b4f3840beba55a2f30a8182185919e13979a2c8"
-# 帶資料遷移的輔助容器（ADR 0049）：GNU tar／findutils；安裝時拉取並以 digest 固定給 agent
+# Info: (20261219 - Luphia) 帶資料遷移的輔助容器（ADR 0049）：GNU tar／findutils；安裝時拉取並以 digest 固定給 agent
 HELPER_TAG="debian:bookworm-slim"
 HELPER=""
-# 環境網段介面（ADR 0015：bridge 名稱 cld<索引>）
+# Info: (20261219 - Luphia) 環境網段介面（ADR 0015：bridge 名稱 cld<索引>）
 IFACE="cld+"
 BLOCKED="10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 169.254.0.0/16 100.64.0.0/10"
 
-# apt 安裝後不要詢問或自動重啟服務（Ubuntu needrestart）
+# Info: (20261219 - Luphia) apt 安裝後不要詢問或自動重啟服務（Ubuntu needrestart）
 export DEBIAN_FRONTEND=noninteractive NEEDRESTART_SUSPEND=1
 
 need_root() { [ "$(id -u)" = 0 ] || { echo "請以 root 執行（sudo）。" >&2; exit 1; }; }
 
-# ---------------------------------------------------------------- 防火牆
+# Info: (20261219 - Luphia) ---------------------------------------------------------------- 防火牆
 firewall_up() {
   for c in CALOUD-ENV-FWD CALOUD-ENV-IN; do iptables -N "$c" 2>/dev/null || iptables -F "$c"; done
   iptables -A CALOUD-ENV-FWD -i "$IFACE" -o "$IFACE" -j RETURN
@@ -78,8 +78,8 @@ firewall_down() {
   for c in CALOUD-ENV-FWD CALOUD-ENV-IN; do iptables -F "$c" 2>/dev/null || true; iptables -X "$c" 2>/dev/null || true; done
 }
 
-# ---------------------------------------------------------------- daemon.json
-# 合併或移除 runtimes.runsc／runsc-gpu；其他設定原樣保留
+# Info: (20261219 - Luphia) ---------------------------------------------------------------- daemon.json
+# Info: (20261219 - Luphia) 合併或移除 runtimes.runsc／runsc-gpu；其他設定原樣保留
 daemon_json() {
   python3 - "$1" "$DAEMON_JSON" "$RUNSC" <<'PY'
 import json, os, sys
@@ -93,7 +93,7 @@ rt = cfg.setdefault("runtimes", {})
 if action == "add":
     rt["runsc"] = {"path": runsc}
 elif action == "add-gpu":
-    # ADR 0022：同一個 runsc，帶 --nvproxy；只給宣告 GPU 的服務使用
+    # Info: (20261219 - Luphia) ADR 0022：同一個 runsc，帶 --nvproxy；只給宣告 GPU 的服務使用
     rt["runsc-gpu"] = {"path": runsc, "runtimeArgs": ["--nvproxy"]}
 elif action == "remove-gpu":
     rt.pop("runsc-gpu", None)
@@ -108,19 +108,19 @@ os.replace(tmp, path)
 PY
 }
 
-# ---------------------------------------------------------------- GPU（ADR 0022）
+# Info: (20261219 - Luphia) ---------------------------------------------------------------- GPU（ADR 0022）
 NV_KEYRING=/usr/share/keyrings/nvidia-container-toolkit-keyring.gpg
 NV_LIST=/etc/apt/sources.list.d/nvidia-container-toolkit.list
 CDI_SPEC=/etc/cdi/caloud-gpu.json
 
-# 驅動版本；驅動未載入時（剛安裝或更新、尚未重新開機）nvidia-smi 會把錯誤印在 stdout 並失敗，視為沒有驅動
+# Info: (20261219 - Luphia) 驅動版本；驅動未載入時（剛安裝或更新、尚未重新開機）nvidia-smi 會把錯誤印在 stdout 並失敗，視為沒有驅動
 gpu_driver() {
   local v
   v=$(nvidia-smi --query-gpu=driver_version --format=csv,noheader 2>/dev/null | head -1 | tr -d ' ') || true
   case "$v" in [0-9]*.[0-9]*) echo "$v" ;; esac
 }
 
-# CDI 規格 caloud.dev/gpu：去掉 nvidia-persistenced 的 socket 與執行檔（gVisor 無法 bind mount Unix socket）
+# Info: (20261219 - Luphia) CDI 規格 caloud.dev/gpu：去掉 nvidia-persistenced 的 socket 與執行檔（gVisor 無法 bind mount Unix socket）
 gpu_cdi() {
   local tmp; tmp=$(mktemp --suffix .json)
   nvidia-ctk cdi generate --quiet --vendor caloud.dev --class gpu --format json --output "$tmp"
@@ -143,13 +143,13 @@ PY
   rm -f "$tmp"
 }
 
-# 驅動更新後 CDI 規格引用的函式庫會失效：版本不在規格中時重新產生（ADR 0022）
+# Info: (20261219 - Luphia) 驅動更新後 CDI 規格引用的函式庫會失效：版本不在規格中時重新產生（ADR 0022）
 AGENT_DROPIN=/etc/systemd/system/caloud-agent.service.d/gpu-refresh.conf
 gpu_refresh() {
   need_root
   local driver; driver=$(gpu_driver)
   [ -n "$driver" ] || { echo "▸ GPU：沒有 NVIDIA 驅動，略過"; return 0; }
-  # 安裝時剛裝驅動（重新開機前無法設定）：開機後在這裡完成 toolkit、CDI 與 runsc-gpu
+  # Info: (20261219 - Luphia) 安裝時剛裝驅動（重新開機前無法設定）：開機後在這裡完成 toolkit、CDI 與 runsc-gpu
   if ! grep -q '"runsc-gpu"' "$DAEMON_JSON" 2>/dev/null && "$RUNSC" nvproxy list-supported-drivers 2>/dev/null | grep -qx "$driver"; then
     echo "▸ GPU：尚未註冊 runsc-gpu，完成 GPU 設定（驅動 $driver）"
     gpu_setup
@@ -165,19 +165,19 @@ gpu_refresh() {
   gpu_cdi
 }
 
-# 開機或 agent 重新啟動前自動更新 CDI 規格；失敗不影響 agent 啟動
+# Info: (20261219 - Luphia) 開機或 agent 重新啟動前自動更新 CDI 規格；失敗不影響 agent 啟動
 gpu_dropin() {
   mkdir -p "$(dirname "$AGENT_DROPIN")"
   cat > "$AGENT_DROPIN" <<UNIT
 [Service]
-# 開機後第一次可能要等網路並安裝 toolkit
+# Info: (20261219 - Luphia) 開機後第一次可能要等網路並安裝 toolkit
 TimeoutStartSec=300
 ExecStartPre=-$PREFIX/runner-setup.sh gpu-refresh
 UNIT
   systemctl daemon-reload
 }
 
-# 有 NVIDIA GPU 時：安裝 nvidia-container-toolkit、產生 CDI 規格、註冊 runsc-gpu；驅動不在 gVisor 支援清單時略過
+# Info: (20261219 - Luphia) 有 NVIDIA GPU 時：安裝 nvidia-container-toolkit、產生 CDI 規格、註冊 runsc-gpu；驅動不在 gVisor 支援清單時略過
 gpu_setup() {
   if ! command -v nvidia-smi >/dev/null || [ -z "$(gpu_driver)" ]; then
     if [ -n "$REBOOT_NEEDED" ]; then echo "▸ GPU：驅動尚未載入，重新開機後自動設定"; else echo "▸ GPU：未偵測到 NVIDIA GPU，略過"; fi
@@ -195,10 +195,10 @@ gpu_setup() {
   if ! command -v nvidia-ctk >/dev/null; then
     echo "▸ GPU：安裝 nvidia-container-toolkit（NVIDIA 官方 apt 套件庫，以其簽章金鑰驗證）"
     command -v apt-get >/dev/null || { echo "只支援以 apt 安裝 nvidia-container-toolkit。" >&2; exit 1; }
-    # 開機時（agent 啟動前的 gpu-refresh）網路可能還沒通：最多等 120 秒
+    # Info: (20261219 - Luphia) 開機時（agent 啟動前的 gpu-refresh）網路可能還沒通：最多等 120 秒
     for _ in $(seq 60); do curl -fsI --max-time 5 https://nvidia.github.io/libnvidia-container/gpgkey >/dev/null 2>&1 && break; sleep 2; done
     curl -fsSL https://nvidia.github.io/libnvidia-container/gpgkey | gpg --dearmor --yes -o "$NV_KEYRING"
-    chmod 644 "$NV_KEYRING"   # apt 以 _apt 讀取，不受呼叫端 umask 影響
+    chmod 644 "$NV_KEYRING"   # Info: (20261219 - Luphia) apt 以 _apt 讀取，不受呼叫端 umask 影響
     curl -fsSL https://nvidia.github.io/libnvidia-container/stable/deb/nvidia-container-toolkit.list \
       | sed "s#deb https://#deb [signed-by=$NV_KEYRING] https://#g" > "$NV_LIST"
     chmod 644 "$NV_LIST"
@@ -212,8 +212,8 @@ gpu_setup() {
   gpu_dropin
 }
 
-# ---------------------------------------------------------------- 相依套件（ADR 0018 補充：遠端安裝）
-# 只在缺少時安裝，不升級既有套件（升級 Docker 會重啟所有容器）；版本取各套件庫當下的最新穩定版
+# Info: (20261219 - Luphia) ---------------------------------------------------------------- 相依套件（ADR 0018 補充：遠端安裝）
+# Info: (20261219 - Luphia) 只在缺少時安裝，不升級既有套件（升級 Docker 會重啟所有容器）；版本取各套件庫當下的最新穩定版
 DOCKER_KEYRING=/etc/apt/keyrings/docker.asc
 DOCKER_LIST=/etc/apt/sources.list.d/docker.list
 REBOOT_NEEDED=""
@@ -236,7 +236,7 @@ ensure_base() {
   for p in $missing; do apt_install "$p"; done
 }
 
-# Docker 官方 apt 套件庫（以其簽章金鑰驗證）；已有 docker 時不動
+# Info: (20261219 - Luphia) Docker 官方 apt 套件庫（以其簽章金鑰驗證）；已有 docker 時不動
 ensure_docker() {
   if command -v docker >/dev/null; then
     systemctl is-active --quiet docker || systemctl start docker
@@ -263,8 +263,8 @@ ensure_docker() {
 
 nvidia_gpu_present() { lspci -nd 10de: 2>/dev/null | grep -Eq ' 03(00|02):'; }
 
-# 有 NVIDIA GPU 但沒有驅動：安裝 gVisor nvproxy 支援的最新 Ubuntu server-open 分支（無圖形介面套件）。
-# 優先使用 Canonical 簽章的預先建置模組（Secure Boot 可用），否則 DKMS。需要重新開機才會載入。
+# Info: (20261219 - Luphia) 有 NVIDIA GPU 但沒有驅動：安裝 gVisor nvproxy 支援的最新 Ubuntu server-open 分支（無圖形介面套件）。
+# Info: (20261219 - Luphia) 優先使用 Canonical 簽章的預先建置模組（Secure Boot 可用），否則 DKMS。需要重新開機才會載入。
 ensure_gpu_driver() {
   nvidia_gpu_present || return 0
   if [ -n "$(gpu_driver)" ]; then return 0; fi
@@ -292,7 +292,7 @@ ensure_gpu_driver() {
     apt_install "linux-headers-$(uname -r)" dkms
     apt_install "nvidia-headless-$chosen-server-open" "nvidia-utils-$chosen-server"
   fi
-  # 重開機後由 agent 啟動前的 gpu-refresh 完成 toolkit、CDI 與 runsc-gpu 設定
+  # Info: (20261219 - Luphia) 重開機後由 agent 啟動前的 gpu-refresh 完成 toolkit、CDI 與 runsc-gpu 設定
   REBOOT_NEEDED=1
 }
 
@@ -360,8 +360,8 @@ UNIT
   fi
 }
 
-# ---------------------------------------------------------------- 遠端更新（ADR 0051）
-# 結果寫在 agent 狀態目錄的 upgrade.json，agent 重新連線時回報控制面
+# Info: (20261219 - Luphia) ---------------------------------------------------------------- 遠端更新（ADR 0051）
+# Info: (20261219 - Luphia) 結果寫在 agent 狀態目錄的 upgrade.json，agent 重新連線時回報控制面
 UPGRADE_WAIT=180
 
 upgrade_result() {
@@ -380,7 +380,7 @@ os.replace(tmp, path)
 PY
 }
 
-# 新 agent 連上控制面後寫 session.json（commit、隔離自我檢查）；等它出現且比開始時間新
+# Info: (20261219 - Luphia) 新 agent 連上控制面後寫 session.json（commit、隔離自我檢查）；等它出現且比開始時間新
 upgrade_wait() {
   local since=$1
   for _ in $(seq "$UPGRADE_WAIT"); do
@@ -405,7 +405,7 @@ upgrade_rollback() {
   systemctl restart caloud-agent.service || true
 }
 
-# 套用主機設定失敗（agent 尚未更換）：記錄並重新啟動 agent，讓它回報
+# Info: (20261219 - Luphia) 套用主機設定失敗（agent 尚未更換）：記錄並重新啟動 agent，讓它回報
 upgrade_trap() {
   local code=$?
   rm -rf "${INSTALL_TMP:-}"
@@ -426,7 +426,7 @@ do_upgrade() {
   [ -f "$PREFIX/runner-setup.sh" ] && cp -p "$PREFIX/runner-setup.sh" "$PREFIX/runner-setup.sh.prev"
   trap upgrade_trap EXIT
   local started; started=$(date +%s)
-  # 與 install 相同的步驟，但不安裝或升級套件；agent 從控制面下載並核對雜湊，最後重新啟動
+  # Info: (20261219 - Luphia) 與 install 相同的步驟，但不安裝或升級套件；agent 從控制面下載並核對雜湊，最後重新啟動
   UPGRADE_SWAPPED=""
   do_install_steps
   UPGRADE_SWAPPED=1
@@ -440,7 +440,7 @@ do_upgrade() {
   fi
 }
 
-# 把腳本本身裝到 $PREFIX（開機還原防火牆、gpu-refresh 使用）；以管線執行時（沒有檔案）從控制面下載
+# Info: (20261219 - Luphia) 把腳本本身裝到 $PREFIX（開機還原防火牆、gpu-refresh 使用）；以管線執行時（沒有檔案）從控制面下載
 self_install() {
   [ "$0" -ef "$PREFIX/runner-setup.sh" ] && return 0
   if [ -f "$0" ] && head -1 "$0" | grep -q bash; then
@@ -453,7 +453,7 @@ self_install() {
   fi
 }
 
-# 從控制面下載與其同一版本的 agent，核對 X-Caloud-Agent-Sha256
+# Info: (20261219 - Luphia) 從控制面下載與其同一版本的 agent，核對 X-Caloud-Agent-Sha256
 agent_download() {
   local dir hdr sum
   dir=$(mktemp -d)
@@ -470,7 +470,7 @@ agent_download() {
   rm -rf "$dir"
 }
 
-# agent 執行檔與 systemd 服務；加入權杖只寫入 root 可讀的 env 檔，註冊後改用節點權杖
+# Info: (20261219 - Luphia) agent 執行檔與 systemd 服務；加入權杖只寫入 root 可讀的 env 檔，註冊後改用節點權杖
 agent_install() {
   if [ -n "$AGENT_BIN" ]; then
     mkdir -p "$PREFIX/bin"
@@ -481,13 +481,13 @@ agent_install() {
   [ -n "$SERVER" ] || return 0
   [ -x "$PREFIX/bin/caloud-agent" ] || { echo "找不到 caloud-agent，請以 --agent 指定執行檔。" >&2; exit 1; }
   echo "▸ agent 服務（$SERVER）"
-  # 重新執行 install（例如更新 agent）時沿用既有的建置目錄
+  # Info: (20261219 - Luphia) 重新執行 install（例如更新 agent）時沿用既有的建置目錄
   if [ -z "$WORK" ] && [ -f "$AGENT_ENV" ]; then
     WORK=$(sed -n 's/^CALOUD_AGENT_WORK_DIR=//p' "$AGENT_ENV" | tail -1)
   fi
   mkdir -p "$(dirname "$AGENT_ENV")" "$AGENT_STATE"
   chmod 700 "$AGENT_STATE"
-  # 自行加入的設定（例如 CALOUD_LAN_ADDR）原樣保留
+  # Info: (20261219 - Luphia) 自行加入的設定（例如 CALOUD_LAN_ADDR）原樣保留
   ( umask 077
     { [ -f "$AGENT_ENV" ] && grep -vE '^(CALOUD_AGENT_SERVER|CALOUD_AGENT_JOIN|CALOUD_AGENT_WORK_DIR|CALOUD_HELPER_IMAGE)=' "$AGENT_ENV" || true
       echo "CALOUD_AGENT_SERVER=$SERVER"; [ -n "$JOIN" ] && echo "CALOUD_AGENT_JOIN=$JOIN"; [ -n "$WORK" ] && echo "CALOUD_AGENT_WORK_DIR=$WORK"; [ -n "$HELPER" ] && echo "CALOUD_HELPER_IMAGE=$HELPER"; } > "$AGENT_ENV.tmp"
@@ -515,7 +515,7 @@ UNIT
 do_uninstall() {
   need_root
   systemctl disable --now caloud-agent.service >/dev/null 2>&1 || true
-  # 建置工作目錄（ADR 0018 補充）：只移除 Caloud 自己的子目錄
+  # Info: (20261219 - Luphia) 建置工作目錄（ADR 0018 補充）：只移除 Caloud 自己的子目錄
   local work; work=$(sed -n 's/^CALOUD_AGENT_WORK_DIR=//p' "$AGENT_ENV" 2>/dev/null || true)
   [ -n "$work" ] && rm -rf "$work/builds" "$work/bkcache" && rmdir "$work" 2>/dev/null || true
   rm -f "$AGENT_UNIT" "$AGENT_ENV" "$AGENT_DROPIN"; rm -rf "$AGENT_STATE"
@@ -525,7 +525,7 @@ do_uninstall() {
   rm -f "$UNIT"; systemctl daemon-reload
   firewall_down
   if [ -e "$DAEMON_JSON" ]; then
-    # 先移除 runsc 並 reload（直接刪檔再 reload 不會清掉已註冊的 runtime）
+    # Info: (20261219 - Luphia) 先移除 runsc 並 reload（直接刪檔再 reload 不會清掉已註冊的 runtime）
     daemon_json remove
     rm -f "$CDI_SPEC"
     systemctl reload docker
@@ -538,8 +538,8 @@ do_uninstall() {
   echo "✓ 已移除。"
 }
 
-# containerd 資料目錄搬到大磁碟（ADR 0018 補充，2026-12-13）：停止 docker／containerd、複製、原路徑改為 bind mount。
-# 會暫停主機上的容器（依 restart 原則自動回來），所以不放進 install。原目錄留在 <原目錄>.old，確認後再手動刪除。
+# Info: (20261219 - Luphia) containerd 資料目錄搬到大磁碟（ADR 0018 補充，2026-12-13）：停止 docker／containerd、複製、原路徑改為 bind mount。
+# Info: (20261219 - Luphia) 會暫停主機上的容器（依 restart 原則自動回來），所以不放進 install。原目錄留在 <原目錄>.old，確認後再手動刪除。
 do_containerd_dir() {
   need_root
   local src=/var/lib/containerd dst="$DIR" parent mnt before after

@@ -1,13 +1,13 @@
-//! 服務間位址（FR-AN-11，M5-09）：程式以 `localhost`／`127.0.0.1` 連到同一份 compose 中其他服務的 port。
+//! Info: (20261219 - Luphia) 服務間位址（FR-AN-11，M5-09）：程式以 `localhost`／`127.0.0.1` 連到同一份 compose 中其他服務的 port。
 //!
-//! 在平臺上每個服務是獨立容器，127.0.0.1 指向自己。可由環境變數設定時，在 App 服務的
-//! `environment` 填入服務名稱位址（中信心，需確認）；寫死時列為 High 並附依據。
+//! Info: (20261219 - Luphia) 在平臺上每個服務是獨立容器，127.0.0.1 指向自己。可由環境變數設定時，在 App 服務的
+//! Info: (20261219 - Luphia) `environment` 填入服務名稱位址（中信心，需確認）；寫死時列為 High 並附依據。
 use crate::runtime::Loopback;
 use crate::{Confidence, Ctx};
 use serde_yaml::{Mapping, Value};
 use std::collections::BTreeMap;
 
-/// 已知映像的預設 port
+/// Info: (20261219 - Luphia) 已知映像的預設 port
 const IMAGE_PORTS: &[(&str, &[u16])] = &[
     ("postgres", &[5432]),
     ("postgis", &[5432]),
@@ -38,7 +38,7 @@ fn image_base(image: &str) -> &str {
         .unwrap_or_default()
 }
 
-/// `"5001:5001"`、`"127.0.0.1:8080:80/tcp"`、`5432`、`{target: 80}` → container port
+/// Info: (20261219 - Luphia) `"5001:5001"`、`"127.0.0.1:8080:80/tcp"`、`5432`、`{target: 80}` → container port
 fn container_port(v: &Value) -> Option<u16> {
     match v {
         Value::Number(n) => n.as_u64().and_then(|n| u16::try_from(n).ok()),
@@ -48,7 +48,7 @@ fn container_port(v: &Value) -> Option<u16> {
     }
 }
 
-/// 服務 → 它在容器內提供的 port
+/// Info: (20261219 - Luphia) 服務 → 它在容器內提供的 port
 fn service_ports(svc: &Mapping) -> Vec<u16> {
     let mut out: Vec<u16> = ["ports", "expose"]
         .iter()
@@ -67,7 +67,7 @@ fn service_ports(svc: &Mapping) -> Vec<u16> {
     out
 }
 
-/// `http://127.0.0.1:5001/api` → `http://ipfs:5001/api`
+/// Info: (20261219 - Luphia) `http://127.0.0.1:5001/api` → `http://ipfs:5001/api`
 fn rewrite(url: &str, service: &str) -> String {
     let (scheme, rest) = match url.split_once("://") {
         Some((s, r)) => (format!("{s}://"), r),
@@ -106,7 +106,7 @@ fn set_env(svc: &mut Mapping, name: &str, value: &str) {
     }
 }
 
-/// 依 port 對應服務並改寫 compose；回傳由平臺填入的變數名稱
+/// Info: (20261219 - Luphia) 依 port 對應服務並改寫 compose；回傳由平臺填入的變數名稱
 pub(crate) fn apply(cx: &mut Ctx, doc: &mut Value) -> Vec<String> {
     let loops: Vec<Loopback> = cx.code().loopback.clone();
     if loops.is_empty() {
@@ -123,7 +123,7 @@ pub(crate) fn apply(cx: &mut Ctx, doc: &mut Value) -> Vec<String> {
     if apps.is_empty() {
         return vec![];
     }
-    // port → 提供它的服務（App 自己除外；多個服務提供同一 port 時不猜）
+    // Info: (20261219 - Luphia) port → 提供它的服務（App 自己除外；多個服務提供同一 port 時不猜）
     let mut by_port: BTreeMap<u16, Vec<String>> = BTreeMap::new();
     for (n, s) in services.iter() {
         let Some(name) = n.as_str() else { continue };
@@ -137,7 +137,7 @@ pub(crate) fn apply(cx: &mut Ctx, doc: &mut Value) -> Vec<String> {
     let target = |port: u16| by_port.get(&port).filter(|v| v.len() == 1).map(|v| v[0].clone());
 
     let mut filled: Vec<String> = Vec::new();
-    // 寫死的位址依 (網址, 服務) 彙整
+    // Info: (20261219 - Luphia) 寫死的位址依 (網址, 服務) 彙整
     let mut hard: BTreeMap<(String, String), Vec<crate::Evidence>> = BTreeMap::new();
     for l in &loops {
         let Some(svc_name) = target(l.port) else { continue };

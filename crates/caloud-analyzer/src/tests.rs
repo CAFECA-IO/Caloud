@@ -2,7 +2,7 @@ use super::*;
 use caloud_orchestrator::{validate_with, Policy};
 use std::path::PathBuf;
 
-/// 在暫存目錄建出迷你儲存庫
+/// Info: (20261219 - Luphia) 在暫存目錄建出迷你儲存庫
 struct Repo(PathBuf);
 
 impl Repo {
@@ -19,7 +19,7 @@ impl Repo {
     }
     fn analyze(&self, root: &str) -> Analysis {
         let a = analyze(&self.0, &Options { root: root.into() });
-        // 產出的 compose 一定通過平臺政策（FR-AN-02）
+        // Info: (20261219 - Luphia) 產出的 compose 一定通過平臺政策（FR-AN-02）
         if let Some(c) = &a.compose {
             let depth = a.compose_dir.split('/').filter(|s| !s.is_empty()).count();
             validate_with(c, Policy::platform(depth)).unwrap_or_else(|e| panic!("{e}\n{c}"));
@@ -50,7 +50,7 @@ fn env(a: &Analysis, name: &str) -> Provider {
         .provider
 }
 
-/// 實測：`CALOUD_ANALYZER_REPOS=<dir>` 指向含多個儲存庫的目錄，印出解析結果（不進 CI）
+/// Info: (20261219 - Luphia) 實測：`CALOUD_ANALYZER_REPOS=<dir>` 指向含多個儲存庫的目錄，印出解析結果（不進 CI）
 #[test]
 #[ignore]
 fn print_real_repos() {
@@ -114,7 +114,7 @@ fn print_real_repos() {
     }
 }
 
-// FR-AN-03：`.caloud/compose.yml` 優先，原樣使用（仍須通過平臺政策）
+// Info: (20261219 - Luphia) FR-AN-03：`.caloud/compose.yml` 優先，原樣使用（仍須通過平臺政策）
 #[test]
 fn override_compose_wins() {
     let r = Repo::new(
@@ -137,7 +137,7 @@ fn override_compose_wins() {
     assert_eq!((p.name.as_str(), p.port), ("api", Some(9000)));
     assert!(!a.compose.unwrap().contains("other"));
 
-    // 覆寫檔也不能繞過政策
+    // Info: (20261219 - Luphia) 覆寫檔也不能繞過政策
     let bad = Repo::new(
         "override-bad",
         &[(".caloud/compose.yml", "services:\n  a:\n    build: .\n    network_mode: host\n")],
@@ -148,7 +148,7 @@ fn override_compose_wins() {
     assert!(a.needs_confirmation);
 }
 
-// FR-AN-01、FR-AN-02：沿用 compose；ports、container_name 移除，相對路徑掛載改具名 volume
+// Info: (20261219 - Luphia) FR-AN-01、FR-AN-02：沿用 compose；ports、container_name 移除，相對路徑掛載改具名 volume
 #[test]
 fn compose_is_normalized_for_platform() {
     let compose = "version: '3.8'\nservices:\n  web:\n    build: .\n    container_name: my_web\n    ports: ['8080:3000']\n    env_file: .env\n    volumes: ['./uploads:/app/uploads']\n  cache:\n    image: redis:7\n";
@@ -174,7 +174,7 @@ fn compose_is_normalized_for_platform() {
     for k in ["ports_removed", "container_name_removed", "bind_to_volume", "env_file"] {
         assert!(has(&a, k), "missing {k}");
     }
-    // 依據含行號（FR-AN-04）
+    // Info: (20261219 - Luphia) 依據含行號（FR-AN-04）
     let f = a.findings.iter().find(|f| f.key == "container_name_removed").unwrap();
     assert_eq!(
         f.evidence[0],
@@ -185,7 +185,7 @@ fn compose_is_normalized_for_platform() {
     );
 }
 
-// FR-AN-05：docker.sock 等違反政策者列為阻擋項，不產出 compose
+// Info: (20261219 - Luphia) FR-AN-05：docker.sock 等違反政策者列為阻擋項，不產出 compose
 #[test]
 fn policy_violations_become_errors() {
     let compose = "services:\n  web:\n    build: .\n  worker:\n    build: .\n    volumes: ['/var/run/docker.sock:/var/run/docker.sock']\n";
@@ -197,7 +197,7 @@ fn policy_violations_become_errors() {
     assert_eq!(a.services.len(), 2, "仍列出服務供確認頁顯示");
 }
 
-// ADR 0014：compose 只有附加服務時與範本合併
+// Info: (20261219 - Luphia) ADR 0014：compose 只有附加服務時與範本合併
 #[test]
 fn auxiliary_compose_merges_with_template() {
     let compose = "services:\n  postgres:\n    image: postgres:16\n    ports: ['5435:5432']\n";
@@ -232,7 +232,7 @@ fn auxiliary_compose_merges_with_template() {
     );
 }
 
-// FR-AN-01：Node 範本、Next 的 -p、Prisma 判斷 PostgreSQL 並注入連線字串
+// Info: (20261219 - Luphia) FR-AN-01：Node 範本、Next 的 -p、Prisma 判斷 PostgreSQL 並注入連線字串
 #[test]
 fn node_template_with_database() {
     let pkg = "{\n  \"scripts\": {\n    \"build\": \"next build\",\n    \"start\": \"next start -p 10002\"\n  },\n  \"engines\": {\"node\": \">=20\"},\n  \"dependencies\": {\"next\": \"15\", \"@prisma/client\": \"6\", \"ioredis\": \"5\"}\n}\n";
@@ -280,7 +280,7 @@ fn node_template_with_database() {
     assert!(!a.needs_confirmation);
 }
 
-// FR-AN-01：Rust、Go、Python、靜態網站範本
+// Info: (20261219 - Luphia) FR-AN-01：Rust、Go、Python、靜態網站範本
 #[test]
 fn other_language_templates() {
     let rust = Repo::new(
@@ -334,7 +334,7 @@ fn other_language_templates() {
     assert_eq!(public(&a).port, Some(80));
 }
 
-// FR-AN-04：多個可能的進入點時為低信心，需要確認
+// Info: (20261219 - Luphia) FR-AN-04：多個可能的進入點時為低信心，需要確認
 #[test]
 fn ambiguous_entrypoints_need_confirmation() {
     let py = Repo::new(
@@ -367,7 +367,7 @@ fn ambiguous_entrypoints_need_confirmation() {
     );
 }
 
-// FR-AN-06：子目錄根目錄；根目錄沒有可解析檔案時建議子目錄
+// Info: (20261219 - Luphia) FR-AN-06：子目錄根目錄；根目錄沒有可解析檔案時建議子目錄
 #[test]
 fn subdirectory_root_and_suggestion() {
     let pkg = r#"{"scripts":{"start":"node server.js"},"dependencies":{"express":"4"}}"#;
@@ -397,7 +397,7 @@ fn subdirectory_root_and_suggestion() {
     assert!(!a.errors.is_empty());
 }
 
-// ADR 0014：compose 在子目錄時，範本的 build context 指回根目錄
+// Info: (20261219 - Luphia) ADR 0014：compose 在子目錄時，範本的 build context 指回根目錄
 #[test]
 fn compose_in_subdir_uses_relative_context() {
     let r = Repo::new(
@@ -418,7 +418,7 @@ fn compose_in_subdir_uses_relative_context() {
     );
 }
 
-// docs/07：解析不跟隨 symlink
+// Info: (20261219 - Luphia) docs/07：解析不跟隨 symlink
 #[cfg(unix)]
 #[test]
 fn symlinked_manifests_are_ignored() {
@@ -430,7 +430,7 @@ fn symlinked_manifests_are_ignored() {
     assert!(a.compose.is_none());
 }
 
-// Analysis 可序列化（之後存入 analyses 表）
+// Info: (20261219 - Luphia) Analysis 可序列化（之後存入 analyses 表）
 #[test]
 fn analysis_round_trips_as_json() {
     let r = Repo::new("json", &[("index.html", "x")]);
@@ -449,7 +449,7 @@ fn finding<'a>(a: &'a Analysis, key: &str, contains: &str) -> &'a Finding {
         .unwrap_or_else(|| panic!("finding {key} ~ {contains}: {:#?}", a.findings))
 }
 
-// FR-AN-08：Node 原生模組與系統套件由範本加裝；預編譯者不加裝
+// Info: (20261219 - Luphia) FR-AN-08：Node 原生模組與系統套件由範本加裝；預編譯者不加裝
 #[test]
 fn node_system_packages_are_installed() {
     let pkg = r#"{"scripts":{"start":"node server.js"},"dependencies":{"express":"4","canvas":"2","bcrypt":"5","playwright":"1","sharp":"0.33","fluent-ffmpeg":"2"}}"#;
@@ -460,7 +460,7 @@ fn node_system_packages_are_installed() {
     for p in ["libcairo2-dev", "build-essential", "ffmpeg", "python3", "make", "g++"] {
         assert!(c.contains(p), "{p}\n{c}");
     }
-    // apt 在安裝依賴之前；Playwright 在安裝依賴之後
+    // Info: (20261219 - Luphia) apt 在安裝依賴之前；Playwright 在安裝依賴之後
     let apt = c.find("apt-get install").unwrap();
     let npm = c.find("RUN npm ci").unwrap();
     let pw = c.find("npx playwright install --with-deps chromium").unwrap();
@@ -473,7 +473,7 @@ fn node_system_packages_are_installed() {
     assert!(!c.contains("libvips"));
 }
 
-// FR-AN-08：Python、Go、Rust 與 Aptfile
+// Info: (20261219 - Luphia) FR-AN-08：Python、Go、Rust 與 Aptfile
 #[test]
 fn other_language_system_packages() {
     let py = Repo::new(
@@ -520,7 +520,7 @@ fn other_language_system_packages() {
     assert_eq!(finding(&a, "system_package", "openssl-sys").evidence[0].file, "Cargo.lock");
 }
 
-// FR-AN-07：寫入的目錄掛具名 volume；暫存、建置產物與含原始碼的目錄不掛
+// Info: (20261219 - Luphia) FR-AN-07：寫入的目錄掛具名 volume；暫存、建置產物與含原始碼的目錄不掛
 #[test]
 fn persistent_dirs_get_named_volumes() {
     let pkg = r#"{"scripts":{"start":"node server.js"},"dependencies":{"express":"4","multer":"1"}}"#;
@@ -549,7 +549,7 @@ fn persistent_dirs_get_named_volumes() {
     for no in ["/app/tmp", "/app/dist", "/app/src", "reports"] {
         assert!(!c.contains(no), "{no}\n{c}");
     }
-    // 頂層宣告具名 volume
+    // Info: (20261219 - Luphia) 頂層宣告具名 volume
     let doc: serde_yaml::Value = serde_yaml::from_str(&c).unwrap();
     assert!(doc["volumes"].get("web-uploads").is_some());
     let up = finding(&a, "persistent_dir", "`uploads/`");
@@ -566,7 +566,7 @@ fn persistent_dirs_get_named_volumes() {
     assert_eq!(finding(&a, "persistent_dir", "`state.json`").confidence, Confidence::Medium);
 }
 
-// FR-AN-07：Prisma SQLite 改指向 volume
+// Info: (20261219 - Luphia) FR-AN-07：Prisma SQLite 改指向 volume
 #[test]
 fn prisma_sqlite_moves_to_volume() {
     let pkg = r#"{"scripts":{"build":"next build"},"dependencies":{"next":"15","@prisma/client":"6"}}"#;
@@ -583,7 +583,7 @@ fn prisma_sqlite_moves_to_volume() {
     finding(&a, "persistent_dir", "Prisma 使用 SQLite");
 }
 
-// FR-AN-09：建置時變數以 build args 傳入，並標示隨環境不同者
+// Info: (20261219 - Luphia) FR-AN-09：建置時變數以 build args 傳入，並標示隨環境不同者
 #[test]
 fn build_time_variables() {
     let pkg = r#"{"scripts":{"build":"next build"},"dependencies":{"next":"15"}}"#;
@@ -608,12 +608,12 @@ fn build_time_variables() {
     let v = finding(&a, "build_env", "staging 與 production");
     assert_eq!(v.confidence, Confidence::Medium);
     assert!(v.message.contains("NEXT_PUBLIC_API_URL") && !v.message.contains("GA_ID"));
-    // 舊紀錄沒有新欄位仍可讀取
+    // Info: (20261219 - Luphia) 舊紀錄沒有新欄位仍可讀取
     let old: EnvVar = serde_json::from_str(r#"{"name":"X","provider":"user","evidence":[]}"#).unwrap();
     assert!(!old.build_time && !old.varies_by_env);
 }
 
-// FR-AN-07、FR-AN-08：用戶自己的 Dockerfile／compose 只檢查不修改
+// Info: (20261219 - Luphia) FR-AN-07、FR-AN-08：用戶自己的 Dockerfile／compose 只檢查不修改
 #[test]
 fn existing_dockerfile_is_checked_not_modified() {
     let pkg = r#"{"dependencies":{"express":"4","fluent-ffmpeg":"2","bcrypt":"5"}}"#;
@@ -638,7 +638,7 @@ fn existing_dockerfile_is_checked_not_modified() {
     assert!(!a.findings.iter().any(|f| f.message.contains("`bcrypt`")), "已安裝編譯工具");
     let p = finding(&a, "persistent_dir", "`uploads/`");
     assert!(p.message.contains("/srv/uploads"), "{}", p.message);
-    // ADR 0024：附上可一鍵加上 volume 的位置
+    // Info: (20261219 - Luphia) ADR 0024：附上可一鍵加上 volume 的位置
     assert_eq!(
         p.volume,
         Some(VolumeFix {
@@ -654,12 +654,12 @@ fn existing_dockerfile_is_checked_not_modified() {
     );
 }
 
-/// SwarmStorage 的 compose：IPFS 節點＋Next.js App（由範本產生）
+/// Info: (20261219 - Luphia) SwarmStorage 的 compose：IPFS 節點＋Next.js App（由範本產生）
 const SWARM_COMPOSE: &str = "services:\n  ipfs_bootstrap:\n    image: ipfs/kubo:latest\n    container_name: ipfs_bootstrap\n    ports:\n      - \"5001:5001\"\n      - \"8080:8080\"\n    volumes:\n      - ipfs_data:/data/ipfs\nvolumes:\n  ipfs_data: {}\n";
 const SWARM_PKG: &str =
     "{\n  \"scripts\": { \"build\": \"next build\", \"start\": \"next start\" },\n  \"dependencies\": { \"next\": \"15\" }\n}\n";
 
-// FR-AN-11：寫死的本機位址列為 High；FR-AN-07：`path.join(process.cwd(), 'room')`
+// Info: (20261219 - Luphia) FR-AN-11：寫死的本機位址列為 High；FR-AN-07：`path.join(process.cwd(), 'room')`
 #[test]
 fn hardcoded_loopback_to_other_service() {
     let r = Repo::new(
@@ -693,7 +693,7 @@ fn hardcoded_loopback_to_other_service() {
     assert!(!c.contains("/app/content"), "已有內容的目錄是讀取");
 }
 
-// FR-AN-11：可由變數設定時自動填入服務名稱；FR-AN-07：`.drophere` 也掛 volume
+// Info: (20261219 - Luphia) FR-AN-11：可由變數設定時自動填入服務名稱；FR-AN-07：`.drophere` 也掛 volume
 #[test]
 fn configurable_loopback_is_filled() {
     let r = Repo::new(
@@ -728,11 +728,11 @@ fn configurable_loopback_is_filled() {
     let vols = serde_yaml::to_string(&app["volumes"]).unwrap();
     assert!(vols.contains("/app/room") && vols.contains("/app/.drophere"), "{vols}");
     assert!(!vols.contains(".env"));
-    // ipfs 服務不被改動
+    // Info: (20261219 - Luphia) ipfs 服務不被改動
     assert!(doc["services"]["ipfs_bootstrap"].get("environment").is_none());
 }
 
-// ADR 0020：依語言偵測測試與 lint 指令；npm 預設 placeholder 不算
+// Info: (20261219 - Luphia) ADR 0020：依語言偵測測試與 lint 指令；npm 預設 placeholder 不算
 #[test]
 fn verify_plan_detection() {
     let r = Repo::new(
@@ -770,7 +770,7 @@ fn verify_plan_detection() {
     assert_eq!((t.image.as_str(), t.command.as_str()), ("golang:1.23-bookworm", "go test ./..."));
 }
 
-// ADR 0020：`.caloud/verify.yml` 覆寫；lint 沿用 test 的 image 與 setup；不合法的路徑與映像忽略
+// Info: (20261219 - Luphia) ADR 0020：`.caloud/verify.yml` 覆寫；lint 沿用 test 的 image 與 setup；不合法的路徑與映像忽略
 #[test]
 fn verify_file_overrides() {
     let r = Repo::new(
@@ -801,7 +801,7 @@ fn verify_file_overrides() {
     assert!(a.findings.iter().any(|f| f.key == "verify_file" && f.confidence == Confidence::Low));
 }
 
-// ADR 0021：發布前任務的偵測與 verify.yml
+// Info: (20261219 - Luphia) ADR 0021：發布前任務的偵測與 verify.yml
 #[test]
 fn release_tasks() {
     let compose = "services:\n  web:\n    build: .\n    expose: [3000]\n  migrate:\n    build: .\n    command: npx prisma migrate deploy\n    profiles: [tools]\n  tools:\n    image: busybox\n    profiles: [debug]\n";
@@ -859,10 +859,10 @@ fn release_tasks() {
     );
 }
 
-// FR-ENV-13（ADR 0022）：GPU 宣告與偵測
+// Info: (20261219 - Luphia) FR-ENV-13（ADR 0022）：GPU 宣告與偵測
 #[test]
 fn gpu_detection() {
-    // 用戶 compose 已宣告：保留並標記
+    // Info: (20261219 - Luphia) 用戶 compose 已宣告：保留並標記
     let compose = "services:\n  infer:\n    build: .\n    expose: [8000]\n    deploy: {resources: {reservations: {devices: [{driver: nvidia, count: 1, capabilities: [gpu]}]}}}\n";
     let r = Repo::new(
         "gpu-compose",
@@ -877,7 +877,7 @@ fn gpu_detection() {
     assert!(a.compose.as_deref().unwrap().contains("capabilities"));
     assert!(a.findings.iter().any(|f| f.key == "gpu" && f.confidence == Confidence::High));
 
-    // FR-ENV-21：x-caloud.gpu_memory 保留在 compose，並說明需求
+    // Info: (20261219 - Luphia) FR-ENV-21：x-caloud.gpu_memory 保留在 compose，並說明需求
     let declared = compose.replace(
         "capabilities: [gpu]}]}}}\n",
         "capabilities: [gpu]}]}}}\n    x-caloud: {gpu_memory: 12g}\n",
@@ -898,7 +898,7 @@ fn gpu_detection() {
         a.findings
     );
 
-    // 只有 Dockerfile：CUDA 基底映像 → 自動加上宣告，低信心待確認
+    // Info: (20261219 - Luphia) 只有 Dockerfile：CUDA 基底映像 → 自動加上宣告，低信心待確認
     let r = Repo::new(
         "gpu-dockerfile",
         &[(
@@ -914,7 +914,7 @@ fn gpu_detection() {
     assert!(a.needs_confirmation);
     assert!(a.compose.as_deref().unwrap().contains("gpu"));
 
-    // 用戶 compose 沒宣告但有 GPU 依賴：只建議，不修改
+    // Info: (20261219 - Luphia) 用戶 compose 沒宣告但有 GPU 依賴：只建議，不修改
     let r = Repo::new(
         "gpu-hint",
         &[
@@ -931,7 +931,7 @@ fn gpu_detection() {
     assert!(a.findings.iter().any(|f| f.key == "gpu" && f.confidence == Confidence::Medium));
     assert!(!a.compose.as_deref().unwrap().contains("capabilities"));
 
-    // 一般映像不算
+    // Info: (20261219 - Luphia) 一般映像不算
     for l in [
         "FROM node:22",
         "FROM tensorflow/tensorflow:2.17.0",
@@ -947,7 +947,7 @@ fn gpu_detection() {
     }
 }
 
-// FR-AN-12（ADR 0024）：呼叫形式只收字串字面量；有預設值者為選填，任一處沒有預設值即必填
+// Info: (20261219 - Luphia) FR-AN-12（ADR 0024）：呼叫形式只收字串字面量；有預設值者為選填，任一處沒有預設值即必填
 #[test]
 fn env_vars_required_and_optional() {
     let py = "import os\n\
@@ -987,7 +987,7 @@ D = os.environ[\"SECRET\"]\n";
     }
 }
 
-// ADR 0024 補充（Unimatrix）：跨行方法鏈、Rust 包裝函式與 clap、Dockerfile ENV、只掃描建置的 crate
+// Info: (20261219 - Luphia) ADR 0024 補充（Unimatrix）：跨行方法鏈、Rust 包裝函式與 clap、Dockerfile ENV、只掃描建置的 crate
 #[test]
 fn env_vars_unimatrix_cases() {
     let config = "use std::path::PathBuf;\n\
@@ -1061,7 +1061,7 @@ fn keys() -> anyhow::Result<()> {\n    let public = var(\"UNIMATRIX_PUB\")\n    
     );
 }
 
-// FR-ENV-20（ADR 0044）：compose 引用的 CALOUD_GEN_* 與資料庫密碼由平臺產生
+// Info: (20261219 - Luphia) FR-ENV-20（ADR 0044）：compose 引用的 CALOUD_GEN_* 與資料庫密碼由平臺產生
 #[test]
 fn generated_names_in_compose() {
     let c = "services:\n  web:\n    environment:\n      JWT_SECRET: ${CALOUD_GEN_JWT_SECRET}\n      A: $CALOUD_GEN_A\n      B: ${CALOUD_GEN_B:-x}\n      DB: postgres://app:${CALOUD_DB_PASSWORD}@db/app\n      NO: ${CALOUD_GEN_}\n      OTHER: ${CALOUD_GENX}\n      DUP: ${CALOUD_GEN_A}\n";

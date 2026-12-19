@@ -1,4 +1,4 @@
-//! 後台 Admin API（docs/06 §3.6）：只做請求解析，業務邏輯在 `service::admin`。
+//! Info: (20261219 - Luphia) 後台 Admin API（docs/06 §3.6）：只做請求解析，業務邏輯在 `service::admin`。
 use crate::error::ApiResult;
 use crate::service::admin::{self as svc, BlockedHost, DomainPool, Node, PoolInput, ReservedName};
 use crate::service::environments as envs;
@@ -119,7 +119,7 @@ pub async fn delete_node(State(s): State<AppState>, me: CurrentUser, Path(id): P
     Ok(StatusCode::NO_CONTENT)
 }
 
-// ───────────────────────── Runner 更新（ADR 0051） ─────────────────────────
+// Info: (20261219 - Luphia) ───────────────────────── Runner 更新（ADR 0051） ─────────────────────────
 
 pub async fn upgrade_preflight(
     State(s): State<AppState>,
@@ -168,12 +168,12 @@ pub async fn set_upgrade_settings(
     Ok(Json(crate::service::upgrade::set_settings(&s, &me, b).await?))
 }
 
-/// FR-OPS-10、FR-DOM-05
+/// Info: (20261219 - Luphia) FR-OPS-10、FR-DOM-05
 pub async fn list_certs(State(s): State<AppState>, me: CurrentUser) -> ApiResult<Json<Vec<crate::certs::Certificate>>> {
     Ok(Json(svc::list_certs(&s, &me).await?))
 }
 
-// ───────────────────────── 平臺環境（FR-OPS-13） ─────────────────────────
+// Info: (20261219 - Luphia) ───────────────────────── 平臺環境（FR-OPS-13） ─────────────────────────
 
 pub async fn list_envs(State(s): State<AppState>, me: CurrentUser) -> ApiResult<Json<Vec<envs::Environment>>> {
     Ok(Json(envs::list(&s, &me).await?))
@@ -197,7 +197,7 @@ pub struct MigrateQuery {
     pub node: String,
 }
 
-/// FR-OPS-22（ADR 0048）：遷移預檢
+/// Info: (20261219 - Luphia) FR-OPS-22（ADR 0048）：遷移預檢
 pub async fn migrate_check(
     State(s): State<AppState>,
     me: CurrentUser,
@@ -207,7 +207,7 @@ pub async fn migrate_check(
     Ok(Json(crate::service::migrate::check(&s, &me, &sub, &q.node).await?))
 }
 
-/// FR-OPS-22（ADR 0048）：遷移環境到指定節點
+/// Info: (20261219 - Luphia) FR-OPS-22（ADR 0048）：遷移環境到指定節點
 pub async fn migrate_env(
     State(s): State<AppState>,
     me: CurrentUser,
@@ -220,7 +220,7 @@ pub async fn migrate_env(
     ))
 }
 
-/// FR-OPS-23（ADR 0049）：環境的遷移紀錄
+/// Info: (20261219 - Luphia) FR-OPS-23（ADR 0049）：環境的遷移紀錄
 pub async fn migrations(
     State(s): State<AppState>,
     me: CurrentUser,
@@ -229,7 +229,7 @@ pub async fn migrations(
     Ok(Json(crate::service::migrate::list(&s, &me, &sub).await?))
 }
 
-/// FR-OPS-23（ADR 0049）：在停止原節點前取消遷移
+/// Info: (20261219 - Luphia) FR-OPS-23（ADR 0049）：在停止原節點前取消遷移
 pub async fn cancel_migration(
     State(s): State<AppState>,
     me: CurrentUser,
@@ -238,7 +238,7 @@ pub async fn cancel_migration(
     Ok(Json(crate::service::migrate::cancel(&s, &me, &id).await?))
 }
 
-/// FR-OPS-30（ADR 0054）：把系統服務的 volume 交給專案——預檢
+/// Info: (20261219 - Luphia) FR-OPS-30（ADR 0054）：把系統服務的 volume 交給專案——預檢
 pub async fn handover_check(
     State(s): State<AppState>,
     me: CurrentUser,
@@ -248,7 +248,7 @@ pub async fn handover_check(
     Ok(Json(crate::service::handover::check(&s, &me, &id, input).await?))
 }
 
-/// FR-OPS-30（ADR 0054）：清空專案的一個 volume（搬遷前；需要 confirm）
+/// Info: (20261219 - Luphia) FR-OPS-30（ADR 0054）：清空專案的一個 volume（搬遷前；需要 confirm）
 pub async fn handover_clear_target(
     State(s): State<AppState>,
     me: CurrentUser,
@@ -258,7 +258,7 @@ pub async fn handover_clear_target(
     Ok(Json(crate::service::handover::clear_volume(&s, &me, &id, input).await?))
 }
 
-/// FR-OPS-30（ADR 0054）：開始搬遷（背景執行）
+/// Info: (20261219 - Luphia) FR-OPS-30（ADR 0054）：開始搬遷（背景執行）
 pub async fn handover_start(
     State(s): State<AppState>,
     me: CurrentUser,
@@ -269,7 +269,7 @@ pub async fn handover_start(
     Ok((axum::http::StatusCode::ACCEPTED, Json(h)))
 }
 
-/// FR-OPS-30（ADR 0054）：最近的搬遷與進度
+/// Info: (20261219 - Luphia) FR-OPS-30（ADR 0054）：最近的搬遷與進度
 pub async fn handovers(
     State(s): State<AppState>,
     me: CurrentUser,
@@ -278,7 +278,7 @@ pub async fn handovers(
     Ok(Json(crate::service::handover::list(&s, &me, &id).await?))
 }
 
-/// FR-OPS-30（ADR 0054）：取消進行中的搬遷
+/// Info: (20261219 - Luphia) FR-OPS-30（ADR 0054）：取消進行中的搬遷
 pub async fn handover_cancel(
     State(s): State<AppState>,
     me: CurrentUser,
@@ -287,7 +287,7 @@ pub async fn handover_cancel(
     Ok(Json(crate::service::handover::cancel(&s, &me, &id).await?))
 }
 
-/// FR-OPS-30（ADR 0054）：清空失敗後留下的目標 volume
+/// Info: (20261219 - Luphia) FR-OPS-30（ADR 0054）：清空失敗後留下的目標 volume
 pub async fn handover_clear(
     State(s): State<AppState>,
     me: CurrentUser,
@@ -296,7 +296,7 @@ pub async fn handover_clear(
     Ok(Json(crate::service::handover::clear(&s, &me, &id).await?))
 }
 
-/// FR-CI-06（ADR 0021）：建置資源與每月建置分鐘
+/// Info: (20261219 - Luphia) FR-CI-06（ADR 0021）：建置資源與每月建置分鐘
 pub async fn build_settings(State(s): State<AppState>, me: CurrentUser) -> ApiResult<Json<serde_json::Value>> {
     Ok(Json(crate::service::build::get(&s, &me).await?))
 }
@@ -309,7 +309,7 @@ pub async fn set_build_settings(
     Ok(Json(crate::service::build::set(&s, &me, b).await?))
 }
 
-// ───────────────────────── 自動搬移（ADR 0039） ─────────────────────────
+// Info: (20261219 - Luphia) ───────────────────────── 自動搬移（ADR 0039） ─────────────────────────
 
 pub async fn failover(State(s): State<AppState>, me: CurrentUser) -> ApiResult<Json<Value>> {
     Ok(Json(crate::service::failover::view(&s, &me).await?))
@@ -344,7 +344,7 @@ pub async fn delete_orphan(State(s): State<AppState>, me: CurrentUser, Path((id,
     Ok(StatusCode::NO_CONTENT)
 }
 
-// ───────────────────────── 固定 IP 池（ADR 0037、ADR 0040） ─────────────────────────
+// Info: (20261219 - Luphia) ───────────────────────── 固定 IP 池（ADR 0037、ADR 0040） ─────────────────────────
 
 use crate::service::ips::{self, AssignInput, ForwardInput, IpAddress, IpInput};
 
@@ -370,7 +370,7 @@ pub async fn delete_ip(State(s): State<AppState>, me: CurrentUser, Path(address)
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// body 為 `{ kind, target }`，或 `null` 收回
+/// Info: (20261219 - Luphia) body 為 `{ kind, target }`，或 `null` 收回
 pub async fn assign_ip(
     State(s): State<AppState>,
     me: CurrentUser,
@@ -388,7 +388,7 @@ pub async fn check_ip(State(s): State<AppState>, me: CurrentUser, Path(address):
     Ok(Json(ips::check(&s, &me, &address).await?))
 }
 
-// TCP port 轉發（FR-OPS-18，ADR 0041）
+// Info: (20261219 - Luphia) TCP port 轉發（FR-OPS-18，ADR 0041）
 pub async fn list_ip_forwards(State(s): State<AppState>, me: CurrentUser, Path(address): Path<String>) -> ApiResult<Json<Value>> {
     Ok(Json(ips::forwards(&s, &me, &address).await?))
 }
@@ -421,7 +421,7 @@ pub struct SegmentInput {
     segment: Option<String>,
 }
 
-/// FR-OPS-19：節點的網段群組（ADR 0042）
+/// Info: (20261219 - Luphia) FR-OPS-19：節點的網段群組（ADR 0042）
 pub async fn set_node_segment(
     State(s): State<AppState>,
     me: CurrentUser,

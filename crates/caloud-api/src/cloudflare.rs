@@ -1,7 +1,7 @@
-//! Cloudflare DNS API（ADR 0016）：驗證權杖、寫入與刪除 `_acme-challenge` TXT；
-//! 專屬 IP 的 A／AAAA 記錄（FR-OPS-17，ADR 0037 §5）。
+//! Info: (20261219 - Luphia) Cloudflare DNS API（ADR 0016）：驗證權杖、寫入與刪除 `_acme-challenge` TXT；
+//! Info: (20261219 - Luphia) 專屬 IP 的 A／AAAA 記錄（FR-OPS-17，ADR 0037 §5）。
 //!
-//! 錯誤訊息只帶 Cloudflare 回傳的錯誤，不含權杖。
+//! Info: (20261219 - Luphia) 錯誤訊息只帶 Cloudflare 回傳的錯誤，不含權杖。
 use serde_json::{json, Value};
 
 pub struct Cloudflare<'a> {
@@ -35,7 +35,7 @@ impl Cloudflare<'_> {
         Ok(v)
     }
 
-    /// 以權杖查詢 zone，回傳 zone id（FR-OPS-03：設定權杖時驗證）
+    /// Info: (20261219 - Luphia) 以權杖查詢 zone，回傳 zone id（FR-OPS-03：設定權杖時驗證）
     pub async fn zone_id(&self, zone: &str) -> anyhow::Result<String> {
         let v = self
             .call(self.http.get(format!("{}/zones", self.base)).query(&[("name", zone)]))
@@ -46,7 +46,7 @@ impl Cloudflare<'_> {
             .ok_or_else(|| anyhow::anyhow!("此權杖看不到 zone {zone}，請確認權杖可讀取該 zone 並可編輯 DNS。"))
     }
 
-    /// 新增 TXT 記錄，回傳記錄 id
+    /// Info: (20261219 - Luphia) 新增 TXT 記錄，回傳記錄 id
     pub async fn create_txt(&self, zone_id: &str, name: &str, content: &str) -> anyhow::Result<String> {
         let v = self
             .call(
@@ -61,7 +61,7 @@ impl Cloudflare<'_> {
             .ok_or_else(|| anyhow::anyhow!("Cloudflare 沒有回傳記錄 id"))
     }
 
-    /// 新增 A／AAAA 記錄（不經 Cloudflare 代理），回傳記錄 id
+    /// Info: (20261219 - Luphia) 新增 A／AAAA 記錄（不經 Cloudflare 代理），回傳記錄 id
     pub async fn create_address(&self, zone_id: &str, kind: &str, name: &str, content: &str) -> anyhow::Result<String> {
         let v = self
             .call(
@@ -76,7 +76,7 @@ impl Cloudflare<'_> {
             .ok_or_else(|| anyhow::anyhow!("Cloudflare 沒有回傳記錄 id"))
     }
 
-    /// 以名稱＋類型＋內容找記錄，回傳記錄 id
+    /// Info: (20261219 - Luphia) 以名稱＋類型＋內容找記錄，回傳記錄 id
     pub async fn find_records(&self, zone_id: &str, kind: &str, name: &str, content: &str) -> anyhow::Result<Vec<String>> {
         let v = self
             .call(self.http.get(format!("{}/zones/{zone_id}/dns_records", self.base)).query(&[
@@ -146,7 +146,7 @@ mod tests {
         format!("http://{addr}")
     }
 
-    // FR-OPS-03、FR-OPS-10
+    // Info: (20261219 - Luphia) FR-OPS-03、FR-OPS-10
     #[tokio::test]
     async fn verifies_token_and_manages_txt() {
         let base = mock().await;

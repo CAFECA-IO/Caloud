@@ -1,8 +1,8 @@
-//! `caloud-agent`：Runner 節點上的 agent（ADR 0012）。
+//! Info: (20261219 - Luphia) `caloud-agent`：Runner 節點上的 agent（ADR 0012）。
 //!
-//! 用法：`caloud-agent --server https://caloud.cafeca.io --join caloud_join_…`
-//! 註冊後節點權杖存在 `~/.caloud-agent/node.json`，之後不需要再帶 `--join`。
-//! 啟動時先自我檢查（FR-OPS-12）；`caloud-agent --self-check` 只檢查並印出結果。
+//! Info: (20261219 - Luphia) 用法：`caloud-agent --server https://caloud.cafeca.io --join caloud_join_…`
+//! Info: (20261219 - Luphia) 註冊後節點權杖存在 `~/.caloud-agent/node.json`，之後不需要再帶 `--join`。
+//! Info: (20261219 - Luphia) 啟動時先自我檢查（FR-OPS-12）；`caloud-agent --self-check` 只檢查並印出結果。
 use caloud_runner::client::{self, Options};
 use caloud_runner::envs::{EnvRunner, DEFAULT_DNS};
 use caloud_runner::{selfcheck, specs, state};
@@ -65,7 +65,7 @@ async fn main() -> anyhow::Result<()> {
     let state_dir = dir.unwrap_or_else(state::default_dir);
     let ips = caloud_runner::ips::IpManager::new(state_dir.clone(), ip_bin, iptables.clone());
     let mut envs = EnvRunner::new(docker, state_dir.clone(), dns);
-    // ADR 0018 補充：建置目錄與快取放到較大的磁碟（例如 /workspace/caloud）；只有 root 可進入
+    // Info: (20261219 - Luphia) ADR 0018 補充：建置目錄與快取放到較大的磁碟（例如 /workspace/caloud）；只有 root 可進入
     if let Some(w) = work {
         std::fs::create_dir_all(&w)?;
         #[cfg(unix)]
@@ -77,7 +77,7 @@ async fn main() -> anyhow::Result<()> {
         envs.work_dir = Some(w);
     }
     let sp = specs::detect();
-    // ADR 0049：帶資料遷移的傳輸（同網段直傳需要網段位址與防火牆）
+    // Info: (20261219 - Luphia) ADR 0049：帶資料遷移的傳輸（同網段直傳需要網段位址與防火牆）
     envs.transfers = caloud_runner::transfer::Transfers::new(caloud_runner::transfer::TransferConfig {
         docker_bin: envs.docker_bin.clone(),
         iptables_bin: iptables.clone(),
@@ -90,7 +90,7 @@ async fn main() -> anyhow::Result<()> {
         None => tracing::info!("self-check passed: gVisor and environment isolation verified"),
         Some(r) => tracing::warn!(reason = %r, "self-check failed; this node will not accept platform environments"),
     }
-    // ADR 0022：GPU 只在隔離通過時檢查
+    // Info: (20261219 - Luphia) ADR 0022：GPU 只在隔離通過時檢查
     if check.isolation && sp.gpu_driver.is_some() {
         let runsc = if std::path::Path::new(specs::GVISOR_RUNSC).exists() {
             specs::GVISOR_RUNSC
@@ -120,7 +120,7 @@ async fn main() -> anyhow::Result<()> {
     let Some(server) = server.or_else(|| std::env::var("CALOUD_AGENT_SERVER").ok()) else {
         usage()
     };
-    // ADR 0018 補充：上次執行中斷的驗證環境與沒有環境的建置快取
+    // Info: (20261219 - Luphia) ADR 0018 補充：上次執行中斷的驗證環境與沒有環境的建置快取
     let gone = envs.cleanup_interrupted().await;
     if !gone.is_empty() {
         tracing::info!(envs = ?gone, "cleaned up interrupted verifications and orphaned build caches");

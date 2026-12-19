@@ -1,20 +1,20 @@
-//! 語言範本（設計稿 §6「語言範本」）：以標記檔判斷框架，產生 `dockerfile_inline`。
+//! Info: (20261219 - Luphia) 語言範本（設計稿 §6「語言範本」）：以標記檔判斷框架，產生 `dockerfile_inline`。
 use crate::deps::{Db, DbNeed};
 use crate::fs::{line_of, RepoFs};
 use crate::runtime::{self, apt_run, Lang, Persist};
 use crate::{Confidence, Ctx, Evidence, Finding};
 
 pub(crate) struct Detected {
-    /// 例：`node/next`、`rust`、`go`、`python/fastapi`、`static`
+    /// Info: (20261219 - Luphia) 例：`node/next`、`rust`、`go`、`python/fastapi`、`static`
     pub kind: String,
     pub dockerfile: String,
-    /// App 的環境變數（由平臺提供，例：PORT）
+    /// Info: (20261219 - Luphia) App 的環境變數（由平臺提供，例：PORT）
     pub env: Vec<(String, String)>,
     pub databases: Vec<DbNeed>,
     pub findings: Vec<Finding>,
-    /// 要掛具名 volume 的目錄（FR-AN-07）
+    /// Info: (20261219 - Luphia) 要掛具名 volume 的目錄（FR-AN-07）
     pub persist: Vec<Persist>,
-    /// 以 build args 傳入的建置時變數（FR-AN-09）
+    /// Info: (20261219 - Luphia) 以 build args 傳入的建置時變數（FR-AN-09）
     pub build_args: Vec<String>,
 }
 
@@ -22,7 +22,7 @@ struct Out<'a, 'b> {
     cx: &'a Ctx<'b>,
     findings: Vec<Finding>,
     databases: Vec<DbNeed>,
-    /// Prisma SQLite 的連線變數（範本改指向 volume）
+    /// Info: (20261219 - Luphia) Prisma SQLite 的連線變數（範本改指向 volume）
     sqlite_env: Option<(String, Evidence)>,
     build_args: Vec<String>,
 }
@@ -51,7 +51,7 @@ impl Out<'_, '_> {
     }
     fn done(self, kind: &str, dockerfile: String, mut env: Vec<(String, String)>) -> Detected {
         let mut findings = self.findings;
-        // FR-AN-07：靜態網站不寫入資料
+        // Info: (20261219 - Luphia) FR-AN-07：靜態網站不寫入資料
         let mut persist = Vec::new();
         if kind != "static" {
             let (ok, blocked) = runtime::persistent(self.cx);
@@ -100,7 +100,7 @@ impl Out<'_, '_> {
     }
 }
 
-/// Dockerfile 中第一個 EXPOSE 的 port
+/// Info: (20261219 - Luphia) Dockerfile 中第一個 EXPOSE 的 port
 pub(crate) fn expose_port(dockerfile: &str) -> Option<u16> {
     dockerfile.lines().find_map(|l| {
         let l = l.trim();
@@ -109,7 +109,7 @@ pub(crate) fn expose_port(dockerfile: &str) -> Option<u16> {
     })
 }
 
-/// 依標記檔判斷（順序同設計稿 §6）
+/// Info: (20261219 - Luphia) 依標記檔判斷（順序同設計稿 §6）
 pub(crate) fn detect(cx: &Ctx) -> Option<Detected> {
     let mut o = Out {
         cx,
@@ -141,7 +141,7 @@ pub(crate) fn detect(cx: &Ctx) -> Option<Detected> {
 
 type Tpl = (String, String, Vec<(String, String)>);
 
-/// `engines.node`、`.nvmrc` 的主版本
+/// Info: (20261219 - Luphia) `engines.node`、`.nvmrc` 的主版本
 pub(crate) fn major(s: &str) -> Option<u32> {
     let digits: String = s
         .trim_start_matches(|c: char| !c.is_ascii_digit())
@@ -151,7 +151,7 @@ pub(crate) fn major(s: &str) -> Option<u32> {
     digits.parse().ok()
 }
 
-/// `next start -p 10002`、`--port 10002`、`-p=10002`
+/// Info: (20261219 - Luphia) `next start -p 10002`、`--port 10002`、`-p=10002`
 fn flag_port(script: &str) -> Option<u16> {
     let words: Vec<&str> = script.split_whitespace().collect();
     for (i, w) in words.iter().enumerate() {
@@ -193,7 +193,7 @@ fn node(o: &mut Out, text: &str) -> Option<Tpl> {
             .map(str::to_string)
     };
 
-    // 套件管理工具
+    // Info: (20261219 - Luphia) 套件管理工具
     let (install, run, setup) = if fs.is_file("pnpm-lock.yaml") {
         ("pnpm install --frozen-lockfile", "pnpm run", "RUN corepack enable\n")
     } else if fs.is_file("yarn.lock") {
@@ -257,7 +257,7 @@ fn node(o: &mut Out, text: &str) -> Option<Tpl> {
         }
     }
 
-    // 資料庫
+    // Info: (20261219 - Luphia) 資料庫
     let prisma = has("@prisma/client") || has("prisma");
     if prisma {
         prisma_db(o);
@@ -277,7 +277,7 @@ fn node(o: &mut Out, text: &str) -> Option<Tpl> {
             o.db(kind, kind.default_env(), ev);
         }
     }
-    // FR-AN-08：系統套件與原生模組
+    // Info: (20261219 - Luphia) FR-AN-08：系統套件與原生模組
     let needs = runtime::system_needs(o.cx, Lang::Node, &runtime::node_deps(o.cx, &pkg, text));
     let inst = runtime::plan_install(&needs, &mut o.findings);
     let mut apt = inst.apt.clone();
@@ -289,7 +289,7 @@ fn node(o: &mut Out, text: &str) -> Option<Tpl> {
         }
     }
 
-    // Dockerfile
+    // Info: (20261219 - Luphia) Dockerfile
     let mut df = format!(
         "FROM node:{node_v}-bookworm-slim\nWORKDIR /app\n{}{setup}COPY . .\nRUN {install}\n",
         apt_run(&apt)
@@ -297,7 +297,7 @@ fn node(o: &mut Out, text: &str) -> Option<Tpl> {
     if inst.playwright {
         df.push_str("RUN npx playwright install --with-deps chromium\n");
     }
-    // FR-AN-09：建置時變數以 build args 傳入
+    // Info: (20261219 - Luphia) FR-AN-09：建置時變數以 build args 傳入
     o.build_args = runtime::build_env_names(o.cx);
     for a in &o.build_args {
         df.push_str(&format!("ARG {a}\n"));
@@ -334,12 +334,12 @@ fn node(o: &mut Out, text: &str) -> Option<Tpl> {
     Some((format!("node/{framework}"), df, vec![("PORT".into(), port.to_string())]))
 }
 
-/// schema.prisma 的 datasource provider 與連線變數名稱
+/// Info: (20261219 - Luphia) schema.prisma 的 datasource provider 與連線變數名稱
 fn prisma_db(o: &mut Out) {
     let fs = o.cx.fs;
     let file = ["prisma/schema.prisma", "schema.prisma"].into_iter().find(|f| fs.is_file(f));
     let Some(file) = file else {
-        // prisma 7 以後可分成多檔；找不到時以 package.json 為依據猜 postgres
+        // Info: (20261219 - Luphia) prisma 7 以後可分成多檔；找不到時以 package.json 為依據猜 postgres
         let ev = o.cx.ev("package.json", None);
         o.note(
             "database",
@@ -459,7 +459,7 @@ fn rust(o: &mut Out, text: &str) -> Option<Tpl> {
         "假設程式讀取 PORT（設為 8080）；若固定其他 port 請修改。",
         vec![ev],
     );
-    // FR-AN-08：rust 建置映像已含 libssl-dev／pkg-config；runtime 補上執行時函式庫
+    // Info: (20261219 - Luphia) FR-AN-08：rust 建置映像已含 libssl-dev／pkg-config；runtime 補上執行時函式庫
     let needs = runtime::system_needs(o.cx, Lang::Rust, &runtime::rust_deps(o.cx, text));
     let inst = runtime::plan_install(&needs, &mut o.findings);
     let mut apt = vec!["ca-certificates".to_string()];
@@ -540,7 +540,7 @@ fn go(o: &mut Out, text: &str) -> Option<Tpl> {
         "假設程式讀取 PORT（設為 8080）；若固定其他 port 請修改。",
         vec![ev],
     );
-    // FR-AN-08：cgo 依賴或需要 apt 套件時改用 debian runtime
+    // Info: (20261219 - Luphia) FR-AN-08：cgo 依賴或需要 apt 套件時改用 debian runtime
     let needs = runtime::system_needs(o.cx, Lang::Go, &runtime::go_deps(o.cx, text));
     let inst = runtime::plan_install(&needs, &mut o.findings);
     let df = if inst.cgo || !inst.apt.is_empty() {
@@ -561,7 +561,7 @@ fn go(o: &mut Out, text: &str) -> Option<Tpl> {
     Some(("go".into(), df, vec![("PORT".into(), "8080".into())]))
 }
 
-/// requirements.txt 或 pyproject.toml 的套件名稱（小寫）與所在檔案
+/// Info: (20261219 - Luphia) requirements.txt 或 pyproject.toml 的套件名稱（小寫）與所在檔案
 pub(crate) fn python_deps(fs: &RepoFs) -> Vec<(String, String)> {
     let mut out = Vec::new();
     if let Some(t) = fs.read("requirements.txt") {
@@ -606,9 +606,9 @@ pub(crate) fn python_deps(fs: &RepoFs) -> Vec<(String, String)> {
     out
 }
 
-/// 找出所有 `<var> = <ctor>(` 的模組與變數名稱，例：`app/main.py` 的 `app = FastAPI()` → `app.main:app`
+/// Info: (20261219 - Luphia) 找出所有 `<var> = <ctor>(` 的模組與變數名稱，例：`app/main.py` 的 `app = FastAPI()` → `app.main:app`
 ///
-/// 依「檔名為 main／app／server／api」與目錄深度排序。
+/// Info: (20261219 - Luphia) 依「檔名為 main／app／server／api」與目錄深度排序。
 fn find_apps(o: &Out, ctor: &str) -> Vec<(String, String, Evidence)> {
     let fs = o.cx.fs;
     let mut out = Vec::new();
@@ -639,7 +639,7 @@ fn find_apps(o: &Out, ctor: &str) -> Vec<(String, String, Evidence)> {
     out
 }
 
-/// Procfile 的 `web:`，或 Makefile 中 serve／start／run 目標的第一行指令
+/// Info: (20261219 - Luphia) Procfile 的 `web:`，或 Makefile 中 serve／start／run 目標的第一行指令
 fn declared_command(o: &Out) -> Option<(String, Evidence, Confidence)> {
     let fs = o.cx.fs;
     if let Some(t) = fs.read("Procfile") {
@@ -809,7 +809,7 @@ fn python(o: &mut Out) -> Option<Tpl> {
             o.db(k, k.default_env(), ev);
         }
     }
-    // FR-AN-08
+    // Info: (20261219 - Luphia) FR-AN-08
     let needs = runtime::system_needs(o.cx, Lang::Python, &runtime::python_dep_evidence(o.cx));
     let inst = runtime::plan_install(&needs, &mut o.findings);
     let mut df = format!(

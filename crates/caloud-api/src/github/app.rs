@@ -1,4 +1,4 @@
-//! GitHub App 憑證（FR-GH-05）、App JWT 與 installation token（FR-GH-01，ADR 0017）。
+//! Info: (20261219 - Luphia) GitHub App 憑證（FR-GH-05）、App JWT 與 installation token（FR-GH-01，ADR 0017）。
 use crate::error::{ApiError, ApiResult};
 use crate::{AppState, CurrentUser};
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
@@ -12,11 +12,11 @@ use rustls_pki_types::PrivateKeyDer;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-/// 主金鑰 AAD 的用途前綴
+/// Info: (20261219 - Luphia) 主金鑰 AAD 的用途前綴
 const PURPOSE: &str = "github_app";
 const UA: &str = "Caloud";
 
-/// `GET /api/admin/github-app`
+/// Info: (20261219 - Luphia) `GET /api/admin/github-app`
 #[derive(Debug, Serialize)]
 pub struct AppInfo {
     pub configured: bool,
@@ -60,7 +60,7 @@ pub struct AppInput {
     pub webhook_secret: Option<String>,
 }
 
-/// 解開後的憑證（只在記憶體）
+/// Info: (20261219 - Luphia) 解開後的憑證（只在記憶體）
 pub struct Creds {
     pub app_id: i64,
     pub slug: String,
@@ -80,7 +80,7 @@ fn bad(m: impl Into<String>) -> ApiError {
     ApiError::BadRequest(m.into())
 }
 
-/// FR-GH-05
+/// Info: (20261219 - Luphia) FR-GH-05
 pub async fn info(s: &AppState, me: &CurrentUser) -> ApiResult<AppInfo> {
     me.require_admin()?;
     Ok(match row(s).await? {
@@ -107,7 +107,7 @@ pub async fn info(s: &AppState, me: &CurrentUser) -> ApiResult<AppInfo> {
     })
 }
 
-/// FR-GH-05：設定或更新；以私鑰簽 JWT 呼叫 `GET /app` 確認相符並取得 slug
+/// Info: (20261219 - Luphia) FR-GH-05：設定或更新；以私鑰簽 JWT 呼叫 `GET /app` 確認相符並取得 slug
 pub async fn set(s: &AppState, me: &CurrentUser, input: AppInput) -> ApiResult<AppInfo> {
     me.require_admin()?;
     let key = s
@@ -197,7 +197,7 @@ pub async fn set(s: &AppState, me: &CurrentUser, input: AppInput) -> ApiResult<A
     info(s, me).await
 }
 
-/// 解開憑證；未設定回 None
+/// Info: (20261219 - Luphia) 解開憑證；未設定回 None
 pub async fn creds(s: &AppState) -> ApiResult<Option<Creds>> {
     let Some(r) = row(s).await? else { return Ok(None) };
     let key = s
@@ -218,7 +218,7 @@ pub async fn creds(s: &AppState) -> ApiResult<Option<Creds>> {
     }))
 }
 
-/// RS256 App JWT（iat 往前 60 秒、exp 9 分鐘），私鑰為 PKCS#1 或 PKCS#8 PEM
+/// Info: (20261219 - Luphia) RS256 App JWT（iat 往前 60 秒、exp 9 分鐘），私鑰為 PKCS#1 或 PKCS#8 PEM
 pub fn app_jwt(app_id: i64, private_key_pem: &str) -> anyhow::Result<String> {
     let key = match PrivateKeyDer::from_pem_slice(private_key_pem.as_bytes())? {
         PrivateKeyDer::Pkcs1(k) => RsaKeyPair::from_der(k.secret_pkcs1_der()),
@@ -236,7 +236,7 @@ pub fn app_jwt(app_id: i64, private_key_pem: &str) -> anyhow::Result<String> {
     Ok(format!("{msg}.{}", URL_SAFE_NO_PAD.encode(sig)))
 }
 
-/// GitHub API 錯誤只帶狀態與訊息
+/// Info: (20261219 - Luphia) GitHub API 錯誤只帶狀態與訊息
 async fn gh_send(req: reqwest::RequestBuilder) -> anyhow::Result<Value> {
     let res = req
         .header("accept", "application/vnd.github+json")
@@ -277,7 +277,7 @@ pub async fn gh_patch(s: &AppState, path: &str, auth: &str, body: Value) -> anyh
     .await
 }
 
-/// installation token：記憶體快取到過期前 5 分鐘（ADR 0017）
+/// Info: (20261219 - Luphia) installation token：記憶體快取到過期前 5 分鐘（ADR 0017）
 pub async fn installation_token(s: &AppState, installation_id: i64) -> anyhow::Result<String> {
     if let Some(t) = s.github.cached_token(installation_id) {
         return Ok(t);
@@ -307,7 +307,7 @@ pub async fn installation_token(s: &AppState, installation_id: i64) -> anyhow::R
     Ok(token)
 }
 
-/// git 的 `http.extraHeader` 值
+/// Info: (20261219 - Luphia) git 的 `http.extraHeader` 值
 pub fn git_auth_header(token: &str) -> String {
     format!("Authorization: Basic {}", STANDARD.encode(format!("x-access-token:{token}")))
 }
@@ -316,7 +316,7 @@ pub fn git_auth_header(token: &str) -> String {
 mod tests {
     use super::*;
 
-    // FR-GH-01：RS256 JWT 可以用公鑰驗證，claims 正確
+    // Info: (20261219 - Luphia) FR-GH-01：RS256 JWT 可以用公鑰驗證，claims 正確
     #[test]
     fn signs_app_jwt() {
         let pem = include_str!("../../tests/fixtures/github-app-test.pem");

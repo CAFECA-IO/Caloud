@@ -1,8 +1,8 @@
-//! Edge TLS 終結（ADR 0016，FR-DOM-05、FR-OPS-10）。
+//! Info: (20261219 - Luphia) Edge TLS 終結（ADR 0016，FR-DOM-05、FR-OPS-10）。
 //!
-//! - [`CertStore`]：名稱 → 憑證，ArcSwap 無鎖讀取；簽發後即時替換，不中斷連線
-//! - 依 SNI 選擇憑證：先找完全相符，再找上一層 wildcard（只配對一層）
-//! - 憑證檔：`<dir>/<名稱>/{cert.pem,key.pem}`；`dir` 由呼叫端依 staging／production 分開
+//! Info: (20261219 - Luphia) - [`CertStore`]：名稱 → 憑證，ArcSwap 無鎖讀取；簽發後即時替換，不中斷連線
+//! Info: (20261219 - Luphia) - 依 SNI 選擇憑證：先找完全相符，再找上一層 wildcard（只配對一層）
+//! Info: (20261219 - Luphia) - 憑證檔：`<dir>/<名稱>/{cert.pem,key.pem}`；`dir` 由呼叫端依 staging／production 分開
 use arc_swap::ArcSwap;
 use rustls::server::{ClientHello, ResolvesServerCert};
 use rustls::sign::CertifiedKey;
@@ -13,17 +13,17 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-/// 已載入的憑證
+/// Info: (20261219 - Luphia) 已載入的憑證
 #[derive(Clone)]
 pub struct LoadedCert {
     pub key: Arc<CertifiedKey>,
-    /// 憑證的 SAN（小寫，wildcard 為 `*.x`）
+    /// Info: (20261219 - Luphia) 憑證的 SAN（小寫，wildcard 為 `*.x`）
     pub names: Vec<String>,
-    /// 到期時間（unix 秒）
+    /// Info: (20261219 - Luphia) 到期時間（unix 秒）
     pub not_after: i64,
 }
 
-/// 依 SNI 選擇憑證；clone 共用同一份
+/// Info: (20261219 - Luphia) 依 SNI 選擇憑證；clone 共用同一份
 #[derive(Clone, Default)]
 pub struct CertStore {
     inner: Arc<ArcSwap<HashMap<String, LoadedCert>>>,
@@ -36,7 +36,7 @@ impl std::fmt::Debug for CertStore {
 }
 
 impl CertStore {
-    /// 先完全相符，再找上一層 wildcard（`a.caloud.tw` → `*.caloud.tw`；`caloud.tw` 不配 `*.caloud.tw`）
+    /// Info: (20261219 - Luphia) 先完全相符，再找上一層 wildcard（`a.caloud.tw` → `*.caloud.tw`；`caloud.tw` 不配 `*.caloud.tw`）
     pub fn resolve(&self, host: &str) -> Option<LoadedCert> {
         let host = host.trim_end_matches('.').to_ascii_lowercase();
         let map = self.inner.load();
@@ -50,7 +50,7 @@ impl CertStore {
         map.get(&format!("*.{parent}")).cloned()
     }
 
-    /// `:80` 轉 HTTPS 判斷（host 可帶 port）
+    /// Info: (20261219 - Luphia) `:80` 轉 HTTPS 判斷（host 可帶 port）
     pub fn has_cert(&self, host: &str) -> bool {
         let host = host
             .rsplit_once(':')
@@ -58,7 +58,7 @@ impl CertStore {
         self.resolve(host).is_some()
     }
 
-    /// 以憑證的每個 SAN 加入（取代同名舊憑證）
+    /// Info: (20261219 - Luphia) 以憑證的每個 SAN 加入（取代同名舊憑證）
     pub fn insert(&self, cert: LoadedCert) {
         let mut m = (**self.inner.load()).clone();
         for n in &cert.names {
@@ -67,7 +67,7 @@ impl CertStore {
         self.inner.store(Arc::new(m));
     }
 
-    /// 移除這些名稱
+    /// Info: (20261219 - Luphia) 移除這些名稱
     pub fn remove(&self, names: &[String]) {
         let mut m = (**self.inner.load()).clone();
         for n in names {
@@ -76,7 +76,7 @@ impl CertStore {
         self.inner.store(Arc::new(m));
     }
 
-    /// 載入 `dir/<名稱>/{cert.pem,key.pem}`；壞掉或過期的略過並記錄
+    /// Info: (20261219 - Luphia) 載入 `dir/<名稱>/{cert.pem,key.pem}`；壞掉或過期的略過並記錄
     pub fn load_dir(&self, dir: &Path) -> usize {
         let Ok(entries) = std::fs::read_dir(dir) else { return 0 };
         let mut n = 0;
@@ -106,7 +106,7 @@ fn load_pair(cert: &Path, key: &Path) -> anyhow::Result<LoadedCert> {
     parse_pem(&std::fs::read_to_string(cert)?, &std::fs::read_to_string(key)?)
 }
 
-/// 由 PEM（憑證鏈＋私鑰）建立 [`LoadedCert`]
+/// Info: (20261219 - Luphia) 由 PEM（憑證鏈＋私鑰）建立 [`LoadedCert`]
 pub fn parse_pem(chain_pem: &str, key_pem: &str) -> anyhow::Result<LoadedCert> {
     let chain: Vec<CertificateDer<'static>> = CertificateDer::pem_slice_iter(chain_pem.as_bytes()).collect::<Result<_, _>>()?;
     let leaf = chain.first().ok_or_else(|| anyhow::anyhow!("PEM 中沒有憑證"))?;
@@ -120,7 +120,7 @@ pub fn parse_pem(chain_pem: &str, key_pem: &str) -> anyhow::Result<LoadedCert> {
     })
 }
 
-/// 葉憑證的 SAN 與到期時間
+/// Info: (20261219 - Luphia) 葉憑證的 SAN 與到期時間
 fn leaf_info(der: &CertificateDer<'_>) -> anyhow::Result<(Vec<String>, i64)> {
     let (_, cert) = x509_parser::parse_x509_certificate(der).map_err(|e| anyhow::anyhow!("無法解析憑證：{e}"))?;
     let mut names = Vec::new();
@@ -137,12 +137,12 @@ fn leaf_info(der: &CertificateDer<'_>) -> anyhow::Result<(Vec<String>, i64)> {
     Ok((names, cert.validity().not_after.timestamp()))
 }
 
-/// 憑證檔目錄：`<data_dir>/certs/<staging|production>`
+/// Info: (20261219 - Luphia) 憑證檔目錄：`<data_dir>/certs/<staging|production>`
 pub fn cert_dir(data_dir: &Path, staging: bool) -> PathBuf {
     data_dir.join("certs").join(if staging { "staging" } else { "production" })
 }
 
-/// 以 [`CertStore`] 選憑證的 rustls 設定（ALPN：h2、http/1.1）
+/// Info: (20261219 - Luphia) 以 [`CertStore`] 選憑證的 rustls 設定（ALPN：h2、http/1.1）
 pub fn server_config(store: CertStore) -> Arc<ServerConfig> {
     let mut cfg = ServerConfig::builder_with_provider(Arc::new(rustls::crypto::ring::default_provider()))
         .with_safe_default_protocol_versions()
@@ -153,7 +153,7 @@ pub fn server_config(store: CertStore) -> Arc<ServerConfig> {
     Arc::new(cfg)
 }
 
-/// 固定使用一張憑證的 rustls 設定：專屬 IP 上沒有 SNI 的連線用主要網域的憑證（FR-OPS-18，ADR 0037 §5）
+/// Info: (20261219 - Luphia) 固定使用一張憑證的 rustls 設定：專屬 IP 上沒有 SNI 的連線用主要網域的憑證（FR-OPS-18，ADR 0037 §5）
 pub fn single_cert_config(key: Arc<CertifiedKey>) -> Arc<ServerConfig> {
     #[derive(Debug)]
     struct Fixed(Arc<CertifiedKey>);
@@ -175,7 +175,7 @@ pub fn single_cert_config(key: Arc<CertifiedKey>) -> Arc<ServerConfig> {
 pub(crate) mod tests {
     use super::*;
 
-    /// 自簽憑證（測試用）
+    /// Info: (20261219 - Luphia) 自簽憑證（測試用）
     pub(crate) fn self_signed(names: &[&str]) -> (String, String) {
         let key = rcgen::KeyPair::generate().unwrap();
         let params = rcgen::CertificateParams::new(names.iter().map(|s| s.to_string()).collect::<Vec<_>>()).unwrap();
@@ -183,7 +183,7 @@ pub(crate) mod tests {
         (cert.pem(), key.serialize_pem())
     }
 
-    // FR-OPS-10：完全相符優先；wildcard 只配一層、不配根網域
+    // Info: (20261219 - Luphia) FR-OPS-10：完全相符優先；wildcard 只配一層、不配根網域
     #[test]
     fn resolves_exact_then_one_level_wildcard() {
         let store = CertStore::default();

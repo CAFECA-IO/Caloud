@@ -10,7 +10,7 @@
 <script src="/assets/ds/ui.js"></script>
 <script>UI.initTheme();</script>
 <style>
-  /* Styleguide 專用（docs/05-components.md §A.6），不得用於產品頁 */
+  /* Info: (20261219 - Luphia) Styleguide 專用（docs/05-components.md §A.6），不得用於產品頁 */
   .sg-bar { position: sticky; top: 0; z-index: var(--z-sticky); display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); padding: var(--space-3) max(var(--space-4), env(safe-area-inset-right, 0px)) var(--space-3) max(var(--space-4), env(safe-area-inset-left, 0px)); background: var(--color-surface); border-bottom: var(--border); }
   .sg-section { display: flex; flex-direction: column; gap: var(--space-4); }
   .sg-swatches { display: grid; gap: var(--space-3); grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); }
@@ -151,7 +151,7 @@ const sampleRows = [
   ["metabase", "failed", "—", 1762650000 - 7200],
 ];
 
-// 色彩 Token：讀取目前淺色／深色的實際值
+// Info: (20261219 - Luphia) 色彩 Token：讀取目前淺色／深色的實際值
 const COLOR_TOKENS = ["--color-bg", "--color-surface", "--color-surface-raised", "--color-surface-sunken", "--color-surface-hover", "--color-text", "--color-text-muted", "--color-text-subtle", "--color-border", "--color-border-strong", "--color-accent", "--color-accent-hover", "--color-accent-subtle", "--color-on-accent", "--color-success", "--color-success-subtle", "--color-warning", "--color-warning-subtle", "--color-danger", "--color-danger-subtle", "--color-focus", "--color-sidebar-bg", "--color-sidebar-text", "--color-sidebar-text-active", "--color-sidebar-active-bg", "--color-sidebar-border"];
 function drawSwatches() {
   const cs = getComputedStyle(document.documentElement);
@@ -163,7 +163,7 @@ function drawSwatches() {
 drawSwatches();
 matchMedia("(prefers-color-scheme: dark)").addEventListener("change", drawSwatches);
 
-// 元件示範
+// Info: (20261219 - Luphia) 元件示範
 $("#demo-plus").innerHTML = `${icon("plus")}<span>新增 App</span>`;
 $("#demo-icon").innerHTML = icon("refresh");
 $("#demo-busy").addEventListener("click", (e) => busy(e.currentTarget, new Promise((r) => setTimeout(r, 1500))));

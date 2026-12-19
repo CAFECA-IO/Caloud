@@ -1,25 +1,25 @@
-//! Edge 給訪客看的狀態頁：服務暫停（503，ADR 0026）、服務異常（502）、找不到服務（404，FR-DOM-07）與服務遷移中（503，FR-OPS-24）。
+//! Info: (20261219 - Luphia) Edge 給訪客看的狀態頁：服務暫停（503，ADR 0026）、服務異常（502）、找不到服務（404，FR-DOM-07）與服務遷移中（503，FR-OPS-24）。
 //!
-//! 整頁自含（內嵌 CSS 與 SVG、系統字體），不載入任何外部資源；深淺色跟隨 `prefers-color-scheme`。
-//! 不含專案或擁有者的資訊，只顯示訪客自己帶來的 Host（經 HTML 跳脫）與伺服器時間。
-//! 設計稿：Caloud 服務暫停畫面（Design 畫布，2026-12-11；遷移中 2026-12-13）。
+//! Info: (20261219 - Luphia) 整頁自含（內嵌 CSS 與 SVG、系統字體），不載入任何外部資源；深淺色跟隨 `prefers-color-scheme`。
+//! Info: (20261219 - Luphia) 不含專案或擁有者的資訊，只顯示訪客自己帶來的 Host（經 HTML 跳脫）與伺服器時間。
+//! Info: (20261219 - Luphia) 設計稿：Caloud 服務暫停畫面（Design 畫布，2026-12-11；遷移中 2026-12-13）。
 use caloud_core::model::MoveProgress;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-/// 頁面種類
+/// Info: (20261219 - Luphia) 頁面種類
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Page {
-    /// 專案暫停中（503）
+    /// Info: (20261219 - Luphia) 專案暫停中（503）
     Paused,
-    /// Edge 連不到 App（502）
+    /// Info: (20261219 - Luphia) Edge 連不到 App（502）
     BadGateway,
-    /// 網域沒有綁定運作中的服務，或專屬 IP 不服務此網域（404）
+    /// Info: (20261219 - Luphia) 網域沒有綁定運作中的服務，或專屬 IP 不服務此網域（404）
     NotFound,
-    /// 遷移或自動搬移中（503）；有進度時顯示進度條與剩餘時間（FR-OPS-24）
+    /// Info: (20261219 - Luphia) 遷移或自動搬移中（503）；有進度時顯示進度條與剩餘時間（FR-OPS-24）
     Migrating(Option<MoveProgress>),
 }
 
-/// 訪客是瀏覽器（Accept 含 text/html）才回 HTML；API 與 curl 維持純文字
+/// Info: (20261219 - Luphia) 訪客是瀏覽器（Accept 含 text/html）才回 HTML；API 與 curl 維持純文字
 pub fn wants_html(accept: Option<&str>) -> bool {
     accept.is_some_and(|a| a.split(',').any(|t| t.trim().starts_with("text/html")))
 }
@@ -39,7 +39,7 @@ fn escape(s: &str) -> String {
     out
 }
 
-/// `YYYY-MM-DD HH:MM UTC`（Howard Hinnant 的 civil_from_days）
+/// Info: (20261219 - Luphia) `YYYY-MM-DD HH:MM UTC`（Howard Hinnant 的 civil_from_days）
 fn utc_now() -> String {
     let secs = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
     fmt_utc(secs)
@@ -60,7 +60,7 @@ fn fmt_utc(secs: i64) -> String {
     format!("{y:04}-{m:02}-{d:02} {:02}:{:02} UTC", rem / 3600, rem % 3600 / 60)
 }
 
-/// 遷移中的進度卡片，或沒有估計時間時的一行說明
+/// Info: (20261219 - Luphia) 遷移中的進度卡片，或沒有估計時間時的一行說明
 fn progress_html(p: Option<MoveProgress>, now: i64) -> String {
     let refresh = r##"<span class="retry"><svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M13.5 8A5.5 5.5 0 1 1 11.9 4.1M12 1.5v3h-3" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>每 15 秒自動檢查一次</span>"##;
     let Some(p) = p else {
@@ -96,7 +96,7 @@ fn now_secs() -> i64 {
 
 const REFRESH_BUTTON: &str = r##"<a class="btn" href=""><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path d="M13.5 8A5.5 5.5 0 1 1 11.9 4.1M12 1.5v3h-3" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>%BUTTON%</a>"##;
 
-/// 組出整頁 HTML
+/// Info: (20261219 - Luphia) 組出整頁 HTML
 pub fn render(page: Page, host: &str) -> String {
     if let Page::Migrating(p) = page {
         return TEMPLATE
@@ -266,7 +266,7 @@ h1{margin:0;font-size:clamp(26px,4vw,34px);line-height:1.25;font-weight:600;lett
 mod tests {
     use super::*;
 
-    // FR-ENV-17、FR-DOM-07：只有瀏覽器拿到 HTML
+    // Info: (20261219 - Luphia) FR-ENV-17、FR-DOM-07：只有瀏覽器拿到 HTML
     #[test]
     fn html_only_for_browsers() {
         assert!(wants_html(Some("text/html,application/xhtml+xml,*/*;q=0.8")));
@@ -275,7 +275,7 @@ mod tests {
         assert!(!wants_html(None));
     }
 
-    // FR-ENV-17、FR-DOM-07：Host 來自訪客，必須跳脫；不留未替換的欄位
+    // Info: (20261219 - Luphia) FR-ENV-17、FR-DOM-07：Host 來自訪客，必須跳脫；不留未替換的欄位
     #[test]
     fn escapes_host_and_fills_every_slot() {
         let prog = Some(MoveProgress {
@@ -317,7 +317,7 @@ mod tests {
         assert!(err.contains("服務暫時無法回應") && err.contains("http-equiv=\"refresh\" content=\"30\""));
     }
 
-    // FR-OPS-24：遷移中頁——有進度時顯示步驟、進度與剩餘分鐘；沒有估計時間時只有一行說明；15 秒自動重新整理
+    // Info: (20261219 - Luphia) FR-OPS-24：遷移中頁——有進度時顯示步驟、進度與剩餘分鐘；沒有估計時間時只有一行說明；15 秒自動重新整理
     #[test]
     fn migrating_page_shows_progress_when_known() {
         let p = MoveProgress {

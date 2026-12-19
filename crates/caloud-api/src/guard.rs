@@ -1,11 +1,11 @@
-//! 主控台對外的基本防護（M2-07，NFR-SEC-01，[ADR 0017](../../../docs/adr/0017-github-app-public-console.md)）：
+//! Info: (20261219 - Luphia) 主控台對外的基本防護（M2-07，NFR-SEC-01，[ADR 0017](../../../docs/adr/0017-github-app-public-console.md)）：
 //!
-//! - `/api/**` 寫入請求的 `Origin` 必須等於 public origin（webhook 除外）
-//! - 依來源 IP 的速率限制（固定 60 秒視窗，記憶體）
-//! - 安全標頭；HTML 另加 CSP
+//! Info: (20261219 - Luphia) - `/api/**` 寫入請求的 `Origin` 必須等於 public origin（webhook 除外）
+//! Info: (20261219 - Luphia) - 依來源 IP 的速率限制（固定 60 秒視窗，記憶體）
+//! Info: (20261219 - Luphia) - 安全標頭；HTML 另加 CSP
 //!
-//! 來源 IP：只有從本機（Edge）進來的請求才信任 `X-Forwarded-For` 的最後一個值；
-//! 本機直接連線且沒有 `X-Forwarded-For`（SSH 通道、測試）不受速率限制。
+//! Info: (20261219 - Luphia) 來源 IP：只有從本機（Edge）進來的請求才信任 `X-Forwarded-For` 的最後一個值；
+//! Info: (20261219 - Luphia) 本機直接連線且沒有 `X-Forwarded-For`（SSH 通道、測試）不受速率限制。
 use crate::AppState;
 use axum::extract::{ConnectInfo, Request, State};
 use axum::http::{header, HeaderValue, Method, StatusCode};
@@ -20,7 +20,7 @@ use std::sync::Mutex;
 
 const WINDOW: i64 = 60;
 
-/// 速率類別與每分鐘上限
+/// Info: (20261219 - Luphia) 速率類別與每分鐘上限
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Class {
     Auth,
@@ -44,7 +44,7 @@ pub struct Limiter {
 }
 
 impl Limiter {
-    /// 允許時回 None；超過時回需要等待的秒數
+    /// Info: (20261219 - Luphia) 允許時回 None；超過時回需要等待的秒數
     pub fn hit(&self, ip: IpAddr, class: Class, t: i64) -> Option<i64> {
         let window = t - t.rem_euclid(WINDOW);
         let mut m = self.buckets.lock().unwrap_or_else(|e| e.into_inner());
@@ -70,7 +70,7 @@ pub fn classify(method: &Method, path: &str) -> Option<Class> {
     if path == "/api/github/webhook" {
         return Some(Class::Webhook);
     }
-    // ADR 0046：OAuth 端點（授權頁會抓取用戶端的 CIMD）
+    // Info: (20261219 - Luphia) ADR 0046：OAuth 端點（授權頁會抓取用戶端的 CIMD）
     if path.starts_with("/oauth/") {
         return Some(Class::Write);
     }
@@ -78,7 +78,7 @@ pub fn classify(method: &Method, path: &str) -> Option<Class> {
     (write && path.starts_with("/api/")).then_some(Class::Write)
 }
 
-/// 實際來源 IP；None 表示本機直接連線（不限速）
+/// Info: (20261219 - Luphia) 實際來源 IP；None 表示本機直接連線（不限速）
 pub fn client_ip(peer: Option<SocketAddr>, xff: Option<&str>) -> Option<IpAddr> {
     let local = peer.is_none_or(|p| p.ip().is_loopback());
     if !local {
@@ -96,10 +96,10 @@ pub async fn guard(State(s): State<AppState>, req: Request, next: Next) -> Respo
     let path = req.uri().path().to_string();
     let write = matches!(method, Method::POST | Method::PUT | Method::PATCH | Method::DELETE);
 
-    // Origin（CSRF）：webhook 由 HMAC 保護
+    // Info: (20261219 - Luphia) Origin（CSRF）：webhook 由 HMAC 保護
     if write && path.starts_with("/api/") && path != "/api/github/webhook" {
         if let Some(origin) = req.headers().get(header::ORIGIN).and_then(|v| v.to_str().ok()) {
-            // ADR 0030：錢包在另一台裝置上回傳 QR 登入的結果
+            // Info: (20261219 - Luphia) ADR 0030：錢包在另一台裝置上回傳 QR 登入的結果
             let wallet = path == "/api/auth/relay/callback" && origin == s.verifier.wallet().trim_end_matches('/');
             if origin != s.cfg.public_origin && !wallet {
                 return json_error(StatusCode::FORBIDDEN, "不允許的 Origin。");
@@ -107,7 +107,7 @@ pub async fn guard(State(s): State<AppState>, req: Request, next: Next) -> Respo
         }
     }
 
-    // 速率限制
+    // Info: (20261219 - Luphia) 速率限制
     if let Some(class) = classify(&method, &path) {
         let peer = req.extensions().get::<ConnectInfo<SocketAddr>>().map(|c| c.0);
         let xff = req.headers().get("x-forwarded-for").and_then(|v| v.to_str().ok());
@@ -125,7 +125,7 @@ pub async fn guard(State(s): State<AppState>, req: Request, next: Next) -> Respo
     let mut res = next.run(req).await;
     let h = res.headers_mut();
     h.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
-    // ADR 0023：建置識別
+    // Info: (20261219 - Luphia) ADR 0023：建置識別
     h.insert("x-caloud-build", HeaderValue::from_static(caloud_core::build::COMMIT));
     h.entry(header::REFERRER_POLICY)
         .or_insert(HeaderValue::from_static("strict-origin-when-cross-origin"));
@@ -137,7 +137,7 @@ pub async fn guard(State(s): State<AppState>, req: Request, next: Next) -> Respo
         .get(header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
         .is_some_and(|c| c.starts_with("text/html"));
-    // 頁面自己設定的 CSP 優先（OAuth 授權頁，ADR 0046）
+    // Info: (20261219 - Luphia) 頁面自己設定的 CSP 優先（OAuth 授權頁，ADR 0046）
     if html && !h.contains_key(header::CONTENT_SECURITY_POLICY) {
         let wallet = s.cfg.cafeca_wallet.trim_end_matches('/');
         let csp = format!(
@@ -156,12 +156,12 @@ pub async fn guard(State(s): State<AppState>, req: Request, next: Next) -> Respo
 mod tests {
     use super::*;
 
-    // NFR-SEC-01：固定視窗、各類別分開計數
+    // Info: (20261219 - Luphia) NFR-SEC-01：固定視窗、各類別分開計數
     #[test]
     fn limits_per_ip_and_class() {
         let l = Limiter::default();
         let ip: IpAddr = "203.0.113.5".parse().unwrap();
-        let t = 1_000_040; // 視窗起點 1_000_020
+        let t = 1_000_040; // Info: (20261219 - Luphia) 視窗起點 1_000_020
         for _ in 0..20 {
             assert_eq!(l.hit(ip, Class::Auth, t), None);
         }
@@ -184,13 +184,13 @@ mod tests {
 
         let edge: SocketAddr = "127.0.0.1:40000".parse().unwrap();
         let remote: SocketAddr = "198.51.100.7:5000".parse().unwrap();
-        // 經 Edge：取最後一個（Edge 附加的）值；用戶自帶的偽造值在前面
+        // Info: (20261219 - Luphia) 經 Edge：取最後一個（Edge 附加的）值；用戶自帶的偽造值在前面
         assert_eq!(
             client_ip(Some(edge), Some("1.1.1.1, 203.0.113.9")),
             Some("203.0.113.9".parse().unwrap())
         );
         assert_eq!(client_ip(Some(edge), None), None, "本機直接連線不限速");
-        // 不是本機：不信任 X-Forwarded-For
+        // Info: (20261219 - Luphia) 不是本機：不信任 X-Forwarded-For
         assert_eq!(client_ip(Some(remote), Some("10.0.0.1")), Some(remote.ip()));
     }
 }

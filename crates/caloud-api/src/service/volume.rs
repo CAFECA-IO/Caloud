@@ -1,5 +1,5 @@
-//! 加上 volume（FR-ENV-15，[ADR 0024](../../../../docs/adr/0024-project-page.md)）：
-//! 持久化目錄沒有掛 volume 時，預覽 compose 修改，確認後寫入確認的設定。
+//! Info: (20261219 - Luphia) 加上 volume（FR-ENV-15，[ADR 0024](../../../../docs/adr/0024-project-page.md)）：
+//! Info: (20261219 - Luphia) 持久化目錄沒有掛 volume 時，預覽 compose 修改，確認後寫入確認的設定。
 use super::deploy::{self, DeployInput};
 use super::projects::owned;
 use crate::error::{ApiError, ApiResult};
@@ -19,12 +19,12 @@ fn bad(m: impl Into<String>) -> ApiError {
 pub struct VolumeInput {
     pub service: String,
     pub target: String,
-    /// 確認後立即部署（預設關閉）
+    /// Info: (20261219 - Luphia) 確認後立即部署（預設關閉）
     #[serde(default)]
     pub deploy: bool,
 }
 
-/// 服務掛載的容器內路徑
+/// Info: (20261219 - Luphia) 服務掛載的容器內路徑
 fn mounts(svc: &Mapping) -> Vec<String> {
     svc.get("volumes")
         .and_then(Yaml::as_sequence)
@@ -40,7 +40,7 @@ fn mounts(svc: &Mapping) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// 在 compose 中為 `service` 的 `target` 加上具名 volume；回傳（volume 名稱、修改後的 compose）
+/// Info: (20261219 - Luphia) 在 compose 中為 `service` 的 `target` 加上具名 volume；回傳（volume 名稱、修改後的 compose）
 pub fn patch(compose: &str, service: &str, target: &str) -> Result<(String, String), String> {
     let target = target.trim_end_matches('/');
     if !target.starts_with('/') || target.len() < 2 || target.contains(':') || target.split('/').any(|x| x == "..") {
@@ -93,7 +93,7 @@ pub fn patch(compose: &str, service: &str, target: &str) -> Result<(String, Stri
     Ok((name, out))
 }
 
-/// 確認的解析、它的解析結果與有效 compose
+/// Info: (20261219 - Luphia) 確認的解析、它的解析結果與有效 compose
 async fn current(s: &AppState, me: &CurrentUser, id: &str) -> ApiResult<(caloud_core::model::AnalysisRow, Analysis, String)> {
     let p = owned(s, me, id).await?;
     let c = deploy::confirmed(s, &p).await?;
@@ -106,14 +106,14 @@ async fn current(s: &AppState, me: &CurrentUser, id: &str) -> ApiResult<(caloud_
     Ok((c, a, compose))
 }
 
-/// `GET /api/projects/{id}/volume-fix`
+/// Info: (20261219 - Luphia) `GET /api/projects/{id}/volume-fix`
 pub async fn preview(s: &AppState, me: &CurrentUser, id: &str, service: &str, target: &str) -> ApiResult<Value> {
     let (_, _, before) = current(s, me, id).await?;
     let (volume, after) = patch(&before, service, target).map_err(bad)?;
     Ok(json!({ "volume": volume, "before": before, "after": after }))
 }
 
-/// `POST /api/projects/{id}/volume-fix`
+/// Info: (20261219 - Luphia) `POST /api/projects/{id}/volume-fix`
 pub async fn apply(s: &AppState, me: &CurrentUser, id: &str, input: VolumeInput) -> ApiResult<Value> {
     let (c, a, before) = current(s, me, id).await?;
     if input.deploy {
@@ -124,7 +124,7 @@ pub async fn apply(s: &AppState, me: &CurrentUser, id: &str, input: VolumeInput)
     let v = validate_with(&after, Policy::platform(depth)).map_err(|e| bad(e.to_string()))?;
     let p = owned(s, me, id).await?;
     super::limits::resolve(&v, p.memory_limit_mb, p.cpu_limit).map_err(bad)?;
-    // 先固定舊驗證的設定指紋，再改確認的 compose
+    // Info: (20261219 - Luphia) 先固定舊驗證的設定指紋，再改確認的 compose
     deploy::freeze_settings(s, &c).await?;
     sqlx::query("UPDATE analyses SET compose = ? WHERE id = ?")
         .bind(&after)

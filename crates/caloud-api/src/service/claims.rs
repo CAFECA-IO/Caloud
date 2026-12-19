@@ -1,8 +1,8 @@
-//! 申請平臺子網域（FR-DOM-16、FR-DOM-17，[ADR 0043](../../../../docs/adr/0043-platform-subdomain-claims.md)）。
+//! Info: (20261219 - Luphia) 申請平臺子網域（FR-DOM-16、FR-DOM-17，[ADR 0043](../../../../docs/adr/0043-platform-subdomain-claims.md)）。
 //!
-//! 用途含 `claim` 的網域池開放用戶申請一層子網域（`foo.caloud.tw`）。申請到的名稱寫成
-//! `domains` 中 `pool` 不為空、已驗證的托管網域，之後的指向與主機名稱沿用 `user_domains`。
-//! 名稱依字數分等級（`claim_tiers`），每位用戶在各等級的配額可個別設定（`claim_limits`）。
+//! Info: (20261219 - Luphia) 用途含 `claim` 的網域池開放用戶申請一層子網域（`foo.caloud.tw`）。申請到的名稱寫成
+//! Info: (20261219 - Luphia) `domains` 中 `pool` 不為空、已驗證的托管網域，之後的指向與主機名稱沿用 `user_domains`。
+//! Info: (20261219 - Luphia) 名稱依字數分等級（`claim_tiers`），每位用戶在各等級的配額可個別設定（`claim_limits`）。
 use super::user_domains::{self, is_under, HostedDomain};
 use crate::error::{ApiError, ApiResult};
 use crate::{AppState, CurrentUser};
@@ -13,11 +13,11 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap};
 
-/// 網域池開放申請的用途名稱
+/// Info: (20261219 - Luphia) 網域池開放申請的用途名稱
 pub const PURPOSE: &str = "claim";
-/// 等級數量上限
+/// Info: (20261219 - Luphia) 等級數量上限
 const MAX_TIERS: usize = 10;
-/// 配額範圍
+/// Info: (20261219 - Luphia) 配額範圍
 const QUOTA_MAX: i64 = 1000;
 
 fn bad(msg: impl Into<String>) -> ApiError {
@@ -28,7 +28,7 @@ fn conflict(msg: impl Into<String>) -> ApiError {
     ApiError::Conflict(msg.into())
 }
 
-/// FR-DOM-17：依字數的等級
+/// Info: (20261219 - Luphia) FR-DOM-17：依字數的等級
 #[derive(Debug, Clone, Serialize, Deserialize, sqlx::FromRow)]
 pub struct Tier {
     #[serde(default)]
@@ -54,7 +54,7 @@ impl Tier {
     }
 }
 
-/// 全部等級（依最少字數排序）
+/// Info: (20261219 - Luphia) 全部等級（依最少字數排序）
 pub async fn tiers(s: &AppState) -> ApiResult<Vec<Tier>> {
     Ok(
         sqlx::query_as("SELECT id, name, min_len, max_len, quota FROM claim_tiers ORDER BY min_len")
@@ -67,18 +67,18 @@ fn tier_of(tiers: &[Tier], len: usize) -> Option<&Tier> {
     tiers.iter().find(|t| t.contains(len))
 }
 
-/// 名稱（`foo.caloud.tw` 在網域池 `caloud.tw` 下的 `foo`）
+/// Info: (20261219 - Luphia) 名稱（`foo.caloud.tw` 在網域池 `caloud.tw` 下的 `foo`）
 fn label_of<'a>(hostname: &'a str, pool: &str) -> &'a str {
     hostname.strip_suffix(pool).and_then(|x| x.strip_suffix('.')).unwrap_or(hostname)
 }
 
-/// HostedDomain 的 `tier`
+/// Info: (20261219 - Luphia) HostedDomain 的 `tier`
 pub async fn tier_json(s: &AppState, hostname: &str, pool: &str) -> ApiResult<Option<Value>> {
     let list = tiers(s).await?;
     Ok(tier_of(&list, label_of(hostname, pool).len()).map(|t| json!({ "id": t.id, "name": t.name })))
 }
 
-/// 開放申請的網域：用途含 `claim` 的網域池，以及開放申請、已驗證的系統服務網域
+/// Info: (20261219 - Luphia) 開放申請的網域：用途含 `claim` 的網域池，以及開放申請、已驗證的系統服務網域
 pub async fn pools(s: &AppState) -> ApiResult<Vec<String>> {
     let rows: Vec<(String, String)> = sqlx::query_as("SELECT root, purposes FROM domain_pools ORDER BY root")
         .fetch_all(&s.db)
@@ -92,7 +92,7 @@ pub async fn pools(s: &AppState) -> ApiResult<Vec<String>> {
     Ok(out)
 }
 
-/// 開放申請、已驗證的系統服務網域（ADR 0043 補充）
+/// Info: (20261219 - Luphia) 開放申請、已驗證的系統服務網域（ADR 0043 補充）
 pub async fn system_pools(s: &AppState) -> ApiResult<Vec<String>> {
     Ok(
         sqlx::query_scalar("SELECT hostname FROM domains WHERE scope = 'system' AND verified = 1 AND claimable = 1 ORDER BY hostname")
@@ -101,7 +101,7 @@ pub async fn system_pools(s: &AppState) -> ApiResult<Vec<String>> {
     )
 }
 
-/// 名稱本身由網域池的萬用字元憑證（DNS-01）涵蓋；系統服務網域底下的名稱改以 HTTP-01 個別申請
+/// Info: (20261219 - Luphia) 名稱本身由網域池的萬用字元憑證（DNS-01）涵蓋；系統服務網域底下的名稱改以 HTTP-01 個別申請
 pub async fn platform_cert(s: &AppState, pool: &str) -> ApiResult<bool> {
     let n: i64 = sqlx::query_scalar(
         "SELECT COUNT(*) FROM domain_pools WHERE root = ? AND cloudflare_token_enc IS NOT NULL AND cloudflare_zone_id IS NOT NULL",
@@ -112,7 +112,7 @@ pub async fn platform_cert(s: &AppState, pool: &str) -> ApiResult<bool> {
     Ok(n > 0)
 }
 
-/// 這位用戶在各等級已申請的數量（依目前的字數範圍，跨網域池合計）
+/// Info: (20261219 - Luphia) 這位用戶在各等級已申請的數量（依目前的字數範圍，跨網域池合計）
 async fn used(s: &AppState, account: &str, tiers: &[Tier]) -> ApiResult<HashMap<i64, i64>> {
     let rows: Vec<(String, String)> =
         sqlx::query_as("SELECT hostname, pool FROM domains WHERE scope = 'user' AND parent IS NULL AND pool IS NOT NULL AND owner = ?")
@@ -128,7 +128,7 @@ async fn used(s: &AppState, account: &str, tiers: &[Tier]) -> ApiResult<HashMap<
     Ok(out)
 }
 
-/// 這位用戶在各等級的配額（個別設定優先）
+/// Info: (20261219 - Luphia) 這位用戶在各等級的配額（個別設定優先）
 async fn quotas(s: &AppState, account: &str, tiers: &[Tier]) -> ApiResult<HashMap<i64, i64>> {
     let own: Vec<(i64, i64)> = sqlx::query_as("SELECT tier, quota FROM claim_limits WHERE account = ?")
         .bind(account)
@@ -141,7 +141,7 @@ async fn quotas(s: &AppState, account: &str, tiers: &[Tier]) -> ApiResult<HashMa
         .collect())
 }
 
-/// `GET /api/my/domains` 的 `claim`（FR-DOM-16、FR-DOM-17）
+/// Info: (20261219 - Luphia) `GET /api/my/domains` 的 `claim`（FR-DOM-16、FR-DOM-17）
 pub async fn summary(s: &AppState, me: &CurrentUser) -> ApiResult<Value> {
     let list = tiers(s).await?;
     let used = used(s, &me.0.account, &list).await?;
@@ -161,14 +161,14 @@ pub async fn summary(s: &AppState, me: &CurrentUser) -> ApiResult<Value> {
     Ok(json!({ "pools": pools(s).await?, "tiers": tiers }))
 }
 
-/// 申請前的檢查結果
+/// Info: (20261219 - Luphia) 申請前的檢查結果
 struct Verdict {
     hostname: String,
     pool: String,
     tier: Option<Tier>,
 }
 
-/// 把輸入（`foo` 或 `foo.caloud.tw`）解析為 `(名稱, 網域池)`
+/// Info: (20261219 - Luphia) 把輸入（`foo` 或 `foo.caloud.tw`）解析為 `(名稱, 網域池)`
 fn parse(name: &str, pool: Option<&str>, open: &[String]) -> ApiResult<(String, String)> {
     let name = user_domains::clean(name);
     let pool = match pool.map(user_domains::clean).filter(|p| !p.is_empty()) {
@@ -195,12 +195,12 @@ fn parse(name: &str, pool: Option<&str>, open: &[String]) -> ApiResult<(String, 
     Ok((label, pool))
 }
 
-/// FR-DOM-16、FR-DOM-17：名稱是否可以由 `me` 申請
+/// Info: (20261219 - Luphia) FR-DOM-16、FR-DOM-17：名稱是否可以由 `me` 申請
 async fn evaluate(s: &AppState, me: &CurrentUser, name: &str, pool: Option<&str>) -> ApiResult<Verdict> {
     let open = pools(s).await?;
     let (label, pool) = parse(name, pool, &open)?;
     let hostname = format!("{label}.{pool}");
-    // 全站唯一：任何網域與環境的平臺子網域
+    // Info: (20261219 - Luphia) 全站唯一：任何網域與環境的平臺子網域
     let taken: i64 = sqlx::query_scalar(
         "SELECT (SELECT COUNT(*) FROM domains WHERE hostname = ?1) + (SELECT COUNT(*) FROM environments WHERE hostname = ?1)",
     )
@@ -245,7 +245,7 @@ async fn evaluate(s: &AppState, me: &CurrentUser, name: &str, pool: Option<&str>
     Ok(Verdict { hostname, pool, tier })
 }
 
-/// `GET /api/my/claims/check`：可否申請；不可申請時附原因（格式錯誤也回 200）
+/// Info: (20261219 - Luphia) `GET /api/my/claims/check`：可否申請；不可申請時附原因（格式錯誤也回 200）
 pub async fn check(s: &AppState, me: &CurrentUser, name: &str, pool: Option<&str>) -> ApiResult<Value> {
     me.require_deploy()?;
     let open = pools(s).await?;
@@ -265,7 +265,7 @@ pub async fn check(s: &AppState, me: &CurrentUser, name: &str, pool: Option<&str
     Ok(json!({ "hostname": hostname, "available": reason.is_none(), "tier": tier, "reason": reason }))
 }
 
-/// `POST /api/my/claims`（FR-DOM-16、FR-DOM-17）
+/// Info: (20261219 - Luphia) `POST /api/my/claims`（FR-DOM-16、FR-DOM-17）
 pub async fn claim(s: &AppState, me: &CurrentUser, name: &str, pool: Option<&str>) -> ApiResult<HostedDomain> {
     me.require_deploy()?;
     let v = evaluate(s, me, name, pool).await?;
@@ -295,9 +295,9 @@ pub async fn claim(s: &AppState, me: &CurrentUser, name: &str, pool: Option<&str
     user_domains::domain_view(s, &r).await
 }
 
-// ───────────────────────── 後台（FR-DOM-17） ─────────────────────────
+// Info: (20261219 - Luphia) ───────────────────────── 後台（FR-DOM-17） ─────────────────────────
 
-/// `GET /api/admin/domain-settings` 的 `claim_users`
+/// Info: (20261219 - Luphia) `GET /api/admin/domain-settings` 的 `claim_users`
 pub async fn user_quotas(s: &AppState) -> ApiResult<Vec<Value>> {
     let rows: Vec<(String, i64, i64)> = sqlx::query_as("SELECT account, tier, quota FROM claim_limits ORDER BY account, tier")
         .fetch_all(&s.db)
@@ -312,7 +312,7 @@ pub async fn user_quotas(s: &AppState) -> ApiResult<Vec<Value>> {
         .collect())
 }
 
-/// 等級清單是否合法：名稱 1–20 字、字數 1–63、不重疊、配額 0～1000、最多 10 個
+/// Info: (20261219 - Luphia) 等級清單是否合法：名稱 1–20 字、字數 1–63、不重疊、配額 0～1000、最多 10 個
 pub fn check_tiers(list: &[Tier]) -> Result<(), String> {
     if list.len() > MAX_TIERS {
         return Err(format!("最多 {MAX_TIERS} 個等級。"));
@@ -339,7 +339,7 @@ pub fn check_tiers(list: &[Tier]) -> Result<(), String> {
     Ok(())
 }
 
-/// `PUT /api/admin/domain-settings/tiers`：整份取代
+/// Info: (20261219 - Luphia) `PUT /api/admin/domain-settings/tiers`：整份取代
 pub async fn set_tiers(s: &AppState, me: &CurrentUser, list: Vec<Tier>) -> ApiResult<Value> {
     me.require_admin()?;
     check_tiers(&list).map_err(bad)?;
@@ -390,7 +390,7 @@ pub async fn set_tiers(s: &AppState, me: &CurrentUser, list: Vec<Tier>) -> ApiRe
     user_domains::settings(s, me).await
 }
 
-/// `PUT /api/admin/domain-settings/users/{account}/claims`：只改列出的等級；None 回到預設
+/// Info: (20261219 - Luphia) `PUT /api/admin/domain-settings/users/{account}/claims`：只改列出的等級；None 回到預設
 pub async fn set_user_quotas(s: &AppState, me: &CurrentUser, account: &str, quotas: BTreeMap<String, Option<i64>>) -> ApiResult<Value> {
     me.require_admin()?;
     let account = account.trim().to_ascii_lowercase();
@@ -467,7 +467,7 @@ mod tests {
         }
     }
 
-    // FR-DOM-17：字數範圍不可重疊，可以有空隙
+    // Info: (20261219 - Luphia) FR-DOM-17：字數範圍不可重疊，可以有空隙
     #[test]
     fn tiers_must_not_overlap() {
         assert!(check_tiers(&[tier("頂級", 1, 2), tier("稀有", 3, 3), tier("一般", 5, 63)]).is_ok());
@@ -480,7 +480,7 @@ mod tests {
         assert!(check_tiers(&[q]).is_err());
     }
 
-    // FR-DOM-16：輸入可為名稱或完整主機名稱
+    // Info: (20261219 - Luphia) FR-DOM-16：輸入可為名稱或完整主機名稱
     #[test]
     fn parse_accepts_label_or_hostname() {
         let open = vec!["caloud.tw".to_string()];

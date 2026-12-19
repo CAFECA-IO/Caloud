@@ -24,16 +24,16 @@ pub enum PolicyError {
     Interpolated { service: String, key: String },
 }
 
-/// 通過檢查的 compose 檔與其 service 名稱
+/// Info: (20261219 - Luphia) 通過檢查的 compose 檔與其 service 名稱
 #[derive(Debug, Clone)]
 pub struct ValidatedCompose {
     pub doc: Value,
     pub services: Vec<String>,
-    /// 宣告 GPU 的服務（ADR 0022）
+    /// Info: (20261219 - Luphia) 宣告 GPU 的服務（ADR 0022）
     pub gpu_services: Vec<String>,
 }
 
-/// 會讓容器取得主機權限或與其他租戶衝突的鍵
+/// Info: (20261219 - Luphia) 會讓容器取得主機權限或與其他租戶衝突的鍵
 const FORBIDDEN_KEYS: &[&str] = &[
     "privileged",
     "cap_add",
@@ -42,34 +42,34 @@ const FORBIDDEN_KEYS: &[&str] = &[
     "security_opt",
     "userns_mode",
     "cgroup_parent",
-    "container_name", // 由 Caloud 依 project 命名，避免撞名
-    "ports",          // 一律經由 Caloud 反向代理對外
+    "container_name", // Info: (20261219 - Luphia) 由 Caloud 依 project 命名，避免撞名
+    "ports",          // Info: (20261219 - Luphia) 一律經由 Caloud 反向代理對外
     "build",
     "extends",
-    "env_file", // 會讀取主機檔案
+    "env_file", // Info: (20261219 - Luphia) 會讀取主機檔案
     "sysctls",
     "volumes_from",
 ];
 
-/// 不可設為 `host` 或指向其他容器的 namespace
+/// Info: (20261219 - Luphia) 不可設為 `host` 或指向其他容器的 namespace
 const NAMESPACE_KEYS: &[&str] = &["network_mode", "pid", "ipc", "uts", "cgroup"];
 
-/// 特權 App 額外允許的鍵（FR-APP-16，docs/07-security.md §3.5）
+/// Info: (20261219 - Luphia) 特權 App 額外允許的鍵（FR-APP-16，docs/07-security.md §3.5）
 const PRIVILEGED_ALLOWED: &[&str] = &["build", "network_mode", "ports", "env_file", "tmpfs"];
 
-/// 檢查選項
+/// Info: (20261219 - Luphia) 檢查選項
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Policy {
-    /// 特權 App（FR-APP-16）
+    /// Info: (20261219 - Luphia) 特權 App（FR-APP-16）
     pub privileged: bool,
-    /// Git 來源時，compose 目錄在儲存庫中的深度（`deploy/livekit` = 2）；None 表示上傳的 compose
+    /// Info: (20261219 - Luphia) Git 來源時，compose 目錄在儲存庫中的深度（`deploy/livekit` = 2）；None 表示上傳的 compose
     pub repo_depth: Option<usize>,
-    /// 平臺 App（M5-06，docs/07-security.md §3.6）：允許儲存庫內 build，其餘同一般 App
+    /// Info: (20261219 - Luphia) 平臺 App（M5-06，docs/07-security.md §3.6）：允許儲存庫內 build，其餘同一般 App
     pub platform: bool,
 }
 
 impl Policy {
-    /// 平臺 App 政策；`ports`、`env_file` 須先經 [`prepare_platform`] 轉換
+    /// Info: (20261219 - Luphia) 平臺 App 政策；`ports`、`env_file` 須先經 [`prepare_platform`] 轉換
     pub fn platform(repo_depth: usize) -> Self {
         Self {
             privileged: false,
@@ -79,21 +79,21 @@ impl Policy {
     }
 }
 
-/// [`prepare_platform`] 的結果
+/// Info: (20261219 - Luphia) [`prepare_platform`] 的結果
 #[derive(Debug, Clone)]
 pub struct PlatformCompose {
     pub compose: ValidatedCompose,
-    /// 轉換後的 compose
+    /// Info: (20261219 - Luphia) 轉換後的 compose
     pub yaml: String,
-    /// 被移除的 `ports`：(service, 原設定)；對外改由 Edge 路由
+    /// Info: (20261219 - Luphia) 被移除的 `ports`：(service, 原設定)；對外改由 Edge 路由
     pub removed_ports: Vec<(String, String)>,
-    /// 被移除的 `env_file`：(service, 儲存庫內路徑)；變數名稱列入盤點，值由平臺秘密變數注入
+    /// Info: (20261219 - Luphia) 被移除的 `env_file`：(service, 儲存庫內路徑)；變數名稱列入盤點，值由平臺秘密變數注入
     pub env_files: Vec<(String, String)>,
 }
 
-/// M5-06：把儲存庫裡的 compose 轉成平臺 App（docs/07-security.md §3.6）。
+/// Info: (20261219 - Luphia) M5-06：把儲存庫裡的 compose 轉成平臺 App（docs/07-security.md §3.6）。
 ///
-/// 移除 `ports` 與 `env_file` 並記錄下來，再以 [`Policy::platform`] 檢查其餘規則。
+/// Info: (20261219 - Luphia) 移除 `ports` 與 `env_file` 並記錄下來，再以 [`Policy::platform`] 檢查其餘規則。
 pub fn prepare_platform(yaml: &str, repo_depth: usize) -> Result<PlatformCompose, PolicyError> {
     let mut doc: Value = serde_yaml::from_str(yaml)?;
     doc.apply_merge()?;
@@ -149,15 +149,15 @@ pub fn prepare_platform(yaml: &str, repo_depth: usize) -> Result<PlatformCompose
     })
 }
 
-/// FR-APP-02：一般 App 的規則，清單見 docs/07-security.md §3
+/// Info: (20261219 - Luphia) FR-APP-02：一般 App 的規則，清單見 docs/07-security.md §3
 pub fn validate(yaml: &str) -> Result<ValidatedCompose, PolicyError> {
     validate_with(yaml, Policy::default())
 }
 
-/// FR-APP-02、FR-APP-16：依選項檢查
+/// Info: (20261219 - Luphia) FR-APP-02、FR-APP-16：依選項檢查
 pub fn validate_with(yaml: &str, policy: Policy) -> Result<ValidatedCompose, PolicyError> {
     let mut doc: Value = serde_yaml::from_str(yaml)?;
-    // 先展開 `<<: *anchor`，避免禁用鍵藏在 anchor 中（docs/07 §3.3）
+    // Info: (20261219 - Luphia) 先展開 `<<: *anchor`，避免禁用鍵藏在 anchor 中（docs/07 §3.3）
     doc.apply_merge()?;
     if let Some(tag) = find_tag(&doc) {
         return Err(PolicyError::Tag(tag));
@@ -183,7 +183,7 @@ pub fn validate_with(yaml: &str, policy: Policy) -> Result<ValidatedCompose, Pol
         }
     }
     if let Some(vols) = doc.get("volumes").and_then(Value::as_mapping) {
-        // 具名 volume 不可用 driver_opts 綁到主機路徑
+        // Info: (20261219 - Luphia) 具名 volume 不可用 driver_opts 綁到主機路徑
         if vols.values().any(|v| v.get("driver_opts").is_some() || v.get("external").is_some()) {
             return Err(PolicyError::HostFile("volumes".into()));
         }
@@ -206,7 +206,7 @@ pub fn validate_with(yaml: &str, policy: Policy) -> Result<ValidatedCompose, Pol
     })
 }
 
-/// 找出文件中的第一個 YAML tag（`!reset`、`!override` 會改變型別而繞過檢查）
+/// Info: (20261219 - Luphia) 找出文件中的第一個 YAML tag（`!reset`、`!override` 會改變型別而繞過檢查）
 fn find_tag(v: &Value) -> Option<String> {
     match v {
         Value::Tagged(t) => Some(t.tag.to_string()),
@@ -216,7 +216,7 @@ fn find_tag(v: &Value) -> Option<String> {
     }
 }
 
-/// 檢查欄位不可使用 `${VAR}`：值會在 compose 執行時被 App env 或主機環境變數改寫
+/// Info: (20261219 - Luphia) 檢查欄位不可使用 `${VAR}`：值會在 compose 執行時被 App env 或主機環境變數改寫
 fn no_var(service: &str, key: &str, s: &str) -> Result<(), PolicyError> {
     if s.contains('$') {
         return Err(PolicyError::Interpolated {
@@ -227,7 +227,7 @@ fn no_var(service: &str, key: &str, s: &str) -> Result<(), PolicyError> {
     Ok(())
 }
 
-/// 相對路徑是否留在儲存庫內：從 compose 目錄（深度 `depth`）出發，`..` 不可超出根目錄
+/// Info: (20261219 - Luphia) 相對路徑是否留在儲存庫內：從 compose 目錄（深度 `depth`）出發，`..` 不可超出根目錄
 fn within_repo(path: &str, depth: usize) -> Option<usize> {
     if path.starts_with('/') || path.starts_with('~') || path.contains('\\') || path.contains("://") {
         return None;
@@ -248,7 +248,7 @@ fn within_repo(path: &str, depth: usize) -> Option<usize> {
     Some(d as usize)
 }
 
-/// build 只能用儲存庫內的路徑（特權 App 與平臺 App 共用）
+/// Info: (20261219 - Luphia) build 只能用儲存庫內的路徑（特權 App 與平臺 App 共用）
 fn check_build(name: &str, build: &Value, policy: Policy) -> Result<(), PolicyError> {
     let err = |msg: String| PolicyError::Privileged { service: name.into(), msg };
     let depth = policy
@@ -308,7 +308,7 @@ fn check_privileged(name: &str, svc: &Mapping, policy: Policy) -> Result<(), Pol
     Ok(())
 }
 
-/// 回傳這個服務是否宣告 GPU
+/// Info: (20261219 - Luphia) 回傳這個服務是否宣告 GPU
 fn check_service(name: &str, svc: &Mapping, policy: Policy) -> Result<bool, PolicyError> {
     let forbid = |key: &str| PolicyError::Forbidden {
         service: name.into(),
@@ -330,7 +330,7 @@ fn check_service(name: &str, svc: &Mapping, policy: Policy) -> Result<bool, Poli
     } else if let Some(build) = svc.get("build").filter(|_| policy.platform) {
         check_build(name, build, policy)?;
     }
-    // GPU 只給平臺 App，且只接受 capabilities: [gpu]（ADR 0022，docs/07 §3.6）
+    // Info: (20261219 - Luphia) GPU 只給平臺 App，且只接受 capabilities: [gpu]（ADR 0022，docs/07 §3.6）
     let gpu = match svc
         .get("deploy")
         .and_then(|d| d.get("resources"))
@@ -380,8 +380,8 @@ fn check_service(name: &str, svc: &Mapping, policy: Policy) -> Result<bool, Poli
     Ok(gpu)
 }
 
-/// GPU 宣告：每一項都只能是 `capabilities: [gpu]`（可另帶 `driver: nvidia`、`count`、`device_ids`、`options`，
-/// override 一律清掉宣告、改以 CDI 裝置 `caloud.dev/gpu=all` 掛入，ADR 0022）
+/// Info: (20261219 - Luphia) GPU 宣告：每一項都只能是 `capabilities: [gpu]`（可另帶 `driver: nvidia`、`count`、`device_ids`、`options`，
+/// Info: (20261219 - Luphia) override 一律清掉宣告、改以 CDI 裝置 `caloud.dev/gpu=all` 掛入，ADR 0022）
 fn gpu_devices_ok(d: &Value) -> bool {
     let Some(list) = d.as_sequence().filter(|l| !l.is_empty()) else {
         return false;
@@ -404,7 +404,7 @@ fn gpu_devices_ok(d: &Value) -> bool {
 mod tests {
     use super::*;
 
-    // FR-APP-02
+    // Info: (20261219 - Luphia) FR-APP-02
     #[test]
     fn accepts_simple_app() {
         let y = "services:\n  web:\n    image: nginx:alpine\n    volumes: [data:/usr/share/nginx/html]\n  db:\n    image: postgres:17\nvolumes:\n  data: {}\n";
@@ -412,7 +412,7 @@ mod tests {
         assert_eq!(c.services, vec!["web", "db"]);
     }
 
-    // FR-APP-16
+    // Info: (20261219 - Luphia) FR-APP-16
     #[test]
     fn privileged_policy_allows_host_services_but_not_escapes() {
         let git = Policy {
@@ -432,9 +432,9 @@ mod tests {
             }
         )
         .is_ok());
-        // 一般 App 仍不可
+        // Info: (20261219 - Luphia) 一般 App 仍不可
         assert!(validate(livekit).is_err());
-        // 上傳的 compose 即使特權也不能 build
+        // Info: (20261219 - Luphia) 上傳的 compose 即使特權也不能 build
         assert!(validate_with(
             livekit,
             Policy {
@@ -468,7 +468,7 @@ mod tests {
         assert_eq!(within_repo("/abs", 3), None);
     }
 
-    // FR-APP-02
+    // Info: (20261219 - Luphia) FR-APP-02
     #[test]
     fn rejects_escape_hatches() {
         for y in [
@@ -484,7 +484,7 @@ mod tests {
         }
     }
 
-    // FR-APP-02：anchor 合併後再檢查；tag 與變數替換不可繞過
+    // Info: (20261219 - Luphia) FR-APP-02：anchor 合併後再檢查；tag 與變數替換不可繞過
     #[test]
     fn merge_keys_tags_and_vars_cannot_hide_keys() {
         let hidden = "x-base: &b\n  privileged: true\nservices:\n  web:\n    <<: *b\n    image: nginx\n";
@@ -503,7 +503,7 @@ mod tests {
         ] {
             assert!(matches!(validate(y), Err(PolicyError::Interpolated { .. })), "{y}");
         }
-        // Hills 的寫法：x-storage anchor 內含 build（特權 Git App）
+        // Info: (20261219 - Luphia) Hills 的寫法：x-storage anchor 內含 build（特權 Git App）
         let hills = "x-s: &s\n  build: {context: .., dockerfile: apps/storage/Dockerfile}\nservices:\n  storage-0:\n    <<: *s\n    ports: ['7850:7850/udp']\n";
         let git = Policy {
             privileged: true,
@@ -515,10 +515,10 @@ mod tests {
         assert!(matches!(validate_with(ctx, git), Err(PolicyError::Interpolated { .. })));
     }
 
-    // M5-06：平臺 App 政策，以實際專案的 compose 片段為例（docs/07 §3.6）
+    // Info: (20261219 - Luphia) M5-06：平臺 App 政策，以實際專案的 compose 片段為例（docs/07 §3.6）
     #[test]
     fn platform_policy_converts_and_screens() {
-        // SinoBee.ai：web 的 ports 移除、env_file 轉為秘密變數盤點；migrate 用 profiles
+        // Info: (20261219 - Luphia) SinoBee.ai：web 的 ports 移除、env_file 轉為秘密變數盤點；migrate 用 profiles
         let sinobee = "services:\n  web:\n    build: {context: ., dockerfile: Dockerfile}\n    ports: ['3000:3000']\n    env_file: [.env, {path: .env.local, required: false}]\n    depends_on: [db]\n  migrate:\n    build: .\n    command: npx prisma migrate deploy\n    profiles: [tools]\n  db:\n    image: postgres:16\n    volumes: [pg:/var/lib/postgresql/data]\nvolumes:\n  pg: {}\n";
         let p = prepare_platform(sinobee, 0).unwrap();
         assert_eq!(p.compose.services, vec!["web", "migrate", "db"]);
@@ -531,14 +531,14 @@ mod tests {
             ]
         );
         assert!(!p.yaml.contains("ports") && !p.yaml.contains("env_file"));
-        // 轉換後的結果再檢查一次仍通過
+        // Info: (20261219 - Luphia) 轉換後的結果再檢查一次仍通過
         assert!(validate_with(&p.yaml, Policy::platform(0)).is_ok());
 
-        // SinoBee 的 worker 掛 docker.sock：拒絕
+        // Info: (20261219 - Luphia) SinoBee 的 worker 掛 docker.sock：拒絕
         let worker = "services:\n  worker:\n    build: .\n    volumes: ['/var/run/docker.sock:/var/run/docker.sock']\n";
         assert!(matches!(prepare_platform(worker, 0), Err(PolicyError::HostMount { .. })));
 
-        // iSunFA：postgres 對外 port 與 env_file（子目錄專案，深度 1）
+        // Info: (20261219 - Luphia) iSunFA：postgres 對外 port 與 env_file（子目錄專案，深度 1）
         let isunfa = "services:\n  postgres:\n    image: postgres:15\n    ports: [{target: 5432, published: 5432}]\n    env_file: ../.env\n    volumes: [db:/var/lib/postgresql/data]\nvolumes:\n  db: {}\n";
         let p = prepare_platform(isunfa, 1).unwrap();
         assert_eq!(p.removed_ports.len(), 1);
@@ -546,7 +546,7 @@ mod tests {
         assert_eq!(p.env_files, vec![("postgres".to_string(), "../.env".to_string())]);
         assert!(prepare_platform(isunfa, 0).is_err(), "env_file 超出儲存庫");
 
-        // SwarmStorage：ipfs 的數字 port 與具名 volume
+        // Info: (20261219 - Luphia) SwarmStorage：ipfs 的數字 port 與具名 volume
         let swarm = "services:\n  ipfs:\n    image: ipfs/kubo:v0.29.0\n    ports: [4001, '5001:5001']\n    volumes: [ipfs:/data/ipfs]\n  app:\n    build: ./app\nvolumes:\n  ipfs: {}\n";
         let p = prepare_platform(swarm, 0).unwrap();
         assert_eq!(
@@ -554,7 +554,7 @@ mod tests {
             vec!["4001", "5001:5001"]
         );
 
-        // 仍然禁止的項目
+        // Info: (20261219 - Luphia) 仍然禁止的項目
         for y in [
             "services: {a: {build: ., network_mode: host}}",
             "services: {a: {build: ., pid: host}}",
@@ -566,7 +566,7 @@ mod tests {
         ] {
             assert!(prepare_platform(y, 0).is_err(), "should reject: {y}");
         }
-        // GPU（ADR 0022）：平臺 App 只接受 capabilities: [gpu]；一般 App 仍拒絕
+        // Info: (20261219 - Luphia) GPU（ADR 0022）：平臺 App 只接受 capabilities: [gpu]；一般 App 仍拒絕
         let gpu = "services:\n  a:\n    image: x\n    deploy: {resources: {reservations: {devices: [{driver: nvidia, count: 1, capabilities: [gpu]}]}}}\n  b:\n    image: y\n";
         let c = prepare_platform(gpu, 0).unwrap();
         assert_eq!(c.compose.gpu_services, vec!["a".to_string()]);
@@ -582,9 +582,9 @@ mod tests {
             assert!(matches!(prepare_platform(&y, 0), Err(PolicyError::Gpu(_))), "{bad}");
         }
         assert!(prepare_platform("services: {a: {image: x, devices: ['/dev/nvidia0']}}", 0).is_err());
-        // 一般 App 與上傳的 compose 仍不能 build
+        // Info: (20261219 - Luphia) 一般 App 與上傳的 compose 仍不能 build
         assert!(validate("services: {a: {build: .}}").is_err());
-        // 未轉換就直接以平臺政策檢查：ports 仍被拒
+        // Info: (20261219 - Luphia) 未轉換就直接以平臺政策檢查：ports 仍被拒
         assert!(validate_with("services: {a: {build: ., ports: ['80:80']}}", Policy::platform(0)).is_err());
     }
 }

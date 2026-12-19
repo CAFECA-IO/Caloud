@@ -1,8 +1,8 @@
-//! 從原始碼部署（FR-ENV-12，ADR 0018）：取得原始碼、在 gVisor 臨時容器中以 BuildKit 建置、改寫 compose。
+//! Info: (20261219 - Luphia) 從原始碼部署（FR-ENV-12，ADR 0018）：取得原始碼、在 gVisor 臨時容器中以 BuildKit 建置、改寫 compose。
 //!
-//! - 每次建置一個 `buildctl-daemonless.sh` 容器（runsc、`caloud-build` 網路），之間不共用 daemon 或 socket；
-//! - 快取只在同一個環境的 volume 內共用；
-//! - 產出 `docker load` 為 `caloud-env/<env>/<service>:<commit 前 12 碼>`，compose 改為 image 後交給既有流程。
+//! Info: (20261219 - Luphia) - 每次建置一個 `buildctl-daemonless.sh` 容器（runsc、`caloud-build` 網路），之間不共用 daemon 或 socket；
+//! Info: (20261219 - Luphia) - 快取只在同一個環境的 volume 內共用；
+//! Info: (20261219 - Luphia) - 產出 `docker load` 為 `caloud-env/<env>/<service>:<commit 前 12 碼>`，compose 改為 image 後交給既有流程。
 use caloud_core::agent::{AgentMsg, EnvSource};
 use caloud_orchestrator::{validate_with, Policy};
 use serde_yaml::{Mapping, Value};
@@ -13,39 +13,39 @@ use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Command;
 use tokio::sync::mpsc::UnboundedSender;
 
-/// 整個建置階段的逾時
+/// Info: (20261219 - Luphia) 整個建置階段的逾時
 pub const BUILD_TIMEOUT: Duration = Duration::from_secs(20 * 60);
-/// 建置用的 docker 網路（bridge 名稱 `cldbuild`，沿用 `cld+` 防火牆）
+/// Info: (20261219 - Luphia) 建置用的 docker 網路（bridge 名稱 `cldbuild`，沿用 `cld+` 防火牆）
 pub const BUILD_NETWORK: &str = "caloud-build";
-/// 以 digest 固定的 rootless BuildKit 映像（v0.35.0-rootless）
+/// Info: (20261219 - Luphia) 以 digest 固定的 rootless BuildKit 映像（v0.35.0-rootless）
 pub const BUILDKIT_IMAGE: &str = "moby/buildkit@sha256:5987568f92dafbfb679879de59c1cd8d26597f5f6635c314e166164e2615870c";
-/// 平臺產生的映像前綴；compose 不可自行引用
+/// Info: (20261219 - Luphia) 平臺產生的映像前綴；compose 不可自行引用
 pub const IMAGE_PREFIX: &str = "caloud-env/";
-/// 每行 log 上限（字元）
+/// Info: (20261219 - Luphia) 每行 log 上限（字元）
 pub const MAX_LINE: usize = 500;
-/// 每個階段 log 上限（行）
+/// Info: (20261219 - Luphia) 每個階段 log 上限（行）
 pub const MAX_LINES: usize = 2000;
-/// 每個環境保留的映像數
+/// Info: (20261219 - Luphia) 每個環境保留的映像數
 pub const KEEP_IMAGES: usize = 2;
-/// 每個環境的建置快取上限（MB，ADR 0018 補充）
+/// Info: (20261219 - Luphia) 每個環境的建置快取上限（MB，ADR 0018 補充）
 pub const CACHE_KEEP_MB: u64 = 10 * 1024;
-/// 建置前至少要有的可用磁碟（MB）
+/// Info: (20261219 - Luphia) 建置前至少要有的可用磁碟（MB）
 pub const MIN_FREE_MB: u64 = 15 * 1024;
 
-/// 建置快取 volume 名稱
+/// Info: (20261219 - Luphia) 建置快取 volume 名稱
 pub fn cache_volume(env_id: &str) -> String {
     format!("caloud-bkcache-{env_id}")
 }
 
-/// 把環境的建置快取整理到 `keep_mb` 以下：同一個 BuildKit 映像，在 gVisor 中執行 `buildctl prune`；
-/// `cache` 為 volume 名稱或主機目錄（`EnvRunner::cache_source`）
+/// Info: (20261219 - Luphia) 把環境的建置快取整理到 `keep_mb` 以下：同一個 BuildKit 映像，在 gVisor 中執行 `buildctl prune`；
+/// Info: (20261219 - Luphia) `cache` 為 volume 名稱或主機目錄（`EnvRunner::cache_source`）
 pub fn prune_command(cache: &str, image: &str, keep_mb: u64) -> Vec<String> {
     [
         "run",
         "--rm",
         "--runtime",
         "runsc",
-        // ADR 0018 補充：Docker 29.10 的預設 seccomp 不允許 rootlesskit 建立 user namespace；隔離邊界是 gVisor
+        // Info: (20261219 - Luphia) ADR 0018 補充：Docker 29.10 的預設 seccomp 不允許 rootlesskit 建立 user namespace；隔離邊界是 gVisor
         "--security-opt",
         "seccomp=unconfined",
         "--network",
@@ -68,24 +68,24 @@ pub fn prune_command(cache: &str, image: &str, keep_mb: u64) -> Vec<String> {
     .collect()
 }
 
-/// `df -Pm` 的可用 MB；讀不到時為 None
+/// Info: (20261219 - Luphia) `df -Pm` 的可用 MB；讀不到時為 None
 pub async fn free_mb(path: &Path) -> Option<u64> {
     let out = tokio::process::Command::new("df").arg("-Pm").arg(path).output().await.ok()?;
     let text = String::from_utf8_lossy(&out.stdout);
     text.lines().nth(1)?.split_whitespace().nth(3)?.parse().ok()
 }
 
-/// 逐行回報 log（ADR 0018 §3）
+/// Info: (20261219 - Luphia) 逐行回報 log（ADR 0018 §3）
 pub struct Log<'a> {
     tx: Option<&'a UnboundedSender<AgentMsg>>,
     env_id: &'a str,
     stage: &'static str,
     count: usize,
-    /// 要遮蔽的秘密變數值（ADR 0019）
+    /// Info: (20261219 - Luphia) 要遮蔽的秘密變數值（ADR 0019）
     secrets: Vec<String>,
-    /// 驗證的 log（ADR 0020）：送 `VerifyLog`，`env_id` 為驗證 ID
+    /// Info: (20261219 - Luphia) 驗證的 log（ADR 0020）：送 `VerifyLog`，`env_id` 為驗證 ID
     verify: bool,
-    /// 最後幾行，失敗時當作錯誤訊息
+    /// Info: (20261219 - Luphia) 最後幾行，失敗時當作錯誤訊息
     pub tail: Vec<String>,
 }
 
@@ -102,7 +102,7 @@ impl<'a> Log<'a> {
         }
     }
 
-    /// 改送 `VerifyLog { id }`
+    /// Info: (20261219 - Luphia) 改送 `VerifyLog { id }`
     pub fn for_verify(mut self, id: Option<&'a str>) -> Self {
         if let Some(id) = id {
             self.env_id = id;
@@ -111,7 +111,7 @@ impl<'a> Log<'a> {
         self
     }
 
-    /// 送出前遮蔽這些值
+    /// Info: (20261219 - Luphia) 送出前遮蔽這些值
     pub fn masking(mut self, secrets: &[String]) -> Self {
         self.secrets = secrets.to_vec();
         self
@@ -151,7 +151,7 @@ impl<'a> Log<'a> {
     }
 }
 
-/// 執行指令並把 stdout／stderr 逐行送進 log；回傳是否成功
+/// Info: (20261219 - Luphia) 執行指令並把 stdout／stderr 逐行送進 log；回傳是否成功
 pub async fn run_logged(mut cmd: Command, log: &mut Log<'_>) -> anyhow::Result<()> {
     cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -186,11 +186,11 @@ pub async fn run_logged(mut cmd: Command, log: &mut Log<'_>) -> anyhow::Result<(
     Ok(())
 }
 
-/// 把每個長度 ≥ 4 的秘密值換成 `***`（ADR 0019）
+/// Info: (20261219 - Luphia) 把每個長度 ≥ 4 的秘密值換成 `***`（ADR 0019）
 pub fn mask(s: &str, secrets: &[String]) -> String {
     let mut out = s.to_string();
     let mut sorted: Vec<&String> = secrets.iter().filter(|v| v.chars().count() >= 4).collect();
-    // 長的先換，避免短值是長值的一部分
+    // Info: (20261219 - Luphia) 長的先換，避免短值是長值的一部分
     sorted.sort_by_key(|v| std::cmp::Reverse(v.len()));
     for v in sorted {
         if out.contains(v.as_str()) {
@@ -200,7 +200,7 @@ pub fn mask(s: &str, secrets: &[String]) -> String {
     out
 }
 
-/// build args 的 `${NAME}`、`${NAME:-預設}`、`$NAME` 以變數值內插；回傳結果與未設定的名稱
+/// Info: (20261219 - Luphia) build args 的 `${NAME}`、`${NAME:-預設}`、`$NAME` 以變數值內插；回傳結果與未設定的名稱
 pub fn interpolate(s: &str, vars: &std::collections::HashMap<String, String>) -> (String, Vec<String>) {
     let mut out = String::new();
     let mut missing = Vec::new();
@@ -253,7 +253,7 @@ pub fn interpolate(s: &str, vars: &std::collections::HashMap<String, String>) ->
     (out, missing)
 }
 
-/// 映像名稱只能用小寫英數與 `-`
+/// Info: (20261219 - Luphia) 映像名稱只能用小寫英數與 `-`
 fn image_part(s: &str) -> String {
     let p: String = s
         .to_ascii_lowercase()
@@ -269,17 +269,17 @@ fn image_part(s: &str) -> String {
 }
 
 pub fn image_tag(env_id: &str, service: &str, commit: &str) -> String {
-    // ADR 0049：與控制面共用同一個規則
+    // Info: (20261219 - Luphia) ADR 0049：與控制面共用同一個規則
     caloud_core::agent::built_image_tag(env_id, service, commit)
 }
 
-/// 一個要建置的服務
+/// Info: (20261219 - Luphia) 一個要建置的服務
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BuildJob {
     pub service: String,
-    /// 儲存庫內的 context 目錄
+    /// Info: (20261219 - Luphia) 儲存庫內的 context 目錄
     pub context: PathBuf,
-    /// Dockerfile 所在目錄與檔名（`dockerfile_inline` 時為 None，由呼叫端寫入暫存檔）
+    /// Info: (20261219 - Luphia) Dockerfile 所在目錄與檔名（`dockerfile_inline` 時為 None，由呼叫端寫入暫存檔）
     pub dockerfile: Option<(PathBuf, String)>,
     pub inline: Option<String>,
     pub target: Option<String>,
@@ -287,7 +287,7 @@ pub struct BuildJob {
     pub tag: String,
 }
 
-/// 路徑必須留在儲存庫內（含 symlink 解析後）
+/// Info: (20261219 - Luphia) 路徑必須留在儲存庫內（含 symlink 解析後）
 fn inside(repo: &Path, p: &Path) -> anyhow::Result<PathBuf> {
     let root = std::fs::canonicalize(repo)?;
     let real = std::fs::canonicalize(p).map_err(|_| anyhow::anyhow!("找不到 `{}`", rel(repo, p)))?;
@@ -318,11 +318,11 @@ fn build_args(v: Option<&Value>) -> Vec<(String, String)> {
     }
 }
 
-/// 檢查 compose、列出要建置的服務，並回傳改寫成 image 的 compose。
+/// Info: (20261219 - Luphia) 檢查 compose、列出要建置的服務，並回傳改寫成 image 的 compose。
 ///
-/// - 以平臺政策（含 compose 目錄深度）檢查；
-/// - 不可自行引用平臺產生的映像（`caloud-env/…`）；
-/// - 有 `profiles` 的服務（工具類）不會被 `up` 啟動，直接移除。
+/// Info: (20261219 - Luphia) - 以平臺政策（含 compose 目錄深度）檢查；
+/// Info: (20261219 - Luphia) - 不可自行引用平臺產生的映像（`caloud-env/…`）；
+/// Info: (20261219 - Luphia) - 有 `profiles` 的服務（工具類）不會被 `up` 啟動，直接移除。
 pub fn plan(compose: &str, repo: &Path, src: &EnvSource, env_id: &str, keep: &[String]) -> anyhow::Result<(Vec<BuildJob>, String)> {
     let depth = src.compose_dir.split('/').filter(|c| !c.is_empty()).count();
     let validated = validate_with(compose, Policy::platform(depth)).map_err(|e| anyhow::anyhow!("{e}"))?;
@@ -333,7 +333,7 @@ pub fn plan(compose: &str, repo: &Path, src: &EnvSource, env_id: &str, keep: &[S
         .get_mut("services")
         .and_then(Value::as_mapping_mut)
         .ok_or_else(|| anyhow::anyhow!("compose 沒有 services"))?;
-    // 發布前任務的服務（ADR 0021）保留並建置；其他帶 profiles 的服務不會被 `up` 啟動，直接移除
+    // Info: (20261219 - Luphia) 發布前任務的服務（ADR 0021）保留並建置；其他帶 profiles 的服務不會被 `up` 啟動，直接移除
     services.retain(|name, svc| svc.get("profiles").is_none() || name.as_str().is_some_and(|n| keep.iter().any(|k| k == n)));
     for (name, svc) in services.iter_mut() {
         let name = name.as_str().unwrap_or_default().to_string();
@@ -386,12 +386,12 @@ pub fn plan(compose: &str, repo: &Path, src: &EnvSource, env_id: &str, keep: &[S
     Ok((jobs, serde_yaml::to_string(&doc)?))
 }
 
-/// 建置容器名稱（逾時時以此強制移除）
+/// Info: (20261219 - Luphia) 建置容器名稱（逾時時以此強制移除）
 pub fn container_name(env_id: &str, service: &str) -> String {
     format!("caloud-build-{env_id}-{}", image_part(service))
 }
 
-/// `docker run … buildctl-daemonless.sh build …` 的參數（ADR 0018 §2）
+/// Info: (20261219 - Luphia) `docker run … buildctl-daemonless.sh build …` 的參數（ADR 0018 §2）
 #[allow(clippy::too_many_arguments)]
 pub fn build_command(
     limits: caloud_core::agent::BuildLimits,
@@ -487,7 +487,7 @@ mod tests {
         }
     }
 
-    // FR-ENV-12：compose 改寫為 image、建置參數
+    // Info: (20261219 - Luphia) FR-ENV-12：compose 改寫為 image、建置參數
     #[test]
     fn plans_builds_and_rewrites_compose() {
         let repo = std::env::temp_dir().join(format!("caloud-build-plan-{}", std::process::id()));
@@ -546,7 +546,7 @@ mod tests {
             "{prune}"
         );
 
-        // 拒絕：平臺保留映像、跳出儲存庫、主機路徑、缺少的 Dockerfile
+        // Info: (20261219 - Luphia) 拒絕：平臺保留映像、跳出儲存庫、主機路徑、缺少的 Dockerfile
         for bad in [
             "services:\n  a:\n    image: caloud-env/other/web:abc\n",
             "services:\n  a:\n    build: ../..\n",
@@ -570,7 +570,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&repo);
     }
 
-    // ADR 0018 §3：每行與每階段的 log 上限
+    // Info: (20261219 - Luphia) ADR 0018 §3：每行與每階段的 log 上限
     #[test]
     fn log_truncates_lines_and_count() {
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
@@ -594,7 +594,7 @@ mod tests {
         assert_eq!(log.tail.len(), 8);
     }
 
-    // ADR 0019
+    // Info: (20261219 - Luphia) ADR 0019
     #[test]
     fn interpolates_and_masks() {
         let vars: std::collections::HashMap<String, String> = [("A".to_string(), "1".to_string()), ("E".to_string(), String::new())].into();

@@ -1,4 +1,4 @@
-//! 連線控制面（ADR 0011、docs/06 §6）：register → ack → 定期心跳；斷線以指數退避重連。
+//! Info: (20261219 - Luphia) 連線控制面（ADR 0011、docs/06 §6）：register → ack → 定期心跳；斷線以指數退避重連。
 use crate::envs::EnvRunner;
 use crate::selfcheck::SelfCheck;
 use crate::specs::{self, Usage};
@@ -9,28 +9,28 @@ use std::path::PathBuf;
 use std::time::Duration;
 use tokio_tungstenite::tungstenite::Message;
 
-/// 重連退避上限
+/// Info: (20261219 - Luphia) 重連退避上限
 const MAX_BACKOFF: Duration = Duration::from_secs(60);
 
 #[derive(Clone, Default)]
 pub struct Options {
-    /// 控制面網址，例如 `https://caloud.cafeca.io`
+    /// Info: (20261219 - Luphia) 控制面網址，例如 `https://caloud.cafeca.io`
     pub server: String,
-    /// 一次性加入權杖（尚未註冊時需要）
+    /// Info: (20261219 - Luphia) 一次性加入權杖（尚未註冊時需要）
     pub join_token: Option<String>,
     pub name: String,
     pub state_dir: PathBuf,
-    /// 環境部署（FR-OPS-13）
+    /// Info: (20261219 - Luphia) 環境部署（FR-OPS-13）
     pub envs: EnvRunner,
-    /// 啟動時的自我檢查結果（FR-OPS-12）
+    /// Info: (20261219 - Luphia) 啟動時的自我檢查結果（FR-OPS-12）
     pub check: SelfCheck,
-    /// 直連的專屬 IP（FR-OPS-19，ADR 0042）
+    /// Info: (20261219 - Luphia) 直連的專屬 IP（FR-OPS-19，ADR 0042）
     pub ips: crate::ips::IpManager,
-    /// 遠端更新（FR-OPS-28，ADR 0051）
+    /// Info: (20261219 - Luphia) 遠端更新（FR-OPS-28，ADR 0051）
     pub upgrader: crate::upgrade::Upgrader,
 }
 
-/// 由控制面網址算出 WebSocket 位址
+/// Info: (20261219 - Luphia) 由控制面網址算出 WebSocket 位址
 pub fn ws_url(server: &str) -> anyhow::Result<String> {
     let s = server.trim_end_matches('/');
     let rest = if let Some(r) = s.strip_prefix("https://") {
@@ -43,21 +43,21 @@ pub fn ws_url(server: &str) -> anyhow::Result<String> {
     Ok(format!("{rest}{CONNECT_PATH}"))
 }
 
-/// 一次連線的結果
+/// Info: (20261219 - Luphia) 一次連線的結果
 #[derive(Debug, PartialEq, Eq)]
 pub enum Outcome {
-    /// 連線中斷，應重連
+    /// Info: (20261219 - Luphia) 連線中斷，應重連
     Disconnected { registered: bool },
-    /// 權杖被拒或節點被移除，不應再重連
+    /// Info: (20261219 - Luphia) 權杖被拒或節點被移除，不應再重連
     Rejected(String),
 }
 
-/// 回報控制面的訊息（部署階段與結果、log、驗證）。跨重新連線保留（ADR 0036）：
-/// 斷線期間的回報暫存在通道裡，重新連線並註冊後依序送出。
+/// Info: (20261219 - Luphia) 回報控制面的訊息（部署階段與結果、log、驗證）。跨重新連線保留（ADR 0036）：
+/// Info: (20261219 - Luphia) 斷線期間的回報暫存在通道裡，重新連線並註冊後依序送出。
 pub struct Reports {
     tx: tokio::sync::mpsc::UnboundedSender<AgentMsg>,
     rx: tokio::sync::mpsc::UnboundedReceiver<AgentMsg>,
-    /// 上次連線送出失敗的那一則，下次連線先送
+    /// Info: (20261219 - Luphia) 上次連線送出失敗的那一則，下次連線先送
     pending: Option<AgentMsg>,
 }
 
@@ -69,7 +69,7 @@ impl Default for Reports {
 }
 
 impl Reports {
-    /// 尚未送出的回報數（測試用）
+    /// Info: (20261219 - Luphia) 尚未送出的回報數（測試用）
     pub fn queued(&self) -> usize {
         self.rx.len() + usize::from(self.pending.is_some())
     }
@@ -79,12 +79,12 @@ impl Reports {
     }
 }
 
-/// 連線並維持到中斷為止（每次使用新的回報通道；常駐執行請用 `run`）
+/// Info: (20261219 - Luphia) 連線並維持到中斷為止（每次使用新的回報通道；常駐執行請用 `run`）
 pub async fn run_once(opts: &Options) -> anyhow::Result<Outcome> {
     run_session(opts, &mut Reports::default()).await
 }
 
-/// 連線並維持到中斷為止；`reports` 在多次連線間共用
+/// Info: (20261219 - Luphia) 連線並維持到中斷為止；`reports` 在多次連線間共用
 pub async fn run_session(opts: &Options, reports: &mut Reports) -> anyhow::Result<Outcome> {
     let saved = state::load(&opts.state_dir)?.filter(|s| s.server == opts.server);
     let (join_token, node_token) = match &saved {
@@ -103,13 +103,13 @@ pub async fn run_session(opts: &Options, reports: &mut Reports) -> anyhow::Resul
             let mut s = specs::detect();
             s.gvisor |= opts.check.gvisor;
             s.isolation = opts.check.isolation;
-            // ADR 0018：建置網路與 BuildKit 映像就緒
+            // Info: (20261219 - Luphia) ADR 0018：建置網路與 BuildKit 映像就緒
             s.buildkit = opts.check.buildkit;
             s.self_check = opts.check.reason.clone();
-            // ADR 0022
+            // Info: (20261219 - Luphia) ADR 0022
             s.gpu_ready = opts.check.gpu_ready;
             s.gpu_check = opts.check.gpu_check.clone();
-            // ADR 0051
+            // Info: (20261219 - Luphia) ADR 0051
             s.capabilities = vec![caloud_core::agent::CAP_UPGRADE.to_string()];
             s.upgrade = crate::upgrade::report(&opts.state_dir).map(Box::new);
             s
@@ -150,7 +150,7 @@ pub async fn run_session(opts: &Options, reports: &mut Reports) -> anyhow::Resul
             };
             tracing::info!(node = %node_id, %status, "registered");
             opts.ips.touch();
-            // ADR 0051：遠端更新的腳本以這個檔案確認新 agent 已連上
+            // Info: (20261219 - Luphia) ADR 0051：遠端更新的腳本以這個檔案確認新 agent 已連上
             if let Err(e) = crate::upgrade::write_session(&opts.state_dir, opts.check.isolation) {
                 tracing::warn!(error = %e, "session file write failed");
             }
@@ -160,12 +160,12 @@ pub async fn run_session(opts: &Options, reports: &mut Reports) -> anyhow::Resul
         _ => anyhow::bail!("控制面回應順序錯誤"),
     };
 
-    // 通道與控制連線同生共死：任一條斷線就整個重連（docs/06 §6.1）
+    // Info: (20261219 - Luphia) 通道與控制連線同生共死：任一條斷線就整個重連（docs/06 §6.1）
     let server = opts.server.clone();
     let envs = opts.envs.clone();
     let mut tunnel = AbortOnDrop(tokio::spawn(async move { crate::tunnel::run(&server, &node_token, envs).await }));
 
-    // 環境部署的結果經這個通道送回控制面；先補送上次連線沒送出的回報
+    // Info: (20261219 - Luphia) 環境部署的結果經這個通道送回控制面；先補送上次連線沒送出的回報
     let results_tx = reports.tx.clone();
     let (results, pending) = (&mut reports.rx, &mut reports.pending);
     if let Some(msg) = pending.take() {
@@ -175,7 +175,7 @@ pub async fn run_session(opts: &Options, reports: &mut Reports) -> anyhow::Resul
         }
     }
 
-    // FR-OPS-21：先停止已不屬於這個節點的環境，再開始心跳與接工作（ADR 0039）
+    // Info: (20261219 - Luphia) FR-OPS-21：先停止已不屬於這個節點的環境，再開始心跳與接工作（ADR 0039）
     if let Some(keep) = expected {
         let orphans = AgentMsg::Orphans {
             envs: opts.envs.fence(&keep).await,
@@ -187,7 +187,7 @@ pub async fn run_session(opts: &Options, reports: &mut Reports) -> anyhow::Resul
 
     let mut usage = Usage::new();
     let mut tick = tokio::time::interval(Duration::from_secs(heartbeat_secs));
-    // 每小時清除超過保留期的殘留環境
+    // Info: (20261219 - Luphia) 每小時清除超過保留期的殘留環境
     let mut purge = tokio::time::interval(Duration::from_secs(3600));
     loop {
         tokio::select! {
@@ -205,7 +205,7 @@ pub async fn run_session(opts: &Options, reports: &mut Reports) -> anyhow::Resul
                 if ws.send(Message::Text(serde_json::to_string(&hb)?.into())).await.is_err() {
                     break;
                 }
-                // ADR 0042 §5：控制面回 Pong，agent 才知道連線還活著（直連 IP 的失聯判斷）
+                // Info: (20261219 - Luphia) ADR 0042 §5：控制面回 Pong，agent 才知道連線還活著（直連 IP 的失聯判斷）
                 if ws.send(Message::Ping(Vec::new().into())).await.is_err() {
                     break;
                 }
@@ -254,7 +254,7 @@ pub async fn run_session(opts: &Options, reports: &mut Reports) -> anyhow::Resul
                             let _ = tx.send(runner.start(&env_id).await);
                         });
                     }
-                    // ADR 0049：帶資料遷移
+                    // Info: (20261219 - Luphia) ADR 0049：帶資料遷移
                     Ok(ServerMsg::Transfer { spec }) => opts.envs.transfers.register(*spec, results_tx.clone()),
                     Ok(ServerMsg::CancelTransfer { id }) => opts.envs.transfers.cancel(&id),
                     Ok(ServerMsg::Inspect { req, env_id }) => {
@@ -329,7 +329,7 @@ pub async fn run_session(opts: &Options, reports: &mut Reports) -> anyhow::Resul
     Ok(Outcome::Disconnected { registered: true })
 }
 
-/// 離開 `run_once` 時一併結束通道
+/// Info: (20261219 - Luphia) 離開 `run_once` 時一併結束通道
 struct AbortOnDrop<T>(tokio::task::JoinHandle<T>);
 
 impl<T> Drop for AbortOnDrop<T> {
@@ -338,16 +338,16 @@ impl<T> Drop for AbortOnDrop<T> {
     }
 }
 
-/// 下一次重連前等待的時間：1、2、4… 秒，上限 60 秒
+/// Info: (20261219 - Luphia) 下一次重連前等待的時間：1、2、4… 秒，上限 60 秒
 pub fn backoff(attempt: u32) -> Duration {
     Duration::from_secs(1u64 << attempt.min(6)).min(MAX_BACKOFF)
 }
 
-/// 持續連線；權杖被拒時回傳錯誤（不無限重試）
+/// Info: (20261219 - Luphia) 持續連線；權杖被拒時回傳錯誤（不無限重試）
 pub async fn run(opts: Options) -> anyhow::Result<()> {
     let mut attempt = 0u32;
     let mut reports = Reports::default();
-    // ADR 0042 §5：與控制面失聯超過門檻時釋放直連的專屬 IP
+    // Info: (20261219 - Luphia) ADR 0042 §5：與控制面失聯超過門檻時釋放直連的專屬 IP
     opts.ips.spawn_watchdog();
     loop {
         match run_session(&opts, &mut reports).await {
@@ -369,7 +369,7 @@ pub async fn run(opts: Options) -> anyhow::Result<()> {
 mod tests {
     use super::*;
 
-    // ADR 0036：回報通道在連線之間保留，斷線期間送出的回報留在佇列中
+    // Info: (20261219 - Luphia) ADR 0036：回報通道在連線之間保留，斷線期間送出的回報留在佇列中
     #[test]
     fn reports_survive_between_sessions() {
         let r = Reports::default();
@@ -382,11 +382,11 @@ mod tests {
         })
         .unwrap();
         drop(tx);
-        // 任務持有的 sender 結束後，佇列內容仍在
+        // Info: (20261219 - Luphia) 任務持有的 sender 結束後，佇列內容仍在
         assert_eq!(r.queued(), 1);
     }
 
-    // FR-OPS-04
+    // Info: (20261219 - Luphia) FR-OPS-04
     #[test]
     fn builds_ws_url_and_backoff() {
         assert_eq!(

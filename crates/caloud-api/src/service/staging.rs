@@ -1,5 +1,5 @@
-//! Staging 環境（FR-ENV-02，[ADR 0032](../../../../docs/adr/0032-staging.md)）：
-//! 部署通過驗證的版本、閒置休眠、下一個請求喚醒。
+//! Info: (20261219 - Luphia) Staging 環境（FR-ENV-02，[ADR 0032](../../../../docs/adr/0032-staging.md)）：
+//! Info: (20261219 - Luphia) 部署通過驗證的版本、閒置休眠、下一個請求喚醒。
 use super::deploy::{self, analysis_for_commit, confirmed, env_of, in_progress, target_for};
 use super::environments::{self as envs, Environment};
 use super::projects::owned;
@@ -13,14 +13,14 @@ use caloud_core::subdomain::EnvKind;
 use serde_json::{json, Value};
 use std::time::Duration;
 
-/// `POST /api/projects/{id}/staging` 的內容
+/// Info: (20261219 - Luphia) `POST /api/projects/{id}/staging` 的內容
 #[derive(Debug, Default, serde::Deserialize)]
 pub struct StagingInput {
     pub commit: String,
-    /// admin+：部署未通過驗證的版本（使用目前確認的設定）
+    /// Info: (20261219 - Luphia) admin+：部署未通過驗證的版本（使用目前確認的設定）
     #[serde(default)]
     pub force: bool,
-    /// 原節點放不下、需要遷移時的確認（FR-ENV-24，ADR 0053）
+    /// Info: (20261219 - Luphia) 原節點放不下、需要遷移時的確認（FR-ENV-24，ADR 0053）
     #[serde(default)]
     pub confirm_migration: bool,
 }
@@ -29,7 +29,7 @@ pub(crate) async fn staging(s: &AppState, project: &str) -> ApiResult<Option<Env
     env_of(s, project, EnvKind::Staging).await
 }
 
-/// `POST /api/projects/{id}/staging`：部署通過驗證（或曾上線）的版本
+/// Info: (20261219 - Luphia) `POST /api/projects/{id}/staging`：部署通過驗證（或曾上線）的版本
 pub async fn deploy(s: &AppState, me: &CurrentUser, id: &str, input: StagingInput) -> ApiResult<Value> {
     let p = owned(s, me, id).await?;
     let commit = input.commit.trim().to_ascii_lowercase();
@@ -65,7 +65,7 @@ pub async fn deploy(s: &AppState, me: &CurrentUser, id: &str, input: StagingInpu
     Ok(info(s, &p).await?.unwrap_or(Value::Null))
 }
 
-/// `DELETE /api/projects/{id}/staging`：刪除環境與資料
+/// Info: (20261219 - Luphia) `DELETE /api/projects/{id}/staging`：刪除環境與資料
 pub async fn delete(s: &AppState, me: &CurrentUser, id: &str) -> ApiResult<()> {
     let p = owned(s, me, id).await?;
     let e = staging(s, &p.id).await?.ok_or(ApiError::NotFound)?;
@@ -81,7 +81,7 @@ pub async fn delete(s: &AppState, me: &CurrentUser, id: &str) -> ApiResult<()> {
     Ok(())
 }
 
-/// 專案頁的 `staging` 區塊（未建立為 None）
+/// Info: (20261219 - Luphia) 專案頁的 `staging` 區塊（未建立為 None）
 pub(crate) async fn info(s: &AppState, p: &Project) -> ApiResult<Option<Value>> {
     let Some(e) = staging(s, &p.id).await? else {
         return Ok(None);
@@ -117,10 +117,10 @@ pub(crate) async fn info(s: &AppState, p: &Project) -> ApiResult<Option<Value>> 
     })))
 }
 
-/// Edge 收到休眠中主機名稱的請求：改為 waking 並送出 Start
+/// Info: (20261219 - Luphia) Edge 收到休眠中主機名稱的請求：改為 waking 並送出 Start
 pub async fn wake(s: &AppState, host: &str) -> ApiResult<bool> {
     let row: Option<(String, String)> = sqlx::query_as(
-        // FR-DOM-14：指到 staging 的用戶主機名稱也能喚醒
+        // Info: (20261219 - Luphia) FR-DOM-14：指到 staging 的用戶主機名稱也能喚醒
         "SELECT subdomain, node FROM environments WHERE kind = 'staging' AND status = 'sleeping' \
              AND (hostname = ?1 OR subdomain = (SELECT env_subdomain FROM domains WHERE hostname = ?1 AND scope = 'user'))",
     )
@@ -150,7 +150,7 @@ pub async fn wake(s: &AppState, host: &str) -> ApiResult<bool> {
     Ok(true)
 }
 
-/// 寫入最近一次請求的時間；閒置超過 `idle_secs` 的 staging 休眠
+/// Info: (20261219 - Luphia) 寫入最近一次請求的時間；閒置超過 `idle_secs` 的 staging 休眠
 pub async fn sweep(s: &AppState, idle_secs: i64, check_idle: bool) -> ApiResult<()> {
     for (host, at) in s.routes.take_last_seen() {
         sqlx::query(
@@ -200,7 +200,7 @@ pub async fn sweep(s: &AppState, idle_secs: i64, check_idle: bool) -> ApiResult<
     Ok(())
 }
 
-/// 背景工作：處理 Edge 的喚醒通知；每分鐘寫入請求時間，每 5 分鐘檢查閒置
+/// Info: (20261219 - Luphia) 背景工作：處理 Edge 的喚醒通知；每分鐘寫入請求時間，每 5 分鐘檢查閒置
 pub fn spawn(s: AppState) {
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<String>();
     s.routes.set_waker(tx);

@@ -1,9 +1,9 @@
-//! `:443`：依 SNI 分流（FR-DOM-09，ADR 0009、ADR 0016）。
+//! Info: (20261219 - Luphia) `:443`：依 SNI 分流（FR-DOM-09，ADR 0009、ADR 0016）。
 //!
-//! 讀取 TLS ClientHello 的 SNI 後：
-//! 1. 網域設為直通 → 整條 TCP 連線原封不動轉給 App（App 自己終結 TLS 並管理憑證，含 ACME TLS-ALPN-01）
-//! 2. [`CertStore`] 有憑證 → rustls 終結 TLS，交給與 `:80` 同一套 HTTP 代理
-//! 3. 其他 → 關閉連線
+//! Info: (20261219 - Luphia) 讀取 TLS ClientHello 的 SNI 後：
+//! Info: (20261219 - Luphia) 1. 網域設為直通 → 整條 TCP 連線原封不動轉給 App（App 自己終結 TLS 並管理憑證，含 ACME TLS-ALPN-01）
+//! Info: (20261219 - Luphia) 2. [`CertStore`] 有憑證 → rustls 終結 TLS，交給與 `:80` 同一套 HTTP 代理
+//! Info: (20261219 - Luphia) 3. 其他 → 關閉連線
 use crate::server::Proxy;
 use crate::{CertStore, RouteTable, TunnelRegistry};
 use std::io;
@@ -15,14 +15,14 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf};
 use tokio::net::{TcpListener, TcpStream};
 use tokio_rustls::TlsAcceptor;
 
-/// ClientHello 最多讀取的位元組（單一 TLS record 上限 16 KiB + 標頭）
+/// Info: (20261219 - Luphia) ClientHello 最多讀取的位元組（單一 TLS record 上限 16 KiB + 標頭）
 const MAX_HELLO: usize = 16 * 1024 + 5;
 
 pub async fn serve_tls(addr: SocketAddr, routes: RouteTable, tunnels: TunnelRegistry, certs: CertStore) -> anyhow::Result<()> {
     serve_tls_listener(TcpListener::bind(addr).await?, routes, tunnels, certs).await
 }
 
-/// 同 [`serve_tls`]，但使用已綁定的 listener（測試用 port 0）
+/// Info: (20261219 - Luphia) 同 [`serve_tls`]，但使用已綁定的 listener（測試用 port 0）
 pub async fn serve_tls_listener(
     listener: TcpListener,
     routes: RouteTable,
@@ -44,7 +44,7 @@ pub async fn serve_tls_listener(
     }
 }
 
-/// 轉接容器連進來的內部 TLS port（ADR 0040）：每條連線以 PROXY protocol v2 標頭開頭，來源必須在 `trusted` 內
+/// Info: (20261219 - Luphia) 轉接容器連進來的內部 TLS port（ADR 0040）：每條連線以 PROXY protocol v2 標頭開頭，來源必須在 `trusted` 內
 pub async fn serve_tls_relay_listener(
     listener: TcpListener,
     routes: RouteTable,
@@ -89,17 +89,17 @@ async fn handle(mut client: TcpStream, peer: SocketAddr, proxy: Proxy, acceptor:
         }
     })
     .await??;
-    // FR-OPS-18：專屬 IP 上沒有 SNI 的連線交給分配對象的主要網域；共用 IP 上關閉
+    // Info: (20261219 - Luphia) FR-OPS-18：專屬 IP 上沒有 SNI 的連線交給分配對象的主要網域；共用 IP 上關閉
     let fallback = sni.is_none();
     let Some(sni) = sni.or_else(|| proxy.routes.ip_primary_host(dst)) else {
         anyhow::bail!("no SNI")
     };
-    // FR-OPS-18：專屬 IP 只服務分配對象的網域
+    // Info: (20261219 - Luphia) FR-OPS-18：專屬 IP 只服務分配對象的網域
     if !proxy.routes.ip_allows(dst, &sni) {
         anyhow::bail!("{sni} is not served on this address");
     }
     if let Some(up) = proxy.routes.lookup_passthrough_route(&sni) {
-        // FR-OPS-09：環境在 Runner 節點上時經通道
+        // Info: (20261219 - Luphia) FR-OPS-09：環境在 Runner 節點上時經通道
         let mut upstream = proxy.tunnels.dial(up.node.as_deref(), &up.target).await?;
         upstream.write_all(&buf).await?;
         tokio::io::copy_bidirectional(&mut client, &mut upstream).await?;
@@ -108,13 +108,13 @@ async fn handle(mut client: TcpStream, peer: SocketAddr, proxy: Proxy, acceptor:
     let Some(cert) = proxy.certs.resolve(&sni) else {
         anyhow::bail!("no passthrough route or certificate for {sni}");
     };
-    // ClientHello 沒有 SNI 時 rustls 選不到憑證：直接指定主要網域的憑證
+    // Info: (20261219 - Luphia) ClientHello 沒有 SNI 時 rustls 選不到憑證：直接指定主要網域的憑證
     let acceptor = if fallback {
         TlsAcceptor::from(crate::tls::single_cert_config(cert.key))
     } else {
         acceptor
     };
-    // ADR 0016：已讀出的 ClientHello 先交還給 rustls
+    // Info: (20261219 - Luphia) ADR 0016：已讀出的 ClientHello 先交還給 rustls
     let tls = tokio::time::timeout(
         Duration::from_secs(10),
         acceptor.accept(Rewind {
@@ -128,7 +128,7 @@ async fn handle(mut client: TcpStream, peer: SocketAddr, proxy: Proxy, acceptor:
     Ok(())
 }
 
-/// 先讀回已預讀的位元組，再讀底層連線
+/// Info: (20261219 - Luphia) 先讀回已預讀的位元組，再讀底層連線
 struct Rewind {
     prefix: Vec<u8>,
     pos: usize,
@@ -166,18 +166,18 @@ impl AsyncWrite for Rewind {
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum Hello {
-    /// 還需要更多資料
+    /// Info: (20261219 - Luphia) 還需要更多資料
     NeedMore,
-    /// 解析完成；None 表示不是 TLS 或沒有 SNI
+    /// Info: (20261219 - Luphia) 解析完成；None 表示不是 TLS 或沒有 SNI
     Done(Option<String>),
 }
 
-/// 從（可能不完整的）TLS 位元組解析 ClientHello 的 server_name
+/// Info: (20261219 - Luphia) 從（可能不完整的）TLS 位元組解析 ClientHello 的 server_name
 pub fn parse_sni(buf: &[u8]) -> Hello {
     if buf.len() < 5 {
         return Hello::NeedMore;
     }
-    // TLS record：type 22（handshake）
+    // Info: (20261219 - Luphia) TLS record：type 22（handshake）
     if buf[0] != 0x16 {
         return Hello::Done(None);
     }
@@ -191,10 +191,10 @@ pub fn parse_sni(buf: &[u8]) -> Hello {
 fn client_hello_sni(h: &[u8]) -> Option<String> {
     let mut r = Reader(h);
     if r.u8()? != 1 {
-        return None; // 不是 ClientHello
+        return None; // Info: (20261219 - Luphia) 不是 ClientHello
     }
-    r.skip(3)?; // handshake 長度
-    r.skip(2 + 32)?; // version + random
+    r.skip(3)?; // Info: (20261219 - Luphia) handshake 長度
+    r.skip(2 + 32)?; // Info: (20261219 - Luphia) version + random
     let sid = r.u8()? as usize;
     r.skip(sid)?;
     let cs = r.u16()? as usize;
@@ -251,12 +251,12 @@ mod tests {
     use super::*;
     use std::sync::Arc;
 
-    /// 組出最小的 ClientHello（含 server_name 與 ALPN 兩個擴充）
+    /// Info: (20261219 - Luphia) 組出最小的 ClientHello（含 server_name 與 ALPN 兩個擴充）
     fn hello(sni: &str) -> Vec<u8> {
         hello_with(Some(sni))
     }
 
-    /// `sni` 為 None 時只有 ALPN 擴充
+    /// Info: (20261219 - Luphia) `sni` 為 None 時只有 ALPN 擴充
     fn hello_with(sni: Option<&str>) -> Vec<u8> {
         let alpn = b"\x00\x0b\x0aacme-tls/1";
         let mut ext = vec![];
@@ -276,10 +276,10 @@ mod tests {
         }
         let mut body = vec![0x03, 0x03];
         body.extend([7u8; 32]);
-        body.push(0); // session id
+        body.push(0); // Info: (20261219 - Luphia) session id
         body.extend(2u16.to_be_bytes());
         body.extend([0x13, 0x01]);
-        body.extend([1, 0]); // compression
+        body.extend([1, 0]); // Info: (20261219 - Luphia) compression
         body.extend((ext.len() as u16).to_be_bytes());
         body.extend(ext);
         let mut hs = vec![1];
@@ -291,7 +291,7 @@ mod tests {
         rec
     }
 
-    // FR-DOM-09
+    // Info: (20261219 - Luphia) FR-DOM-09
     #[test]
     fn parses_sni_and_waits_for_full_record() {
         let h = hello("Relay.CAFECA.io");
@@ -301,7 +301,7 @@ mod tests {
         assert_eq!(parse_sni(b"GET / HTTP/1.1\r\n"), Hello::Done(None));
     }
 
-    // FR-DOM-09：未設定直通的網域關閉連線；設定後原封不動轉發
+    // Info: (20261219 - Luphia) FR-DOM-09：未設定直通的網域關閉連線；設定後原封不動轉發
     #[tokio::test]
     async fn forwards_raw_bytes_for_passthrough_domains() {
         use caloud_core::model::Route;
@@ -342,14 +342,14 @@ mod tests {
         assert_eq!(&pong, b"pong");
         server.await.unwrap();
 
-        // 沒有直通設定的網域：直接關閉
+        // Info: (20261219 - Luphia) 沒有直通設定的網域：直接關閉
         let mut c = TcpStream::connect(front_addr).await.unwrap();
         c.write_all(&hello("other.cafeca.io")).await.unwrap();
         let mut b = [0u8; 1];
         assert_eq!(c.read(&mut b).await.unwrap_or(0), 0);
     }
 
-    // FR-OPS-18：專屬 IP 上沒有 SNI 的連線交給分配對象的主要網域；共用 IP 與還沒分配的專屬 IP 關閉
+    // Info: (20261219 - Luphia) FR-OPS-18：專屬 IP 上沒有 SNI 的連線交給分配對象的主要網域；共用 IP 與還沒分配的專屬 IP 關閉
     #[tokio::test]
     async fn no_sni_on_dedicated_ip_goes_to_primary_host() {
         use caloud_core::model::Route;
@@ -416,7 +416,7 @@ mod tests {
         }
     }
 
-    /// 回應請求的 x-forwarded-proto 與 host 的上游
+    /// Info: (20261219 - Luphia) 回應請求的 x-forwarded-proto 與 host 的上游
     async fn echo_upstream() -> SocketAddr {
         let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = l.local_addr().unwrap();
@@ -463,7 +463,7 @@ mod tests {
         Arc::new(cfg)
     }
 
-    // FR-DOM-05、FR-OPS-10：有憑證的網域由 Edge 終結 TLS；直通照舊；其他關閉
+    // Info: (20261219 - Luphia) FR-DOM-05、FR-OPS-10：有憑證的網域由 Edge 終結 TLS；直通照舊；其他關閉
     #[tokio::test]
     async fn terminates_tls_for_hosts_with_certificates() {
         use crate::tls::{parse_pem, tests::self_signed};
@@ -501,7 +501,7 @@ mod tests {
         assert!(out.starts_with("HTTP/1.1 200"), "{out}");
         assert!(out.ends_with("proto=https"), "{out}");
 
-        // 有 wildcard 憑證但沒有路由：TLS 成功、回 404
+        // Info: (20261219 - Luphia) 有 wildcard 憑證但沒有路由：TLS 成功、回 404
         let tcp = TcpStream::connect(addr).await.unwrap();
         let name = rustls_pki_types::ServerName::try_from("nothing.caloud.tw").unwrap();
         let mut tls = connector.connect(name, tcp).await.unwrap();
@@ -512,13 +512,13 @@ mod tests {
         tls.read_to_string(&mut out).await.ok();
         assert!(out.starts_with("HTTP/1.1 404"), "{out}");
 
-        // 沒有憑證的網域（兩層子網域不配 wildcard）：連線被關閉
+        // Info: (20261219 - Luphia) 沒有憑證的網域（兩層子網域不配 wildcard）：連線被關閉
         let tcp = TcpStream::connect(addr).await.unwrap();
         let name = rustls_pki_types::ServerName::try_from("a.b.caloud.tw").unwrap();
         assert!(connector.connect(name, tcp).await.is_err());
     }
 
-    // FR-DOM-05：:80 有憑證的 host 回 308；ACME token 不轉址；沒有憑證照舊
+    // Info: (20261219 - Luphia) FR-DOM-05：:80 有憑證的 host 回 308；ACME token 不轉址；沒有憑證照舊
     #[tokio::test]
     async fn http_redirects_hosts_with_certificates() {
         use crate::tls::{parse_pem, tests::self_signed};

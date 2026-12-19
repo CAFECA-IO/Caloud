@@ -1,12 +1,12 @@
-//! Runner 直連的專屬 IP（FR-OPS-19，[ADR 0042](../../../docs/adr/0042-runner-direct-ip.md)）。
+//! Info: (20261219 - Luphia) Runner 直連的專屬 IP（FR-OPS-19，[ADR 0042](../../../docs/adr/0042-runner-direct-ip.md)）。
 //!
-//! 控制面送來「這個節點應該有的直連 IP」完整清單，[`IpManager::apply`] 把主機調整成與清單一致：
-//! - 對外介面加上位址（只移除自己加過的；位址原本就在網卡上時拒絕接管）
-//! - `CALOUD-IP-DNAT`／`CALOUD-IP-FWD`：轉發表列出的 TCP／UDP port 轉進環境
-//! - `CALOUD-IP-IN`：送到專屬 IP 的其他封包一律丟棄，主機自己的服務不會出現在專屬 IP 上
-//! - `CALOUD-IP-SNAT`：環境的出站流量改用專屬 IP
+//! Info: (20261219 - Luphia) 控制面送來「這個節點應該有的直連 IP」完整清單，[`IpManager::apply`] 把主機調整成與清單一致：
+//! Info: (20261219 - Luphia) - 對外介面加上位址（只移除自己加過的；位址原本就在網卡上時拒絕接管）
+//! Info: (20261219 - Luphia) - `CALOUD-IP-DNAT`／`CALOUD-IP-FWD`：轉發表列出的 TCP／UDP port 轉進環境
+//! Info: (20261219 - Luphia) - `CALOUD-IP-IN`：送到專屬 IP 的其他封包一律丟棄，主機自己的服務不會出現在專屬 IP 上
+//! Info: (20261219 - Luphia) - `CALOUD-IP-SNAT`：環境的出站流量改用專屬 IP
 //!
-//! 與控制面失聯超過門檻時 [`IpManager::release_if_stale`] 移除位址與規則，避免環境搬走後兩台節點同時回應同一個 IP。
+//! Info: (20261219 - Luphia) 與控制面失聯超過門檻時 [`IpManager::release_if_stale`] 移除位址與規則，避免環境搬走後兩台節點同時回應同一個 IP。
 use caloud_core::agent::{IpReport, NodeIp};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -16,18 +16,18 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::process::Command;
 
-/// （表, chain, 掛載點）
+/// Info: (20261219 - Luphia) （表, chain, 掛載點）
 const CHAINS: [(&str, &str, &str); 4] = [
     ("nat", "CALOUD-IP-DNAT", "PREROUTING"),
     ("nat", "CALOUD-IP-SNAT", "POSTROUTING"),
     ("filter", "CALOUD-IP-FWD", "DOCKER-USER"),
     ("filter", "CALOUD-IP-IN", "INPUT"),
 ];
-/// 沒有收過清單時的釋放門檻（秒），與自動搬移的預設門檻相同
+/// Info: (20261219 - Luphia) 沒有收過清單時的釋放門檻（秒），與自動搬移的預設門檻相同
 const DEFAULT_RELEASE_SECS: u64 = 300;
 const REFUSE_EXISTING: &str = "這個位址已經在主機的網卡上，不是 Caloud 加的。為了不影響主機本身的連線，不會接管。";
 
-/// 存在狀態目錄的紀錄：agent 自己加過的位址
+/// Info: (20261219 - Luphia) 存在狀態目錄的紀錄：agent 自己加過的位址
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct Saved {
     addresses: BTreeSet<String>,
@@ -37,23 +37,23 @@ struct Saved {
 
 #[derive(Default)]
 struct Inner {
-    /// 最近一次套用的清單與結果：清單沒有變就不重跑指令
+    /// Info: (20261219 - Luphia) 最近一次套用的清單與結果：清單沒有變就不重跑指令
     last: Option<(Vec<NodeIp>, Vec<IpReport>)>,
-    /// 最近一次收到控制面訊息的時間
+    /// Info: (20261219 - Luphia) 最近一次收到控制面訊息的時間
     contact: Option<Instant>,
 }
 
-/// 管理節點上的直連 IP；clone 共用同一份狀態
+/// Info: (20261219 - Luphia) 管理節點上的直連 IP；clone 共用同一份狀態
 #[derive(Clone)]
 pub struct IpManager {
     pub ip_bin: String,
     pub iptables_bin: String,
     pub arping_bin: String,
-    /// 對外介面；None 時用預設路由的介面
+    /// Info: (20261219 - Luphia) 對外介面；None 時用預設路由的介面
     pub iface: Option<String>,
     state_file: PathBuf,
     inner: Arc<Mutex<Inner>>,
-    /// 同一時間只跑一次套用或釋放
+    /// Info: (20261219 - Luphia) 同一時間只跑一次套用或釋放
     busy: Arc<tokio::sync::Mutex<()>>,
 }
 
@@ -75,7 +75,7 @@ async fn run(bin: &str, args: &[&str]) -> Result<String, String> {
     }
 }
 
-/// 清單中格式正確的項目；位址與目標都必須是 IPv4，協定只能是 tcp／udp
+/// Info: (20261219 - Luphia) 清單中格式正確的項目；位址與目標都必須是 IPv4，協定只能是 tcp／udp
 fn check(ip: &NodeIp) -> Result<(), String> {
     ip.address.parse::<Ipv4Addr>().map_err(|_| "位址不是 IPv4。".to_string())?;
     if let Some(net) = &ip.egress_subnet {
@@ -94,7 +94,7 @@ fn check(ip: &NodeIp) -> Result<(), String> {
     Ok(())
 }
 
-/// 產生 iptables 規則（不含 `-w`）；每一項是一條指令的參數
+/// Info: (20261219 - Luphia) 產生 iptables 規則（不含 `-w`）；每一項是一條指令的參數
 pub fn rules(ips: &[NodeIp]) -> Vec<Vec<String>> {
     let v = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
     let mut out = Vec::new();
@@ -119,7 +119,7 @@ pub fn rules(ips: &[NodeIp]) -> Vec<Vec<String>> {
                 "--to-destination",
                 &to,
             ]));
-            // 只放行經過 DNAT、而且不是從環境介面進來的連線
+            // Info: (20261219 - Luphia) 只放行經過 DNAT、而且不是從環境介面進來的連線
             out.push(v(&[
                 "-A",
                 "CALOUD-IP-FWD",
@@ -207,12 +207,12 @@ impl IpManager {
         self.inner.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// 收到控制面的任何訊息時呼叫
+    /// Info: (20261219 - Luphia) 收到控制面的任何訊息時呼叫
     pub fn touch(&self) {
         self.lock().contact = Some(Instant::now());
     }
 
-    /// 對外介面：預設路由的介面
+    /// Info: (20261219 - Luphia) 對外介面：預設路由的介面
     async fn iface(&self) -> Result<String, String> {
         if let Some(i) = &self.iface {
             return Ok(i.clone());
@@ -226,7 +226,7 @@ impl IpManager {
             .ok_or_else(|| "找不到預設路由的網路介面。".to_string())
     }
 
-    /// 介面上現有的 IPv4 位址
+    /// Info: (20261219 - Luphia) 介面上現有的 IPv4 位址
     async fn present(&self, iface: &str) -> Result<BTreeSet<String>, String> {
         let out = run(&self.ip_bin, &["-4", "-o", "addr", "show", "dev", iface]).await?;
         Ok(out
@@ -245,7 +245,7 @@ impl IpManager {
         run(&self.iptables_bin, &full).await
     }
 
-    /// 建立四條 chain 並掛上（已存在就沿用），然後清空
+    /// Info: (20261219 - Luphia) 建立四條 chain 並掛上（已存在就沿用），然後清空
     async fn reset_chains(&self) -> Result<(), String> {
         for (table, chain, parent) in CHAINS {
             let _ = self.iptables(&["-t", table, "-N", chain]).await;
@@ -260,7 +260,7 @@ impl IpManager {
         Ok(())
     }
 
-    /// 把主機調整成與 `desired` 一致，回傳每個位址的結果
+    /// Info: (20261219 - Luphia) 把主機調整成與 `desired` 一致，回傳每個位址的結果
     pub async fn apply(&self, release_after_secs: u64, desired: Vec<NodeIp>) -> Vec<IpReport> {
         let _busy = self.busy.lock().await;
         self.touch();
@@ -271,7 +271,7 @@ impl IpManager {
         }
         let mut saved = self.load();
         saved.release_after_secs = release_after_secs;
-        // 沒有直連 IP、也從來沒有加過：不碰主機的網路設定
+        // Info: (20261219 - Luphia) 沒有直連 IP、也從來沒有加過：不碰主機的網路設定
         if desired.is_empty() && saved.addresses.is_empty() {
             self.lock().last = Some((desired, Vec::new()));
             return Vec::new();
@@ -294,7 +294,7 @@ impl IpManager {
             Ok(p) => p,
             Err(e) => return fail_all(format!("讀取網路介面 {iface} 失敗：{e}")),
         };
-        // 移除自己加過、清單裡已經沒有的位址
+        // Info: (20261219 - Luphia) 移除自己加過、清單裡已經沒有的位址
         let wanted: BTreeSet<&str> = desired.iter().map(|d| d.address.as_str()).collect();
         for a in saved.addresses.clone() {
             if wanted.contains(a.as_str()) {
@@ -325,7 +325,7 @@ impl IpManager {
                     .map_err(|e| format!("無法把位址加到 {iface}：{e}"))?;
                 saved.addresses.insert(d.address.clone());
                 tracing::info!(address = %d.address, %iface, "dedicated IP added");
-                // 通知同網段的設備位址換了主機；沒有 arping 時略過
+                // Info: (20261219 - Luphia) 通知同網段的設備位址換了主機；沒有 arping 時略過
                 let _ = run(&self.arping_bin, &["-U", "-c", "3", "-I", &iface, &d.address]).await;
                 Ok(())
             }
@@ -356,7 +356,7 @@ impl IpManager {
                 error: fw.as_ref().err().map(|e| format!("防火牆規則設定失敗：{e}")),
             });
         }
-        // 只有全部成功才記住，否則下次收到同一份清單時重試
+        // Info: (20261219 - Luphia) 只有全部成功才記住，否則下次收到同一份清單時重試
         if reports.iter().all(|r| r.ok) {
             self.lock().last = Some((desired, reports.clone()));
         } else {
@@ -365,7 +365,7 @@ impl IpManager {
         reports
     }
 
-    /// 移除自己加過的位址並清空規則；回傳移除的位址
+    /// Info: (20261219 - Luphia) 移除自己加過的位址並清空規則；回傳移除的位址
     pub async fn release_all(&self) -> Vec<String> {
         let _busy = self.busy.lock().await;
         let mut saved = self.load();
@@ -375,7 +375,7 @@ impl IpManager {
         let mut gone = Vec::new();
         if let Ok(iface) = self.iface().await {
             for a in saved.addresses.clone() {
-                // 已經不在介面上（例如主機重開機）也視為移除
+                // Info: (20261219 - Luphia) 已經不在介面上（例如主機重開機）也視為移除
                 let _ = run(&self.ip_bin, &["addr", "del", &format!("{a}/32"), "dev", &iface]).await;
                 saved.addresses.remove(&a);
                 gone.push(a);
@@ -389,8 +389,8 @@ impl IpManager {
         gone
     }
 
-    /// 與控制面失聯超過門檻時釋放（ADR 0042 §5）。`since_start`：agent 啟動到現在的時間，
-    /// 啟動後還沒有連上過控制面時以它計算
+    /// Info: (20261219 - Luphia) 與控制面失聯超過門檻時釋放（ADR 0042 §5）。`since_start`：agent 啟動到現在的時間，
+    /// Info: (20261219 - Luphia) 啟動後還沒有連上過控制面時以它計算
     pub async fn release_if_stale(&self, since_start: Duration) -> Vec<String> {
         let saved = self.load();
         if saved.addresses.is_empty() {
@@ -411,7 +411,7 @@ impl IpManager {
         gone
     }
 
-    /// 背景檢查：每 5 秒看一次是否該釋放
+    /// Info: (20261219 - Luphia) 背景檢查：每 5 秒看一次是否該釋放
     pub fn spawn_watchdog(&self) {
         let (me, start) = (self.clone(), Instant::now());
         tokio::spawn(async move {
@@ -429,7 +429,7 @@ mod tests {
     use caloud_core::agent::IpPort;
     use std::os::unix::fs::PermissionsExt;
 
-    /// 替身指令：記錄參數；`ip addr show` 與 `route show` 回應固定內容；`fail` 檔存在時 iptables 的 -A 失敗
+    /// Info: (20261219 - Luphia) 替身指令：記錄參數；`ip addr show` 與 `route show` 回應固定內容；`fail` 檔存在時 iptables 的 -A 失敗
     fn manager(dir: &std::path::Path, addrs: &str) -> IpManager {
         std::fs::create_dir_all(dir).unwrap();
         let script = |name: &str, body: &str| {
@@ -493,7 +493,7 @@ mod tests {
 
     const HOST: &str = "2: eno1    inet 211.22.118.146/29 brd 211.22.118.151 scope global eno1\n";
 
-    // FR-OPS-19：DNAT、只放行 DNAT 過的連線、其餘 port 丟棄、出站 SNAT
+    // Info: (20261219 - Luphia) FR-OPS-19：DNAT、只放行 DNAT 過的連線、其餘 port 丟棄、出站 SNAT
     #[test]
     fn generates_rules() {
         let r: Vec<String> = rules(&[sample()]).iter().map(|x| x.join(" ")).collect();
@@ -515,12 +515,12 @@ mod tests {
         assert_eq!(rules(&[plain]).len(), 2, "沒有轉發也沒有出站：只剩丟棄規則");
     }
 
-    // FR-OPS-19：加位址、建立 chain 與規則；清單不變不重跑；清單變空時移除位址並清空規則
+    // Info: (20261219 - Luphia) FR-OPS-19：加位址、建立 chain 與規則；清單不變不重跑；清單變空時移除位址並清空規則
     #[tokio::test]
     async fn applies_and_removes_addresses() {
         let dir = std::env::temp_dir().join(format!("caloud-ips-apply-{}", std::process::id()));
         let m = manager(&dir, HOST);
-        // 沒有直連 IP、也沒有加過：不碰主機
+        // Info: (20261219 - Luphia) 沒有直連 IP、也沒有加過：不碰主機
         assert!(m.apply(300, vec![]).await.is_empty());
         assert_eq!(log(&dir), "");
 
@@ -544,16 +544,16 @@ mod tests {
             l.contains("--to-destination 10.240.3.12:5432") && l.contains("--to-source 211.22.118.147"),
             "{l}"
         );
-        // 同一份清單：直接回傳上次的結果
+        // Info: (20261219 - Luphia) 同一份清單：直接回傳上次的結果
         assert_eq!(m.apply(300, vec![sample()]).await, reports);
         assert_eq!(log(&dir), "");
-        // 轉發表改變：位址不重加，只重建規則
+        // Info: (20261219 - Luphia) 轉發表改變：位址不重加，只重建規則
         let mut changed = sample();
         changed.ports.pop();
         assert!(m.apply(300, vec![changed]).await[0].ok);
         let l = log(&dir);
         assert!(!l.contains("addr add") && !l.contains("7842") && l.contains("5432"), "{l}");
-        // 清單變空：移除自己加的位址，主機原本的位址不動
+        // Info: (20261219 - Luphia) 清單變空：移除自己加的位址，主機原本的位址不動
         assert!(m.apply(300, vec![]).await.is_empty());
         let l = log(&dir);
         assert!(
@@ -565,7 +565,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    // ADR 0042：不接管主機原有的位址；格式不對的項目與規則失敗都如實回報，下次重試
+    // Info: (20261219 - Luphia) ADR 0042：不接管主機原有的位址；格式不對的項目與規則失敗都如實回報，下次重試
     #[tokio::test]
     async fn refuses_host_addresses_and_reports_failures() {
         let dir = std::env::temp_dir().join(format!("caloud-ips-refuse-{}", std::process::id()));
@@ -598,26 +598,26 @@ mod tests {
         );
         log(&dir);
         std::fs::remove_file(dir.join("fail")).unwrap();
-        // 失敗後同一份清單會重試
+        // Info: (20261219 - Luphia) 失敗後同一份清單會重試
         assert!(m.apply(300, vec![sample()]).await[0].ok);
         assert!(log(&dir).contains(" -A CALOUD-IP-IN"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    // FR-OPS-19：與控制面失聯超過門檻時自行釋放；重新啟動後依狀態檔判斷
+    // Info: (20261219 - Luphia) FR-OPS-19：與控制面失聯超過門檻時自行釋放；重新啟動後依狀態檔判斷
     #[tokio::test]
     async fn releases_after_losing_contact() {
         let dir = std::env::temp_dir().join(format!("caloud-ips-release-{}", std::process::id()));
         let m = manager(&dir, HOST);
         assert!(m.apply(120, vec![sample()]).await[0].ok);
         log(&dir);
-        // 剛收到訊息：不釋放
+        // Info: (20261219 - Luphia) 剛收到訊息：不釋放
         assert!(m.release_if_stale(Duration::from_secs(9999)).await.is_empty());
         assert_eq!(log(&dir), "");
-        // agent 重新啟動（沒有聯絡紀錄），啟動後 60 秒還在門檻內
+        // Info: (20261219 - Luphia) agent 重新啟動（沒有聯絡紀錄），啟動後 60 秒還在門檻內
         let restarted = manager(&dir, &std::fs::read_to_string(dir.join("addrs")).unwrap());
         assert!(restarted.release_if_stale(Duration::from_secs(60)).await.is_empty());
-        // 超過門檻（清單帶來的 120 秒）：移除位址並清空規則
+        // Info: (20261219 - Luphia) 超過門檻（清單帶來的 120 秒）：移除位址並清空規則
         assert_eq!(restarted.release_if_stale(Duration::from_secs(121)).await, ["211.22.118.147"]);
         let l = log(&dir);
         assert!(
@@ -625,7 +625,7 @@ mod tests {
             "{l}"
         );
         assert_eq!(std::fs::read_to_string(dir.join("addrs")).unwrap(), HOST);
-        // 已經釋放：不再動作；重新連線後依清單重建
+        // Info: (20261219 - Luphia) 已經釋放：不再動作；重新連線後依清單重建
         assert!(restarted.release_if_stale(Duration::from_secs(9999)).await.is_empty());
         assert!(restarted.apply(120, vec![sample()]).await[0].ok);
         assert!(log(&dir).contains("addr add 211.22.118.147/32"));

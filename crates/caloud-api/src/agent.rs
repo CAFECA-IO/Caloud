@@ -1,6 +1,6 @@
-//! Runner agent 的 WebSocket 端點與連線表（docs/06 §6，ADR 0011）。
+//! Info: (20261219 - Luphia) Runner agent 的 WebSocket 端點與連線表（docs/06 §6，ADR 0011）。
 //!
-//! FR-OPS-04：第一則訊息必須是 `register`；之後接收心跳，並把維運者的狀態變更推給 agent。
+//! Info: (20261219 - Luphia) FR-OPS-04：第一則訊息必須是 `register`；之後接收心跳，並把維運者的狀態變更推給 agent。
 use crate::service::admin;
 use crate::AppState;
 use axum::extract::ws::{Message, WebSocket, WebSocketUpgrade};
@@ -15,14 +15,14 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::mpsc;
 
-/// 單則訊息上限
+/// Info: (20261219 - Luphia) 單則訊息上限
 const MAX_MESSAGE: usize = 64 * 1024;
 
-/// 已連線的 agent：節點 id → 推送通道；另有等待 agent 回應的訂閱（帶資料遷移，ADR 0049）
+/// Info: (20261219 - Luphia) 已連線的 agent：節點 id → 推送通道；另有等待 agent 回應的訂閱（帶資料遷移，ADR 0049）
 #[derive(Clone, Default)]
 pub struct AgentHub(Arc<Mutex<HashMap<String, mpsc::UnboundedSender<ServerMsg>>>>, Waiters);
 
-/// 訂閱鍵 → 收到的（節點, 訊息）
+/// Info: (20261219 - Luphia) 訂閱鍵 → 收到的（節點, 訊息）
 type Waiters = Arc<Mutex<HashMap<String, mpsc::UnboundedSender<(String, AgentMsg)>>>>;
 
 impl AgentHub {
@@ -30,7 +30,7 @@ impl AgentHub {
         self.0.lock().unwrap_or_else(|e| e.into_inner()).insert(id.to_string(), tx);
     }
 
-    /// 只移除同一條連線（同一節點可能已有較新的連線）
+    /// Info: (20261219 - Luphia) 只移除同一條連線（同一節點可能已有較新的連線）
     fn remove(&self, id: &str, tx: &mpsc::UnboundedSender<ServerMsg>) {
         let mut map = self.0.lock().unwrap_or_else(|e| e.into_inner());
         if map.get(id).is_some_and(|cur| cur.same_channel(tx)) {
@@ -48,7 +48,7 @@ impl AgentHub {
         }
     }
 
-    /// 訂閱某個鍵的 agent 回應（傳輸 ID、`req`、`env:<環境>@<節點>`）；同一個鍵只保留最新的訂閱
+    /// Info: (20261219 - Luphia) 訂閱某個鍵的 agent 回應（傳輸 ID、`req`、`env:<環境>@<節點>`）；同一個鍵只保留最新的訂閱
     pub fn subscribe(&self, key: &str) -> mpsc::UnboundedReceiver<(String, AgentMsg)> {
         let (tx, rx) = mpsc::unbounded_channel();
         self.1.lock().unwrap_or_else(|e| e.into_inner()).insert(key.to_string(), tx);
@@ -59,13 +59,13 @@ impl AgentHub {
         self.1.lock().unwrap_or_else(|e| e.into_inner()).remove(key);
     }
 
-    /// 有訂閱時交給訂閱者並回傳 true
+    /// Info: (20261219 - Luphia) 有訂閱時交給訂閱者並回傳 true
     pub fn deliver(&self, key: &str, node: &str, msg: AgentMsg) -> bool {
         let map = self.1.lock().unwrap_or_else(|e| e.into_inner());
         map.get(key).is_some_and(|tx| tx.send((node.to_string(), msg)).is_ok())
     }
 
-    /// 中斷連線（節點被移除）：通知 agent 不要再重連
+    /// Info: (20261219 - Luphia) 中斷連線（節點被移除）：通知 agent 不要再重連
     pub fn disconnect(&self, id: &str) {
         if let Some(tx) = self.0.lock().unwrap_or_else(|e| e.into_inner()).remove(id) {
             let _ = tx.send(ServerMsg::Error {
@@ -99,7 +99,7 @@ async fn reject(mut sock: WebSocket, message: &str) {
     let _ = sock.send(Message::Close(None)).await;
 }
 
-/// 等第一則文字訊息
+/// Info: (20261219 - Luphia) 等第一則文字訊息
 async fn first_text(sock: &mut WebSocket) -> Option<String> {
     while let Some(Ok(m)) = sock.recv().await {
         match m {
@@ -130,11 +130,11 @@ async fn session(s: AppState, mut sock: WebSocket) {
         Err(crate::ApiError::Unauthorized) => return reject(sock, "權杖無效、已使用或已過期。").await,
         Err(e) => return reject(sock, &e.public_message()).await,
     };
-    // FR-OPS-21：告訴 agent 這個節點應該有哪些環境，其餘的由 agent 停止（ADR 0039）
+    // Info: (20261219 - Luphia) FR-OPS-21：告訴 agent 這個節點應該有哪些環境，其餘的由 agent 停止（ADR 0039）
     let envs = match crate::service::failover::expected_envs(&s, &node.id).await {
         Ok(list) => Some(list),
         Err(e) => {
-            // 查不到清單時不要求隔離，避免誤停環境
+            // Info: (20261219 - Luphia) 查不到清單時不要求隔離，避免誤停環境
             tracing::warn!(error = %e, "expected environments lookup failed");
             None
         }
@@ -153,11 +153,11 @@ async fn session(s: AppState, mut sock: WebSocket) {
 
     let (tx, mut rx) = mpsc::unbounded_channel();
     s.agents.insert(&node.id, tx.clone());
-    // ADR 0051：更新後重新連線的結果
+    // Info: (20261219 - Luphia) ADR 0051：更新後重新連線的結果
     if let Err(e) = crate::service::upgrade::on_register(&s, &node.id, &specs).await {
         tracing::warn!(error = %e, "node upgrade check failed");
     }
-    // FR-OPS-19：這個節點應該有的直連 IP（ADR 0042）
+    // Info: (20261219 - Luphia) FR-OPS-19：這個節點應該有的直連 IP（ADR 0042）
     if let Err(e) = crate::service::ips::push_node(&s, &node.id).await {
         tracing::warn!(error = ?e, "dedicated IP push failed");
     }
@@ -224,7 +224,7 @@ async fn session(s: AppState, mut sock: WebSocket) {
                             tracing::warn!(error = %e, "orphans report failed");
                         }
                     }
-                    // ADR 0049：帶資料遷移的回應交給等待中的遷移
+                    // Info: (20261219 - Luphia) ADR 0049：帶資料遷移的回應交給等待中的遷移
                     Ok(m @ (AgentMsg::TransferListening { .. } | AgentMsg::TransferProgress { .. } | AgentMsg::TransferDone { .. })) => {
                         let key = match &m {
                             AgentMsg::TransferListening { id, .. } | AgentMsg::TransferProgress { id, .. } | AgentMsg::TransferDone { id, .. } => id.clone(),
@@ -258,7 +258,7 @@ async fn session(s: AppState, mut sock: WebSocket) {
     tracing::info!(node = %node.id, "agent disconnected");
 }
 
-/// Runner 通道（docs/06 §6.1）：Bearer 節點權杖；binary frame 承載 yamux，控制面為 client。
+/// Info: (20261219 - Luphia) Runner 通道（docs/06 §6.1）：Bearer 節點權杖；binary frame 承載 yamux，控制面為 client。
 pub async fn tunnel(State(s): State<AppState>, headers: HeaderMap, ws: WebSocketUpgrade) -> Response {
     let token = headers
         .get(AUTHORIZATION)
@@ -275,7 +275,7 @@ pub async fn tunnel(State(s): State<AppState>, headers: HeaderMap, ws: WebSocket
         .on_upgrade(move |sock| tunnel_session(s, node, sock))
 }
 
-/// 通道單一 frame 上限（yamux 預設視窗 256 KiB）
+/// Info: (20261219 - Luphia) 通道單一 frame 上限（yamux 預設視窗 256 KiB）
 const TUNNEL_FRAME: usize = 1024 * 1024;
 
 async fn tunnel_session(s: AppState, node: String, sock: WebSocket) {
@@ -296,7 +296,7 @@ async fn tunnel_session(s: AppState, node: String, sock: WebSocket) {
     let mut session = tokio_yamux::Session::new_client(io, tokio_yamux::Config::default());
     let gen = s.tunnels.register(&node, session.control());
     tracing::info!(%node, "runner tunnel connected");
-    // 控制面不接受 agent 開的 stream；持續 poll 以驅動 session
+    // Info: (20261219 - Luphia) 控制面不接受 agent 開的 stream；持續 poll 以驅動 session
     while let Some(r) = session.next().await {
         if r.is_err() {
             break;
@@ -306,7 +306,7 @@ async fn tunnel_session(s: AppState, node: String, sock: WebSocket) {
     tracing::info!(%node, "runner tunnel disconnected");
 }
 
-/// FR-OPS-04：背景任務，定期把太久沒心跳的節點標為離線
+/// Info: (20261219 - Luphia) FR-OPS-04：背景任務，定期把太久沒心跳的節點標為離線
 pub fn spawn_offline_sweeper(s: AppState) {
     tokio::spawn(async move {
         let mut tick = tokio::time::interval(Duration::from_secs(HEARTBEAT_SECS));

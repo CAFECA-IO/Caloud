@@ -1,5 +1,5 @@
-//! 專案唯讀金鑰（FR-MCP-13，[ADR 0028](../../../../docs/adr/0028-agent-read-keys.md)）：
-//! 給 AI Agent 經 MCP 讀取專案的驗證結果；不代表任何使用者，不能寫入或部署。
+//! Info: (20261219 - Luphia) 專案唯讀金鑰（FR-MCP-13，[ADR 0028](../../../../docs/adr/0028-agent-read-keys.md)）：
+//! Info: (20261219 - Luphia) 給 AI Agent 經 MCP 讀取專案的驗證結果；不代表任何使用者，不能寫入或部署。
 use super::projects::owned;
 use crate::error::{ApiError, ApiResult};
 use crate::{AppState, CurrentUser};
@@ -8,9 +8,9 @@ use caloud_core::now;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-/// 金鑰前綴（與使用者權杖 `cld_` 區分）
+/// Info: (20261219 - Luphia) 金鑰前綴（與使用者權杖 `cld_` 區分）
 pub const KEY_PREFIX: &str = "cld_ro_";
-/// 每個專案的上限
+/// Info: (20261219 - Luphia) 每個專案的上限
 pub const MAX_KEYS: i64 = 10;
 const DAY: i64 = 86_400;
 
@@ -36,7 +36,7 @@ fn hash(key: &str) -> String {
     crate::auth::hash_token(key)
 }
 
-/// `GET /api/projects/{id}/keys`
+/// Info: (20261219 - Luphia) `GET /api/projects/{id}/keys`
 pub async fn list(s: &AppState, me: &CurrentUser, id: &str) -> ApiResult<Vec<ProjectKey>> {
     owned(s, me, id).await?;
     Ok(sqlx::query_as(
@@ -47,7 +47,7 @@ pub async fn list(s: &AppState, me: &CurrentUser, id: &str) -> ApiResult<Vec<Pro
     .await?)
 }
 
-/// `POST /api/projects/{id}/keys`：金鑰只在此時回傳；只能從網頁建立
+/// Info: (20261219 - Luphia) `POST /api/projects/{id}/keys`：金鑰只在此時回傳；只能從網頁建立
 pub async fn create(s: &AppState, me: &CurrentUser, id: &str, input: KeyInput) -> ApiResult<Value> {
     owned(s, me, id).await?;
     if me.1 != "web" {
@@ -110,7 +110,7 @@ pub async fn create(s: &AppState, me: &CurrentUser, id: &str, input: KeyInput) -
     }))
 }
 
-/// `DELETE /api/projects/{id}/keys/{kid}`
+/// Info: (20261219 - Luphia) `DELETE /api/projects/{id}/keys/{kid}`
 pub async fn revoke(s: &AppState, me: &CurrentUser, id: &str, kid: &str) -> ApiResult<()> {
     owned(s, me, id).await?;
     let n = sqlx::query("DELETE FROM project_keys WHERE id = ? AND project = ?")
@@ -133,7 +133,7 @@ pub async fn revoke(s: &AppState, me: &CurrentUser, id: &str, kid: &str) -> ApiR
     Ok(())
 }
 
-/// MCP：有效的金鑰 → (專案, 金鑰名稱)；更新最後使用時間
+/// Info: (20261219 - Luphia) MCP：有效的金鑰 → (專案, 金鑰名稱)；更新最後使用時間
 pub(crate) async fn authenticate(s: &AppState, key: &str) -> ApiResult<(String, String)> {
     let row: Option<(String, String, String)> =
         sqlx::query_as("SELECT id, project, name FROM project_keys WHERE key_hash = ? AND expires_at > ?")

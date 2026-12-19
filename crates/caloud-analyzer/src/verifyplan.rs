@@ -1,12 +1,12 @@
-//! 驗證計畫（M6，[ADR 0020](../../docs/adr/0020-verification.md)）：專案測試、lint 指令與煙霧測試路徑。
+//! Info: (20261219 - Luphia) 驗證計畫（M6，[ADR 0020](../../docs/adr/0020-verification.md)）：專案測試、lint 指令與煙霧測試路徑。
 //!
-//! 依語言偵測（Node `scripts.test`／`scripts.lint`、`cargo test`、`go test ./...`、`pytest`），
-//! `.caloud/verify.yml` 可整個覆寫。
+//! Info: (20261219 - Luphia) 依語言偵測（Node `scripts.test`／`scripts.lint`、`cargo test`、`go test ./...`、`pytest`），
+//! Info: (20261219 - Luphia) `.caloud/verify.yml` 可整個覆寫。
 use crate::fs::RepoFs;
 use crate::{Confidence, Ctx};
 use serde::{Deserialize, Serialize};
 
-/// 在 gVisor 測試沙箱中執行的指令
+/// Info: (20261219 - Luphia) 在 gVisor 測試沙箱中執行的指令
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VerifyCmd {
     pub image: String,
@@ -15,7 +15,7 @@ pub struct VerifyCmd {
     pub command: String,
 }
 
-/// 發布前任務（FR-ENV-08，ADR 0021）
+/// Info: (20261219 - Luphia) 發布前任務（FR-ENV-08，ADR 0021）
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReleaseTask {
     pub service: String,
@@ -25,22 +25,22 @@ pub struct ReleaseTask {
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct VerifyPlan {
-    /// 發布前任務（驗證與部署都執行）
+    /// Info: (20261219 - Luphia) 發布前任務（驗證與部署都執行）
     #[serde(default)]
     pub release: Vec<ReleaseTask>,
     #[serde(default)]
     pub test: Option<VerifyCmd>,
     #[serde(default)]
     pub lint: Option<VerifyCmd>,
-    /// 煙霧測試的路徑（至少 `/`）
+    /// Info: (20261219 - Luphia) 煙霧測試的路徑（至少 `/`）
     #[serde(default)]
     pub smoke: Vec<String>,
-    /// 來自 `.caloud/verify.yml`
+    /// Info: (20261219 - Luphia) 來自 `.caloud/verify.yml`
     #[serde(default)]
     pub custom: bool,
 }
 
-/// `.caloud/verify.yml` 的格式；`lint` 的 image、setup 省略時沿用 `test`
+/// Info: (20261219 - Luphia) `.caloud/verify.yml` 的格式；`lint` 的 image、setup 省略時沿用 `test`
 #[derive(Debug, Deserialize)]
 struct FileCmd {
     image: Option<String>,
@@ -58,7 +58,7 @@ struct VerifyFile {
 
 pub const VERIFY_FILE: &str = ".caloud/verify.yml";
 
-/// npm init 產生的預設 test 指令不算測試
+/// Info: (20261219 - Luphia) npm init 產生的預設 test 指令不算測試
 fn placeholder(script: &str) -> bool {
     script.contains("no test specified")
 }
@@ -71,7 +71,7 @@ fn valid_image(s: &str) -> bool {
     !s.is_empty() && s.len() <= 200 && s.chars().all(|c| c.is_ascii_alphanumeric() || "/:.-_@".contains(c))
 }
 
-/// 依語言偵測
+/// Info: (20261219 - Luphia) 依語言偵測
 fn detect(fs: &RepoFs) -> VerifyPlan {
     let mut plan = VerifyPlan {
         smoke: vec!["/".into()],
@@ -143,7 +143,7 @@ fn detect(fs: &RepoFs) -> VerifyPlan {
     plan
 }
 
-/// 偵測或讀取 `.caloud/verify.yml`；檔案格式錯誤時列為 finding 並沿用偵測結果
+/// Info: (20261219 - Luphia) 偵測或讀取 `.caloud/verify.yml`；檔案格式錯誤時列為 finding 並沿用偵測結果
 pub(crate) fn plan(cx: &mut Ctx) -> VerifyPlan {
     let detected = detect(cx.fs);
     let Some(text) = cx.fs.read(VERIFY_FILE) else {
@@ -198,8 +198,8 @@ pub(crate) fn plan(cx: &mut Ctx) -> VerifyPlan {
     }
 }
 
-/// 發布前任務（ADR 0021）：`verify.yml` 已指定時沿用；否則偵測帶 profiles 的 migrate／seed 服務與 Prisma migrations。
-/// 只保留 compose 中存在的服務。
+/// Info: (20261219 - Luphia) 發布前任務（ADR 0021）：`verify.yml` 已指定時沿用；否則偵測帶 profiles 的 migrate／seed 服務與 Prisma migrations。
+/// Info: (20261219 - Luphia) 只保留 compose 中存在的服務。
 pub(crate) fn release(cx: &mut Ctx, plan: &mut VerifyPlan, doc: &serde_yaml::Value) {
     let Some(services) = doc.get("services").and_then(serde_yaml::Value::as_mapping) else {
         plan.release.clear();

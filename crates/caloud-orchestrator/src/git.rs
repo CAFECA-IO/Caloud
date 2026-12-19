@@ -1,23 +1,23 @@
-//! 取得公開儲存庫（FR-APP-13、FR-GH-04）：Git 來源 App 與平臺專案共用。
+//! Info: (20261219 - Luphia) 取得公開儲存庫（FR-APP-13、FR-GH-04）：Git 來源 App 與平臺專案共用。
 //!
-//! 安全設定見 docs/07 §1「匯入公開儲存庫」：只走 https、不跟隨 symlink、不執行 hook、不下載 LFS、
-//! 淺層取得、逾時與大小上限。
+//! Info: (20261219 - Luphia) 安全設定見 docs/07 §1「匯入公開儲存庫」：只走 https、不跟隨 symlink、不執行 hook、不下載 LFS、
+//! Info: (20261219 - Luphia) 淺層取得、逾時與大小上限。
 use std::path::Path;
 use std::process::Stdio;
 use std::time::Duration;
 use tokio::process::Command;
 
-/// checkout 後的大小上限
+/// Info: (20261219 - Luphia) checkout 後的大小上限
 pub const MAX_REPO_BYTES: u64 = 1024 * 1024 * 1024;
-/// 整個取得流程的逾時
+/// Info: (20261219 - Luphia) 整個取得流程的逾時
 pub const FETCH_TIMEOUT: Duration = Duration::from_secs(120);
 
-/// 取得結果
+/// Info: (20261219 - Luphia) 取得結果
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FetchedRepo {
-    /// checkout 的 commit（40 字元十六進位；取不到時為空字串）
+    /// Info: (20261219 - Luphia) checkout 的 commit（40 字元十六進位；取不到時為空字串）
     pub commit: String,
-    /// 未指定 ref 時的預設分支名稱
+    /// Info: (20261219 - Luphia) 未指定 ref 時的預設分支名稱
     pub branch: Option<String>,
 }
 
@@ -45,7 +45,7 @@ fn git(git_bin: &str, dir: &Path, args: &[&str]) -> Command {
 }
 
 async fn run(mut cmd: Command) -> anyhow::Result<String> {
-    // 逾時或部署被中止時一併結束 git（ADR 0036）
+    // Info: (20261219 - Luphia) 逾時或部署被中止時一併結束 git（ADR 0036）
     let out = cmd.kill_on_drop(true).output().await?;
     if !out.status.success() {
         anyhow::bail!("{}", String::from_utf8_lossy(&out.stderr).trim());
@@ -53,7 +53,7 @@ async fn run(mut cmd: Command) -> anyhow::Result<String> {
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
-/// 目錄大小（不跟隨 symlink）；超過 `limit` 即停止並回傳 None
+/// Info: (20261219 - Luphia) 目錄大小（不跟隨 symlink）；超過 `limit` 即停止並回傳 None
 fn dir_size(dir: &Path, limit: u64) -> Option<u64> {
     let mut total = 0u64;
     let mut stack = vec![dir.to_path_buf()];
@@ -74,15 +74,15 @@ fn dir_size(dir: &Path, limit: u64) -> Option<u64> {
     Some(total)
 }
 
-/// 清空 `dir` 後淺層取得 `url` 的 `git_ref`（None 為預設分支）並 checkout
+/// Info: (20261219 - Luphia) 清空 `dir` 後淺層取得 `url` 的 `git_ref`（None 為預設分支）並 checkout
 pub async fn fetch_repo(git_bin: &str, dir: &Path, url: &str, git_ref: Option<&str>) -> anyhow::Result<FetchedRepo> {
     fetch_repo_limited(git_bin, dir, url, git_ref, None, MAX_REPO_BYTES).await
 }
 
-/// 同 [`fetch_repo`]，以 HTTP 標頭帶入權杖（私有儲存庫，ADR 0017）。
+/// Info: (20261219 - Luphia) 同 [`fetch_repo`]，以 HTTP 標頭帶入權杖（私有儲存庫，ADR 0017）。
 ///
-/// 標頭經 `GIT_CONFIG_COUNT`／`GIT_CONFIG_KEY_0`／`GIT_CONFIG_VALUE_0` 環境變數傳給 git：
-/// 不出現在網址、命令列參數或 `.git/config`。
+/// Info: (20261219 - Luphia) 標頭經 `GIT_CONFIG_COUNT`／`GIT_CONFIG_KEY_0`／`GIT_CONFIG_VALUE_0` 環境變數傳給 git：
+/// Info: (20261219 - Luphia) 不出現在網址、命令列參數或 `.git/config`。
 pub async fn fetch_repo_with_auth(
     git_bin: &str,
     dir: &Path,
@@ -93,7 +93,7 @@ pub async fn fetch_repo_with_auth(
     fetch_repo_limited(git_bin, dir, url, git_ref, Some(auth_header), MAX_REPO_BYTES).await
 }
 
-/// 只對需要網路的指令加上授權標頭
+/// Info: (20261219 - Luphia) 只對需要網路的指令加上授權標頭
 fn with_auth(mut cmd: Command, auth: Option<&str>) -> Command {
     if let Some(h) = auth {
         cmd.env("GIT_CONFIG_COUNT", "1")
@@ -150,7 +150,7 @@ pub(crate) async fn fetch_repo_limited(
     Ok(fetched)
 }
 
-/// `ref: refs/heads/main\tHEAD` → `main`
+/// Info: (20261219 - Luphia) `ref: refs/heads/main\tHEAD` → `main`
 fn parse_symref(out: &str) -> Option<String> {
     out.lines().find_map(|l| {
         let rest = l.strip_prefix("ref: refs/heads/")?;
@@ -168,7 +168,7 @@ mod tests {
         assert_eq!(parse_symref("abc\tHEAD\n"), None);
     }
 
-    // FR-GH-04、docs/07：安全設定、預設分支與大小上限
+    // Info: (20261219 - Luphia) FR-GH-04、docs/07：安全設定、預設分支與大小上限
     #[cfg(unix)]
     #[tokio::test]
     async fn fetches_with_safe_config_and_size_limit() {
@@ -207,7 +207,7 @@ mod tests {
         assert!(err.to_string().contains("上限"), "{err}");
         assert!(!dir.exists(), "超過上限時刪除");
 
-        // ADR 0017：權杖只經環境變數給需要網路的指令，不在網址與參數中
+        // Info: (20261219 - Luphia) ADR 0017：權杖只經環境變數給需要網路的指令，不在網址與參數中
         std::fs::write(&log, "").unwrap();
         fetch_repo_with_auth(&git_bin, &dir, "https://github.com/x/y", None, "Authorization: Basic dG9r")
             .await

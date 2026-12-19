@@ -1,22 +1,22 @@
-//! 遠端更新（FR-OPS-28，[ADR 0051](../../../docs/adr/0051-runner-upgrade.md)）。
+//! Info: (20261219 - Luphia) 遠端更新（FR-OPS-28，[ADR 0051](../../../docs/adr/0051-runner-upgrade.md)）。
 //!
-//! agent 收到 `upgrade` 後下載控制面的 `runner-setup.sh`、核對 SHA-256，再以 `systemd-run` 在 agent 之外執行
-//! `runner-setup.sh upgrade`：腳本套用主機設定、換 agent 並重新啟動，等新 agent 寫出 `session.json`，
-//! 否則換回舊版。結果寫在狀態目錄的 `upgrade.json`，agent 註冊時回報。
+//! Info: (20261219 - Luphia) agent 收到 `upgrade` 後下載控制面的 `runner-setup.sh`、核對 SHA-256，再以 `systemd-run` 在 agent 之外執行
+//! Info: (20261219 - Luphia) `runner-setup.sh upgrade`：腳本套用主機設定、換 agent 並重新啟動，等新 agent 寫出 `session.json`，
+//! Info: (20261219 - Luphia) 否則換回舊版。結果寫在狀態目錄的 `upgrade.json`，agent 註冊時回報。
 use caloud_core::agent::UpgradeReport;
 use std::path::{Path, PathBuf};
 
-/// 更新結果（腳本寫入）
+/// Info: (20261219 - Luphia) 更新結果（腳本寫入）
 pub const REPORT_FILE: &str = "upgrade.json";
-/// 這次連線的版本與自我檢查（agent 註冊成功後寫入，腳本據此判斷新 agent 是否正常）
+/// Info: (20261219 - Luphia) 這次連線的版本與自我檢查（agent 註冊成功後寫入，腳本據此判斷新 agent 是否正常）
 pub const SESSION_FILE: &str = "session.json";
 
-/// 更新程序的啟動方式
+/// Info: (20261219 - Luphia) 更新程序的啟動方式
 #[derive(Debug, Clone)]
 pub struct Upgrader {
-    /// 下載指令（預設 `curl`）
+    /// Info: (20261219 - Luphia) 下載指令（預設 `curl`）
     pub curl: String,
-    /// 啟動腳本的指令前綴（預設 `systemd-run --collect --quiet --unit caloud-upgrade-<id>`）；空白＝預設
+    /// Info: (20261219 - Luphia) 啟動腳本的指令前綴（預設 `systemd-run --collect --quiet --unit caloud-upgrade-<id>`）；空白＝預設
     pub launcher: Vec<String>,
 }
 
@@ -29,7 +29,7 @@ impl Default for Upgrader {
     }
 }
 
-/// 一次更新的參數
+/// Info: (20261219 - Luphia) 一次更新的參數
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Request {
     pub id: String,
@@ -38,7 +38,7 @@ pub struct Request {
     pub agent_sha256: String,
 }
 
-/// id、commit 只允許英數字與 `-`（會成為 unit 名稱與腳本參數）；雜湊必須是 64 碼 hex
+/// Info: (20261219 - Luphia) id、commit 只允許英數字與 `-`（會成為 unit 名稱與腳本參數）；雜湊必須是 64 碼 hex
 pub fn validate(r: &Request) -> Result<(), String> {
     let ok_id = |v: &str| !v.is_empty() && v.len() <= 64 && v.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
     let ok_sha = |v: &str| v.len() == 64 && v.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b));
@@ -55,13 +55,13 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
     hex::encode(ring::digest::digest(&ring::digest::SHA256, bytes))
 }
 
-/// 註冊時回報的上次更新結果
+/// Info: (20261219 - Luphia) 註冊時回報的上次更新結果
 pub fn report(state_dir: &Path) -> Option<UpgradeReport> {
     let text = std::fs::read_to_string(state_dir.join(REPORT_FILE)).ok()?;
     serde_json::from_str(&text).ok()
 }
 
-/// 註冊成功後記錄這次連線（版本、隔離自我檢查）
+/// Info: (20261219 - Luphia) 註冊成功後記錄這次連線（版本、隔離自我檢查）
 pub fn write_session(state_dir: &Path, isolation: bool) -> std::io::Result<()> {
     let body = serde_json::json!({
         "commit": caloud_core::build::COMMIT,
@@ -75,7 +75,7 @@ pub fn write_session(state_dir: &Path, isolation: bool) -> std::io::Result<()> {
     std::fs::rename(tmp, path)
 }
 
-/// 啟動腳本的完整指令
+/// Info: (20261219 - Luphia) 啟動腳本的完整指令
 pub fn command(u: &Upgrader, server: &str, script: &Path, r: &Request) -> Vec<String> {
     let mut cmd = if u.launcher.is_empty() {
         let short: String = r.id.chars().take(8).collect();
@@ -108,7 +108,7 @@ pub fn command(u: &Upgrader, server: &str, script: &Path, r: &Request) -> Vec<St
     cmd
 }
 
-/// 下載並核對腳本，啟動更新程序；回傳錯誤訊息供回報
+/// Info: (20261219 - Luphia) 下載並核對腳本，啟動更新程序；回傳錯誤訊息供回報
 pub async fn start(u: &Upgrader, server: &str, state_dir: &Path, r: &Request) -> Result<(), String> {
     validate(r)?;
     let dir = state_dir.join("upgrade");
@@ -160,7 +160,7 @@ mod tests {
         }
     }
 
-    // ADR 0051：參數會成為 unit 名稱與腳本參數，格式要嚴格
+    // Info: (20261219 - Luphia) ADR 0051：參數會成為 unit 名稱與腳本參數，格式要嚴格
     #[test]
     fn validates_request_and_builds_command() {
         assert!(validate(&req()).is_ok());
@@ -197,14 +197,14 @@ mod tests {
         );
     }
 
-    // ADR 0051：下載的腳本雜湊不符時不執行；相符時以啟動指令執行
+    // Info: (20261219 - Luphia) ADR 0051：下載的腳本雜湊不符時不執行；相符時以啟動指令執行
     #[tokio::test]
     async fn verifies_script_before_launching() {
         let dir = std::env::temp_dir().join(format!("caloud-upgrade-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let body = b"#!/usr/bin/env bash\necho hi\n";
-        // 假的 curl：輸出固定內容；假的啟動指令：記錄參數
+        // Info: (20261219 - Luphia) 假的 curl：輸出固定內容；假的啟動指令：記錄參數
         let curl = dir.join("curl");
         let src = dir.join("body");
         std::fs::write(&src, body).unwrap();
@@ -234,7 +234,7 @@ mod tests {
         let args = std::fs::read_to_string(&launched).unwrap();
         assert!(args.contains("upgrade --server https://c.test --id"), "{args}");
         assert_eq!(std::fs::read(state.join("upgrade/runner-setup.sh")).unwrap(), body);
-        // 舊的結果在啟動時清除
+        // Info: (20261219 - Luphia) 舊的結果在啟動時清除
         assert!(report(&state).is_none());
         std::fs::write(state.join(REPORT_FILE), r#"{"id":"x","status":"rolled_back","error":"e","at":2}"#).unwrap();
         assert_eq!(report(&state).unwrap().status, "rolled_back");

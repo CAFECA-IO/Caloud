@@ -1,22 +1,22 @@
-//! 容器 log（FR-APP-19）：一個 compose 專案的容器清單與依時間合併的 log。
+//! Info: (20261219 - Luphia) 容器 log（FR-APP-19）：一個 compose 專案的容器清單與依時間合併的 log。
 //!
-//! Runner 的專案環境（docs/06 §6.1 `LOGS`）與控制面的系統服務共用。
-//! `docker logs --timestamps` 的 stdout／stderr 分開讀取，依時間合併後只留最後 `tail` 行。
+//! Info: (20261219 - Luphia) Runner 的專案環境（docs/06 §6.1 `LOGS`）與控制面的系統服務共用。
+//! Info: (20261219 - Luphia) `docker logs --timestamps` 的 stdout／stderr 分開讀取，依時間合併後只留最後 `tail` 行。
 use caloud_core::agent::{docker_time_ms, ContainerInfo, ContainerLogs, LogLine};
 use std::process::Stdio;
 use std::time::Duration;
 use tokio::process::Command;
 
-/// 單行上限（位元組），超過的截斷
+/// Info: (20261219 - Luphia) 單行上限（位元組），超過的截斷
 const MAX_LINE: usize = 8 * 1024;
-/// 一次回應的 log 總量上限（位元組）
+/// Info: (20261219 - Luphia) 一次回應的 log 總量上限（位元組）
 const MAX_BYTES: usize = 4 * 1024 * 1024;
 const TIMEOUT: Duration = Duration::from_secs(20);
 
-/// `docker inspect` 的欄位（以 tab 分隔）
+/// Info: (20261219 - Luphia) `docker inspect` 的欄位（以 tab 分隔）
 const INSPECT_FORMAT: &str = "{{.Id}}\t{{index .Config.Labels \"com.docker.compose.service\"}}\t{{.Name}}\t{{.State.Status}}\t{{.RestartCount}}\t{{.State.ExitCode}}\t{{.State.OOMKilled}}\t{{.State.StartedAt}}\t{{index .Config.Labels \"com.docker.compose.oneoff\"}}";
 
-/// 執行 docker，回傳 (stdout, stderr)
+/// Info: (20261219 - Luphia) 執行 docker，回傳 (stdout, stderr)
 async fn run(docker: &str, args: &[&str]) -> anyhow::Result<(Vec<u8>, Vec<u8>)> {
     let out = tokio::time::timeout(
         TIMEOUT,
@@ -30,7 +30,7 @@ async fn run(docker: &str, args: &[&str]) -> anyhow::Result<(Vec<u8>, Vec<u8>)> 
     Ok((out.stdout, out.stderr))
 }
 
-/// `docker inspect` 的一行 → (容器 ID, 資訊)；一次性容器（發布前任務）略過
+/// Info: (20261219 - Luphia) `docker inspect` 的一行 → (容器 ID, 資訊)；一次性容器（發布前任務）略過
 fn parse_inspect(line: &str) -> Option<(String, ContainerInfo)> {
     let f: Vec<&str> = line.split('\t').collect();
     if f.len() < 8 || f.get(8).is_some_and(|o| o.eq_ignore_ascii_case("true")) {
@@ -50,7 +50,7 @@ fn parse_inspect(line: &str) -> Option<(String, ContainerInfo)> {
     ))
 }
 
-/// `docker logs --timestamps` 的輸出 → log 行
+/// Info: (20261219 - Luphia) `docker logs --timestamps` 的輸出 → log 行
 fn parse_logs(service: &str, raw: &[u8], stderr: bool, out: &mut Vec<LogLine>) {
     for l in String::from_utf8_lossy(raw).lines() {
         let (ts, text) = l.split_once(' ').unwrap_or((l, ""));
@@ -73,7 +73,7 @@ fn parse_logs(service: &str, raw: &[u8], stderr: bool, out: &mut Vec<LogLine>) {
     }
 }
 
-/// 依時間合併後只留最後 `tail` 行、總量不超過上限；回傳是否截掉了較早的部分
+/// Info: (20261219 - Luphia) 依時間合併後只留最後 `tail` 行、總量不超過上限；回傳是否截掉了較早的部分
 fn keep_tail(lines: &mut Vec<LogLine>, tail: usize) -> bool {
     lines.sort_by_key(|l| l.at);
     let mut cut = lines.len().saturating_sub(tail);
@@ -86,7 +86,7 @@ fn keep_tail(lines: &mut Vec<LogLine>, tail: usize) -> bool {
     cut > 0
 }
 
-/// compose 專案 `project` 的容器與 log；`service` 為 None 時讀取全部容器
+/// Info: (20261219 - Luphia) compose 專案 `project` 的容器與 log；`service` 為 None 時讀取全部容器
 pub async fn collect(docker: &str, project: &str, service: Option<&str>, tail: u32, since: Option<i64>) -> anyhow::Result<ContainerLogs> {
     let filter = format!("label=com.docker.compose.project={project}");
     let (ids, _) = run(docker, &["ps", "-a", "-q", "--no-trunc", "--filter", &filter]).await?;
@@ -109,7 +109,7 @@ pub async fn collect(docker: &str, project: &str, service: Option<&str>, tail: u
             a.extend(["--since", s.as_str()]);
         }
         a.push(id);
-        // 單一容器讀取失敗（例如剛被移除）不影響其他容器
+        // Info: (20261219 - Luphia) 單一容器讀取失敗（例如剛被移除）不影響其他容器
         if let Ok((o, e)) = run(docker, &a).await {
             parse_logs(&c.service, &o, false, &mut lines);
             parse_logs(&c.service, &e, true, &mut lines);
@@ -127,7 +127,7 @@ pub async fn collect(docker: &str, project: &str, service: Option<&str>, tail: u
 mod tests {
     use super::*;
 
-    // FR-APP-19
+    // Info: (20261219 - Luphia) FR-APP-19
     #[test]
     fn parses_inspect_and_skips_one_off_containers() {
         let (id, c) =
@@ -152,7 +152,7 @@ mod tests {
         assert!(parse_inspect("garbage").is_none());
     }
 
-    // FR-APP-19
+    // Info: (20261219 - Luphia) FR-APP-19
     #[test]
     fn merges_streams_by_time_and_keeps_tail() {
         let mut lines = Vec::new();
@@ -170,7 +170,7 @@ mod tests {
         assert!(lines[1].stderr);
         assert!(keep_tail(&mut lines, 2));
         assert_eq!(lines[0].line, "warn: slow");
-        // 過長的行截斷在字元邊界
+        // Info: (20261219 - Luphia) 過長的行截斷在字元邊界
         let long = format!("2026-12-18T06:02:04Z {}", "字".repeat(4000));
         parse_logs("web", long.as_bytes(), false, &mut lines);
         assert!(lines.last().unwrap().line.len() <= MAX_LINE + 3 && lines.last().unwrap().line.ends_with('…'));

@@ -1,79 +1,79 @@
 use serde::Deserialize;
 use std::path::PathBuf;
 
-/// 由環境變數載入（前綴 `CALOUD_`），見 README「設定」。
+/// Info: (20261219 - Luphia) 由環境變數載入（前綴 `CALOUD_`），見 README「設定」。
 #[derive(Debug, Clone, Deserialize)]
 pub struct Config {
-    /// 管理介面的 origin，必須與瀏覽器網址列完全相同（CAFECA 簽章綁定此網域）
+    /// Info: (20261219 - Luphia) 管理介面的 origin，必須與瀏覽器網址列完全相同（CAFECA 簽章綁定此網域）
     pub public_origin: String,
-    /// 管理介面 / API 監聽位址
+    /// Info: (20261219 - Luphia) 管理介面 / API 監聽位址
     pub api_listen: String,
-    /// 反向代理 HTTP 監聽位址（ACME HTTP-01 與 308 轉 HTTPS）
+    /// Info: (20261219 - Luphia) 反向代理 HTTP 監聽位址（ACME HTTP-01 與 308 轉 HTTPS）
     pub http_listen: String,
-    /// 反向代理 HTTPS 監聽位址
+    /// Info: (20261219 - Luphia) 反向代理 HTTPS 監聽位址
     pub https_listen: String,
-    /// 轉接容器連進來的內部 HTTP／TLS 監聽位址（連線以 PROXY protocol 開頭，ADR 0040）；未設定時不開啟
+    /// Info: (20261219 - Luphia) 轉接容器連進來的內部 HTTP／TLS 監聽位址（連線以 PROXY protocol 開頭，ADR 0040）；未設定時不開啟
     pub relay_http_addr: Option<String>,
     pub relay_tls_addr: Option<String>,
-    /// 轉接容器連進來的內部 TCP 轉發 port（`CALOUD_RELAY_TCP_ADDR`，ADR 0041）
+    /// Info: (20261219 - Luphia) 轉接容器連進來的內部 TCP 轉發 port（`CALOUD_RELAY_TCP_ADDR`，ADR 0041）
     pub relay_tcp_addr: Option<String>,
-    /// CAFECA 錢包網址，用來讀取 /.well-known/cafeca-configuration
+    /// Info: (20261219 - Luphia) CAFECA 錢包網址，用來讀取 /.well-known/cafeca-configuration
     pub cafeca_wallet: String,
-    /// 覆寫 RPC（建議自架節點）
+    /// Info: (20261219 - Luphia) 覆寫 RPC（建議自架節點）
     pub cafeca_rpc: Option<String>,
-    /// 備用 RPC（`CALOUD_CAFECA_RPC_FALLBACKS`，逗號分隔，M7-36）
+    /// Info: (20261219 - Luphia) 備用 RPC（`CALOUD_CAFECA_RPC_FALLBACKS`，逗號分隔，M7-36）
     pub cafeca_rpc_fallbacks: Vec<String>,
-    /// 資料目錄：SQLite、compose 檔、憑證
+    /// Info: (20261219 - Luphia) 資料目錄：SQLite、compose 檔、憑證
     pub data_dir: PathBuf,
-    /// ACME 聯絡信箱
+    /// Info: (20261219 - Luphia) ACME 聯絡信箱
     pub acme_email: Option<String>,
-    /// 是否使用 Let's Encrypt staging
+    /// Info: (20261219 - Luphia) 是否使用 Let's Encrypt staging
     pub acme_staging: bool,
-    /// 覆寫 ACME directory（測試用 Pebble 等，ADR 0016）
+    /// Info: (20261219 - Luphia) 覆寫 ACME directory（測試用 Pebble 等，ADR 0016）
     pub acme_directory: Option<String>,
-    /// 覆寫 ACME 伺服器的 CA（PEM 檔；測試用）
+    /// Info: (20261219 - Luphia) 覆寫 ACME 伺服器的 CA（PEM 檔；測試用）
     pub acme_ca_file: Option<PathBuf>,
-    /// 所有被代理容器要加入的 docker 網路
+    /// Info: (20261219 - Luphia) 所有被代理容器要加入的 docker 網路
     pub edge_network: String,
-    /// 第一位以外的新使用者預設角色（pending 需 super admin 核准）
+    /// Info: (20261219 - Luphia) 第一位以外的新使用者預設角色（pending 需 super admin 核准）
     pub default_role: String,
-    /// docker CLI 路徑
+    /// Info: (20261219 - Luphia) docker CLI 路徑
     pub docker_bin: String,
-    /// 控制面主機上的輔助映像（以 digest 指定）：把系統服務的 volume 交給專案時用（FR-OPS-30，ADR 0054）；未設定時不提供
+    /// Info: (20261219 - Luphia) 控制面主機上的輔助映像（以 digest 指定）：把系統服務的 volume 交給專案時用（FR-OPS-30，ADR 0054）；未設定時不提供
     pub helper_image: Option<String>,
-    /// 網域 TXT 驗證用的 DNS-over-HTTPS JSON 端點
+    /// Info: (20261219 - Luphia) 網域 TXT 驗證用的 DNS-over-HTTPS JSON 端點
     pub doh_url: String,
-    /// git CLI 路徑（Git 來源 App，ADR 0009）
+    /// Info: (20261219 - Luphia) git CLI 路徑（Git 來源 App，ADR 0009）
     pub git_bin: String,
-    /// Cloudflare API 端點（ADR 0016；測試時指向 mock）
+    /// Info: (20261219 - Luphia) Cloudflare API 端點（ADR 0016；測試時指向 mock）
     pub cloudflare_api: String,
-    /// GitHub API 與網站（ADR 0017；測試時指向 mock）
+    /// Info: (20261219 - Luphia) GitHub API 與網站（ADR 0017；測試時指向 mock）
     pub github_api: String,
     pub github_web: String,
-    /// 部署後健康檢查的等待秒數（ADR 0018）；0 表示不檢查（測試用）
+    /// Info: (20261219 - Luphia) 部署後健康檢查的等待秒數（ADR 0018）；0 表示不檢查（測試用）
     pub deploy_health_secs: u64,
-    /// 系統服務（App）部署的總時限，包含拉取映像與建置（FR-APP-17、ADR 0036）
+    /// Info: (20261219 - Luphia) 系統服務（App）部署的總時限，包含拉取映像與建置（FR-APP-17、ADR 0036）
     pub app_deploy_timeout_secs: u64,
-    /// Staging 閒置多久後休眠（ADR 0032）
+    /// Info: (20261219 - Luphia) Staging 閒置多久後休眠（ADR 0032）
     pub staging_idle_secs: u64,
-    /// 提供給 Runner 的 agent 執行檔（ADR 0018 補充、ADR 0051）；None 時用與 `caloud` 同目錄的 `caloud-agent`
+    /// Info: (20261219 - Luphia) 提供給 Runner 的 agent 執行檔（ADR 0018 補充、ADR 0051）；None 時用與 `caloud` 同目錄的 `caloud-agent`
     pub agent_binary: Option<PathBuf>,
 }
 
 impl Config {
-    /// 管理介面的 host（不含 scheme 與 port），作為 Edge 的系統路由（ADR 0017）
+    /// Info: (20261219 - Luphia) 管理介面的 host（不含 scheme 與 port），作為 Edge 的系統路由（ADR 0017）
     pub fn public_host(&self) -> Option<String> {
         let rest = self.public_origin.split_once("://")?.1;
         let host = rest.split(['/', ':']).next()?.to_ascii_lowercase();
         (!host.is_empty() && host != "localhost" && host.parse::<std::net::IpAddr>().is_err()).then_some(host)
     }
 
-    /// API 監聽的 port
+    /// Info: (20261219 - Luphia) API 監聽的 port
     pub fn api_port(&self) -> Option<u16> {
         self.api_listen.rsplit(':').next()?.parse().ok()
     }
 
-    /// Caloud 自己佔用的主機連接埠（HTTP、HTTPS、API），特權 App 的 `ports` 會移除這些（FR-APP-16）
+    /// Info: (20261219 - Luphia) Caloud 自己佔用的主機連接埠（HTTP、HTTPS、API），特權 App 的 `ports` 會移除這些（FR-APP-16）
     pub fn reserved_ports(&self) -> Vec<u16> {
         [
             Some(&self.http_listen),
@@ -127,14 +127,14 @@ impl Config {
     }
 }
 
-/// `caloud relay` 的設定（ADR 0040）：監聽主機的位址，轉給本體的內部 port
+/// Info: (20261219 - Luphia) `caloud relay` 的設定（ADR 0040）：監聽主機的位址，轉給本體的內部 port
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RelayConfig {
     pub listen_http: String,
     pub listen_tls: String,
     pub http_target: String,
     pub tls_target: String,
-    /// 本體的內部 TCP 轉發 port（ADR 0041）：向它取得要監聽的位址，並把連線轉給它
+    /// Info: (20261219 - Luphia) 本體的內部 TCP 轉發 port（ADR 0041）：向它取得要監聽的位址，並把連線轉給它
     pub tcp_target: String,
 }
 
@@ -160,7 +160,7 @@ impl RelayConfig {
 mod tests {
     use super::Config;
 
-    // ADR 0017：只有網域形式的 public origin 會成為 Edge 的系統路由
+    // Info: (20261219 - Luphia) ADR 0017：只有網域形式的 public origin 會成為 Edge 的系統路由
     #[test]
     fn public_host_and_api_port() {
         let mut c = Config::from_env().unwrap();

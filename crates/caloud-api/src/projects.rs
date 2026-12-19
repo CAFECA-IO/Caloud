@@ -1,4 +1,4 @@
-//! 專案 REST handler：只做 HTTP 轉換，邏輯在 `service::projects`（docs/06 §3.7）。
+//! Info: (20261219 - Luphia) 專案 REST handler：只做 HTTP 轉換，邏輯在 `service::projects`（docs/06 §3.7）。
 use crate::error::ApiResult;
 use crate::service::projects::{self, ConfirmInput, ProjectInput};
 use crate::{AppState, CurrentUser};
@@ -8,7 +8,7 @@ use axum::Json;
 use caloud_core::model::Project;
 use serde_json::Value;
 
-/// 列表另含最近一次驗證的狀態（FR-RPT-04 站內通知）
+/// Info: (20261219 - Luphia) 列表另含最近一次驗證的狀態（FR-RPT-04 站內通知）
 pub async fn list(State(s): State<AppState>, me: CurrentUser) -> ApiResult<Json<Vec<Value>>> {
     let list = projects::list(&s, &me).await?;
     let mut out = Vec::with_capacity(list.len());
@@ -61,7 +61,7 @@ pub async fn confirm(
     Ok(Json(projects::confirm(&s, &me, &id, b).await?))
 }
 
-/// FR-ENV-12：部署到 production（ADR 0018）
+/// Info: (20261219 - Luphia) FR-ENV-12：部署到 production（ADR 0018）
 pub async fn deploy(
     State(s): State<AppState>,
     me: CurrentUser,
@@ -85,7 +85,7 @@ pub struct VerifyInput {
     pub keep_on_failure: bool,
 }
 
-/// FR-CI-01：手動驗證（ADR 0020）
+/// Info: (20261219 - Luphia) FR-CI-01：手動驗證（ADR 0020）
 pub async fn verify(
     State(s): State<AppState>,
     me: CurrentUser,
@@ -111,8 +111,8 @@ pub async fn verifications(
     Ok(Json(crate::service::verify::list(&s, &me, &id).await?))
 }
 
-/// ADR 0023
-/// FR-APP-19：環境的容器與 log
+/// Info: (20261219 - Luphia) ADR 0023
+/// Info: (20261219 - Luphia) FR-APP-19：環境的容器與 log
 pub async fn container_logs(
     State(s): State<AppState>,
     me: CurrentUser,
@@ -136,17 +136,17 @@ pub struct VolumeQuery {
     pub target: String,
 }
 
-/// ADR 0026：暫停
+/// Info: (20261219 - Luphia) ADR 0026：暫停
 pub async fn pause(State(s): State<AppState>, me: CurrentUser, Path(id): Path<String>) -> ApiResult<(StatusCode, Json<Value>)> {
     Ok((StatusCode::ACCEPTED, Json(crate::service::deploy::pause(&s, &me, &id).await?)))
 }
 
-/// ADR 0026：恢復
+/// Info: (20261219 - Luphia) ADR 0026：恢復
 pub async fn resume(State(s): State<AppState>, me: CurrentUser, Path(id): Path<String>) -> ApiResult<(StatusCode, Json<Value>)> {
     Ok((StatusCode::ACCEPTED, Json(crate::service::deploy::resume(&s, &me, &id).await?)))
 }
 
-/// ADR 0032：部署 staging
+/// Info: (20261219 - Luphia) ADR 0032：部署 staging
 pub async fn deploy_staging(
     State(s): State<AppState>,
     me: CurrentUser,
@@ -159,13 +159,13 @@ pub async fn deploy_staging(
     ))
 }
 
-/// ADR 0032：刪除 staging
+/// Info: (20261219 - Luphia) ADR 0032：刪除 staging
 pub async fn delete_staging(State(s): State<AppState>, me: CurrentUser, Path(id): Path<String>) -> ApiResult<StatusCode> {
     crate::service::staging::delete(&s, &me, &id).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// ADR 0025：專案資源上限（admin+）
+/// Info: (20261219 - Luphia) ADR 0025：專案資源上限（admin+）
 pub async fn set_limits(
     State(s): State<AppState>,
     me: CurrentUser,
@@ -175,7 +175,7 @@ pub async fn set_limits(
     Ok(Json(crate::service::limits::set(&s, &me, &id, b).await?))
 }
 
-/// ADR 0047：GPU 顯示記憶體需求
+/// Info: (20261219 - Luphia) ADR 0047：GPU 顯示記憶體需求
 pub async fn set_gpu(
     State(s): State<AppState>,
     me: CurrentUser,
@@ -185,7 +185,7 @@ pub async fn set_gpu(
     Ok(Json(crate::service::gpu::set(&s, &me, &id, b).await?))
 }
 
-/// ADR 0024：加上 volume 的預覽
+/// Info: (20261219 - Luphia) ADR 0024：加上 volume 的預覽
 pub async fn volume_preview(
     State(s): State<AppState>,
     me: CurrentUser,
@@ -195,7 +195,7 @@ pub async fn volume_preview(
     Ok(Json(crate::service::volume::preview(&s, &me, &id, &q.service, &q.target).await?))
 }
 
-/// ADR 0024：加上 volume
+/// Info: (20261219 - Luphia) ADR 0024：加上 volume
 pub async fn volume_apply(
     State(s): State<AppState>,
     me: CurrentUser,
@@ -261,7 +261,7 @@ pub struct EnvQuery {
     pub env: Option<String>,
 }
 
-/// FR-ENV-05：秘密變數（只回名稱與提示，ADR 0019）
+/// Info: (20261219 - Luphia) FR-ENV-05：秘密變數（只回名稱與提示，ADR 0019）
 pub async fn vars(
     State(s): State<AppState>,
     me: CurrentUser,
@@ -281,7 +281,7 @@ pub async fn set_vars(
     Ok(Json(crate::service::vars::update(&s, &me, &id, b).await?))
 }
 
-/// FR-DOM-18（ADR 0045）：指定主要網址
+/// Info: (20261219 - Luphia) FR-DOM-18（ADR 0045）：指定主要網址
 pub async fn set_primary_host(
     State(s): State<AppState>,
     me: CurrentUser,
@@ -291,7 +291,7 @@ pub async fn set_primary_host(
     Ok(Json(crate::service::primary::set(&s, &me, &id, b).await?))
 }
 
-/// FR-ENV-20（ADR 0044）：產生隨機值
+/// Info: (20261219 - Luphia) FR-ENV-20（ADR 0044）：產生隨機值
 pub async fn generate_var(
     State(s): State<AppState>,
     me: CurrentUser,
@@ -301,7 +301,7 @@ pub async fn generate_var(
     Ok(Json(crate::service::vars::generate(&s, &me, &id, b).await?))
 }
 
-/// ADR 0028：專案唯讀金鑰
+/// Info: (20261219 - Luphia) ADR 0028：專案唯讀金鑰
 pub async fn keys(
     State(s): State<AppState>,
     me: CurrentUser,
@@ -310,7 +310,7 @@ pub async fn keys(
     Ok(Json(crate::service::keys::list(&s, &me, &id).await?))
 }
 
-/// ADR 0028：建立金鑰（只在此時回傳）
+/// Info: (20261219 - Luphia) ADR 0028：建立金鑰（只在此時回傳）
 pub async fn create_key(
     State(s): State<AppState>,
     me: CurrentUser,
@@ -320,7 +320,7 @@ pub async fn create_key(
     Ok((StatusCode::CREATED, Json(crate::service::keys::create(&s, &me, &id, b).await?)))
 }
 
-/// ADR 0028：撤銷金鑰
+/// Info: (20261219 - Luphia) ADR 0028：撤銷金鑰
 pub async fn revoke_key(State(s): State<AppState>, me: CurrentUser, Path((id, kid)): Path<(String, String)>) -> ApiResult<StatusCode> {
     crate::service::keys::revoke(&s, &me, &id, &kid).await?;
     Ok(StatusCode::NO_CONTENT)

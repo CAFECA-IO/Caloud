@@ -1,21 +1,21 @@
-//! Runner agent 與控制面之間的協定型別（docs/06 §6，ADR 0011）。
+//! Info: (20261219 - Luphia) Runner agent 與控制面之間的協定型別（docs/06 §6，ADR 0011）。
 use crate::placement::Resources;
 use serde::{Deserialize, Serialize};
 
-/// WebSocket 端點
+/// Info: (20261219 - Luphia) WebSocket 端點
 pub const CONNECT_PATH: &str = "/agent/v1/connect";
-/// 一次性加入權杖前綴
+/// Info: (20261219 - Luphia) 一次性加入權杖前綴
 pub const JOIN_PREFIX: &str = "caloud_join_";
-/// 長期節點權杖前綴
+/// Info: (20261219 - Luphia) 長期節點權杖前綴
 pub const NODE_PREFIX: &str = "caloud_node_";
-/// 心跳間隔（秒）
+/// Info: (20261219 - Luphia) 心跳間隔（秒）
 pub const HEARTBEAT_SECS: u64 = 15;
-/// 超過這麼久沒有心跳視為離線（秒）
+/// Info: (20261219 - Luphia) 超過這麼久沒有心跳視為離線（秒）
 pub const OFFLINE_AFTER_SECS: i64 = 60;
-/// 連線後須在此時間內送出 register（秒）
+/// Info: (20261219 - Luphia) 連線後須在此時間內送出 register（秒）
 pub const REGISTER_TIMEOUT_SECS: u64 = 10;
 
-/// agent 偵測到的節點規格
+/// Info: (20261219 - Luphia) agent 偵測到的節點規格
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NodeSpecs {
     pub cpu_cores: u32,
@@ -25,114 +25,114 @@ pub struct NodeSpecs {
     pub os: String,
     pub gvisor: bool,
     pub buildkit: bool,
-    /// 自我檢查通過：gVisor、防火牆、磁碟、探測環境（FR-OPS-12）
+    /// Info: (20261219 - Luphia) 自我檢查通過：gVisor、防火牆、磁碟、探測環境（FR-OPS-12）
     #[serde(default)]
     pub isolation: bool,
-    /// 自我檢查未通過的原因
+    /// Info: (20261219 - Luphia) 自我檢查未通過的原因
     #[serde(default)]
     pub self_check: Option<String>,
     pub agent_version: String,
-    /// agent 的建置 commit（ADR 0023）；舊版 agent 沒有
+    /// Info: (20261219 - Luphia) agent 的建置 commit（ADR 0023）；舊版 agent 沒有
     #[serde(default)]
     pub agent_commit: Option<String>,
-    /// 偵測到的 NVIDIA GPU（ADR 0022）
+    /// Info: (20261219 - Luphia) 偵測到的 NVIDIA GPU（ADR 0022）
     #[serde(default)]
     pub gpus: Vec<GpuInfo>,
     #[serde(default)]
     pub gpu_driver: Option<String>,
-    /// GPU 自我檢查通過：驅動在 gVisor 支援清單、`runsc-gpu` 已註冊、探測容器看得到 GPU
+    /// Info: (20261219 - Luphia) GPU 自我檢查通過：驅動在 gVisor 支援清單、`runsc-gpu` 已註冊、探測容器看得到 GPU
     #[serde(default)]
     pub gpu_ready: bool,
-    /// GPU 未就緒的原因（有 GPU 時才有意義）
+    /// Info: (20261219 - Luphia) GPU 未就緒的原因（有 GPU 時才有意義）
     #[serde(default)]
     pub gpu_check: Option<String>,
-    /// 節點在網段內的位址（同網段群組直傳，FR-OPS-23，ADR 0049）
+    /// Info: (20261219 - Luphia) 節點在網段內的位址（同網段群組直傳，FR-OPS-23，ADR 0049）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lan_addr: Option<String>,
-    /// agent 支援的功能（ADR 0051）：`upgrade`
+    /// Info: (20261219 - Luphia) agent 支援的功能（ADR 0051）：`upgrade`
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub capabilities: Vec<String>,
-    /// 最近一次遠端更新的結果（ADR 0051）：由 `runner-setup.sh upgrade` 寫在狀態目錄
+    /// Info: (20261219 - Luphia) 最近一次遠端更新的結果（ADR 0051）：由 `runner-setup.sh upgrade` 寫在狀態目錄
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub upgrade: Option<Box<UpgradeReport>>,
 }
 
-/// agent 支援遠端更新（ADR 0051）
+/// Info: (20261219 - Luphia) agent 支援遠端更新（ADR 0051）
 pub const CAP_UPGRADE: &str = "upgrade";
 
-/// 遠端更新的結果（ADR 0051）
+/// Info: (20261219 - Luphia) 遠端更新的結果（ADR 0051）
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UpgradeReport {
     pub id: String,
-    /// `done` | `failed` | `rolled_back`
+    /// Info: (20261219 - Luphia) `done` | `failed` | `rolled_back`
     pub status: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
-    /// 完成時間（Unix 秒）
+    /// Info: (20261219 - Luphia) 完成時間（Unix 秒）
     #[serde(default)]
     pub at: i64,
 }
 
-/// 一張 GPU（ADR 0022）
+/// Info: (20261219 - Luphia) 一張 GPU（ADR 0022）
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GpuInfo {
     pub name: String,
-    /// `nvidia-smi` 回報的總量（MiB）
+    /// Info: (20261219 - Luphia) `nvidia-smi` 回報的總量（MiB）
     pub memory_mb: u64,
 }
 
 impl GpuInfo {
-    /// 排程與顯示用的標稱容量（ADR 0047 §2，見 [`crate::placement::card_capacity_mb`]）
+    /// Info: (20261219 - Luphia) 排程與顯示用的標稱容量（ADR 0047 §2，見 [`crate::placement::card_capacity_mb`]）
     pub fn capacity_mb(&self) -> u64 {
         crate::placement::card_capacity_mb(self.memory_mb)
     }
 }
 
-/// 控制面送給 agent 的環境（FR-OPS-13，ADR 0015）
+/// Info: (20261219 - Luphia) 控制面送給 agent 的環境（FR-OPS-13，ADR 0015）
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EnvSpec {
-    /// 子網域 ID
+    /// Info: (20261219 - Luphia) 子網域 ID
     pub id: String,
-    /// `production` | `staging` | `verify`
+    /// Info: (20261219 - Luphia) `production` | `staging` | `verify`
     pub kind: String,
-    /// 已通過平臺政策的 compose；有 `source` 時可含 `build`（ADR 0018）
+    /// Info: (20261219 - Luphia) 已通過平臺政策的 compose；有 `source` 時可含 `build`（ADR 0018）
     pub compose: String,
-    /// 節點內的網段索引（ADR 0015）
+    /// Info: (20261219 - Luphia) 節點內的網段索引（ADR 0015）
     pub subnet_index: u16,
     pub public_service: String,
-    /// 從原始碼建置（ADR 0018）；None 表示 compose 只用 image
+    /// Info: (20261219 - Luphia) 從原始碼建置（ADR 0018）；None 表示 compose 只用 image
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source: Option<EnvSource>,
-    /// 秘密變數（ADR 0019）：`docker compose up` 時放進行程環境變數；Debug 輸出遮蔽值
+    /// Info: (20261219 - Luphia) 秘密變數（ADR 0019）：`docker compose up` 時放進行程環境變數；Debug 輸出遮蔽值
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub vars: Vec<EnvValue>,
-    /// 建置與沙箱資源（ADR 0021）；None 時用預設 4 核、8 GB
+    /// Info: (20261219 - Luphia) 建置與沙箱資源（ADR 0021）；None 時用預設 4 核、8 GB
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub build: Option<BuildLimits>,
-    /// 發布前任務（ADR 0021）：以新設定 `docker compose run` 成功後才 `up`
+    /// Info: (20261219 - Luphia) 發布前任務（ADR 0021）：以新設定 `docker compose run` 成功後才 `up`
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub release: Vec<ReleaseTask>,
-    /// 平臺提供的非秘密變數（ADR 0023）：建置的服務同時作為執行期環境變數與 build arg，不遮蔽
+    /// Info: (20261219 - Luphia) 平臺提供的非秘密變數（ADR 0023）：建置的服務同時作為執行期環境變數與 build arg，不遮蔽
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub platform_vars: Vec<PlatformVar>,
-    /// 各服務的資源上限（ADR 0025）；沒有列出的服務用預設 1 GB、1 核
+    /// Info: (20261219 - Luphia) 各服務的資源上限（ADR 0025）；沒有列出的服務用預設 1 GB、1 核
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub limits: Vec<ServiceLimit>,
-    /// 部署策略（ADR 0031）：`blue_green` 或 `recreate`；空字串（舊版控制面）＝先停後啟
+    /// Info: (20261219 - Luphia) 部署策略（ADR 0031）：`blue_green` 或 `recreate`；空字串（舊版控制面）＝先停後啟
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub strategy: String,
-    /// 對外服務的 port：藍綠時探測新 slot（ADR 0031）；0＝不探測
+    /// Info: (20261219 - Luphia) 對外服務的 port：藍綠時探測新 slot（ADR 0031）；0＝不探測
     #[serde(default, skip_serializing_if = "is_zero")]
     pub public_port: u16,
-    /// GPU 服務分到的卡（FR-ENV-21，ADR 0047）；沒有列出的 GPU 服務掛全部的卡
+    /// Info: (20261219 - Luphia) GPU 服務分到的卡（FR-ENV-21，ADR 0047）；沒有列出的 GPU 服務掛全部的卡
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub gpus: Vec<GpuAssign>,
-    /// 帶資料遷移（ADR 0049）：沒有 `source`、compose 已改用搬過來的建置映像時，原本從儲存庫建置的服務（注入變數用）
+    /// Info: (20261219 - Luphia) 帶資料遷移（ADR 0049）：沒有 `source`、compose 已改用搬過來的建置映像時，原本從儲存庫建置的服務（注入變數用）
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub prebuilt: Vec<String>,
 }
 
-/// 從儲存庫建置的映像標籤（ADR 0018）：`caloud-env/<環境>/<服務>:<commit 前 12 碼>`；控制面與 agent 共用
+/// Info: (20261219 - Luphia) 從儲存庫建置的映像標籤（ADR 0018）：`caloud-env/<環境>/<服務>:<commit 前 12 碼>`；控制面與 agent 共用
 pub fn built_image_tag(env_id: &str, service: &str, commit: &str) -> String {
     let part: String = service
         .to_ascii_lowercase()
@@ -148,45 +148,45 @@ pub fn built_image_tag(env_id: &str, service: &str, commit: &str) -> String {
     )
 }
 
-/// 大小已知的 volume 或映像（ADR 0049）
+/// Info: (20261219 - Luphia) 大小已知的 volume 或映像（ADR 0049）
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SizedItem {
     pub name: String,
     pub bytes: u64,
 }
 
-/// 一次傳輸（FR-OPS-23，ADR 0049）：`id` 同時是一次性憑證
+/// Info: (20261219 - Luphia) 一次傳輸（FR-OPS-23，ADR 0049）：`id` 同時是一次性憑證
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TransferSpec {
     pub id: String,
     pub env_id: String,
     pub item: TransferItem,
     pub role: TransferRole,
-    /// 逾時（Unix 秒）：之後不再接受連線
+    /// Info: (20261219 - Luphia) 逾時（Unix 秒）：之後不再接受連線
     pub expires_at: i64,
 }
 
-/// 傳什麼
+/// Info: (20261219 - Luphia) 傳什麼
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum TransferItem {
-    /// 具名 volume；`level` 0 為完整快照、1 為上次之後的變更（含刪除）
+    /// Info: (20261219 - Luphia) 具名 volume；`level` 0 為完整快照、1 為上次之後的變更（含刪除）
     Volume { name: String, level: u8 },
-    /// 從儲存庫建置的映像（`caloud-env/<環境>/…`）
+    /// Info: (20261219 - Luphia) 從儲存庫建置的映像（`caloud-env/<環境>/…`）
     Image { image: String },
 }
 
-/// 這個節點在傳輸中的角色
+/// Info: (20261219 - Luphia) 這個節點在傳輸中的角色
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "role", rename_all = "snake_case")]
 pub enum TransferRole {
-    /// 經控制面轉送：等 `XFER <id>` stream，送出資料
+    /// Info: (20261219 - Luphia) 經控制面轉送：等 `XFER <id>` stream，送出資料
     Send,
-    /// 經控制面轉送：等 `XFER <id>` stream，收下資料
+    /// Info: (20261219 - Luphia) 經控制面轉送：等 `XFER <id>` stream，收下資料
     Receive,
-    /// 同網段直傳：連到接收端（`ip:port`），核對憑證指紋後送出資料
+    /// Info: (20261219 - Luphia) 同網段直傳：連到接收端（`ip:port`），核對憑證指紋後送出資料
     SendDirect { addr: String, fingerprint: String },
-    /// 同網段直傳：在 `lan_addr` 開暫時的埠，只接受 `allow_from` 的一次連線
+    /// Info: (20261219 - Luphia) 同網段直傳：在 `lan_addr` 開暫時的埠，只接受 `allow_from` 的一次連線
     ReceiveDirect { allow_from: String },
 }
 
@@ -196,12 +196,12 @@ impl TransferRole {
     }
 }
 
-/// GPU 服務分到的卡（ADR 0047）；`index` 為節點 `specs.gpus` 的順序（即 CDI 裝置名稱）
+/// Info: (20261219 - Luphia) GPU 服務分到的卡（ADR 0047）；`index` 為節點 `specs.gpus` 的順序（即 CDI 裝置名稱）
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GpuAssign {
     pub service: String,
     pub index: u32,
-    /// 配置的顯示記憶體；沒有宣告的服務為整張卡
+    /// Info: (20261219 - Luphia) 配置的顯示記憶體；沒有宣告的服務為整張卡
     pub memory_mb: u64,
 }
 
@@ -209,27 +209,27 @@ fn is_zero(n: &u16) -> bool {
     *n == 0
 }
 
-/// 部署策略（ADR 0031）
+/// Info: (20261219 - Luphia) 部署策略（ADR 0031）
 pub const STRATEGY_BLUE_GREEN: &str = "blue_green";
 pub const STRATEGY_RECREATE: &str = "recreate";
 
-/// 服務的資源上限（ADR 0025）
+/// Info: (20261219 - Luphia) 服務的資源上限（ADR 0025）
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ServiceLimit {
     pub service: String,
     pub memory_mb: u64,
-    /// 千分之一核
+    /// Info: (20261219 - Luphia) 千分之一核
     pub cpu_millis: u64,
 }
 
-/// 平臺變數（`CALOUD_COMMIT` 等，ADR 0023）
+/// Info: (20261219 - Luphia) 平臺變數（`CALOUD_COMMIT` 等，ADR 0023）
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PlatformVar {
     pub name: String,
     pub value: String,
 }
 
-/// 建置資源（FR-CI-06）
+/// Info: (20261219 - Luphia) 建置資源（FR-CI-06）
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BuildLimits {
     pub cpus: u32,
@@ -242,7 +242,7 @@ impl Default for BuildLimits {
     }
 }
 
-/// 發布前任務（FR-ENV-08）
+/// Info: (20261219 - Luphia) 發布前任務（FR-ENV-08）
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReleaseTask {
     pub service: String,
@@ -250,7 +250,7 @@ pub struct ReleaseTask {
     pub command: Option<String>,
 }
 
-/// 一個秘密變數；`user` 為用戶變數（注入從儲存庫建置的服務），否則為平臺產生（只供 compose 內插）
+/// Info: (20261219 - Luphia) 一個秘密變數；`user` 為用戶變數（注入從儲存庫建置的服務），否則為平臺產生（只供 compose 內插）
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EnvValue {
     pub name: String,
@@ -269,18 +269,18 @@ impl std::fmt::Debug for EnvValue {
     }
 }
 
-/// 原始碼位置；`auth_header` 只在記憶體使用，Debug 輸出遮蔽（ADR 0018）
+/// Info: (20261219 - Luphia) 原始碼位置；`auth_header` 只在記憶體使用，Debug 輸出遮蔽（ADR 0018）
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EnvSource {
     pub repo_url: String,
-    /// 40 字元 commit
+    /// Info: (20261219 - Luphia) 40 字元 commit
     pub commit: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub git_ref: Option<String>,
-    /// compose 所在目錄（儲存庫相對）；build context 以此為基準
+    /// Info: (20261219 - Luphia) compose 所在目錄（儲存庫相對）；build context 以此為基準
     #[serde(default)]
     pub compose_dir: String,
-    /// git 的 `http.extraHeader`（私有儲存庫）
+    /// Info: (20261219 - Luphia) git 的 `http.extraHeader`（私有儲存庫）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auth_header: Option<String>,
 }
@@ -297,34 +297,34 @@ impl std::fmt::Debug for EnvSource {
     }
 }
 
-/// 部署階段（ADR 0018）
+/// Info: (20261219 - Luphia) 部署階段（ADR 0018）
 pub const STAGES: [&str; 5] = ["fetch", "build", "release", "start", "health"];
 
-/// 環境中服務的固定 IP
+/// Info: (20261219 - Luphia) 環境中服務的固定 IP
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EnvService {
     pub name: String,
     pub ip: String,
-    /// `up` 之後容器實際的映像（ADR 0023）
+    /// Info: (20261219 - Luphia) `up` 之後容器實際的映像（ADR 0023）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub image: Option<String>,
 }
 
-/// 容器 log 查詢的行數上限（`LOGS`，docs/06 §6.1）
+/// Info: (20261219 - Luphia) 容器 log 查詢的行數上限（`LOGS`，docs/06 §6.1）
 pub const LOGS_MAX_TAIL: u32 = 5000;
 
-/// 容器 log 查詢：通道 stream 的第一行 `LOGS <環境> <服務|*> <行數> <起始 Unix 秒|0>`
+/// Info: (20261219 - Luphia) 容器 log 查詢：通道 stream 的第一行 `LOGS <環境> <服務|*> <行數> <起始 Unix 秒|0>`
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LogsRequest {
     pub env_id: String,
-    /// None：環境的全部容器
+    /// Info: (20261219 - Luphia) None：環境的全部容器
     pub service: Option<String>,
     pub tail: u32,
-    /// 只取這個時間（Unix 秒）之後的 log
+    /// Info: (20261219 - Luphia) 只取這個時間（Unix 秒）之後的 log
     pub since: Option<i64>,
 }
 
-/// compose 服務名稱：英數與 `._-`，1–64 字元
+/// Info: (20261219 - Luphia) compose 服務名稱：英數與 `._-`，1–64 字元
 pub fn valid_service_name(s: &str) -> bool {
     (1..=64).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
 }
@@ -368,58 +368,58 @@ impl LogsRequest {
     }
 }
 
-/// 環境中的一個容器（`LOGS` 的回應）
+/// Info: (20261219 - Luphia) 環境中的一個容器（`LOGS` 的回應）
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ContainerInfo {
     pub service: String,
     pub name: String,
-    /// docker 的狀態：`running` | `restarting` | `exited` | `created` | `paused` | `dead`
+    /// Info: (20261219 - Luphia) docker 的狀態：`running` | `restarting` | `exited` | `created` | `paused` | `dead`
     pub state: String,
-    /// 自動重新啟動的次數
+    /// Info: (20261219 - Luphia) 自動重新啟動的次數
     pub restarts: u32,
-    /// 最近一次結束碼（執行中為 0）
+    /// Info: (20261219 - Luphia) 最近一次結束碼（執行中為 0）
     pub exit_code: i64,
-    /// 最近一次因記憶體不足被終止
+    /// Info: (20261219 - Luphia) 最近一次因記憶體不足被終止
     pub oom_killed: bool,
-    /// 這次啟動的時間（Unix 毫秒）
+    /// Info: (20261219 - Luphia) 這次啟動的時間（Unix 毫秒）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub started_at: Option<i64>,
 }
 
-/// 一行容器 log
+/// Info: (20261219 - Luphia) 一行容器 log
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LogLine {
     pub service: String,
-    /// 時間（Unix 毫秒，docker 記錄的時間）
+    /// Info: (20261219 - Luphia) 時間（Unix 毫秒，docker 記錄的時間）
     pub at: i64,
-    /// 來自 stderr
+    /// Info: (20261219 - Luphia) 來自 stderr
     #[serde(default)]
     pub stderr: bool,
     pub line: String,
 }
 
-/// `LOGS` 的回應：容器清單與依時間排序的 log
+/// Info: (20261219 - Luphia) `LOGS` 的回應：容器清單與依時間排序的 log
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ContainerLogs {
     pub containers: Vec<ContainerInfo>,
     pub lines: Vec<LogLine>,
-    /// 超過行數或大小上限，較早的 log 沒有回傳
+    /// Info: (20261219 - Luphia) 超過行數或大小上限，較早的 log 沒有回傳
     #[serde(default)]
     pub truncated: bool,
 }
 
-/// docker 的 RFC 3339 時間（`--timestamps`、`StartedAt`）→ Unix 毫秒
+/// Info: (20261219 - Luphia) docker 的 RFC 3339 時間（`--timestamps`、`StartedAt`）→ Unix 毫秒
 pub fn docker_time_ms(s: &str) -> Option<i64> {
     let t = time::OffsetDateTime::parse(s, &time::format_description::well_known::Rfc3339).ok()?;
     (t.year() > 1970).then(|| (t.unix_timestamp_nanos() / 1_000_000) as i64)
 }
 
-/// 環境 ID：小寫英數，6–32 字元（也作為目錄名稱）
+/// Info: (20261219 - Luphia) 環境 ID：小寫英數，6–32 字元（也作為目錄名稱）
 pub fn valid_env_id(id: &str) -> bool {
     (6..=32).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
 }
 
-/// agent → 控制面
+/// Info: (20261219 - Luphia) agent → 控制面
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum AgentMsg {
@@ -434,24 +434,24 @@ pub enum AgentMsg {
     Heartbeat {
         used: Resources,
     },
-    /// 套用 `ips` 清單後每個位址的結果（FR-OPS-19，ADR 0042）
+    /// Info: (20261219 - Luphia) 套用 `ips` 清單後每個位址的結果（FR-OPS-19，ADR 0042）
     IpStatus {
         ips: Vec<IpReport>,
     },
-    /// 帶資料遷移（FR-OPS-23，ADR 0049）：直傳的接收端已開始監聽
+    /// Info: (20261219 - Luphia) 帶資料遷移（FR-OPS-23，ADR 0049）：直傳的接收端已開始監聽
     TransferListening {
         id: String,
-        /// `ip:port`
+        /// Info: (20261219 - Luphia) `ip:port`
         addr: String,
-        /// 這次傳輸的自簽憑證 SHA-256（hex）
+        /// Info: (20261219 - Luphia) 這次傳輸的自簽憑證 SHA-256（hex）
         fingerprint: String,
     },
-    /// 傳輸進度（約每 2 秒）
+    /// Info: (20261219 - Luphia) 傳輸進度（約每 2 秒）
     TransferProgress {
         id: String,
         bytes: u64,
     },
-    /// 傳輸結束：位元組數與資料流的 SHA-256；`error` 有值表示失敗
+    /// Info: (20261219 - Luphia) 傳輸結束：位元組數與資料流的 SHA-256；`error` 有值表示失敗
     TransferDone {
         id: String,
         bytes: u64,
@@ -459,7 +459,7 @@ pub enum AgentMsg {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         error: Option<String>,
     },
-    /// 環境的 volume 與建置映像（`inspect` 的回應）
+    /// Info: (20261219 - Luphia) 環境的 volume 與建置映像（`inspect` 的回應）
     Inspected {
         req: String,
         env_id: String,
@@ -468,29 +468,29 @@ pub enum AgentMsg {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         error: Option<String>,
     },
-    /// volume 的檔案清單摘要（`manifest` 的回應）
+    /// Info: (20261219 - Luphia) volume 的檔案清單摘要（`manifest` 的回應）
     ManifestDone {
         req: String,
         volume: String,
         files: u64,
         bytes: u64,
-        /// 排序後清單（類型、權限、擁有者、大小、修改時間、路徑、連結目標、內容 SHA-256）的 SHA-256
+        /// Info: (20261219 - Luphia) 排序後清單（類型、權限、擁有者、大小、修改時間、路徑、連結目標、內容 SHA-256）的 SHA-256
         digest: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         error: Option<String>,
     },
-    /// 遠端更新已啟動或無法啟動（ADR 0051）：`status` 為 `started` | `failed`
+    /// Info: (20261219 - Luphia) 遠端更新已啟動或無法啟動（ADR 0051）：`status` 為 `started` | `failed`
     UpgradeStatus {
         id: String,
         status: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         error: Option<String>,
     },
-    /// 節點上被停下的殘留環境（FR-OPS-21，ADR 0039）
+    /// Info: (20261219 - Luphia) 節點上被停下的殘留環境（FR-OPS-21，ADR 0039）
     Orphans {
         envs: Vec<Orphan>,
     },
-    /// 部署進度與結果：`deploying`（附 stage）| `running` | `failed` | `destroyed`
+    /// Info: (20261219 - Luphia) 部署進度與結果：`deploying`（附 stage）| `running` | `failed` | `destroyed`
     EnvStatus {
         env_id: String,
         status: String,
@@ -501,13 +501,13 @@ pub enum AgentMsg {
         #[serde(default)]
         services: Vec<EnvService>,
     },
-    /// 部署輸出，逐行（ADR 0018）
+    /// Info: (20261219 - Luphia) 部署輸出，逐行（ADR 0018）
     EnvLog {
         env_id: String,
         stage: String,
         line: String,
     },
-    /// 驗證階段（ADR 0020）
+    /// Info: (20261219 - Luphia) 驗證階段（ADR 0020）
     VerifyStage {
         id: String,
         stage: String,
@@ -522,7 +522,7 @@ pub enum AgentMsg {
         stage: String,
         line: String,
     },
-    /// 建置與沙箱的累計秒數（ADR 0021）：`kind` 為 `deploy`（`id` 為環境）或 `verify`（`id` 為驗證）
+    /// Info: (20261219 - Luphia) 建置與沙箱的累計秒數（ADR 0021）：`kind` 為 `deploy`（`id` 為環境）或 `verify`（`id` 為驗證）
     BuildUsage {
         kind: String,
         id: String,
@@ -532,27 +532,27 @@ pub enum AgentMsg {
         id: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         error: Option<String>,
-        /// 環境保留未銷毀（FR-CI-05）
+        /// Info: (20261219 - Luphia) 環境保留未銷毀（FR-CI-05）
         #[serde(default)]
         kept: bool,
     },
 }
 
-/// 驗證的十個階段（ADR 0020）
+/// Info: (20261219 - Luphia) 驗證的十個階段（ADR 0020）
 pub const VERIFY_STAGES: [&str; 10] = [
     "fetch", "analyze", "build", "static", "start", "test", "smoke", "logs", "report", "destroy",
 ];
 
-/// 問題等級（FR-RPT-01）
+/// Info: (20261219 - Luphia) 問題等級（FR-RPT-01）
 pub const SEVERITIES: [&str; 4] = ["blocker", "high", "medium", "low"];
 
-/// 驗證發現的問題
+/// Info: (20261219 - Luphia) 驗證發現的問題
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Issue {
-    /// `blocker` | `high` | `medium` | `low`
+    /// Info: (20261219 - Luphia) `blocker` | `high` | `medium` | `low`
     pub severity: String,
     pub stage: String,
-    /// 例：`secret/aws-access-key`、`vuln/GHSA-…`、`test/failed`
+    /// Info: (20261219 - Luphia) 例：`secret/aws-access-key`、`vuln/GHSA-…`、`test/failed`
     pub rule: String,
     pub title: String,
     #[serde(default)]
@@ -561,12 +561,12 @@ pub struct Issue {
     pub file: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub line: Option<u32>,
-    /// 問題所在行前後的程式碼（附行號、秘密已遮蔽，ADR 0028）
+    /// Info: (20261219 - Luphia) 問題所在行前後的程式碼（附行號、秘密已遮蔽，ADR 0028）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub snippet: Option<String>,
 }
 
-/// 在 gVisor 測試沙箱中執行的指令（ADR 0020）
+/// Info: (20261219 - Luphia) 在 gVisor 測試沙箱中執行的指令（ADR 0020）
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VerifyCmd {
     pub image: String,
@@ -575,11 +575,11 @@ pub struct VerifyCmd {
     pub command: String,
 }
 
-/// 一次驗證（ADR 0020）
+/// Info: (20261219 - Luphia) 一次驗證（ADR 0020）
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VerifySpec {
     pub id: String,
-    /// kind `verify`，帶 source 與 vars
+    /// Info: (20261219 - Luphia) kind `verify`，帶 source 與 vars
     pub env: EnvSpec,
     pub public_port: u16,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -592,30 +592,30 @@ pub struct VerifySpec {
     pub keep_on_failure: bool,
 }
 
-/// 掛在節點上的一個直連 IP（ADR 0042）
+/// Info: (20261219 - Luphia) 掛在節點上的一個直連 IP（ADR 0042）
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct NodeIp {
-    /// IPv4 位址
+    /// Info: (20261219 - Luphia) IPv4 位址
     pub address: String,
     pub env_id: String,
-    /// 有值時，這個網段往外的流量改用這個 IP（出站 SNAT）
+    /// Info: (20261219 - Luphia) 有值時，這個網段往外的流量改用這個 IP（出站 SNAT）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub egress_subnet: Option<String>,
     #[serde(default)]
     pub ports: Vec<IpPort>,
 }
 
-/// 直連 IP 的一筆轉發：`<IP>:<port>` → 環境中服務的固定 IP
+/// Info: (20261219 - Luphia) 直連 IP 的一筆轉發：`<IP>:<port>` → 環境中服務的固定 IP
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IpPort {
-    /// `tcp` | `udp`
+    /// Info: (20261219 - Luphia) `tcp` | `udp`
     pub protocol: String,
     pub port: u16,
     pub target_ip: String,
     pub target_port: u16,
 }
 
-/// agent 套用一個直連 IP 的結果
+/// Info: (20261219 - Luphia) agent 套用一個直連 IP 的結果
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IpReport {
     pub address: String,
@@ -624,18 +624,18 @@ pub struct IpReport {
     pub error: Option<String>,
 }
 
-/// 殘留環境：已不屬於這個節點、被 agent 停下的環境（ADR 0039）
+/// Info: (20261219 - Luphia) 殘留環境：已不屬於這個節點、被 agent 停下的環境（ADR 0039）
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Orphan {
     pub env_id: String,
-    /// 停止時間（Unix 秒）
+    /// Info: (20261219 - Luphia) 停止時間（Unix 秒）
     pub stopped_at: i64,
 }
 
-/// 殘留環境的 volume 保留時間（秒）
+/// Info: (20261219 - Luphia) 殘留環境的 volume 保留時間（秒）
 pub const ORPHAN_TTL_SECS: i64 = 7 * 86_400;
 
-/// 控制面 → agent
+/// Info: (20261219 - Luphia) 控制面 → agent
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ServerMsg {
@@ -645,16 +645,16 @@ pub enum ServerMsg {
         node_token: Option<String>,
         status: String,
         heartbeat_secs: u64,
-        /// 這個節點應該有的環境；agent 停止清單以外的環境（FR-OPS-21，ADR 0039）
+        /// Info: (20261219 - Luphia) 這個節點應該有的環境；agent 停止清單以外的環境（FR-OPS-21，ADR 0039）
         #[serde(default, skip_serializing_if = "Option::is_none")]
         envs: Option<Vec<String>>,
     },
     Status {
         status: String,
     },
-    /// 這個節點應該有的直連 IP 完整清單（FR-OPS-19，ADR 0042）
+    /// Info: (20261219 - Luphia) 這個節點應該有的直連 IP 完整清單（FR-OPS-19，ADR 0042）
     Ips {
-        /// 與控制面失聯超過這麼久就自行移除位址與規則（秒）
+        /// Info: (20261219 - Luphia) 與控制面失聯超過這麼久就自行移除位址與規則（秒）
         release_after_secs: u64,
         ips: Vec<NodeIp>,
     },
@@ -667,34 +667,34 @@ pub enum ServerMsg {
     Destroy {
         env_id: String,
     },
-    /// 環境已遷移到其他節點：停止並標為殘留環境（保留 volume，FR-OPS-22，ADR 0048）
+    /// Info: (20261219 - Luphia) 環境已遷移到其他節點：停止並標為殘留環境（保留 volume，FR-OPS-22，ADR 0048）
     Release {
         env_id: String,
     },
-    /// 帶資料遷移（FR-OPS-23，ADR 0049）：登記一次傳輸；之後由 `XFER <id>` stream 或直傳執行
+    /// Info: (20261219 - Luphia) 帶資料遷移（FR-OPS-23，ADR 0049）：登記一次傳輸；之後由 `XFER <id>` stream 或直傳執行
     Transfer {
         spec: Box<TransferSpec>,
     },
-    /// 取消尚未完成的傳輸
+    /// Info: (20261219 - Luphia) 取消尚未完成的傳輸
     CancelTransfer {
         id: String,
     },
-    /// 查詢環境的 volume 與建置映像大小
+    /// Info: (20261219 - Luphia) 查詢環境的 volume 與建置映像大小
     Inspect {
         req: String,
         env_id: String,
     },
-    /// 計算 volume 的檔案清單摘要
+    /// Info: (20261219 - Luphia) 計算 volume 的檔案清單摘要
     Manifest {
         req: String,
         env_id: String,
         volume: String,
     },
-    /// 暫停：停止容器，保留容器與 volume（ADR 0026）
+    /// Info: (20261219 - Luphia) 暫停：停止容器，保留容器與 volume（ADR 0026）
     Stop {
         env_id: String,
     },
-    /// 恢復：以原容器啟動
+    /// Info: (20261219 - Luphia) 恢復：以原容器啟動
     Start {
         env_id: String,
     },
@@ -704,17 +704,17 @@ pub enum ServerMsg {
     CancelVerify {
         id: String,
     },
-    /// 遠端更新（ADR 0051）：下載控制面的 `runner-setup.sh` 與 agent，核對雜湊後交給 `runner-setup.sh upgrade`
+    /// Info: (20261219 - Luphia) 遠端更新（ADR 0051）：下載控制面的 `runner-setup.sh` 與 agent，核對雜湊後交給 `runner-setup.sh upgrade`
     Upgrade {
         id: String,
-        /// 控制面的建置 commit；新 agent 重新連線時應回報這個值
+        /// Info: (20261219 - Luphia) 控制面的建置 commit；新 agent 重新連線時應回報這個值
         commit: String,
         script_sha256: String,
         agent_sha256: String,
     },
 }
 
-/// 節點名稱：1–63 字元，`a-z0-9-`，不以 `-` 開頭結尾（與主機名稱相同）
+/// Info: (20261219 - Luphia) 節點名稱：1–63 字元，`a-z0-9-`，不以 `-` 開頭結尾（與主機名稱相同）
 pub fn valid_node_name(name: &str) -> bool {
     (1..=63).contains(&name.len())
         && !name.starts_with('-')
@@ -726,7 +726,7 @@ pub fn valid_node_name(name: &str) -> bool {
 mod tests {
     use super::*;
 
-    // FR-APP-19：容器 log 查詢的請求行
+    // Info: (20261219 - Luphia) FR-APP-19：容器 log 查詢的請求行
     #[test]
     fn logs_request_round_trips_and_rejects_bad_input() {
         let r = LogsRequest {
@@ -755,7 +755,7 @@ mod tests {
         assert_eq!(docker_time_ms("nope"), None);
     }
 
-    // FR-OPS-04
+    // Info: (20261219 - Luphia) FR-OPS-04
     #[test]
     fn messages_use_tagged_json() {
         let m: AgentMsg = serde_json::from_str(r#"{"type":"heartbeat","used":{"cpu_millis":5,"memory_bytes":7}}"#).unwrap();
@@ -770,7 +770,7 @@ mod tests {
         let s = serde_json::to_string(&ack).unwrap();
         assert_eq!(s, r#"{"type":"ack","node_id":"n","status":"active","heartbeat_secs":15}"#);
         assert!(valid_node_name("runner-tky-01"));
-        // ADR 0018：權杖不出現在 Debug；舊訊息沒有 source 仍可解析
+        // Info: (20261219 - Luphia) ADR 0018：權杖不出現在 Debug；舊訊息沒有 source 仍可解析
         let src = EnvSource {
             repo_url: "https://github.com/a/b".into(),
             commit: "c".repeat(40),

@@ -1,11 +1,11 @@
-//! 自我檢查（FR-OPS-12，ADR 0015）：通過才接平臺環境。
+//! Info: (20261219 - Luphia) 自我檢查（FR-OPS-12，ADR 0015）：通過才接平臺環境。
 //!
-//! 1. Docker 已註冊 `runsc` runtime
-//! 2. 防火牆 chain `CALOUD-ENV-FWD`／`CALOUD-ENV-IN` 已建立並掛上
-//! 3. 磁碟剩餘 ≥ 10 GB
-//! 4. 兩個探測環境實際驗證：gVisor、同環境名稱解析、跨環境不通、主機閘道被丟棄
+//! Info: (20261219 - Luphia) 1. Docker 已註冊 `runsc` runtime
+//! Info: (20261219 - Luphia) 2. 防火牆 chain `CALOUD-ENV-FWD`／`CALOUD-ENV-IN` 已建立並掛上
+//! Info: (20261219 - Luphia) 3. 磁碟剩餘 ≥ 10 GB
+//! Info: (20261219 - Luphia) 4. 兩個探測環境實際驗證：gVisor、同環境名稱解析、跨環境不通、主機閘道被丟棄
 //!
-//! 另外有 GPU 時檢查 nvproxy（ADR 0022）：未就緒只影響 GPU 環境的調度。
+//! Info: (20261219 - Luphia) 另外有 GPU 時檢查 nvproxy（ADR 0022）：未就緒只影響 GPU 環境的調度。
 use crate::envs::EnvRunner;
 use caloud_core::agent::{AgentMsg, EnvSpec};
 use caloud_orchestrator::sandbox::{EnvNet, PROBE_INDEXES};
@@ -13,7 +13,7 @@ use std::process::Stdio;
 use std::time::Duration;
 use tokio::process::Command;
 
-/// 磁碟剩餘下限
+/// Info: (20261219 - Luphia) 磁碟剩餘下限
 pub const MIN_DISK_BYTES: u64 = 10 * 1024 * 1024 * 1024;
 const PROBE_IMAGE: &str = "busybox:1.36";
 const PROBE_A: &str = "caloudselfchecka";
@@ -21,17 +21,17 @@ const PROBE_B: &str = "caloudselfcheckb";
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SelfCheck {
-    /// Docker 已註冊 runsc
+    /// Info: (20261219 - Luphia) Docker 已註冊 runsc
     pub gvisor: bool,
-    /// 全部通過
+    /// Info: (20261219 - Luphia) 全部通過
     pub isolation: bool,
-    /// 建置網路 `caloud-build` 與 BuildKit 映像就緒（ADR 0018）
+    /// Info: (20261219 - Luphia) 建置網路 `caloud-build` 與 BuildKit 映像就緒（ADR 0018）
     pub buildkit: bool,
-    /// 未通過的原因
+    /// Info: (20261219 - Luphia) 未通過的原因
     pub reason: Option<String>,
-    /// GPU 就緒（ADR 0022）
+    /// Info: (20261219 - Luphia) GPU 就緒（ADR 0022）
     pub gpu_ready: bool,
-    /// GPU 未就緒的原因（沒有 GPU 時為 None）
+    /// Info: (20261219 - Luphia) GPU 未就緒的原因（沒有 GPU 時為 None）
     pub gpu_check: Option<String>,
 }
 
@@ -58,11 +58,11 @@ async fn run(bin: &str, args: &[&str]) -> Option<String> {
     out.status.success().then(|| String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
-/// 防火牆規則是否齊全；回傳缺少的項目
+/// Info: (20261219 - Luphia) 防火牆規則是否齊全；回傳缺少的項目
 async fn firewall_missing(iptables: &str) -> Vec<&'static str> {
     let mut missing = Vec::new();
     let fwd = run(iptables, &["-S", "CALOUD-ENV-FWD"]).await.unwrap_or_default();
-    // iptables -S 的參數順序不固定（例：`-d 10.0.0.0/8 -i cld+ -j DROP`），逐條比對所有片段
+    // Info: (20261219 - Luphia) iptables -S 的參數順序不固定（例：`-d 10.0.0.0/8 -i cld+ -j DROP`），逐條比對所有片段
     let has = |parts: &[&str]| fwd.lines().any(|l| parts.iter().all(|p| l.contains(p)));
     for (parts, label) in [
         (&["-i cld+", "-o cld+", "-j RETURN"][..], "同環境放行"),
@@ -92,7 +92,7 @@ async fn firewall_missing(iptables: &str) -> Vec<&'static str> {
     missing
 }
 
-/// 執行自我檢查；`disk_free` 為 Docker 資料目錄的剩餘空間
+/// Info: (20261219 - Luphia) 執行自我檢查；`disk_free` 為 Docker 資料目錄的剩餘空間
 pub async fn check(env: &EnvRunner, iptables: &str, disk_free: u64) -> SelfCheck {
     let runtimes = env
         .docker(&["info", "--format", "{{json .Runtimes}}"], Duration::from_secs(30))
@@ -131,14 +131,14 @@ pub async fn check(env: &EnvRunner, iptables: &str, disk_free: u64) -> SelfCheck
     }
 }
 
-/// GPU 探測：nvproxy 只暴露這些裝置；看得到即表示 hook 與 nvproxy 都生效
+/// Info: (20261219 - Luphia) GPU 探測：nvproxy 只暴露這些裝置；看得到即表示 hook 與 nvproxy 都生效
 const GPU_PROBE: &str = "test -e /dev/nvidiactl && test -e /dev/nvidia0";
-/// runner-setup.sh 產生的 CDI 規格（ADR 0022）
+/// Info: (20261219 - Luphia) runner-setup.sh 產生的 CDI 規格（ADR 0022）
 pub const CDI_SPEC: &str = "/etc/cdi/caloud-gpu.json";
 const GPU_REFRESH: &str = "請執行 sudo /usr/local/lib/caloud/runner-setup.sh gpu-refresh，或重新啟動 caloud-agent（會自動更新）。";
 
-/// ADR 0022：GPU 自我檢查。`driver` 為偵測到的驅動版本（沒有 GPU 時為 None）；
-/// `runsc` 為 gVisor 執行檔，用來查詢 nvproxy 支援的驅動。回傳（就緒、未就緒原因）
+/// Info: (20261219 - Luphia) ADR 0022：GPU 自我檢查。`driver` 為偵測到的驅動版本（沒有 GPU 時為 None）；
+/// Info: (20261219 - Luphia) `runsc` 為 gVisor 執行檔，用來查詢 nvproxy 支援的驅動。回傳（就緒、未就緒原因）
 pub async fn gpu(env: &EnvRunner, runsc: &str, driver: Option<&str>, cdi: &std::path::Path) -> (bool, Option<String>) {
     let Some(driver) = driver else { return (false, None) };
     let fail = |r: String| (false, Some(r));
@@ -153,7 +153,7 @@ pub async fn gpu(env: &EnvRunner, runsc: &str, driver: Option<&str>, cdi: &std::
     if !runtimes.contains(&format!("\"{}\"", caloud_orchestrator::sandbox::RUNTIME_GPU)) {
         return fail("Docker 沒有 runsc-gpu runtime，請執行 scripts/runner-setup.sh install。".into());
     }
-    // 驅動更新後規格引用的函式庫會失效，探測容器只會回「cannot start a stopped process」
+    // Info: (20261219 - Luphia) 驅動更新後規格引用的函式庫會失效，探測容器只會回「cannot start a stopped process」
     match std::fs::read_to_string(cdi) {
         Err(_) => return fail(format!("沒有 GPU 的 CDI 規格（{}）；{GPU_REFRESH}", cdi.display())),
         Ok(spec) if !spec.contains(&format!(".so.{driver}\"")) => {
@@ -195,7 +195,7 @@ pub async fn gpu(env: &EnvRunner, runsc: &str, driver: Option<&str>, cdi: &std::
     }
 }
 
-/// 建置網路的介面名稱須符合 `cld+`（沿用環境防火牆），BuildKit 映像已拉取
+/// Info: (20261219 - Luphia) 建置網路的介面名稱須符合 `cld+`（沿用環境防火牆），BuildKit 映像已拉取
 async fn buildkit_ready(env: &EnvRunner) -> bool {
     let bridge = env
         .docker(
@@ -301,7 +301,7 @@ mod tests {
         p.display().to_string()
     }
 
-    // FR-OPS-12：以替身 docker／iptables 驗證判斷邏輯
+    // Info: (20261219 - Luphia) FR-OPS-12：以替身 docker／iptables 驗證判斷邏輯
     #[cfg(unix)]
     #[tokio::test]
     async fn self_check_requires_runtime_firewall_disk_and_probe() {
@@ -359,7 +359,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&base);
     }
 
-    // ADR 0022：GPU 檢查依序看驅動支援、runsc-gpu、探測容器
+    // Info: (20261219 - Luphia) ADR 0022：GPU 檢查依序看驅動支援、runsc-gpu、探測容器
     #[cfg(unix)]
     #[tokio::test]
     async fn gpu_check_requires_driver_runtime_and_probe() {
@@ -384,7 +384,7 @@ mod tests {
         std::fs::write(&cdi, r#"{"hostPath": "/usr/lib/libcuda.so.580.178.04"}"#).unwrap();
         assert_eq!(gpu(&ok, &runsc, None, &cdi).await, (false, None), "沒有 GPU");
         assert_eq!(gpu(&ok, &runsc, Some("580.178.04"), &cdi).await, (true, None));
-        // 驅動更新、規格未更新：不跑探測容器，提示 gpu-refresh
+        // Info: (20261219 - Luphia) 驅動更新、規格未更新：不跑探測容器，提示 gpu-refresh
         let runsc2 = script(&base, "runsc2.sh", "printf '580.178.04\\n580.196.07\\n'");
         let (r, why) = gpu(&ok, &runsc2, Some("580.196.07"), &cdi).await;
         assert!(!r && why.as_deref().unwrap().contains("gpu-refresh") && why.unwrap().contains("580.196.07"));

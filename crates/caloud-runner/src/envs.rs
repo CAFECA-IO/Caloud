@@ -1,7 +1,7 @@
-//! 在 Runner 上部署與刪除環境（FR-OPS-13，ADR 0015）。
+//! Info: (20261219 - Luphia) 在 Runner 上部署與刪除環境（FR-OPS-13，ADR 0015）。
 //!
-//! 每個環境的檔案在 `<state>/envs/<id>/`：`compose.yml`、`caloud.override.yml`、`resolv.conf`；
-//! 以 `docker compose -p caloud-env-<id>` 執行，容器跑在 gVisor 與環境自己的網段。
+//! Info: (20261219 - Luphia) 每個環境的檔案在 `<state>/envs/<id>/`：`compose.yml`、`caloud.override.yml`、`resolv.conf`；
+//! Info: (20261219 - Luphia) 以 `docker compose -p caloud-env-<id>` 執行，容器跑在 gVisor 與環境自己的網段。
 use crate::build::{self, Log, BUILD_TIMEOUT};
 use caloud_core::agent::{valid_env_id, AgentMsg, EnvService, EnvSource, EnvSpec, EnvValue, Orphan, ORPHAN_TTL_SECS, STRATEGY_BLUE_GREEN};
 use caloud_orchestrator::sandbox::{self, EnvNet, Limits};
@@ -14,13 +14,13 @@ use std::time::Duration;
 use tokio::process::Command;
 use tokio::sync::mpsc::UnboundedSender;
 
-/// 發布前任務的逾時（ADR 0021）
+/// Info: (20261219 - Luphia) 發布前任務的逾時（ADR 0021）
 const RELEASE_TIMEOUT: Duration = Duration::from_secs(10 * 60);
-/// 一次部署的逾時
+/// Info: (20261219 - Luphia) 一次部署的逾時
 const DEPLOY_TIMEOUT: Duration = Duration::from_secs(600);
-/// 藍綠：新 slot 的對外服務最多等多久接受連線（ADR 0031）
+/// Info: (20261219 - Luphia) 藍綠：新 slot 的對外服務最多等多久接受連線（ADR 0031）
 const SWITCH_PROBE: Duration = Duration::from_secs(300);
-/// 預設外部 DNS（ADR 0015）
+/// Info: (20261219 - Luphia) 預設外部 DNS（ADR 0015）
 pub const DEFAULT_DNS: [&str; 2] = ["1.1.1.1", "8.8.8.8"];
 
 #[derive(Clone)]
@@ -28,26 +28,26 @@ pub struct EnvRunner {
     pub docker_bin: String,
     pub dir: PathBuf,
     pub dns: Vec<String>,
-    /// git CLI（從原始碼部署，ADR 0018）
+    /// Info: (20261219 - Luphia) git CLI（從原始碼部署，ADR 0018）
     pub git_bin: String,
-    /// 建置用的 BuildKit 映像
+    /// Info: (20261219 - Luphia) 建置用的 BuildKit 映像
     pub buildkit_image: String,
-    /// 漏洞掃描映像（ADR 0020）
+    /// Info: (20261219 - Luphia) 漏洞掃描映像（ADR 0020）
     pub osv_image: String,
-    /// 測試用：覆寫煙霧測試與藍綠探測的目標（`host:port`）
+    /// Info: (20261219 - Luphia) 測試用：覆寫煙霧測試與藍綠探測的目標（`host:port`）
     pub smoke_target: Option<String>,
     locks: Arc<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>>,
-    /// 進行中的驗證：ID → 取消訊號
+    /// Info: (20261219 - Luphia) 進行中的驗證：ID → 取消訊號
     pub(crate) runs: Arc<Mutex<HashMap<String, tokio::sync::watch::Sender<bool>>>>,
-    /// 建置與沙箱的累計秒數（ADR 0021）：環境 ID → 秒
+    /// Info: (20261219 - Luphia) 建置與沙箱的累計秒數（ADR 0021）：環境 ID → 秒
     usage: Arc<Mutex<HashMap<String, u64>>>,
-    /// 建置工作目錄（原始碼、匯出的映像、建置快取）；None 時建置目錄在狀態目錄、快取用 Docker volume（ADR 0018 補充）
+    /// Info: (20261219 - Luphia) 建置工作目錄（原始碼、匯出的映像、建置快取）；None 時建置目錄在狀態目錄、快取用 Docker volume（ADR 0018 補充）
     pub work_dir: Option<PathBuf>,
-    /// 藍綠：切換路由後移除舊 slot 前的寬限（ADR 0031）
+    /// Info: (20261219 - Luphia) 藍綠：切換路由後移除舊 slot 前的寬限（ADR 0031）
     pub switch_grace: Duration,
-    /// 藍綠：新 slot 最多等多久接受連線
+    /// Info: (20261219 - Luphia) 藍綠：新 slot 最多等多久接受連線
     pub switch_probe: Duration,
-    /// 帶資料遷移的傳輸（FR-OPS-23，ADR 0049）
+    /// Info: (20261219 - Luphia) 帶資料遷移的傳輸（FR-OPS-23，ADR 0049）
     pub transfers: crate::transfer::Transfers,
 }
 
@@ -71,7 +71,7 @@ fn status(env_id: &str, status: &str, error: Option<String>, services: Vec<EnvSe
     }
 }
 
-/// 部署失敗：附上失敗的階段
+/// Info: (20261219 - Luphia) 部署失敗：附上失敗的階段
 fn failed_at(env_id: &str, stage: Option<&str>, error: String) -> AgentMsg {
     AgentMsg::EnvStatus {
         env_id: env_id.to_string(),
@@ -82,14 +82,14 @@ fn failed_at(env_id: &str, stage: Option<&str>, error: String) -> AgentMsg {
     }
 }
 
-/// 錯誤訊息只取最後幾行，避免過長
+/// Info: (20261219 - Luphia) 錯誤訊息只取最後幾行，避免過長
 pub(crate) fn short(err: &str) -> String {
     let lines: Vec<&str> = err.lines().filter(|l| !l.trim().is_empty()).collect();
     let tail = lines[lines.len().saturating_sub(5)..].join("\n");
     tail.chars().take(1000).collect()
 }
 
-/// 注入建置服務 `environment` 的變數名稱：用戶變數（ADR 0019）與平臺變數（ADR 0023）
+/// Info: (20261219 - Luphia) 注入建置服務 `environment` 的變數名稱：用戶變數（ADR 0019）與平臺變數（ADR 0023）
 pub(crate) fn inject_names(env: &EnvSpec) -> Vec<String> {
     env.vars
         .iter()
@@ -99,7 +99,7 @@ pub(crate) fn inject_names(env: &EnvSpec) -> Vec<String> {
         .collect()
 }
 
-/// `docker compose` 的行程環境變數：秘密變數與平臺變數
+/// Info: (20261219 - Luphia) `docker compose` 的行程環境變數：秘密變數與平臺變數
 pub(crate) fn proc_env(env: &EnvSpec) -> Vec<EnvValue> {
     env.vars
         .iter()
@@ -112,7 +112,7 @@ pub(crate) fn proc_env(env: &EnvSpec) -> Vec<EnvValue> {
         .collect()
 }
 
-/// `docker compose ps --format json`（每行一個 JSON，或一個陣列）→ 服務 → 映像
+/// Info: (20261219 - Luphia) `docker compose ps --format json`（每行一個 JSON，或一個陣列）→ 服務 → 映像
 pub(crate) fn container_images(out: &str) -> std::collections::HashMap<String, String> {
     let mut m = std::collections::HashMap::new();
     let mut add = |v: &serde_json::Value| {
@@ -157,7 +157,7 @@ impl EnvRunner {
         }
     }
 
-    /// 記錄建置與沙箱的時間
+    /// Info: (20261219 - Luphia) 記錄建置與沙箱的時間
     pub(crate) fn add_usage(&self, env_id: &str, d: Duration) {
         *self
             .usage
@@ -167,7 +167,7 @@ impl EnvRunner {
             .or_default() += d.as_secs().max(1);
     }
 
-    /// 取出並清除累計秒數
+    /// Info: (20261219 - Luphia) 取出並清除累計秒數
     pub(crate) fn take_usage(&self, env_id: &str) -> u64 {
         self.usage.lock().unwrap_or_else(|e| e.into_inner()).remove(env_id).unwrap_or(0)
     }
@@ -179,7 +179,7 @@ impl EnvRunner {
         }
     }
 
-    /// 建置快取：有工作目錄時為 `<工作目錄>/bkcache/<環境>`，否則為 Docker volume
+    /// Info: (20261219 - Luphia) 建置快取：有工作目錄時為 `<工作目錄>/bkcache/<環境>`，否則為 Docker volume
     pub(crate) fn cache_source(&self, env_id: &str) -> String {
         match &self.work_dir {
             Some(w) => w.join("bkcache").join(env_id).display().to_string(),
@@ -187,7 +187,7 @@ impl EnvRunner {
         }
     }
 
-    /// 快取目錄給 rootless BuildKit（uid 1000）寫入；上層工作目錄只有 root 可進入
+    /// Info: (20261219 - Luphia) 快取目錄給 rootless BuildKit（uid 1000）寫入；上層工作目錄只有 root 可進入
     async fn prepare_cache(&self, env_id: &str) -> anyhow::Result<()> {
         let Some(w) = &self.work_dir else { return Ok(()) };
         let d = w.join("bkcache").join(env_id);
@@ -199,7 +199,7 @@ impl EnvRunner {
         Ok(())
     }
 
-    /// 移除環境的建置快取（目錄與舊的 Docker volume）
+    /// Info: (20261219 - Luphia) 移除環境的建置快取（目錄與舊的 Docker volume）
     async fn remove_cache(&self, env_id: &str) {
         if let Some(w) = &self.work_dir {
             let _ = tokio::fs::remove_dir_all(w.join("bkcache").join(env_id)).await;
@@ -209,13 +209,13 @@ impl EnvRunner {
             .await;
     }
 
-    /// 進行中驗證的標記（ADR 0018 補充）：agent 啟動時，有標記的驗證環境已中斷
+    /// Info: (20261219 - Luphia) 進行中驗證的標記（ADR 0018 補充）：agent 啟動時，有標記的驗證環境已中斷
     pub(crate) fn verify_marker(&self, env_id: &str) -> PathBuf {
         self.builds_dir(env_id).join(".caloud-verify-running")
     }
 
-    /// 建置前的磁碟檢查：Docker 資料目錄（映像、建置快取）與建置目錄都要有 `MIN_FREE_MB`；
-    /// 查不到 Docker 資料目錄時不檢查
+    /// Info: (20261219 - Luphia) 建置前的磁碟檢查：Docker 資料目錄（映像、建置快取）與建置目錄都要有 `MIN_FREE_MB`；
+    /// Info: (20261219 - Luphia) 查不到 Docker 資料目錄時不檢查
     async fn check_disk(&self, work: &std::path::Path) -> anyhow::Result<()> {
         let Some(root) = self
             .docker(&["info", "--format", "{{.DockerRootDir}}"], Duration::from_secs(30))
@@ -240,7 +240,7 @@ impl EnvRunner {
         }
     }
 
-    /// agent 啟動時：銷毀中斷的驗證環境，移除沒有環境的建置快取與映像；回傳清除的環境
+    /// Info: (20261219 - Luphia) agent 啟動時：銷毀中斷的驗證環境，移除沒有環境的建置快取與映像；回傳清除的環境
     pub async fn cleanup_interrupted(&self) -> Vec<String> {
         let mut gone = Vec::new();
         if let Ok(mut rd) = tokio::fs::read_dir(self.dir.with_file_name("builds")).await {
@@ -260,7 +260,7 @@ impl EnvRunner {
         {
             for v in list.split_whitespace() {
                 let Some(id) = v.strip_prefix("caloud-bkcache-") else { continue };
-                // 改用工作目錄後，舊的 Docker volume 快取一律移除
+                // Info: (20261219 - Luphia) 改用工作目錄後，舊的 Docker volume 快取一律移除
                 if valid_env_id(id) && (self.work_dir.is_some() || !known(id)) && !gone.iter().any(|g| g == id) {
                     let _ = self.docker(&["volume", "rm", "-f", v], Duration::from_secs(60)).await;
                     gone.push(id.to_string());
@@ -317,7 +317,7 @@ impl EnvRunner {
         self.docker_env(args, timeout, &[]).await
     }
 
-    /// 帶入行程環境變數（秘密變數，ADR 0019）；值不出現在參數或檔案中
+    /// Info: (20261219 - Luphia) 帶入行程環境變數（秘密變數，ADR 0019）；值不出現在參數或檔案中
     async fn docker_env(&self, args: &[&str], timeout: Duration, vars: &[EnvValue]) -> anyhow::Result<String> {
         let mut c = Command::new(&self.docker_bin);
         c.args(args).stdin(Stdio::null()).kill_on_drop(true);
@@ -333,7 +333,7 @@ impl EnvRunner {
         Ok(String::from_utf8_lossy(&out.stdout).into_owned())
     }
 
-    /// `docker compose -p <project> --project-directory <dir> -f compose.yml -f caloud.override.yml <args>`
+    /// Info: (20261219 - Luphia) `docker compose -p <project> --project-directory <dir> -f compose.yml -f caloud.override.yml <args>`
     pub(crate) async fn compose(&self, env_id: &str, args: &[&str], timeout: Duration) -> anyhow::Result<String> {
         self.compose_env(env_id, args, timeout, &[]).await
     }
@@ -342,7 +342,7 @@ impl EnvRunner {
         self.compose_files(env_id, false, args, timeout, vars).await
     }
 
-    /// slot B 的檔案（ADR 0031）
+    /// Info: (20261219 - Luphia) slot B 的檔案（ADR 0031）
     fn files_b(&self, env_id: &str) -> (String, String) {
         let dir = self.dir.join(env_id);
         (
@@ -351,7 +351,7 @@ impl EnvRunner {
         )
     }
 
-    /// 目前執行中的 slot（ADR 0031）：`b` 或 `a`（沒有記錄）
+    /// Info: (20261219 - Luphia) 目前執行中的 slot（ADR 0031）：`b` 或 `a`（沒有記錄）
     pub(crate) fn slot_b_active(&self, env_id: &str) -> bool {
         std::fs::read_to_string(self.dir.join(env_id).join("slot")).is_ok_and(|s| s.trim() == "b")
     }
@@ -360,7 +360,7 @@ impl EnvRunner {
         let _ = std::fs::write(self.dir.join(env_id).join("slot"), if b { "b\n" } else { "a\n" });
     }
 
-    /// `docker compose -p <專案>-b … <args>`（slot B，ADR 0031）
+    /// Info: (20261219 - Luphia) `docker compose -p <專案>-b … <args>`（slot B，ADR 0031）
     async fn compose_b(&self, env_id: &str, args: &[&str], timeout: Duration, vars: &[EnvValue]) -> anyhow::Result<String> {
         let dir = self.dir.join(env_id).display().to_string();
         let project = sandbox::project_b(env_id);
@@ -370,12 +370,12 @@ impl EnvRunner {
         self.docker_env(&full, timeout, vars).await
     }
 
-    /// slot B 的檔案存在時（曾經切到 B）
+    /// Info: (20261219 - Luphia) slot B 的檔案存在時（曾經切到 B）
     fn has_slot_b(&self, env_id: &str) -> bool {
         std::path::Path::new(&self.files_b(env_id).0).exists()
     }
 
-    /// `next`：使用 `compose.next.yml`／`caloud.override.next.yml`（發布前任務，ADR 0021）
+    /// Info: (20261219 - Luphia) `next`：使用 `compose.next.yml`／`caloud.override.next.yml`（發布前任務，ADR 0021）
     fn files(&self, env_id: &str, next: bool) -> (String, String) {
         let dir = self.dir.join(env_id);
         let sfx = if next { ".next" } else { "" };
@@ -405,12 +405,12 @@ impl EnvRunner {
         self.docker_env(&full, timeout, vars).await
     }
 
-    /// 由控制面送來的部署；索引不可使用自我檢查保留的範圍
+    /// Info: (20261219 - Luphia) 由控制面送來的部署；索引不可使用自我檢查保留的範圍
     pub async fn deploy(&self, env: &EnvSpec) -> AgentMsg {
         self.deploy_with(env, None).await
     }
 
-    /// 同 [`deploy`](Self::deploy)，並把階段與 log 送到 `tx`（ADR 0018）
+    /// Info: (20261219 - Luphia) 同 [`deploy`](Self::deploy)，並把階段與 log 送到 `tx`（ADR 0018）
     pub async fn deploy_with(&self, env: &EnvSpec, tx: Option<&UnboundedSender<AgentMsg>>) -> AgentMsg {
         if env.subnet_index > sandbox::MAX_ALLOC_INDEX {
             return status(&env.id, "failed", Some("網段索引超出範圍。".into()), vec![]);
@@ -428,7 +428,7 @@ impl EnvRunner {
         }
         let lock = self.lock(&env.id);
         let _guard = lock.lock().await;
-        // ADR 0039：環境又被派回這個節點，不再是殘留
+        // Info: (20261219 - Luphia) ADR 0039：環境又被派回這個節點，不再是殘留
         let _ = tokio::fs::remove_file(self.fenced_marker(&env.id)).await;
         let stage = |s: &str| {
             if let Some(tx) = tx {
@@ -443,7 +443,7 @@ impl EnvRunner {
         };
         let secrets: Vec<String> = env.vars.iter().map(|v| v.value.clone()).collect();
         let (compose, built) = match &env.source {
-            // ADR 0049：遷移時沿用搬過來的建置映像，原本建置的服務照樣注入變數
+            // Info: (20261219 - Luphia) ADR 0049：遷移時沿用搬過來的建置映像，原本建置的服務照樣注入變數
             None => (env.compose.clone(), env.prebuilt.clone()),
             Some(src) => match self.build_source(env, src, tx, &stage).await {
                 Ok(c) => c,
@@ -455,11 +455,11 @@ impl EnvRunner {
                 }
             },
         };
-        // ADR 0019：用戶變數只注入從儲存庫建置的服務；ADR 0023：平臺變數也一樣
+        // Info: (20261219 - Luphia) ADR 0019：用戶變數只注入從儲存庫建置的服務；ADR 0023：平臺變數也一樣
         let names = inject_names(env);
         let built_names = built.clone();
         let inject: Vec<(String, Vec<String>)> = built.into_iter().map(|s| (s, names.clone())).collect();
-        // ADR 0021：發布前任務以新設定執行，成功才切換；失敗時舊版繼續執行
+        // Info: (20261219 - Luphia) ADR 0021：發布前任務以新設定執行，成功才切換；失敗時舊版繼續執行
         if env.source.is_some() && !env.release.is_empty() {
             stage("release");
             let mut log = Log::new(tx, &env.id, "release").masking(&secrets);
@@ -468,7 +468,7 @@ impl EnvRunner {
                 self.run_release(env, true, &mut log).await
             }
             .await;
-            // 成功後由 try_deploy 寫入正式檔；next 檔不再需要
+            // Info: (20261219 - Luphia) 成功後由 try_deploy 寫入正式檔；next 檔不再需要
             let (c, o) = self.files(&env.id, true);
             let _ = tokio::fs::remove_file(c).await;
             let _ = tokio::fs::remove_file(o).await;
@@ -481,7 +481,7 @@ impl EnvRunner {
             stage("start");
         }
         self.send_usage(tx, "deploy", &env.id, &env.id);
-        // ADR 0031：藍綠只在已有執行中的環境、且有建置的服務時
+        // Info: (20261219 - Luphia) ADR 0031：藍綠只在已有執行中的環境、且有建置的服務時
         let blue_green =
             env.strategy == STRATEGY_BLUE_GREEN && !built_names.is_empty() && self.dir.join(&env.id).join("compose.yml").exists();
         let res = if blue_green {
@@ -505,7 +505,7 @@ impl EnvRunner {
         }
     }
 
-    /// fetch → build；回傳改寫成 image 的 compose
+    /// Info: (20261219 - Luphia) fetch → build；回傳改寫成 image 的 compose
     async fn build_source(
         &self,
         env: &EnvSpec,
@@ -516,7 +516,7 @@ impl EnvRunner {
         self.build_source_with(env, src, tx, stage, None).await
     }
 
-    /// `verify`：驗證 ID；log 改送 `VerifyLog`，原始碼保留給之後的階段（ADR 0020）
+    /// Info: (20261219 - Luphia) `verify`：驗證 ID；log 改送 `VerifyLog`，原始碼保留給之後的階段（ADR 0020）
     pub(crate) async fn build_source_with(
         &self,
         env: &EnvSpec,
@@ -542,7 +542,7 @@ impl EnvRunner {
         let keep: Vec<String> = env.release.iter().map(|r| r.service.clone()).collect();
         let (mut jobs, compose) = build::plan(&env.compose, &repo, src, &env.id, &keep).map_err(|e| ("build", e))?;
         let mut log = Log::new(tx, &env.id, "build").for_verify(verify).masking(&secrets);
-        // ADR 0019：build args 的 `${NAME}` 以秘密變數內插
+        // Info: (20261219 - Luphia) ADR 0019：build args 的 `${NAME}` 以秘密變數內插
         let values: std::collections::HashMap<String, String> = env.vars.iter().map(|v| (v.name.clone(), v.value.clone())).collect();
         for j in &mut jobs {
             for (k, v) in &mut j.args {
@@ -555,7 +555,7 @@ impl EnvRunner {
                 }
                 *v = out;
             }
-            // ADR 0023：平臺變數作為 build arg（Dockerfile 沒有宣告 ARG 時不影響建置）
+            // Info: (20261219 - Luphia) ADR 0023：平臺變數作為 build arg（Dockerfile 沒有宣告 ARG 時不影響建置）
             for pv in &env.platform_vars {
                 if !j.args.iter().any(|(k, _)| k == &pv.name) {
                     j.args.push((pv.name.clone(), pv.value.clone()));
@@ -569,7 +569,7 @@ impl EnvRunner {
             let resolv = work.join("resolv.conf");
             tokio::fs::write(&resolv, sandbox::resolv_conf(&self.dns)).await?;
             for j in &jobs {
-                // ADR 0018 補充：空間不足時先說清楚，不讓 apt 等工具在建置中途報錯
+                // Info: (20261219 - Luphia) ADR 0018 補充：空間不足時先說清楚，不讓 apt 等工具在建置中途報錯
                 self.check_disk(&work).await?;
                 log.line(&format!("▶ 建置 {} → {}", j.service, j.tag));
                 let out = work.join("out");
@@ -602,7 +602,7 @@ impl EnvRunner {
         };
         let res = tokio::time::timeout(BUILD_TIMEOUT, job).await;
         self.add_usage(&env.id, started.elapsed());
-        // 逾時時 docker CLI 已被終止，建置容器要另外移除
+        // Info: (20261219 - Luphia) 逾時時 docker CLI 已被終止，建置容器要另外移除
         if res.is_err() {
             for j in &jobs {
                 let _ = self
@@ -612,7 +612,7 @@ impl EnvRunner {
         }
         if verify.is_none() {
             let _ = tokio::fs::remove_dir_all(&work).await;
-            // 部署環境的建置快取保留上限（驗證環境結束時整個銷毀）
+            // Info: (20261219 - Luphia) 部署環境的建置快取保留上限（驗證環境結束時整個銷毀）
             log.line(&format!("▶ 整理建置快取（每個環境最多 {} GB）", build::CACHE_KEEP_MB / 1024));
             let args = build::prune_command(&self.cache_source(&env.id), &self.buildkit_image, build::CACHE_KEEP_MB);
             let refs: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -646,7 +646,7 @@ impl EnvRunner {
                 }
             }
         };
-        // 先以 commit 取得；不支援時改取分支再比對
+        // Info: (20261219 - Luphia) 先以 commit 取得；不支援時改取分支再比對
         let fetched = match get(Some(src.commit.clone())).await {
             Ok(f) => f,
             Err(e) if src.git_ref.is_some() => {
@@ -665,7 +665,7 @@ impl EnvRunner {
         Ok(())
     }
 
-    /// 每個服務只保留最近的映像（ADR 0018）
+    /// Info: (20261219 - Luphia) 每個服務只保留最近的映像（ADR 0018）
     async fn prune_images(&self, env_id: &str) {
         let filter = format!("reference={}{env_id}/*", build::IMAGE_PREFIX);
         let Ok(out) = self
@@ -695,7 +695,7 @@ impl EnvRunner {
         inject: &[(String, Vec<String>)],
     ) -> anyhow::Result<Vec<EnvService>> {
         let mut services = self.prepare(env, compose_yaml, inject, false).await?;
-        // ADR 0031：先停後啟一律回到 slot A
+        // Info: (20261219 - Luphia) ADR 0031：先停後啟一律回到 slot A
         if self.has_slot_b(&env.id) {
             let _ = self.compose_b(&env.id, &["down", "--remove-orphans"], DEPLOY_TIMEOUT, &[]).await;
             self.set_slot(&env.id, false);
@@ -706,7 +706,7 @@ impl EnvRunner {
         Ok(services)
     }
 
-    /// ADR 0023：容器實際的映像；slot B 的服務以 B 專案為準（ADR 0031）
+    /// Info: (20261219 - Luphia) ADR 0023：容器實際的映像；slot B 的服務以 B 專案為準（ADR 0031）
     async fn fill_images(&self, env_id: &str, services: &mut [EnvService]) {
         let mut images = HashMap::new();
         if let Ok(out) = self
@@ -728,8 +728,8 @@ impl EnvRunner {
         }
     }
 
-    /// 藍綠（ADR 0031）：建置的服務在另一個 slot 啟動、探測成功後回報（控制面隨即切換路由），
-    /// 寬限後移除舊 slot。失敗時移除新 slot，舊版不受影響
+    /// Info: (20261219 - Luphia) 藍綠（ADR 0031）：建置的服務在另一個 slot 啟動、探測成功後回報（控制面隨即切換路由），
+    /// Info: (20261219 - Luphia) 寬限後移除舊 slot。失敗時移除新 slot，舊版不受影響
     async fn blue_green(
         &self,
         env: &EnvSpec,
@@ -768,7 +768,7 @@ impl EnvRunner {
                     .unwrap_or_default();
                 log.line(&format!("等待 {} 在 {ip}:{} 接受連線", env.public_service, env.public_port));
                 match &self.smoke_target {
-                    // 測試用：探測替代的位址
+                    // Info: (20261219 - Luphia) 測試用：探測替代的位址
                     Some(addr) => {
                         let (h, p) = addr.rsplit_once(':').unwrap_or((addr, "80"));
                         probe_tcp(h, p.parse().unwrap_or(80), self.switch_probe).await?
@@ -800,7 +800,7 @@ impl EnvRunner {
         self.set_slot(&env.id, to_b);
         log.line(&format!("✓ 新版已就緒，切換路由；{} 秒後移除舊 slot", self.switch_grace.as_secs()));
         self.fill_images(&env.id, &mut services).await;
-        // 回報後（路由切換）再移除舊 slot；排在這次部署的鎖之後，下一個操作之前
+        // Info: (20261219 - Luphia) 回報後（路由切換）再移除舊 slot；排在這次部署的鎖之後，下一個操作之前
         let runner = self.clone();
         let id = env.id.clone();
         let old: Vec<String> = built.to_vec();
@@ -808,7 +808,7 @@ impl EnvRunner {
         tokio::spawn(async move {
             tokio::time::sleep(runner.switch_grace).await;
             let _guard = lock.lock().await;
-            // 期間又部署過（slot 已改變）就不動
+            // Info: (20261219 - Luphia) 期間又部署過（slot 已改變）就不動
             if runner.slot_b_active(&id) != to_b {
                 return;
             }
@@ -823,7 +823,7 @@ impl EnvRunner {
         Ok(services)
     }
 
-    /// 送出建置用量（ADR 0021）
+    /// Info: (20261219 - Luphia) 送出建置用量（ADR 0021）
     pub(crate) fn send_usage(&self, tx: Option<&UnboundedSender<AgentMsg>>, kind: &str, env_id: &str, id: &str) {
         let secs = self.take_usage(env_id);
         if let (Some(tx), true) = (tx, secs > 0) {
@@ -835,7 +835,7 @@ impl EnvRunner {
         }
     }
 
-    /// 發布前任務：`docker compose run --rm -T <service> [sh -c <command>]`，逾時 10 分鐘（ADR 0021）
+    /// Info: (20261219 - Luphia) 發布前任務：`docker compose run --rm -T <service> [sh -c <command>]`，逾時 10 分鐘（ADR 0021）
     pub(crate) async fn run_release(&self, env: &EnvSpec, next: bool, log: &mut Log<'_>) -> anyhow::Result<()> {
         let dir = self.dir.join(&env.id);
         let project = sandbox::project(&env.id);
@@ -864,7 +864,7 @@ impl EnvRunner {
         Ok(())
     }
 
-    /// 檢查並寫入 compose、override、resolv.conf；`next` 時寫到 `*.next.yml`
+    /// Info: (20261219 - Luphia) 檢查並寫入 compose、override、resolv.conf；`next` 時寫到 `*.next.yml`
     async fn prepare(
         &self,
         env: &EnvSpec,
@@ -875,7 +875,7 @@ impl EnvRunner {
         self.prepare_files(env, compose_yaml, inject, next, None).await
     }
 
-    /// slot B（ADR 0031）：寫入 `compose.b.yml`、`caloud.override.b.yml`
+    /// Info: (20261219 - Luphia) slot B（ADR 0031）：寫入 `compose.b.yml`、`caloud.override.b.yml`
     async fn prepare_slot(
         &self,
         env: &EnvSpec,
@@ -894,13 +894,13 @@ impl EnvRunner {
         next: bool,
         slot_b: Option<&[String]>,
     ) -> anyhow::Result<Vec<EnvService>> {
-        // 控制面已檢查過；agent 再以同一份平臺政策檢查一次（docs/07）
+        // Info: (20261219 - Luphia) 控制面已檢查過；agent 再以同一份平臺政策檢查一次（docs/07）
         let compose = validate_with(compose_yaml, Policy::platform(0)).map_err(|e| anyhow::anyhow!("{e}"))?;
         if !compose.services.contains(&env.public_service) {
             anyhow::bail!("compose 中沒有服務 `{}`", env.public_service);
         }
         let net = EnvNet::new(env.subnet_index).ok_or_else(|| anyhow::anyhow!("網段索引超出範圍"))?;
-        // ADR 0025：控制面依專案上限決定的各服務資源
+        // Info: (20261219 - Luphia) ADR 0025：控制面依專案上限決定的各服務資源
         let mut per: Vec<(String, Limits)> = env
             .limits
             .iter()
@@ -916,7 +916,7 @@ impl EnvRunner {
                 )
             })
             .collect();
-        // ADR 0047：分到卡、但沒有列在 limits 的 GPU 服務
+        // Info: (20261219 - Luphia) ADR 0047：分到卡、但沒有列在 limits 的 GPU 服務
         let missing: Vec<_> = env.gpus.iter().filter(|g| !per.iter().any(|(s, _)| *s == g.service)).collect();
         for g in missing {
             per.push((
@@ -952,13 +952,13 @@ impl EnvRunner {
             .collect())
     }
 
-    /// 停止並刪除環境與其 volume
-    /// 殘留標記：內容為停止時間（Unix 秒），ADR 0039
+    /// Info: (20261219 - Luphia) 停止並刪除環境與其 volume
+    /// Info: (20261219 - Luphia) 殘留標記：內容為停止時間（Unix 秒），ADR 0039
     fn fenced_marker(&self, env_id: &str) -> PathBuf {
         self.dir.join(env_id).join("fenced")
     }
 
-    /// 節點上有 compose 檔的環境
+    /// Info: (20261219 - Luphia) 節點上有 compose 檔的環境
     async fn local_envs(&self) -> Vec<String> {
         let mut out = Vec::new();
         if let Ok(mut rd) = tokio::fs::read_dir(&self.dir).await {
@@ -973,8 +973,8 @@ impl EnvRunner {
         out
     }
 
-    /// FR-OPS-21：停止不在 `keep` 清單內的環境（已搬到其他節點，或控制面已沒有紀錄），保留 volume 並記下時間。
-    /// 進行中的驗證不動。回傳目前所有殘留環境
+    /// Info: (20261219 - Luphia) FR-OPS-21：停止不在 `keep` 清單內的環境（已搬到其他節點，或控制面已沒有紀錄），保留 volume 並記下時間。
+    /// Info: (20261219 - Luphia) 進行中的驗證不動。回傳目前所有殘留環境
     pub async fn fence(&self, keep: &[String]) -> Vec<Orphan> {
         for id in self.local_envs().await {
             if keep.contains(&id)
@@ -988,7 +988,7 @@ impl EnvRunner {
         self.orphans().await
     }
 
-    /// 停止一個不再屬於這個節點的環境並記下時間；沒停成功就不標記，下次連線再試
+    /// Info: (20261219 - Luphia) 停止一個不再屬於這個節點的環境並記下時間；沒停成功就不標記，下次連線再試
     async fn fence_one(&self, id: &str) {
         let lock = self.lock(id);
         let _guard = lock.lock().await;
@@ -1005,7 +1005,7 @@ impl EnvRunner {
         }
     }
 
-    /// FR-OPS-22：環境已遷移到其他節點（ADR 0048）：停止並標為殘留環境（保留 volume），回傳目前所有殘留環境
+    /// Info: (20261219 - Luphia) FR-OPS-22：環境已遷移到其他節點（ADR 0048）：停止並標為殘留環境（保留 volume），回傳目前所有殘留環境
     pub async fn release(&self, env_id: &str) -> Vec<Orphan> {
         if valid_env_id(env_id)
             && tokio::fs::try_exists(self.dir.join(env_id).join("compose.yml"))
@@ -1018,7 +1018,7 @@ impl EnvRunner {
         self.orphans().await
     }
 
-    /// 目前的殘留環境與停止時間
+    /// Info: (20261219 - Luphia) 目前的殘留環境與停止時間
     pub async fn orphans(&self) -> Vec<Orphan> {
         let mut out = Vec::new();
         for id in self.local_envs().await {
@@ -1032,7 +1032,7 @@ impl EnvRunner {
         out
     }
 
-    /// 刪除停止超過 7 天的殘留環境（含 volume）；回傳（是否有刪除、剩下的殘留）
+    /// Info: (20261219 - Luphia) 刪除停止超過 7 天的殘留環境（含 volume）；回傳（是否有刪除、剩下的殘留）
     pub async fn purge_orphans(&self, now: i64) -> (bool, Vec<Orphan>) {
         let mut removed = false;
         for o in self.orphans().await {
@@ -1045,12 +1045,12 @@ impl EnvRunner {
         (removed, self.orphans().await)
     }
 
-    /// 暫停（ADR 0026）：停止容器，保留容器與 volume
+    /// Info: (20261219 - Luphia) 暫停（ADR 0026）：停止容器，保留容器與 volume
     pub async fn stop(&self, env_id: &str) -> AgentMsg {
         self.stop_start(env_id, true).await
     }
 
-    /// 恢復（ADR 0026）：以原容器啟動，不重建
+    /// Info: (20261219 - Luphia) 恢復（ADR 0026）：以原容器啟動，不重建
     pub async fn start(&self, env_id: &str) -> AgentMsg {
         self.stop_start(env_id, false).await
     }
@@ -1070,7 +1070,7 @@ impl EnvRunner {
         }
         let verb = if stop { "stop" } else { "start" };
         let mut res = self.compose(env_id, &[verb], DEPLOY_TIMEOUT).await;
-        // ADR 0031：slot B 的建置服務也一起停止、啟動
+        // Info: (20261219 - Luphia) ADR 0031：slot B 的建置服務也一起停止、啟動
         if res.is_ok() && self.slot_b_active(env_id) {
             res = self.compose_b(env_id, &[verb], DEPLOY_TIMEOUT, &[]).await;
         }
@@ -1087,7 +1087,7 @@ impl EnvRunner {
         let lock = self.lock(env_id);
         let _guard = lock.lock().await;
         let dir = self.dir.join(env_id);
-        // ADR 0031：slot B 先移除（volume 屬於主專案，主專案 down -v 時刪除）
+        // Info: (20261219 - Luphia) ADR 0031：slot B 先移除（volume 屬於主專案，主專案 down -v 時刪除）
         if self.has_slot_b(env_id) {
             let _ = self.compose_b(env_id, &["down", "--remove-orphans"], DEPLOY_TIMEOUT, &[]).await;
         }
@@ -1102,7 +1102,7 @@ impl EnvRunner {
             Ok(_) => {
                 let _ = tokio::fs::remove_dir_all(&dir).await;
                 let _ = tokio::fs::remove_dir_all(self.builds_dir(env_id)).await;
-                // 平臺建置的映像與建置快取（ADR 0018）
+                // Info: (20261219 - Luphia) 平臺建置的映像與建置快取（ADR 0018）
                 let filter = format!("reference={}{env_id}/*", build::IMAGE_PREFIX);
                 if let Ok(ids) = self
                     .docker(&["image", "ls", "-q", "--filter", &filter], Duration::from_secs(30))
@@ -1122,7 +1122,7 @@ impl EnvRunner {
     }
 }
 
-/// 藍綠：等新 slot 的服務接受 TCP 連線（ADR 0031）
+/// Info: (20261219 - Luphia) 藍綠：等新 slot 的服務接受 TCP 連線（ADR 0031）
 async fn probe_tcp(ip: &str, port: u16, within: Duration) -> anyhow::Result<()> {
     let deadline = tokio::time::Instant::now() + within;
     loop {
@@ -1146,7 +1146,7 @@ async fn set_mode(p: &std::path::Path, mode: u32) {
     let _ = (p, mode);
 }
 
-/// GPU 服務分到的卡與配置量（FR-ENV-21，ADR 0047）
+/// Info: (20261219 - Luphia) GPU 服務分到的卡與配置量（FR-ENV-21，ADR 0047）
 fn gpu_of(env: &EnvSpec, service: &str) -> Option<(u32, u64)> {
     env.gpus.iter().find(|g| g.service == service).map(|g| (g.index, g.memory_mb))
 }
@@ -1155,7 +1155,7 @@ fn gpu_of(env: &EnvSpec, service: &str) -> Option<(u32, u64)> {
 mod tests {
     use super::*;
 
-    /// 替身 docker：記錄參數；compose 的 up 在 compose.yml 含 fail 時失敗
+    /// Info: (20261219 - Luphia) 替身 docker：記錄參數；compose 的 up 在 compose.yml 含 fail 時失敗
     #[cfg(unix)]
     pub(crate) fn fake_docker(dir: &std::path::Path, extra: &str) -> String {
         use std::os::unix::fs::PermissionsExt;
@@ -1173,7 +1173,7 @@ mod tests {
         p.display().to_string()
     }
 
-    // ADR 0018 補充：agent 啟動時清除中斷的驗證、沒有環境的建置快取與映像；保留現有環境的
+    // Info: (20261219 - Luphia) ADR 0018 補充：agent 啟動時清除中斷的驗證、沒有環境的建置快取與映像；保留現有環境的
     #[cfg(unix)]
     #[tokio::test]
     async fn cleans_up_interrupted_verifications_and_orphans() {
@@ -1200,7 +1200,7 @@ mod tests {
             "{log}"
         );
 
-        // 工作目錄：快取改用目錄；舊的 volume 一律移除，沒有環境的快取目錄也移除
+        // Info: (20261219 - Luphia) 工作目錄：快取改用目錄；舊的 volume 一律移除，沒有環境的快取目錄也移除
         let mut w = EnvRunner::new(fake_docker(&base.join("w"), extra), base.join("state2"), vec![]);
         w.work_dir = Some(base.join("work"));
         std::fs::create_dir_all(w.dir.join("live1234")).unwrap();
@@ -1219,7 +1219,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&base);
     }
 
-    // ADR 0023：`docker compose ps --format json` 的兩種格式
+    // Info: (20261219 - Luphia) ADR 0023：`docker compose ps --format json` 的兩種格式
     #[test]
     fn parses_container_images() {
         let lines = "{\"Service\":\"web\",\"Image\":\"caloud-env/k1/web:98b705d01234\"}\n{\"Service\":\"db\",\"Image\":\"postgres:16\"}\nnot json\n";
@@ -1230,7 +1230,7 @@ mod tests {
         assert_eq!((arr.len(), arr["web"].as_str()), (1, "x:1"));
     }
 
-    // FR-OPS-13、ADR 0015
+    // Info: (20261219 - Luphia) FR-OPS-13、ADR 0015
     #[cfg(unix)]
     #[tokio::test]
     async fn deploys_and_destroys_environment() {
@@ -1286,7 +1286,7 @@ mod tests {
             "{log}"
         );
 
-        // 拒絕：保留的探測索引、違反平臺政策、build、ID 格式
+        // Info: (20261219 - Luphia) 拒絕：保留的探測索引、違反平臺政策、build、ID 格式
         for (compose, idx) in [
             (ok, 4094),
             ("services:\n  web:\n    image: x\n    privileged: true\n", 1),
@@ -1300,7 +1300,7 @@ mod tests {
         let mut bad = spec(ok, 1);
         bad.id = "../etc".into();
         assert!(matches!(r.deploy(&bad).await, AgentMsg::EnvStatus { status, .. } if status == "failed"));
-        // docker 失敗時回報錯誤
+        // Info: (20261219 - Luphia) docker 失敗時回報錯誤
         match r.deploy(&spec("services:\n  web:\n    image: fail:1\n", 2)).await {
             AgentMsg::EnvStatus { status, error, .. } => {
                 assert_eq!(status, "failed");
@@ -1320,7 +1320,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&base);
     }
 
-    // FR-ENV-12、ADR 0018：fetch → build（gVisor BuildKit）→ start，回報階段與 log
+    // Info: (20261219 - Luphia) FR-ENV-12、ADR 0018：fetch → build（gVisor BuildKit）→ start，回報階段與 log
     #[cfg(unix)]
     #[tokio::test]
     async fn deploys_from_source_with_stages_and_logs() {
@@ -1341,7 +1341,7 @@ mod tests {
         )
         .unwrap();
         std::fs::set_permissions(&git, std::fs::Permissions::from_mode(0o755)).unwrap();
-        // 建置失敗：buildctl 輸出含 boom
+        // Info: (20261219 - Luphia) 建置失敗：buildctl 輸出含 boom
         let docker = fake_docker(
             &base,
             "case \"$*\" in *buildctl-daemonless*) echo '#5 RUN make'; echo \"#6 token=$SESSION_SECRET arg=$(echo \"$*\" | grep -o 'build-arg:A=[^ ]*')\"; case \"$*\" in *fail-me*) echo 'boom' >&2; exit 1;; esac;; esac\ncase \"$*\" in *' up '*) echo \"UPENV S=$SESSION_SECRET D=$CALOUD_DB_PASSWORD\" >> '{log}'; echo \"PLATFORM C=$CALOUD_COMMIT\" >> '{log}';; esac".replace("{log}", &base.join("docker.log").display().to_string()).as_str(),
@@ -1420,7 +1420,7 @@ mod tests {
             "{log}"
         );
         assert!(log.contains("load -i"));
-        // ADR 0019：build arg 內插；值經行程環境給 compose；log 遮蔽；override 只列名稱
+        // Info: (20261219 - Luphia) ADR 0019：build arg 內插；值經行程環境給 compose；log 遮蔽；override 只列名稱
         assert!(log.contains("--opt build-arg:A=https://x.example --opt build-arg:B="), "{log}");
         assert!(logs.iter().any(|l| l.contains("未設定的變數 `NOPE`")), "{logs:?}");
         assert!(logs.iter().any(|l| l.contains("token= arg=build-arg:A=***")), "{logs:?}");
@@ -1432,7 +1432,7 @@ mod tests {
             ov["services"]["web"]["environment"],
             serde_yaml::from_str::<serde_yaml::Value>("[SESSION_SECRET, NEXT_PUBLIC_X, CALOUD_COMMIT]").unwrap()
         );
-        // ADR 0023：平臺變數作為 build arg 與執行期變數，不遮蔽
+        // Info: (20261219 - Luphia) ADR 0023：平臺變數作為 build arg 與執行期變數，不遮蔽
         assert!(
             log.contains("--opt build-arg:CALOUD_COMMIT=98b705d0123456789abcdef0123456789abcdef0"),
             "{log}"
@@ -1444,7 +1444,7 @@ mod tests {
             assert!(!t.contains("s3cr3t") && !t.contains("dbpass"), "{f}");
         }
         assert!(!format!("{spec:?}").contains("s3cr3t"));
-        // 權杖只經環境變數給 git，不在參數中
+        // Info: (20261219 - Luphia) 權杖只經環境變數給 git，不在參數中
         let glog = std::fs::read_to_string(base.join("git.log")).unwrap();
         assert!(glog
             .contains("fetch -q --depth 1 --no-tags https://github.com/a/b 98b705d0123456789abcdef0123456789abcdef0 [auth=AUTHORIZATION"));
@@ -1452,7 +1452,7 @@ mod tests {
         assert!(!base.join("state/builds/k2m9xq7a").exists(), "原始碼建置後清除");
         assert!(!format!("{:?}", spec.source).contains("c2VjcmV0"));
 
-        // ADR 0031：藍綠——第二次部署在 slot B 啟動、回報 B 的 IP、寬限後移除 slot A 的建置服務
+        // Info: (20261219 - Luphia) ADR 0031：藍綠——第二次部署在 slot B 啟動、回報 B 的 IP、寬限後移除 slot A 的建置服務
         r.switch_grace = Duration::ZERO;
         spec.strategy = STRATEGY_BLUE_GREEN.into();
         let _ = std::fs::write(base.join("docker.log"), "");
@@ -1478,7 +1478,7 @@ mod tests {
         let b: serde_yaml::Value =
             serde_yaml::from_str(&std::fs::read_to_string(base.join("state/envs/k2m9xq7a/compose.b.yml")).unwrap()).unwrap();
         assert!(b["services"].get("db").is_none() && b["services"].get("web").is_some());
-        // 再一次：回到 slot A，只 up 建置的服務，之後 slot B down
+        // Info: (20261219 - Luphia) 再一次：回到 slot A，只 up 建置的服務，之後 slot B down
         let _ = std::fs::write(base.join("docker.log"), "");
         assert_eq!(ip_of(&r.deploy_with(&spec, None).await), "10.240.5.10");
         tokio::time::sleep(Duration::from_millis(300)).await;
@@ -1489,7 +1489,7 @@ mod tests {
             "{log}"
         );
         assert_eq!(std::fs::read_to_string(base.join("state/envs/k2m9xq7a/slot")).unwrap().trim(), "a");
-        // 新版沒有接受連線：移除新 slot，slot 不變，回報 start 失敗
+        // Info: (20261219 - Luphia) 新版沒有接受連線：移除新 slot，slot 不變，回報 start 失敗
         r.switch_probe = Duration::from_millis(200);
         spec.public_port = 1;
         let _ = std::fs::write(base.join("docker.log"), "");
@@ -1506,7 +1506,7 @@ mod tests {
         spec.public_port = 0;
         spec.strategy = String::new();
 
-        // 建置失敗：回報失敗階段與最後幾行 log，不動到 compose
+        // Info: (20261219 - Luphia) 建置失敗：回報失敗階段與最後幾行 log，不動到 compose
         spec.compose = "services:\n  web:\n    build: {context: ./app, args: {X: fail-me}}\n".into();
         match r.deploy_with(&spec, None).await {
             AgentMsg::EnvStatus { status, stage, error, .. } => {
@@ -1515,7 +1515,7 @@ mod tests {
             }
             m => panic!("{m:?}"),
         }
-        // 版本不符
+        // Info: (20261219 - Luphia) 版本不符
         spec.source.as_mut().unwrap().commit = "1111111111111111111111111111111111111111".into();
         match r.deploy_with(&spec, None).await {
             AgentMsg::EnvStatus { stage, error, .. } => {
@@ -1527,7 +1527,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&base);
     }
 
-    // ADR 0021：發布前任務以 next 設定執行，成功才 up；失敗時不動到正在執行的版本
+    // Info: (20261219 - Luphia) ADR 0021：發布前任務以 next 設定執行，成功才 up；失敗時不動到正在執行的版本
     #[cfg(unix)]
     #[tokio::test]
     async fn release_runs_before_switch() {
@@ -1610,7 +1610,7 @@ mod tests {
         assert_eq!(stages, ["fetch", "build", "release", "start"]);
         assert!(lines.iter().any(|l| l == "migrating S=***"), "{lines:?}");
 
-        // 失敗：不 up、回報 release、正式檔不變
+        // Info: (20261219 - Luphia) 失敗：不 up、回報 release、正式檔不變
         std::fs::write(base.join("REL_FAIL"), "").unwrap();
         std::fs::write(base.join("docker.log"), "").unwrap();
         match r.deploy_with(&spec, None).await {

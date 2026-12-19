@@ -1,14 +1,14 @@
-//! 平臺子網域 ID 規則（FR-ENV-07，ADR 0010）。
+//! Info: (20261219 - Luphia) 平臺子網域 ID 規則（FR-ENV-07，ADR 0010）。
 //!
-//! ID 只含 `a-z0-9`、以字母開頭、同時含字母與數字；長度即環境種類。
-//! 產生在 `caloud_auth::new_subdomain_id`，是否已被使用或封鎖由服務層查詢。
+//! Info: (20261219 - Luphia) ID 只含 `a-z0-9`、以字母開頭、同時含字母與數字；長度即環境種類。
+//! Info: (20261219 - Luphia) 產生在 `caloud_auth::new_subdomain_id`，是否已被使用或封鎖由服務層查詢。
 use serde::{Deserialize, Serialize};
 
-/// ID 可用字元
+/// Info: (20261219 - Luphia) ID 可用字元
 pub const ALPHABET: &[u8] = b"abcdefghijklmnopqrstuvwxyz0123456789";
-/// 長度至少這麼長的保留字，連「包含」它的 ID 也排除；更短的只排除完全相同
+/// Info: (20261219 - Luphia) 長度至少這麼長的保留字，連「包含」它的 ID 也排除；更短的只排除完全相同
 pub const RESERVED_SUBSTRING_MIN: usize = 3;
-/// 後台可設定的 ID 長度範圍
+/// Info: (20261219 - Luphia) 後台可設定的 ID 長度範圍
 pub const LEN_RANGE: std::ops::RangeInclusive<usize> = 6..=32;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -35,7 +35,7 @@ impl EnvKind {
     }
 }
 
-/// 各環境的 ID 長度（預設 8／12／16）
+/// Info: (20261219 - Luphia) 各環境的 ID 長度（預設 8／12／16）
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct IdLengths {
     pub production: usize,
@@ -62,7 +62,7 @@ impl IdLengths {
         }
     }
 
-    /// 長度須在範圍內且彼此不同（長度就是環境種類）
+    /// Info: (20261219 - Luphia) 長度須在範圍內且彼此不同（長度就是環境種類）
     pub fn check(&self) -> Result<(), String> {
         for k in EnvKind::ALL {
             if !LEN_RANGE.contains(&self.get(k)) {
@@ -80,7 +80,7 @@ impl IdLengths {
         Ok(())
     }
 
-    /// 由長度反推環境種類
+    /// Info: (20261219 - Luphia) 由長度反推環境種類
     pub fn kind_of(&self, id: &str) -> Option<EnvKind> {
         EnvKind::ALL.into_iter().find(|k| self.get(*k) == id.len())
     }
@@ -89,7 +89,7 @@ impl IdLengths {
 #[derive(Debug, Clone, Default)]
 pub struct IdRules {
     pub lengths: IdLengths,
-    /// 保留字（小寫）
+    /// Info: (20261219 - Luphia) 保留字（小寫）
     pub reserved: Vec<String>,
 }
 
@@ -107,7 +107,7 @@ pub enum IdError {
     Reserved(String),
 }
 
-/// FR-ENV-07：檢查 ID 是否符合規則（不含「是否已被使用」）
+/// Info: (20261219 - Luphia) FR-ENV-07：檢查 ID 是否符合規則（不含「是否已被使用」）
 pub fn validate_id(id: &str, kind: EnvKind, rules: &IdRules) -> Result<(), IdError> {
     let expected = rules.lengths.get(kind);
     if id.len() != expected {
@@ -130,7 +130,7 @@ pub fn validate_id(id: &str, kind: EnvKind, rules: &IdRules) -> Result<(), IdErr
     Ok(())
 }
 
-/// FR-ENV-07、FR-DOM-16：名稱撞到的保留字。長度至少 `RESERVED_SUBSTRING_MIN` 的保留字「包含」即算，更短的只算完全相同
+/// Info: (20261219 - Luphia) FR-ENV-07、FR-DOM-16：名稱撞到的保留字。長度至少 `RESERVED_SUBSTRING_MIN` 的保留字「包含」即算，更短的只算完全相同
 pub fn reserved_hit<'a>(name: &str, reserved: &'a [String]) -> Option<&'a str> {
     reserved
         .iter()
@@ -144,11 +144,11 @@ pub fn reserved_hit<'a>(name: &str, reserved: &'a [String]) -> Option<&'a str> {
         .map(String::as_str)
 }
 
-/// 平臺子網域的名稱包含這麼長的保留字就排除；更短的保留字只比對以 `-` 分隔的各段
+/// Info: (20261219 - Luphia) 平臺子網域的名稱包含這麼長的保留字就排除；更短的保留字只比對以 `-` 分隔的各段
 pub const CLAIM_SUBSTRING_MIN: usize = 6;
 
-/// FR-DOM-16：平臺子網域名稱撞到的保留字：等於保留字、以 `-` 分隔的任一段等於保留字，
-/// 或包含長度至少 `CLAIM_SUBSTRING_MIN` 的保留字（`app` 不擋 `happy`，`caloud` 擋 `mycaloud`）
+/// Info: (20261219 - Luphia) FR-DOM-16：平臺子網域名稱撞到的保留字：等於保留字、以 `-` 分隔的任一段等於保留字，
+/// Info: (20261219 - Luphia) 或包含長度至少 `CLAIM_SUBSTRING_MIN` 的保留字（`app` 不擋 `happy`，`caloud` 擋 `mycaloud`）
 pub fn claim_reserved_hit<'a>(name: &str, reserved: &'a [String]) -> Option<&'a str> {
     reserved
         .iter()
@@ -158,7 +158,7 @@ pub fn claim_reserved_hit<'a>(name: &str, reserved: &'a [String]) -> Option<&'a 
         .map(String::as_str)
 }
 
-/// FR-DOM-16：平臺子網域的名稱（一層）。1–63 字元的 `a-z0-9-`，不以 `-` 開頭或結尾，第 3、4 字元不是 `--`
+/// Info: (20261219 - Luphia) FR-DOM-16：平臺子網域的名稱（一層）。1–63 字元的 `a-z0-9-`，不以 `-` 開頭或結尾，第 3、4 字元不是 `--`
 pub fn check_claim_label(name: &str) -> Result<(), &'static str> {
     if name.is_empty() || name.len() > 63 {
         return Err("名稱需為 1–63 個字元。");
@@ -175,7 +175,7 @@ pub fn check_claim_label(name: &str) -> Result<(), &'static str> {
     Ok(())
 }
 
-/// 保留字格式：1–32 字元，`a-z0-9-`
+/// Info: (20261219 - Luphia) 保留字格式：1–32 字元，`a-z0-9-`
 pub fn valid_reserved_name(name: &str) -> bool {
     (1..=32).contains(&name.len()) && name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }
@@ -191,7 +191,7 @@ mod tests {
         }
     }
 
-    // FR-ENV-07
+    // Info: (20261219 - Luphia) FR-ENV-07
     #[test]
     fn validates_shape_and_reserved_words() {
         let r = rules();
@@ -210,11 +210,11 @@ mod tests {
             validate_id("x1app9zz", EnvKind::Production, &r),
             Err(IdError::Reserved("app".into()))
         );
-        // 短保留字只排除完全相同，不排除包含
+        // Info: (20261219 - Luphia) 短保留字只排除完全相同，不排除包含
         assert_eq!(validate_id("ww12ab34", EnvKind::Production, &r), Ok(()));
     }
 
-    // FR-DOM-16：平臺子網域名稱與保留字
+    // Info: (20261219 - Luphia) FR-DOM-16：平臺子網域名稱與保留字
     #[test]
     fn claim_labels_and_reserved_words() {
         assert_eq!(check_claim_label("a"), Ok(()));
@@ -240,7 +240,7 @@ mod tests {
         assert_eq!(claim_reserved_hit("mylogin", &r), None);
     }
 
-    // FR-ENV-07、FR-OPS-03
+    // Info: (20261219 - Luphia) FR-ENV-07、FR-OPS-03
     #[test]
     fn lengths_must_be_in_range_and_distinct() {
         assert!(IdLengths::default().check().is_ok());

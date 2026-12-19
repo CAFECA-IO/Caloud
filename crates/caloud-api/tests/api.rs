@@ -1,11 +1,11 @@
-//! API 整合測試（M1-14）：啟動真實 router，外部依賴以替身取代（docs/08-coding-standards.md §2）。
+//! Info: (20261219 - Luphia) API 整合測試（M1-14）：啟動真實 router，外部依賴以替身取代（docs/08-coding-standards.md §2）。
 //!
-//! - 模擬 CAFECA 錢包：`/.well-known/cafeca-configuration`、JSON-RPC `eth_call`、`/api/profile`
-//! - 模擬 DoH：`/dns-query`，TXT 紀錄由測試設定
-//! - 模擬 docker：`CALOUD_DOCKER_BIN` 指向替身腳本，記錄參數並可指定失敗
+//! Info: (20261219 - Luphia) - 模擬 CAFECA 錢包：`/.well-known/cafeca-configuration`、JSON-RPC `eth_call`、`/api/profile`
+//! Info: (20261219 - Luphia) - 模擬 DoH：`/dns-query`，TXT 紀錄由測試設定
+//! Info: (20261219 - Luphia) - 模擬 docker：`CALOUD_DOCKER_BIN` 指向替身腳本，記錄參數並可指定失敗
 //!
-//! 替身 RPC 只在「簽章 == 正確的 EIP-712 SignIn 雜湊」時回傳 ERC-1271 magic，
-//! 因此能驗證後端算出的雜湊與送出的參數都正確。
+//! Info: (20261219 - Luphia) 替身 RPC 只在「簽章 == 正確的 EIP-712 SignIn 雜湊」時回傳 ERC-1271 magic，
+//! Info: (20261219 - Luphia) 因此能驗證後端算出的雜湊與送出的參數都正確。
 #![forbid(unsafe_code)]
 
 use alloy_primitives::{Address, Bytes};
@@ -31,24 +31,24 @@ sol! {
 
 const CHAIN_ID: u64 = 8018;
 
-/// 竄改錢包回應的函式（測試失敗情境用）
+/// Info: (20261219 - Luphia) 竄改錢包回應的函式（測試失敗情境用）
 type Tamper = Box<dyn FnOnce(&mut SignInMessage, &mut u64) + Send>;
 
-// ───────────────────────── 替身：CAFECA 錢包 + DoH ─────────────────────────
+// Info: (20261219 - Luphia) ───────────────────────── 替身：CAFECA 錢包 + DoH ─────────────────────────
 
 #[derive(Clone, Default)]
 struct MockState {
     base: Arc<Mutex<String>>,
     txt: Arc<Mutex<HashMap<String, String>>>,
-    /// DoH 的 A 紀錄：主機名稱 → 位址（每行一個）
+    /// Info: (20261219 - Luphia) DoH 的 A 紀錄：主機名稱 → 位址（每行一個）
     a: Arc<Mutex<HashMap<String, String>>>,
-    /// 替身 Cloudflare 的 A／AAAA 記錄：(類型, 名稱, 內容)
+    /// Info: (20261219 - Luphia) 替身 Cloudflare 的 A／AAAA 記錄：(類型, 名稱, 內容)
     records: Arc<Mutex<Vec<(String, String, String)>>>,
-    /// 替身 Cloudflare 刪除記錄時回報失敗
+    /// Info: (20261219 - Luphia) 替身 Cloudflare 刪除記錄時回報失敗
     cf_delete_fails: Arc<Mutex<bool>>,
-    /// 替身 GitHub 收到的 Checks 與留言呼叫：(方法, 路徑, 內容)
+    /// Info: (20261219 - Luphia) 替身 GitHub 收到的 Checks 與留言呼叫：(方法, 路徑, 內容)
     gh: Arc<Mutex<Vec<(String, String, Value)>>>,
-    /// 替身 GitHub 收到的 Deployments 呼叫（ADR 0023）：(路徑, 內容)
+    /// Info: (20261219 - Luphia) 替身 GitHub 收到的 Deployments 呼叫（ADR 0023）：(路徑, 內容)
     deploys: Arc<Mutex<Vec<(String, Value)>>>,
 }
 
@@ -78,7 +78,7 @@ async fn spawn_mock() -> (String, MockState) {
                 Json(json!({ "jsonrpc": "2.0", "id": req["id"], "result": result }))
             }),
         )
-        // M7-36：故障的 RPC（HTTP 500、空內容）與節點錯誤
+        // Info: (20261219 - Luphia) M7-36：故障的 RPC（HTTP 500、空內容）與節點錯誤
         .route("/rpc-500", post(|| async { axum::http::StatusCode::INTERNAL_SERVER_ERROR }))
         .route(
             "/rpc-err",
@@ -91,7 +91,7 @@ async fn spawn_mock() -> (String, MockState) {
                 Json(json!({ "handle": format!("user_{}", &a[a.len() - 4..]) }))
             }),
         )
-        // 替身 Cloudflare API（ADR 0016）：權杖 cf-good 看得到 caloud.tw
+        // Info: (20261219 - Luphia) 替身 Cloudflare API（ADR 0016）：權杖 cf-good 看得到 caloud.tw
         .route(
             "/cf/zones",
             get(|h: axum::http::HeaderMap, Query(q): Query<HashMap<String, String>>| async move {
@@ -107,7 +107,7 @@ async fn spawn_mock() -> (String, MockState) {
                 Json(json!({ "success": true, "errors": [], "result": result }))
             }),
         )
-        // 替身 GitHub（ADR 0017）：App 5826601、安裝 42 屬於使用者 octo
+        // Info: (20261219 - Luphia) 替身 GitHub（ADR 0017）：App 5826601、安裝 42 屬於使用者 octo
         .route(
             "/gh/app",
             get(|h: axum::http::HeaderMap| async move {
@@ -122,7 +122,7 @@ async fn spawn_mock() -> (String, MockState) {
         .route(
             "/ghweb/login/oauth/access_token",
             post(|axum::extract::Form(f): axum::extract::Form<HashMap<String, String>>| async move {
-                // ADR 0027：good-code-b／good-code-c 是組織的其他成員
+                // Info: (20261219 - Luphia) ADR 0027：good-code-b／good-code-c 是組織的其他成員
                 let tok = match f.get("code").map(String::as_str) {
                     Some("good-code") => Some("user-tok"),
                     Some("good-code-b") => Some("user-tok-b"),
@@ -154,7 +154,7 @@ async fn spawn_mock() -> (String, MockState) {
                 Json(json!({ "login": if auth.ends_with("-b") { "bob" } else { "alice" } }))
             }),
         )
-        // ADR 0027：使用者在安裝中可存取的儲存庫
+        // Info: (20261219 - Luphia) ADR 0027：使用者在安裝中可存取的儲存庫
         .route(
             "/gh/user/installations/{id}/repositories",
             get(|h: axum::http::HeaderMap| async move {
@@ -181,7 +181,7 @@ async fn spawn_mock() -> (String, MockState) {
                     { "full_name": "CAFECA-IO/docs", "private": false, "default_branch": "trunk" } ] }))
             }),
         )
-        // Checks 與 PR 留言（ADR 0021）
+        // Info: (20261219 - Luphia) Checks 與 PR 留言（ADR 0021）
         .route(
             "/gh/repos/{o}/{r}/check-runs",
             post(|State(s): State<MockState>, uri: axum::http::Uri, Json(b): Json<Value>| async move {
@@ -210,7 +210,7 @@ async fn spawn_mock() -> (String, MockState) {
                 Json(json!({ "id": 9001 }))
             }),
         )
-        // Deployments（ADR 0023）
+        // Info: (20261219 - Luphia) Deployments（ADR 0023）
         .route(
             "/gh/repos/{o}/{r}/deployments",
             post(|State(s): State<MockState>, uri: axum::http::Uri, Json(b): Json<Value>| async move {
@@ -225,7 +225,7 @@ async fn spawn_mock() -> (String, MockState) {
                 (StatusCode::CREATED, Json(json!({ "id": 1 })))
             }),
         )
-        // TXT 寫入替身 DoH（同名多筆以換行分隔）
+        // Info: (20261219 - Luphia) TXT 寫入替身 DoH（同名多筆以換行分隔）
         .route(
             "/cf/zones/{zone}/dns_records",
             post(|State(s): State<MockState>, Json(b): Json<Value>| async move {
@@ -283,7 +283,7 @@ async fn spawn_mock() -> (String, MockState) {
                 if kind == "A" || kind == "AAAA" {
                     let answer: Vec<Value> = match kind.as_str() {
                         "A" => {
-                            // 萬用字元紀錄：`*.<上層>` 涵蓋沒有自己紀錄的名稱
+                            // Info: (20261219 - Luphia) 萬用字元紀錄：`*.<上層>` 涵蓋沒有自己紀錄的名稱
                             let a = s.a.lock().unwrap();
                             a.get(&name)
                                 .or_else(|| name.split_once('.').and_then(|(_, rest)| a.get(&format!("*.{rest}"))))
@@ -316,7 +316,7 @@ async fn spawn_mock() -> (String, MockState) {
     (base, st)
 }
 
-// ───────────────────────── 測試環境 ─────────────────────────
+// Info: (20261219 - Luphia) ───────────────────────── 測試環境 ─────────────────────────
 
 struct Env {
     base: String,
@@ -340,7 +340,7 @@ impl Env {
         let dir = std::env::temp_dir().join(format!("caloud-it-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
 
-        // 替身 docker：記錄每次呼叫；存在 fail 檔時以錯誤結束；ps 回傳一個容器
+        // Info: (20261219 - Luphia) 替身 docker：記錄每次呼叫；存在 fail 檔時以錯誤結束；ps 回傳一個容器
         let docker = dir.join("fake-docker.sh");
         std::fs::write(
             &docker,
@@ -372,7 +372,7 @@ impl Env {
             std::fs::set_permissions(&docker, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
 
-        // 替身 git：checkout 時把 gitrepo/ 的內容複製到工作目錄；網址含 missing 時失敗
+        // Info: (20261219 - Luphia) 替身 git：checkout 時把 gitrepo/ 的內容複製到工作目錄；網址含 missing 時失敗
         let git = dir.join("fake-git.sh");
         std::fs::write(
             &git,
@@ -398,14 +398,14 @@ impl Env {
         let cfg = Config {
             public_origin: origin.clone(),
             api_listen: addr.to_string(),
-            // 測試只啟動 API router；代理埠用正式值，讓保留連接埠（FR-APP-16）與正式環境一致
+            // Info: (20261219 - Luphia) 測試只啟動 API router；代理埠用正式值，讓保留連接埠（FR-APP-16）與正式環境一致
             http_listen: "0.0.0.0:80".into(),
             https_listen: "0.0.0.0:443".into(),
             cafeca_wallet: mock_base.clone(),
             cafeca_rpc: None,
             cafeca_rpc_fallbacks: vec![],
             data_dir: dir.join("data"),
-            // Pebble 測試（acme_issues_certificates_with_pebble）時才設定
+            // Info: (20261219 - Luphia) Pebble 測試（acme_issues_certificates_with_pebble）時才設定
             acme_email: std::env::var("PEBBLE_DIRECTORY").ok().map(|_| "ops@caloud.test".into()),
             acme_staging: true,
             acme_directory: std::env::var("PEBBLE_DIRECTORY").ok(),
@@ -422,7 +422,7 @@ impl Env {
             cloudflare_api: format!("{mock_base}/cf"),
             github_api: format!("{mock_base}/gh"),
             github_web: format!("{mock_base}/ghweb"),
-            // 測試的服務 IP 不存在；健康檢查另以單元測試驗證
+            // Info: (20261219 - Luphia) 測試的服務 IP 不存在；健康檢查另以單元測試驗證
             deploy_health_secs: 0,
             app_deploy_timeout_secs: 1800,
             staging_idle_secs: 7200,
@@ -470,7 +470,7 @@ impl Env {
         format!("{}{}", self.base, p)
     }
 
-    /// 組出錢包回應；`tamper` 用來製造各種失敗情境
+    /// Info: (20261219 - Luphia) 組出錢包回應；`tamper` 用來製造各種失敗情境
     async fn signin_response(&self, account: Address, tamper: impl FnOnce(&mut SignInMessage, &mut u64)) -> Value {
         let nonce: Value = self
             .http
@@ -500,13 +500,13 @@ impl Env {
             channel: String::new(),
         };
         let mut chain = CHAIN_ID;
-        let hash = caloud_auth::signin_hash(&msg, CHAIN_ID, account); // 以「正確」的內容簽署
+        let hash = caloud_auth::signin_hash(&msg, CHAIN_ID, account); // Info: (20261219 - Luphia) 以「正確」的內容簽署
         tamper(&mut msg, &mut chain);
         json!({ "v": 1, "type": "cafeca:auth", "account": account, "chainId": chain, "message": msg,
                 "signature": Bytes::from(hash.to_vec()), "claims": {} })
     }
 
-    /// 登入並回傳 session cookie
+    /// Info: (20261219 - Luphia) 登入並回傳 session cookie
     async fn login(&self, account: Address) -> (String, Value) {
         let body = self.signin_response(account, |_, _| {}).await;
         let res = self.http.post(self.url("/api/auth/login")).json(&body).send().await.unwrap();
@@ -554,7 +554,7 @@ fn acct(b: u8) -> Address {
     Address::repeat_byte(b)
 }
 
-/// 建立 super admin 與一位已核准的 member
+/// Info: (20261219 - Luphia) 建立 super admin 與一位已核准的 member
 async fn admin_and_member(env: &Env) -> (String, String) {
     let (admin, _) = env.login(acct(0xa1)).await;
     let (member, m) = env.login(acct(0xb2)).await;
@@ -570,9 +570,9 @@ async fn admin_and_member(env: &Env) -> (String, String) {
     (admin, member)
 }
 
-// ───────────────────────── 身分驗證 ─────────────────────────
+// Info: (20261219 - Luphia) ───────────────────────── 身分驗證 ─────────────────────────
 
-// FR-AUTH-01、FR-AUTH-03、FR-AUTH-04、FR-AUTH-05、FR-AUTH-07
+// Info: (20261219 - Luphia) FR-AUTH-01、FR-AUTH-03、FR-AUTH-04、FR-AUTH-05、FR-AUTH-07
 #[tokio::test]
 async fn first_login_is_super_admin_and_session_cookie_is_hardened() {
     let env = Env::new().await;
@@ -589,7 +589,7 @@ async fn first_login_is_super_admin_and_session_cookie_is_hardened() {
     let (_, second) = env.login(acct(0xb2)).await;
     assert_eq!(second["role"], "pending");
 
-    // DB 只存 token 雜湊
+    // Info: (20261219 - Luphia) DB 只存 token 雜湊
     let raw = cookie.split(';').next().unwrap().split('=').nth(1).unwrap().to_string();
     let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM sessions WHERE token_hash = ?")
         .bind(&raw)
@@ -599,7 +599,7 @@ async fn first_login_is_super_admin_and_session_cookie_is_hardened() {
     assert_eq!(n, 0);
 }
 
-// FR-AUTH-09（ADR 0030）：跨裝置 QR 登入——relay 綁定發起的瀏覽器、錢包回傳、一次性
+// Info: (20261219 - Luphia) FR-AUTH-09（ADR 0030）：跨裝置 QR 登入——relay 綁定發起的瀏覽器、錢包回傳、一次性
 #[tokio::test]
 async fn qr_login_relays_through_wallet() {
     let env = Env::new().await;
@@ -655,7 +655,7 @@ async fn qr_login_relays_through_wallet() {
     let w: Value = poll(Some(&relay)).await.unwrap().json().await.unwrap();
     assert_eq!(w["status"], "waiting");
 
-    // 錢包回傳：其他網站的 Origin 被擋；錢包網域可以；錯誤的 state 被忽略
+    // Info: (20261219 - Luphia) 錢包回傳：其他網站的 Origin 被擋；錢包網域可以；錯誤的 state 被忽略
     let mut body = env.sign_with(acct(0xc3), r["nonce"].as_str().unwrap(), |_, _| {});
     body["state"] = json!(id);
     let cb = |origin: &str, b: String| {
@@ -694,7 +694,7 @@ async fn qr_login_relays_through_wallet() {
     let (st, me) = env.call("GET", "/api/me", session.split(';').next().unwrap(), None).await;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(me["account"], format!("{:#x}", acct(0xc3)));
-    // 一次性：relay 與 nonce 都不能再用
+    // Info: (20261219 - Luphia) 一次性：relay 與 nonce 都不能再用
     assert_eq!(poll(Some(&relay)).await.unwrap().status(), StatusCode::NOT_FOUND);
     let again = env.http.post(env.url("/api/auth/login")).json(&body).send().await.unwrap();
     assert_eq!(again.status(), StatusCode::BAD_REQUEST);
@@ -704,7 +704,7 @@ async fn qr_login_relays_through_wallet() {
         .unwrap();
     assert!(audit.contains("via=qr"), "{audit}");
 
-    // 錢包拒絕 → 400
+    // Info: (20261219 - Luphia) 錢包拒絕 → 400
     let r2: reqwest::Response = env.http.post(env.url("/api/auth/relay")).send().await.unwrap();
     let relay2 = r2.headers()["set-cookie"].to_str().unwrap().split(';').next().unwrap().to_string();
     let id2 = r2.json::<Value>().await.unwrap()["id"].as_str().unwrap().to_string();
@@ -724,7 +724,7 @@ async fn qr_login_relays_through_wallet() {
     assert_eq!(rej.status(), StatusCode::BAD_REQUEST);
 }
 
-// FR-AUTH-01：網域、chainId、有效期、簽章任一不符都拒絕
+// Info: (20261219 - Luphia) FR-AUTH-01：網域、chainId、有效期、簽章任一不符都拒絕
 #[tokio::test]
 async fn login_rejects_tampered_responses() {
     let env = Env::new().await;
@@ -743,7 +743,7 @@ async fn login_rejects_tampered_responses() {
     assert_eq!(n, 0, "失敗的登入不可建立使用者");
 }
 
-// FR-AUTH-02：nonce 只能用一次
+// Info: (20261219 - Luphia) FR-AUTH-02：nonce 只能用一次
 #[tokio::test]
 async fn nonce_is_single_use() {
     let env = Env::new().await;
@@ -754,7 +754,7 @@ async fn nonce_is_single_use() {
     assert_eq!(replay.status(), StatusCode::BAD_REQUEST);
 }
 
-// FR-AUTH-06
+// Info: (20261219 - Luphia) FR-AUTH-06
 #[tokio::test]
 async fn logout_invalidates_session() {
     let env = Env::new().await;
@@ -764,9 +764,9 @@ async fn logout_invalidates_session() {
     assert_eq!(env.call("GET", "/api/me", &cookie, None).await.0, StatusCode::UNAUTHORIZED);
 }
 
-// ───────────────────────── 使用者與權限 ─────────────────────────
+// Info: (20261219 - Luphia) ───────────────────────── 使用者與權限 ─────────────────────────
 
-// FR-USER-01、FR-USER-02、FR-USER-04、NFR-SEC-02
+// Info: (20261219 - Luphia) FR-USER-01、FR-USER-02、FR-USER-04、NFR-SEC-02
 #[tokio::test]
 async fn role_rules_are_enforced() {
     let env = Env::new().await;
@@ -775,7 +775,7 @@ async fn role_rules_are_enforced() {
     let admin_acc = a["account"].as_str().unwrap().to_string();
     let pending_acc = p["account"].as_str().unwrap().to_string();
 
-    // pending 不能看使用者、不能建立資源
+    // Info: (20261219 - Luphia) pending 不能看使用者、不能建立資源
     assert_eq!(env.call("GET", "/api/users", &pending, None).await.0, StatusCode::FORBIDDEN);
     assert_eq!(
         env.call(
@@ -795,7 +795,7 @@ async fn role_rules_are_enforced() {
         StatusCode::FORBIDDEN
     );
 
-    // super admin 不可被變更、不可授予 super_admin、不可改自己
+    // Info: (20261219 - Luphia) super admin 不可被變更、不可授予 super_admin、不可改自己
     assert_eq!(
         env.call("PUT", &format!("/api/users/{admin_acc}"), &admin, Some(json!({ "role": "member" })))
             .await
@@ -814,7 +814,7 @@ async fn role_rules_are_enforced() {
         StatusCode::FORBIDDEN
     );
 
-    // super admin 授予 admin；admin 不能撤銷其他 admin
+    // Info: (20261219 - Luphia) super admin 授予 admin；admin 不能撤銷其他 admin
     let (st, u) = env
         .call(
             "PUT",
@@ -855,7 +855,7 @@ async fn role_rules_are_enforced() {
     assert_eq!(list.as_array().unwrap().len(), 3);
 }
 
-// FR-USER-03
+// Info: (20261219 - Luphia) FR-USER-03
 #[tokio::test]
 async fn disabling_user_revokes_sessions() {
     let env = Env::new().await;
@@ -868,7 +868,7 @@ async fn disabling_user_revokes_sessions() {
         StatusCode::OK
     );
     assert_eq!(env.call("GET", "/api/me", &other, None).await.0, StatusCode::UNAUTHORIZED);
-    // 停用者重新登入也被拒絕
+    // Info: (20261219 - Luphia) 停用者重新登入也被拒絕
     let body = env.signin_response(acct(0xb2), |_, _| {}).await;
     assert_eq!(
         env.http.post(env.url("/api/auth/login")).json(&body).send().await.unwrap().status(),
@@ -876,9 +876,9 @@ async fn disabling_user_revokes_sessions() {
     );
 }
 
-// ───────────────────────── App ─────────────────────────
+// Info: (20261219 - Luphia) ───────────────────────── App ─────────────────────────
 
-// FR-APP-02
+// Info: (20261219 - Luphia) FR-APP-02
 #[tokio::test]
 async fn unsafe_compose_is_rejected_with_reason() {
     let env = Env::new().await;
@@ -897,7 +897,7 @@ async fn unsafe_compose_is_rejected_with_reason() {
     assert!(env.docker_log().is_empty(), "不合規的 compose 不可呼叫 docker");
 }
 
-// FR-APP-01、FR-APP-03、FR-APP-05、FR-APP-06、FR-APP-07、FR-AUD-01
+// Info: (20261219 - Luphia) FR-APP-01、FR-APP-03、FR-APP-05、FR-APP-06、FR-APP-07、FR-AUD-01
 #[tokio::test]
 async fn app_lifecycle_runs_compose_with_isolated_project() {
     let env = Env::new().await;
@@ -915,7 +915,7 @@ async fn app_lifecycle_runs_compose_with_isolated_project() {
     assert!(log.contains(&format!("compose -p {project} --project-directory")), "{log}");
     assert!(log.contains("up -d --remove-orphans --wait"), "{log}");
 
-    // override 讓每個 service 加入 edge 網路並設 alias（FR-APP-07）
+    // Info: (20261219 - Luphia) override 讓每個 service 加入 edge 網路並設 alias（FR-APP-07）
     let ov = std::fs::read_to_string(env.dir.join("data/apps").join(&id).join("caloud.override.yml")).unwrap();
     assert!(
         ov.contains("caloud-edge-test") && ov.contains(&caloud_core::model_upstream_host(&id, "db")),
@@ -955,7 +955,7 @@ async fn app_lifecycle_runs_compose_with_isolated_project() {
     }
 }
 
-// FR-APP-03：部署失敗保存錯誤訊息
+// Info: (20261219 - Luphia) FR-APP-03：部署失敗保存錯誤訊息
 #[tokio::test]
 async fn failed_deploy_records_error() {
     let env = Env::new().await;
@@ -973,7 +973,7 @@ async fn failed_deploy_records_error() {
     assert!(app["last_error"].as_str().unwrap().contains("image pull failed"), "{app}");
 }
 
-// FR-APP-09：部署中 Caloud 重新啟動，啟動時把留在 deploying 的 App 改為 failed；其他狀態不變
+// Info: (20261219 - Luphia) FR-APP-09：部署中 Caloud 重新啟動，啟動時把留在 deploying 的 App 改為 failed；其他狀態不變
 #[tokio::test]
 async fn interrupted_deploy_is_failed_on_startup() {
     let env = Env::new().await;
@@ -992,10 +992,10 @@ async fn interrupted_deploy_is_failed_on_startup() {
         env.wait_app_status(&admin, &id, "running").await;
         ids.push(id);
     }
-    // 沒有中斷的部署時不改任何資料
+    // Info: (20261219 - Luphia) 沒有中斷的部署時不改任何資料
     assert_eq!(caloud_api::service::fail_interrupted_deploys(&env.db).await.unwrap(), 0);
 
-    // 模擬部署到一半程序結束：狀態停在 deploying，沒有背景任務會寫回結果
+    // Info: (20261219 - Luphia) 模擬部署到一半程序結束：狀態停在 deploying，沒有背景任務會寫回結果
     sqlx::query("UPDATE apps SET status = 'deploying', last_error = NULL, updated_at = 1 WHERE id = ?")
         .bind(&ids[0])
         .execute(&env.db)
@@ -1009,14 +1009,14 @@ async fn interrupted_deploy_is_failed_on_startup() {
     let fine = env.wait_app_status(&admin, &ids[1], "running").await;
     assert!(fine["last_error"].is_null(), "{fine}");
 
-    // 可再部署（02 狀態機：failed → deploy）
+    // Info: (20261219 - Luphia) 可再部署（02 狀態機：failed → deploy）
     let (st, _) = env.call("POST", &format!("/api/apps/{}/deploy", ids[0]), &admin, None).await;
     assert!(st.is_success(), "{st}");
     let again = env.wait_app_status(&admin, &ids[0], "running").await;
     assert!(again["last_error"].is_null(), "{again}");
 }
 
-// FR-APP-08（ADR 0036）：部署中再部署或更新回 409；停止會中止部署，之後不會被部署任務改回 running
+// Info: (20261219 - Luphia) FR-APP-08（ADR 0036）：部署中再部署或更新回 409；停止會中止部署，之後不會被部署任務改回 running
 #[tokio::test]
 async fn app_deploy_is_exclusive_and_stop_cancels() {
     let env = Env::new().await;
@@ -1042,7 +1042,7 @@ async fn app_deploy_is_exclusive_and_stop_cancels() {
         .await;
     assert_eq!(st, StatusCode::CONFLICT);
 
-    // 停止：中止部署任務並停止容器
+    // Info: (20261219 - Luphia) 停止：中止部署任務並停止容器
     let (st, _) = env.call("POST", &format!("/api/apps/{id}/stop"), &admin, None).await;
     assert_eq!(st, StatusCode::NO_CONTENT);
     std::fs::remove_file(env.dir.join("docker.hang")).unwrap();
@@ -1051,13 +1051,13 @@ async fn app_deploy_is_exclusive_and_stop_cancels() {
     assert_eq!(stopped["name"], "slow", "{stopped}");
     assert!(!env.state.app_deploys.cancel(&id), "部署任務應已移除");
 
-    // 停止後可以再部署
+    // Info: (20261219 - Luphia) 停止後可以再部署
     let (st, _) = env.call("POST", &format!("/api/apps/{id}/deploy"), &admin, None).await;
     assert_eq!(st, StatusCode::ACCEPTED);
     env.wait_app_status(&admin, &id, "running").await;
 }
 
-// FR-APP-17（ADR 0036）：部署輸出可以讀取；失敗訊息只取輸出最後幾行
+// Info: (20261219 - Luphia) FR-APP-17（ADR 0036）：部署輸出可以讀取；失敗訊息只取輸出最後幾行
 #[tokio::test]
 async fn app_deploy_output_is_kept() {
     let env = Env::new().await;
@@ -1084,7 +1084,7 @@ async fn app_deploy_output_is_kept() {
     let (st, _) = env.call("GET", &format!("/api/apps/{id}/logs?source=nope"), &admin, None).await;
     assert_eq!(st, StatusCode::BAD_REQUEST);
 
-    // 重新部署會覆寫部署輸出
+    // Info: (20261219 - Luphia) 重新部署會覆寫部署輸出
     std::fs::remove_file(env.dir.join("docker.fail")).unwrap();
     let (st, _) = env.call("POST", &format!("/api/apps/{id}/deploy"), &admin, None).await;
     assert_eq!(st, StatusCode::ACCEPTED);
@@ -1096,7 +1096,7 @@ async fn app_deploy_output_is_kept() {
     let (_, out) = env.call("GET", &format!("/api/apps/{id}/logs?source=deploy"), &admin, None).await;
     assert!(!out.as_str().unwrap().contains("image pull failed"), "{out}");
 
-    // FR-APP-19：系統服務的容器與結構化 log
+    // Info: (20261219 - Luphia) FR-APP-19：系統服務的容器與結構化 log
     let (st, lg) = env
         .call("GET", &format!("/api/apps/{id}/container-logs?service=worker"), &admin, None)
         .await;
@@ -1112,7 +1112,7 @@ async fn app_deploy_output_is_kept() {
     assert_eq!(st, StatusCode::BAD_REQUEST);
 }
 
-// ADR 0036：控制面重新啟動後，停在健康檢查的專案環境重新開始檢查
+// Info: (20261219 - Luphia) ADR 0036：控制面重新啟動後，停在健康檢查的專案環境重新開始檢查
 #[tokio::test]
 async fn health_checks_resume_on_startup() {
     let env = Env::new().await;
@@ -1154,7 +1154,7 @@ async fn health_checks_resume_on_startup() {
     }
     assert_eq!(caloud_api::service::deploy::resume_health_checks(&env.state).await.unwrap(), 2);
 
-    // 測試的健康檢查等待為 0：直接通過
+    // Info: (20261219 - Luphia) 測試的健康檢查等待為 0：直接通過
     let mut rows: Vec<(String, String, String)> = vec![];
     for _ in 0..50 {
         rows = sqlx::query_as("SELECT subdomain, status, stage FROM environments ORDER BY subdomain")
@@ -1173,7 +1173,7 @@ async fn health_checks_resume_on_startup() {
     assert_eq!(get("resumebuild"), ("deploying", "build"), "{rows:?}");
 }
 
-// NFR-SEC-02：member 不能操作他人的 App
+// Info: (20261219 - Luphia) NFR-SEC-02：member 不能操作他人的 App
 #[tokio::test]
 async fn member_cannot_touch_others_apps() {
     let env = Env::new().await;
@@ -1198,7 +1198,7 @@ async fn member_cannot_touch_others_apps() {
     assert!(list.as_array().unwrap().is_empty(), "member 只看得到自己的 App");
 }
 
-// ADR 0033：App 與網域只給 Admin 建立與變更；member 既有的 App 可檢視、停止、刪除
+// Info: (20261219 - Luphia) ADR 0033：App 與網域只給 Admin 建立與變更；member 既有的 App 可檢視、停止、刪除
 #[tokio::test]
 async fn apps_and_domains_are_admin_only() {
     let env = Env::new().await;
@@ -1214,7 +1214,7 @@ async fn apps_and_domains_are_admin_only() {
         .await;
     assert_eq!(st, StatusCode::FORBIDDEN);
 
-    // 自架部署的既有資料：admin 建立後把擁有者改為 member
+    // Info: (20261219 - Luphia) 自架部署的既有資料：admin 建立後把擁有者改為 member
     let (_, app) = env
         .call("POST", "/api/apps", &admin, Some(json!({ "compose_yaml": yaml, "deploy": false })))
         .await;
@@ -1260,9 +1260,9 @@ async fn apps_and_domains_are_admin_only() {
     );
 }
 
-// ───────────────────────── 網域與路由 ─────────────────────────
+// Info: (20261219 - Luphia) ───────────────────────── 網域與路由 ─────────────────────────
 
-// FR-DOM-01
+// Info: (20261219 - Luphia) FR-DOM-01
 #[tokio::test]
 async fn domain_is_normalized_and_unique() {
     let env = Env::new().await;
@@ -1286,7 +1286,7 @@ async fn domain_is_normalized_and_unique() {
     }
 }
 
-// FR-DOM-02、FR-DOM-03、FR-DOM-04
+// Info: (20261219 - Luphia) FR-DOM-02、FR-DOM-03、FR-DOM-04
 #[tokio::test]
 async fn verified_and_bound_domain_enters_route_table() {
     let env = Env::new().await;
@@ -1307,7 +1307,7 @@ async fn verified_and_bound_domain_enters_route_table() {
         .await;
     let token = d["verify_token"].as_str().unwrap().to_string();
 
-    // 綁定不存在的 service → 400
+    // Info: (20261219 - Luphia) 綁定不存在的 service → 400
     let (st, _) = env
         .call(
             "PUT",
@@ -1328,7 +1328,7 @@ async fn verified_and_bound_domain_enters_route_table() {
     assert_eq!(st, StatusCode::OK);
     assert!(env.routes.lookup("blog.example.com").is_none(), "未驗證的網域不可進入路由表");
 
-    // 沒有 TXT → 400；設定 TXT 後 → 驗證成功並立即進入路由表
+    // Info: (20261219 - Luphia) 沒有 TXT → 400；設定 TXT 後 → 驗證成功並立即進入路由表
     assert_eq!(
         env.call("POST", "/api/domains/blog.example.com/verify", &admin, None).await.0,
         StatusCode::BAD_REQUEST
@@ -1343,7 +1343,7 @@ async fn verified_and_bound_domain_enters_route_table() {
     let upstream = format!("http://{}:80", caloud_core::model_upstream_host(&id, "web"));
     assert_eq!(env.routes.lookup("Blog.Example.com:443").as_deref(), Some(upstream.as_str()));
 
-    // App 停止 → 路由移除；解除綁定亦同
+    // Info: (20261219 - Luphia) App 停止 → 路由移除；解除綁定亦同
     env.call("POST", &format!("/api/apps/{id}/stop"), &admin, None).await;
     assert!(env.routes.lookup("blog.example.com").is_none());
     env.call("POST", &format!("/api/apps/{id}/deploy"), &admin, None).await;
@@ -1355,10 +1355,10 @@ async fn verified_and_bound_domain_enters_route_table() {
     assert!(env.routes.lookup("blog.example.com").is_none());
 }
 
-// ───────────────────────── API 權杖與 MCP（ADR 0008） ─────────────────────────
+// Info: (20261219 - Luphia) ───────────────────────── API 權杖與 MCP（ADR 0008） ─────────────────────────
 
 impl Env {
-    /// 建立個人權杖，範圍為角色用得到的全部範圍（FR-MCP-09）
+    /// Info: (20261219 - Luphia) 建立個人權杖，範圍為角色用得到的全部範圍（FR-MCP-09）
     async fn create_token(&self, cookie: &str, name: &str) -> String {
         let (_, me) = self.call("GET", "/api/me", cookie, None).await;
         let mut scopes = vec!["caloud:read", "caloud:deploy", "caloud:delete"];
@@ -1403,7 +1403,7 @@ impl Env {
     }
 }
 
-// FR-MCP-02：權杖只顯示一次、列表不含權杖、可撤銷；pending 不能建立
+// Info: (20261219 - Luphia) FR-MCP-02：權杖只顯示一次、列表不含權杖、可撤銷；pending 不能建立
 #[tokio::test]
 async fn api_tokens_are_shown_once_and_revocable() {
     let env = Env::new().await;
@@ -1451,7 +1451,7 @@ async fn api_tokens_are_shown_once_and_revocable() {
     assert_eq!(st, StatusCode::UNAUTHORIZED, "撤銷後立即失效");
 }
 
-// FR-MCP-01、FR-MCP-03：驗證、Origin、協定錯誤與版本協商
+// Info: (20261219 - Luphia) FR-MCP-01、FR-MCP-03：驗證、Origin、協定錯誤與版本協商
 #[tokio::test]
 async fn mcp_transport_auth_and_protocol() {
     let env = Env::new().await;
@@ -1511,7 +1511,7 @@ async fn mcp_transport_auth_and_protocol() {
     assert_eq!(init["result"]["protocolVersion"], caloud_api::MCP_PROTOCOL_VERSIONS[0]);
 }
 
-// FR-MCP-03、FR-MCP-04：工具清單依角色過濾；權限隨角色即時變化
+// Info: (20261219 - Luphia) FR-MCP-03、FR-MCP-04：工具清單依角色過濾；權限隨角色即時變化
 #[tokio::test]
 async fn mcp_tools_follow_user_role() {
     let env = Env::new().await;
@@ -1533,7 +1533,7 @@ async fn mcp_tools_follow_user_role() {
     let admin_tools = names(env.rpc(&admin_token, "tools/list", json!({})).await);
     let member_tools = names(env.rpc(&member_token, "tools/list", json!({})).await);
     assert!(admin_tools.contains(&"set_user_role".to_string()));
-    // ADR 0033：App 與網域工具只列給 Admin 以上
+    // Info: (20261219 - Luphia) ADR 0033：App 與網域工具只列給 Admin 以上
     for t in [
         "list_users",
         "create_app",
@@ -1568,7 +1568,7 @@ async fn mcp_tools_follow_user_role() {
     let who = env.tool(&member_token, "whoami", json!({})).await;
     assert_eq!(who["structuredContent"]["role"], "member");
 
-    // 角色改為 pending → 權杖立即失效；改回 member → 恢復
+    // Info: (20261219 - Luphia) 角色改為 pending → 權杖立即失效；改回 member → 恢復
     env.call("PUT", &m_path, &admin, Some(json!({ "role": "pending" }))).await;
     let (st, _, _) = env
         .mcp_raw(Some(&member_token), r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#, &[])
@@ -1577,7 +1577,7 @@ async fn mcp_tools_follow_user_role() {
     env.call("PUT", &m_path, &admin, Some(json!({ "role": "member" }))).await;
     env.rpc(&member_token, "ping", json!({})).await;
 
-    // admin 透過 MCP 變更角色，規則與 REST 相同
+    // Info: (20261219 - Luphia) admin 透過 MCP 變更角色，規則與 REST 相同
     let r = env
         .tool(
             &admin_token,
@@ -1592,14 +1592,14 @@ async fn mcp_tools_follow_user_role() {
     assert_eq!(st, StatusCode::UNAUTHORIZED);
 }
 
-// FR-MCP-04～07：App 與網域完整流程、錯誤回報、刪除確認、稽核
+// Info: (20261219 - Luphia) FR-MCP-04～07：App 與網域完整流程、錯誤回報、刪除確認、稽核
 #[tokio::test]
 async fn mcp_tools_manage_apps_and_domains() {
     let env = Env::new().await;
     let (admin, _) = env.login(acct(0xa1)).await;
     let token = env.create_token(&admin, "Claude Code").await;
 
-    // 參數錯誤 → 協定錯誤
+    // Info: (20261219 - Luphia) 參數錯誤 → 協定錯誤
     let v = env
         .rpc(
             &token,
@@ -1613,7 +1613,7 @@ async fn mcp_tools_manage_apps_and_domains() {
         .await;
     assert_eq!(v["error"]["code"], -32602);
 
-    // 業務錯誤 → isError，訊息同 REST
+    // Info: (20261219 - Luphia) 業務錯誤 → isError，訊息同 REST
     let r = env
         .tool(
             &token,
@@ -1662,7 +1662,7 @@ async fn mcp_tools_manage_apps_and_domains() {
     assert_eq!(r["isError"], false, "{r}");
     assert!(env.routes.lookup("blog.example.com").unwrap().ends_with(":8080"));
 
-    // 刪除需確認
+    // Info: (20261219 - Luphia) 刪除需確認
     let r = env
         .tool(&token, "delete_domain", json!({ "hostname": "blog.example.com", "confirm": false }))
         .await;
@@ -1672,7 +1672,7 @@ async fn mcp_tools_manage_apps_and_domains() {
     assert_eq!(r["structuredContent"]["deleted"], id.as_str());
     assert!(env.routes.lookup("blog.example.com").is_none());
 
-    // FR-MCP-07：稽核標示來源與權杖名稱
+    // Info: (20261219 - Luphia) FR-MCP-07：稽核標示來源與權杖名稱
     let rows: Vec<(String, Option<String>)> =
         sqlx::query_as("SELECT action, detail FROM audit_log WHERE action IN ('app_create','app_delete','domain_bind','token_create')")
             .fetch_all(&env.db)
@@ -1689,7 +1689,7 @@ async fn mcp_tools_manage_apps_and_domains() {
     assert!(rows.iter().any(|(a, _)| a == "token_create"));
 }
 
-// ───────────────────────── Git 來源、特權 App、TLS 直通（ADR 0009） ─────────────────────────
+// Info: (20261219 - Luphia) ───────────────────────── Git 來源、特權 App、TLS 直通（ADR 0009） ─────────────────────────
 
 const LIVEKIT_COMPOSE: &str = "services:
   init:
@@ -1704,7 +1704,7 @@ const LIVEKIT_COMPOSE: &str = "services:
     ports: ['80:80', '443:443', '7842:7842/udp']
 ";
 
-// FR-APP-13～16：Git 來源只限 Admin；特權政策；.env 只回傳名稱；指定 service；保留連接埠移除
+// Info: (20261219 - Luphia) FR-APP-13～16：Git 來源只限 Admin；特權政策；.env 只回傳名稱；指定 service；保留連接埠移除
 #[tokio::test]
 async fn git_privileged_app_builds_from_repo() {
     let env = Env::new().await;
@@ -1716,7 +1716,7 @@ async fn git_privileged_app_builds_from_repo() {
         "env": "LIVEKIT_DOMAIN=livekit.cafeca.io\n# 註解\nACME_EMAIL=ops@example.com\n", "services": ["caddy", "relay"], "privileged": true,
     });
 
-    // member 不可使用 Git 來源或特權
+    // Info: (20261219 - Luphia) member 不可使用 Git 來源或特權
     assert_eq!(
         env.call("POST", "/api/apps", &member, Some(body.clone())).await.0,
         StatusCode::FORBIDDEN
@@ -1731,7 +1731,7 @@ async fn git_privileged_app_builds_from_repo() {
         .await;
     assert_eq!(st, StatusCode::FORBIDDEN);
 
-    // 非特權的 Git App 不可 build；不合法的網址被拒絕
+    // Info: (20261219 - Luphia) 非特權的 Git App 不可 build；不合法的網址被拒絕
     let mut plain = body.clone();
     plain["privileged"] = json!(false);
     let (st, err) = env.call("POST", "/api/apps", &admin, Some(plain)).await;
@@ -1777,7 +1777,7 @@ async fn git_privileged_app_builds_from_repo() {
     );
     assert!(!ov.contains("mem_limit"), "特權 App 不設資源上限");
 
-    // 更新只換 env，省略的欄位維持原值
+    // Info: (20261219 - Luphia) 更新只換 env，省略的欄位維持原值
     let (st, app) = env
         .call(
             "PUT",
@@ -1792,7 +1792,7 @@ async fn git_privileged_app_builds_from_repo() {
     assert_eq!(app["git_path"], "deploy/livekit");
 }
 
-// FR-DOM-09、FR-DOM-10：TLS 直通與 host 網路 service 的轉發目標
+// Info: (20261219 - Luphia) FR-DOM-09、FR-DOM-10：TLS 直通與 host 網路 service 的轉發目標
 #[tokio::test]
 async fn passthrough_domain_routes_by_sni_and_host_gateway() {
     let env = Env::new().await;
@@ -1819,7 +1819,7 @@ async fn passthrough_domain_routes_by_sni_and_host_gateway() {
             .insert(format!("_caloud-challenge.{host}"), d["verify_token"].as_str().unwrap().into());
         env.call("POST", &format!("/api/domains/{host}/verify"), &admin, None).await;
     }
-    // 直通需要 tls_port
+    // Info: (20261219 - Luphia) 直通需要 tls_port
     let (st, _) = env
         .call(
             "PUT",
@@ -1841,7 +1841,7 @@ async fn passthrough_domain_routes_by_sni_and_host_gateway() {
         (st, d["tls_mode"].as_str(), d["tls_port"].as_i64()),
         (StatusCode::OK, Some("passthrough"), Some(7443))
     );
-    // host 網路 service → 主機閘道
+    // Info: (20261219 - Luphia) host 網路 service → 主機閘道
     assert_eq!(
         env.routes.lookup_passthrough("livekit.example.com").as_deref(),
         Some("host.docker.internal:7443")
@@ -1851,7 +1851,7 @@ async fn passthrough_domain_routes_by_sni_and_host_gateway() {
         Some("http://host.docker.internal:8088")
     );
 
-    // 一般 service → edge 網路 alias
+    // Info: (20261219 - Luphia) 一般 service → edge 網路 alias
     env.call(
         "PUT",
         "/api/domains/relay.example.com/bind",
@@ -1862,7 +1862,7 @@ async fn passthrough_domain_routes_by_sni_and_host_gateway() {
     let alias = caloud_core::model_upstream_host(&id, "relay");
     assert_eq!(env.routes.lookup_passthrough("relay.example.com"), Some(format!("{alias}:443")));
 
-    // 改回一般轉發 → 直通移除
+    // Info: (20261219 - Luphia) 改回一般轉發 → 直通移除
     env.call(
         "PUT",
         "/api/domains/relay.example.com/bind",
@@ -1874,7 +1874,7 @@ async fn passthrough_domain_routes_by_sni_and_host_gateway() {
     assert_eq!(env.routes.lookup("relay.example.com"), Some(format!("http://{alias}:80")));
 }
 
-// FR-MCP-04：create_git_app 只給 Admin，bind_domain 支援 TLS 直通
+// Info: (20261219 - Luphia) FR-MCP-04：create_git_app 只給 Admin，bind_domain 支援 TLS 直通
 #[tokio::test]
 async fn mcp_git_app_and_passthrough_tools() {
     let env = Env::new().await;
@@ -1925,19 +1925,19 @@ async fn mcp_git_app_and_passthrough_tools() {
     );
 }
 
-// ───────────────────────── 平臺後台（M4） ─────────────────────────
+// Info: (20261219 - Luphia) ───────────────────────── 平臺後台（M4） ─────────────────────────
 
-// FR-OPS-03、FR-ENV-07
+// Info: (20261219 - Luphia) FR-OPS-03、FR-ENV-07
 #[tokio::test]
 async fn admin_manages_domain_resources_and_ids() {
     let env = Env::new().await;
     let (admin, member) = admin_and_member(&env).await;
 
-    // 非 admin 不可用
+    // Info: (20261219 - Luphia) 非 admin 不可用
     let (st, _) = env.call("GET", "/api/admin/domain-pools", &member, None).await;
     assert_eq!(st, StatusCode::FORBIDDEN);
 
-    // 尚無網域池時無法產生 ID
+    // Info: (20261219 - Luphia) 尚無網域池時無法產生 ID
     let (st, _) = env
         .call("POST", "/api/admin/subdomain-ids", &admin, Some(json!({ "kind": "production" })))
         .await;
@@ -1955,7 +1955,7 @@ async fn admin_manages_domain_resources_and_ids() {
     assert_eq!(pool["root"], "caloud.tw");
     assert_eq!(pool["id_lengths"], json!({ "production": 8, "staging": 12, "verify": 16 }));
 
-    // 同一環境用途只能屬於一個網域池；長度須不同；用途須合法
+    // Info: (20261219 - Luphia) 同一環境用途只能屬於一個網域池；長度須不同；用途須合法
     let (st, _) = env
         .call(
             "POST",
@@ -1993,7 +1993,7 @@ async fn admin_manages_domain_resources_and_ids() {
         .await;
     assert_eq!(st, StatusCode::CREATED);
 
-    // 產生的 ID 符合規則（FR-ENV-07）
+    // Info: (20261219 - Luphia) 產生的 ID 符合規則（FR-ENV-07）
     let (_, reserved) = env.call("GET", "/api/admin/reserved-names", &admin, None).await;
     let reserved: Vec<String> = reserved
         .as_array()
@@ -2024,7 +2024,7 @@ async fn admin_manages_domain_resources_and_ids() {
         .await;
     assert_eq!(st, StatusCode::BAD_REQUEST);
 
-    // 保留字
+    // Info: (20261219 - Luphia) 保留字
     let (st, _) = env
         .call("POST", "/api/admin/reserved-names", &admin, Some(json!({ "name": "Support" })))
         .await;
@@ -2040,7 +2040,7 @@ async fn admin_manages_domain_resources_and_ids() {
     let (st, _) = env.call("DELETE", "/api/admin/reserved-names/support", &admin, None).await;
     assert_eq!(st, StatusCode::NO_CONTENT);
 
-    // 封鎖清單
+    // Info: (20261219 - Luphia) 封鎖清單
     let (st, b) = env
         .call(
             "POST",
@@ -2067,7 +2067,7 @@ async fn admin_manages_domain_resources_and_ids() {
         .await;
     assert_eq!(st, StatusCode::NO_CONTENT);
 
-    // 修改與刪除網域池
+    // Info: (20261219 - Luphia) 修改與刪除網域池
     let (st, p) = env
         .call(
             "PUT",
@@ -2089,7 +2089,7 @@ async fn admin_manages_domain_resources_and_ids() {
     let (st, _) = env.call("DELETE", "/api/admin/domain-pools/caloud.tw", &admin, None).await;
     assert_eq!(st, StatusCode::NOT_FOUND);
 
-    // 稽核
+    // Info: (20261219 - Luphia) 稽核
     let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM audit_log WHERE action LIKE 'domain_pool_%' OR action LIKE 'host_%'")
         .fetch_one(&env.db)
         .await
@@ -2097,7 +2097,7 @@ async fn admin_manages_domain_resources_and_ids() {
     assert!(n >= 5);
 }
 
-/// 以原始 WebSocket 送出第一則訊息，回傳控制面的第一則回應
+/// Info: (20261219 - Luphia) 以原始 WebSocket 送出第一則訊息，回傳控制面的第一則回應
 async fn raw_agent(env: &Env, first: Value) -> Value {
     use futures_util::{SinkExt, StreamExt};
     use tokio_tungstenite::tungstenite::Message;
@@ -2112,7 +2112,7 @@ async fn raw_agent(env: &Env, first: Value) -> Value {
     }
 }
 
-// ADR 0042 §5：agent 以 WebSocket Ping 確認控制面還活著（直連 IP 的失聯判斷），控制面必須回 Pong
+// Info: (20261219 - Luphia) ADR 0042 §5：agent 以 WebSocket Ping 確認控制面還活著（直連 IP 的失聯判斷），控制面必須回 Pong
 #[tokio::test]
 async fn control_plane_answers_agent_pings() {
     use futures_util::{SinkExt, StreamExt};
@@ -2153,7 +2153,7 @@ async fn wait_node(env: &Env, admin: &str, name: &str, want: &str) -> Value {
     panic!("node {name} never reached {want}");
 }
 
-// FR-OPS-04、FR-OPS-06
+// Info: (20261219 - Luphia) FR-OPS-04、FR-OPS-06
 #[tokio::test]
 async fn runner_agent_joins_once_heartbeats_and_can_be_drained() {
     use caloud_runner::client::{run_once, Options, Outcome};
@@ -2176,7 +2176,7 @@ async fn runner_agent_joins_once_heartbeats_and_can_be_drained() {
     let join = jt["token"].as_str().unwrap().to_string();
     assert!(join.starts_with("caloud_join_"));
 
-    // 真正的 caloud-agent 以加入權杖註冊
+    // Info: (20261219 - Luphia) 真正的 caloud-agent 以加入權杖註冊
     let opts = Options {
         server: env.base.clone(),
         join_token: Some(join.clone()),
@@ -2190,11 +2190,11 @@ async fn runner_agent_joins_once_heartbeats_and_can_be_drained() {
     let id = node["id"].as_str().unwrap().to_string();
     assert!(node["owner"].is_null());
     assert!(node["specs"]["cpu_cores"].as_u64().unwrap() >= 1);
-    // 可配置量由控制面以偵測規格保留 10% 計算（FR-OPS-08）
+    // Info: (20261219 - Luphia) 可配置量由控制面以偵測規格保留 10% 計算（FR-OPS-08）
     let cores = node["specs"]["cpu_cores"].as_u64().unwrap();
     assert_eq!(node["allocatable"]["cpu_millis"].as_u64().unwrap(), cores * 900);
 
-    // 節點權杖存在本機，資料庫只存雜湊
+    // Info: (20261219 - Luphia) 節點權杖存在本機，資料庫只存雜湊
     let saved = caloud_runner::state::load(&opts.state_dir).unwrap().unwrap();
     assert_eq!(saved.node_id, id);
     assert!(saved.node_token.starts_with("caloud_node_"));
@@ -2205,7 +2205,7 @@ async fn runner_agent_joins_once_heartbeats_and_can_be_drained() {
         .unwrap();
     assert_eq!(n, 0);
 
-    // 心跳更新用量
+    // Info: (20261219 - Luphia) 心跳更新用量
     for _ in 0..100 {
         let (_, nodes) = env.call("GET", "/api/admin/nodes", &admin, None).await;
         if nodes[0]["used"]["memory_bytes"].as_u64().unwrap_or(0) > 0 {
@@ -2216,7 +2216,7 @@ async fn runner_agent_joins_once_heartbeats_and_can_be_drained() {
     let (_, nodes) = env.call("GET", "/api/admin/nodes", &admin, None).await;
     assert!(nodes[0]["used"]["memory_bytes"].as_u64().unwrap() > 0);
 
-    // 加入權杖只能用一次；格式錯誤的第一則訊息被拒
+    // Info: (20261219 - Luphia) 加入權杖只能用一次；格式錯誤的第一則訊息被拒
     let r = raw_agent(
         &env,
         json!({ "type": "register", "join_token": join, "name": "evil", "specs": test_specs() }),
@@ -2232,7 +2232,7 @@ async fn runner_agent_joins_once_heartbeats_and_can_be_drained() {
     .await;
     assert_eq!(r["type"], "error");
 
-    // 運作中的節點不可直接移除；排空、恢復、再排空後移除
+    // Info: (20261219 - Luphia) 運作中的節點不可直接移除；排空、恢復、再排空後移除
     let (st, _) = env.call("DELETE", &format!("/api/admin/nodes/{id}"), &admin, None).await;
     assert_eq!(st, StatusCode::CONFLICT);
     let (st, n) = env.call("POST", &format!("/api/admin/nodes/{id}/drain"), &admin, None).await;
@@ -2245,13 +2245,13 @@ async fn runner_agent_joins_once_heartbeats_and_can_be_drained() {
     let (st, _) = env.call("DELETE", &format!("/api/admin/nodes/{id}"), &admin, None).await;
     assert_eq!(st, StatusCode::NO_CONTENT);
 
-    // 移除後連線中斷，節點權杖失效，agent 不再重連
+    // Info: (20261219 - Luphia) 移除後連線中斷，節點權杖失效，agent 不再重連
     let out = tokio::time::timeout(Duration::from_secs(5), agent).await.unwrap().unwrap();
     assert!(matches!(out, Outcome::Rejected(_)), "{out:?}");
     let again = run_once(&opts).await.unwrap();
     assert!(matches!(again, Outcome::Rejected(_)), "{again:?}");
 
-    // 稽核
+    // Info: (20261219 - Luphia) 稽核
     let n: i64 =
         sqlx::query_scalar("SELECT COUNT(*) FROM audit_log WHERE action IN ('node_join', 'node_drain', 'node_activate', 'node_delete')")
             .fetch_one(&env.db)
@@ -2260,7 +2260,7 @@ async fn runner_agent_joins_once_heartbeats_and_can_be_drained() {
     assert_eq!(n, 5);
 }
 
-// FR-OPS-04：60 秒沒有心跳的節點標為離線；以節點權杖重連後恢復
+// Info: (20261219 - Luphia) FR-OPS-04：60 秒沒有心跳的節點標為離線；以節點權杖重連後恢復
 #[tokio::test]
 async fn silent_node_goes_offline_and_returns_on_reconnect() {
     use caloud_runner::client::{run_once, Options};
@@ -2279,10 +2279,10 @@ async fn silent_node_goes_offline_and_returns_on_reconnect() {
     let node = wait_node(&env, &admin, "runner-test-2", "active").await;
     let id = node["id"].as_str().unwrap().to_string();
 
-    // 中斷 agent，並把最後心跳時間往前推
+    // Info: (20261219 - Luphia) 中斷 agent，並把最後心跳時間往前推
     agent.abort();
     let _ = agent.await;
-    // 等控制面處理完這條連線上還在路上的心跳並察覺斷線，之後 last_seen 才不會再被更新
+    // Info: (20261219 - Luphia) 等控制面處理完這條連線上還在路上的心跳並察覺斷線，之後 last_seen 才不會再被更新
     for _ in 0..200 {
         if !env.state.agents.is_connected(&id) {
             break;
@@ -2300,7 +2300,7 @@ async fn silent_node_goes_offline_and_returns_on_reconnect() {
     let (st, _) = env.call("POST", &format!("/api/admin/nodes/{id}/activate"), &admin, None).await;
     assert_eq!(st, StatusCode::CONFLICT);
 
-    // 以保存的節點權杖重連（不需要加入權杖）
+    // Info: (20261219 - Luphia) 以保存的節點權杖重連（不需要加入權杖）
     let o = Options { join_token: None, ..opts };
     let agent = tokio::spawn(async move { run_once(&o).await });
     let back = wait_node(&env, &admin, "runner-test-2", "active").await;
@@ -2308,9 +2308,9 @@ async fn silent_node_goes_offline_and_returns_on_reconnect() {
     agent.abort();
 }
 
-// ───────────────────────── M4-07：Runner 通道與 Upgrade 轉發 ─────────────────────────
+// Info: (20261219 - Luphia) ───────────────────────── M4-07：Runner 通道與 Upgrade 轉發 ─────────────────────────
 
-/// 節點上的 App 替身：回 Host、回聲 body、WebSocket 回聲
+/// Info: (20261219 - Luphia) 節點上的 App 替身：回 Host、回聲 body、WebSocket 回聲
 async fn spawn_echo_app() -> std::net::SocketAddr {
     use axum::extract::ws::{Message as WsMsg, WebSocketUpgrade};
     use axum::http::HeaderMap;
@@ -2352,7 +2352,7 @@ async fn spawn_echo_app() -> std::net::SocketAddr {
     addr
 }
 
-/// 經 Edge 以指定 Host 開 WebSocket，送三則訊息確認回聲
+/// Info: (20261219 - Luphia) 經 Edge 以指定 Host 開 WebSocket，送三則訊息確認回聲
 async fn ws_echo_through(edge: std::net::SocketAddr, host: &str) {
     use futures_util::{SinkExt, StreamExt};
     use tokio_tungstenite::tungstenite::client::IntoClientRequest;
@@ -2382,7 +2382,7 @@ async fn ws_echo_through(edge: std::net::SocketAddr, host: &str) {
     ws.close(None).await.unwrap();
 }
 
-// FR-OPS-09、FR-DOM-06：Edge 經 Runner 通道轉發 HTTP 與 WebSocket；節點移除後回 502
+// Info: (20261219 - Luphia) FR-OPS-09、FR-DOM-06：Edge 經 Runner 通道轉發 HTTP 與 WebSocket；節點移除後回 502
 #[tokio::test]
 async fn edge_forwards_through_runner_tunnel_and_upgrades() {
     use caloud_core::model::Route;
@@ -2390,7 +2390,7 @@ async fn edge_forwards_through_runner_tunnel_and_upgrades() {
     let env = Env::new().await;
     let (admin, _) = admin_and_member(&env).await;
 
-    // 權杖無效時不升級
+    // Info: (20261219 - Luphia) 權杖無效時不升級
     let r = env
         .http
         .get(env.url("/agent/v1/tunnel"))
@@ -2444,7 +2444,7 @@ async fn edge_forwards_through_runner_tunnel_and_upgrades() {
         route("paused.test", format!("http://{app}"), Some(id.clone())),
         route("sleepy.test", format!("http://{app}"), Some(id.clone())),
     ]);
-    // ADR 0032：休眠中的 staging 由 Edge 通知喚醒；控制面喚醒後照常轉發
+    // Info: (20261219 - Luphia) ADR 0032：休眠中的 staging 由 Edge 通知喚醒；控制面喚醒後照常轉發
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<String>();
     routes.set_waker(tx);
     let (r2, node2) = (routes.clone(), id.clone());
@@ -2471,12 +2471,12 @@ async fn edge_forwards_through_runner_tunnel_and_upgrades() {
     tokio::spawn(async move { caloud_proxy::serve_listener(l, routes, tunnels, Default::default()).await });
     let get = |host: &'static str, path: &'static str| env.http.get(format!("http://{edge}{path}")).header("host", host).send();
 
-    // ADR 0026：暫停中的專案回 503
+    // Info: (20261219 - Luphia) ADR 0026：暫停中的專案回 503
     let r = get("paused.test", "/").await.unwrap();
     assert_eq!(r.status(), StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(r.headers()["retry-after"], "3600");
     assert!(r.text().await.unwrap().contains("暫停中"));
-    // 瀏覽器拿到狀態頁（HTML，狀態碼與 Retry-After 不變）；Host 經跳脫
+    // Info: (20261219 - Luphia) 瀏覽器拿到狀態頁（HTML，狀態碼與 Retry-After 不變）；Host 經跳脫
     let page = |host: &'static str| {
         env.http
             .get(format!("http://{edge}/"))
@@ -2490,7 +2490,7 @@ async fn edge_forwards_through_runner_tunnel_and_upgrades() {
     assert!(r.headers()["content-type"].to_str().unwrap().starts_with("text/html"));
     let body = r.text().await.unwrap();
     assert!(body.contains("這個服務暫停中") && body.contains("paused.test"));
-    // FR-DOM-07：找不到服務
+    // Info: (20261219 - Luphia) FR-DOM-07：找不到服務
     let r = page("nobody.test").await.unwrap();
     assert_eq!(r.status(), StatusCode::NOT_FOUND);
     assert!(r.text().await.unwrap().contains("找不到這個服務"));
@@ -2502,7 +2502,7 @@ async fn edge_forwards_through_runner_tunnel_and_upgrades() {
     assert_eq!(r.text().await.unwrap(), "hi sleepy.test sleepy.test");
     assert_eq!(woke.await.unwrap(), "sleepy.test");
 
-    // HTTP 經通道：Host 與 X-Forwarded-Host 保留
+    // Info: (20261219 - Luphia) HTTP 經通道：Host 與 X-Forwarded-Host 保留
     let r = get("tun.test", "/hello").await.unwrap();
     assert_eq!(r.status(), StatusCode::OK);
     assert_eq!(r.text().await.unwrap(), "hi tun.test tun.test");
@@ -2517,21 +2517,21 @@ async fn edge_forwards_through_runner_tunnel_and_upgrades() {
         .unwrap();
     assert_eq!(r.status(), StatusCode::OK);
     assert_eq!(r.bytes().await.unwrap().as_ref(), body.as_slice());
-    // 直接上游仍可用
+    // Info: (20261219 - Luphia) 直接上游仍可用
     assert_eq!(
         get("direct.test", "/hello").await.unwrap().text().await.unwrap(),
         "hi direct.test direct.test"
     );
 
-    // WebSocket：經通道與直接上游都能雙向轉接（FR-DOM-06）
+    // Info: (20261219 - Luphia) WebSocket：經通道與直接上游都能雙向轉接（FR-DOM-06）
     ws_echo_through(edge, "tun.test").await;
     ws_echo_through(edge, "direct.test").await;
 
-    // agent 拒絕雲端 metadata
+    // Info: (20261219 - Luphia) agent 拒絕雲端 metadata
     assert_eq!(get("meta.test", "/").await.unwrap().status(), StatusCode::BAD_GATEWAY);
     assert_eq!(get("nope.test", "/").await.unwrap().status(), StatusCode::NOT_FOUND);
 
-    // 節點移除：通道立即中斷，Edge 回 502
+    // Info: (20261219 - Luphia) 節點移除：通道立即中斷，Edge 回 502
     env.call("POST", &format!("/api/admin/nodes/{id}/drain"), &admin, None).await;
     let (st, _) = env.call("DELETE", &format!("/api/admin/nodes/{id}"), &admin, None).await;
     assert_eq!(st, StatusCode::NO_CONTENT);
@@ -2541,9 +2541,9 @@ async fn edge_forwards_through_runner_tunnel_and_upgrades() {
     assert!(matches!(out, Outcome::Rejected(_)), "{out:?}");
 }
 
-// ───────────────────────── M5：平臺專案（docs/06 §3.7） ─────────────────────────
+// Info: (20261219 - Luphia) ───────────────────────── M5：平臺專案（docs/06 §3.7） ─────────────────────────
 
-/// 把測試儲存庫內容換成 `files`
+/// Info: (20261219 - Luphia) 把測試儲存庫內容換成 `files`
 fn set_repo(env: &Env, files: &[(&str, &str)]) {
     let repo = env.dir.join("gitrepo");
     let _ = std::fs::remove_dir_all(&repo);
@@ -2567,7 +2567,7 @@ async fn wait_project(env: &Env, cookie: &str, id: &str) -> Value {
     panic!("project {id} still analyzing");
 }
 
-// FR-GH-04、FR-AN-03、FR-AN-04、FR-AN-06、FR-AN-10：匯入、解析、確認、重新解析
+// Info: (20261219 - Luphia) FR-GH-04、FR-AN-03、FR-AN-04、FR-AN-06、FR-AN-10：匯入、解析、確認、重新解析
 #[tokio::test]
 async fn project_import_analysis_and_confirmation() {
     let env = Env::new().await;
@@ -2581,7 +2581,7 @@ async fn project_import_analysis_and_confirmation() {
         ],
     );
 
-    // 網址檢查
+    // Info: (20261219 - Luphia) 網址檢查
     for bad in ["http://github.com/a/b", "https://user:pw@github.com/a/b", "git@github.com:a/b.git"] {
         let (st, _) = env.call("POST", "/api/projects", &member, Some(json!({ "repo_url": bad }))).await;
         assert_eq!(st, StatusCode::BAD_REQUEST, "{bad}");
@@ -2634,11 +2634,11 @@ async fn project_import_analysis_and_confirmation() {
         .iter()
         .any(|e| e["name"] == "STRIPE_KEY" && e["provider"] == "user"));
     assert!(v["confirmed"].is_null());
-    // git 以安全設定執行
+    // Info: (20261219 - Luphia) git 以安全設定執行
     let git_log = std::fs::read_to_string(env.dir.join("git.log")).unwrap();
     assert!(git_log.contains("protocol.allow=never") && git_log.contains("core.symlinks=false"));
 
-    // 其他 member 看不到也改不了；admin 可以
+    // Info: (20261219 - Luphia) 其他 member 看不到也改不了；admin 可以
     let (other, o) = env.login(acct(0xc3)).await;
     env.call(
         "PUT",
@@ -2654,7 +2654,7 @@ async fn project_import_analysis_and_confirmation() {
     let (_, list) = env.call("GET", "/api/projects", &admin, None).await;
     assert_eq!(list.as_array().unwrap().len(), 1);
 
-    // 確認：對外服務必須存在
+    // Info: (20261219 - Luphia) 確認：對外服務必須存在
     let (st, _) = env
         .call(
             "PUT",
@@ -2676,7 +2676,7 @@ async fn project_import_analysis_and_confirmation() {
     assert_eq!(p["status"], "confirmed");
     let first_confirmed = p["confirmed_analysis"].as_str().unwrap().to_string();
 
-    // 儲存庫變成只有 Dockerfile（沒有 EXPOSE）→ 重新解析：新增一筆，確認版不變
+    // Info: (20261219 - Luphia) 儲存庫變成只有 Dockerfile（沒有 EXPOSE）→ 重新解析：新增一筆，確認版不變
     set_repo(&env, &[("Dockerfile", "FROM alpine\n")]);
     let (st, _) = env.call("POST", &format!("/api/projects/{id}/analysis"), &member, None).await;
     assert_eq!(st, StatusCode::ACCEPTED);
@@ -2695,7 +2695,7 @@ async fn project_import_analysis_and_confirmation() {
         .collect();
     assert!(!lows.is_empty());
 
-    // 低信心未確認 → 400
+    // Info: (20261219 - Luphia) 低信心未確認 → 400
     let (st, e) = env
         .call(
             "PUT",
@@ -2706,7 +2706,7 @@ async fn project_import_analysis_and_confirmation() {
         .await;
     assert_eq!(st, StatusCode::BAD_REQUEST);
     assert!(e["error"].as_str().unwrap().contains("低信心"), "{e}");
-    // 編輯版違反平臺政策 → 400
+    // Info: (20261219 - Luphia) 編輯版違反平臺政策 → 400
     let (st, _) = env
         .call(
             "PUT",
@@ -2725,7 +2725,7 @@ async fn project_import_analysis_and_confirmation() {
         )
         .await;
     assert_eq!(st, StatusCode::BAD_REQUEST, "編輯版不接受 ports");
-    // 合法的編輯版
+    // Info: (20261219 - Luphia) 合法的編輯版
     let edited = "services:\n  web:\n    build: .\n    expose: ['8080']\n";
     let (st, p) = env
         .call(
@@ -2741,7 +2741,7 @@ async fn project_import_analysis_and_confirmation() {
     assert_eq!(v["confirmed"]["compose"], edited);
     assert_eq!(v["confirmed"]["acknowledged"], json!(lows));
 
-    // PATCH 根目錄 → 重新解析
+    // Info: (20261219 - Luphia) PATCH 根目錄 → 重新解析
     let (st, p) = env
         .call("PATCH", &format!("/api/projects/{id}"), &member, Some(json!({ "root": "app/" })))
         .await;
@@ -2754,7 +2754,7 @@ async fn project_import_analysis_and_confirmation() {
         .iter()
         .any(|e| e.as_str().unwrap().contains("根目錄")));
 
-    // 刪除：原始碼一併刪除
+    // Info: (20261219 - Luphia) 刪除：原始碼一併刪除
     let src = env.dir.join("data/projects").join(&id);
     assert!(src.exists());
     let (st, _) = env.call("DELETE", &format!("/api/projects/{id}"), &member, None).await;
@@ -2763,7 +2763,7 @@ async fn project_import_analysis_and_confirmation() {
     let (st, _) = env.call("GET", &format!("/api/projects/{id}"), &member, None).await;
     assert_eq!(st, StatusCode::NOT_FOUND);
 
-    // 稽核
+    // Info: (20261219 - Luphia) 稽核
     let actions: Vec<String> = sqlx::query_scalar("SELECT action FROM audit_log WHERE action LIKE 'project_%' ORDER BY id")
         .fetch_all(&env.db)
         .await
@@ -2781,7 +2781,7 @@ async fn project_import_analysis_and_confirmation() {
     );
 }
 
-// FR-GH-04、FR-AN-10：取得失敗為 error；數量上限
+// Info: (20261219 - Luphia) FR-GH-04、FR-AN-10：取得失敗為 error；數量上限
 #[tokio::test]
 async fn project_fetch_errors_and_quota() {
     let env = Env::new().await;
@@ -2831,7 +2831,7 @@ async fn project_fetch_errors_and_quota() {
     assert_eq!(st, StatusCode::CONFLICT, "{e}");
 }
 
-// ───────────────────────── M4-09／M4-10：平臺環境（ADR 0015） ─────────────────────────
+// Info: (20261219 - Luphia) ───────────────────────── M4-09／M4-10：平臺環境（ADR 0015） ─────────────────────────
 
 async fn wait_env(env: &Env, admin: &str, sub: &str, want: Option<&str>) -> Option<Value> {
     for _ in 0..200 {
@@ -2847,7 +2847,7 @@ async fn wait_env(env: &Env, admin: &str, sub: &str, want: Option<&str>) -> Opti
     panic!("environment {sub} never reached {want:?}");
 }
 
-// FR-OPS-12、FR-OPS-13：開出環境、經 agent 部署、路由帶節點、刪除
+// Info: (20261219 - Luphia) FR-OPS-12、FR-OPS-13：開出環境、經 agent 部署、路由帶節點、刪除
 #[tokio::test]
 async fn admin_opens_environment_on_isolated_runner() {
     use caloud_runner::client::{run_once, Options};
@@ -2865,7 +2865,7 @@ async fn admin_opens_environment_on_isolated_runner() {
     let compose = "services:\n  web:\n    image: nginx:1.27\n  cache:\n    image: redis:7\n";
     let body = json!({ "kind": "verify", "compose_yaml": compose, "public_service": "web", "public_port": 80 });
 
-    // 沒有節點
+    // Info: (20261219 - Luphia) 沒有節點
     let (st, _) = env.call("POST", "/api/admin/environments", &admin, Some(body.clone())).await;
     assert_eq!(st, StatusCode::CONFLICT);
 
@@ -2892,7 +2892,7 @@ async fn admin_opens_environment_on_isolated_runner() {
         }
     };
 
-    // 未通過自我檢查的節點不接環境
+    // Info: (20261219 - Luphia) 未通過自我檢查的節點不接環境
     let (plain, node) = start(
         "runner-plain",
         SelfCheck {
@@ -2923,7 +2923,7 @@ async fn admin_opens_environment_on_isolated_runner() {
     let node_id = node["id"].as_str().unwrap().to_string();
     assert_eq!(node["specs"]["isolation"], true);
 
-    // 權限與輸入檢查
+    // Info: (20261219 - Luphia) 權限與輸入檢查
     let (st, _) = env.call("POST", "/api/admin/environments", &member, Some(body.clone())).await;
     assert_eq!(st, StatusCode::FORBIDDEN);
     for bad in [
@@ -2947,21 +2947,21 @@ async fn admin_opens_environment_on_isolated_runner() {
     let running = wait_env(&env, &admin, &sub, Some("running")).await.unwrap();
     assert_eq!(
         running["services"],
-        // ADR 0023：image 為 `up` 之後容器實際的映像（替身 docker 只回報 web）
+        // Info: (20261219 - Luphia) ADR 0023：image 為 `up` 之後容器實際的映像（替身 docker 只回報 web）
         json!([{ "name": "web", "ip": "10.240.0.10", "image": "caloud-env/x/web:98b705d01234" }, { "name": "cache", "ip": "10.240.0.11" }])
     );
 
-    // Edge 路由：經該節點通道到對外服務的固定 IP
+    // Info: (20261219 - Luphia) Edge 路由：經該節點通道到對外服務的固定 IP
     env.routes.reload(&env.db).await.unwrap();
     let up = env.routes.lookup_route(&format!("{sub}.caloud.tw")).expect("route");
     assert_eq!(up.target, "http://10.240.0.10:80");
     assert_eq!(up.node.as_deref(), Some(node_id.as_str()));
-    // agent 以 gVisor override 執行 docker compose
+    // Info: (20261219 - Luphia) agent 以 gVisor override 執行 docker compose
     let override_file = env.dir.join(format!("runner-iso/envs/{sub}/caloud.override.yml"));
     assert!(std::fs::read_to_string(override_file).unwrap().contains("runtime: runsc"));
     assert!(env.docker_log().contains(&format!("compose -p caloud-env-{sub}")));
 
-    // 第二個環境用下一個網段；production 為 8 字元
+    // Info: (20261219 - Luphia) 第二個環境用下一個網段；production 為 8 字元
     let mut b2 = body.clone();
     b2["kind"] = json!("production");
     let (_, e2) = env.call("POST", "/api/admin/environments", &admin, Some(b2)).await;
@@ -2971,7 +2971,7 @@ async fn admin_opens_environment_on_isolated_runner() {
     let n = nodes.as_array().unwrap().iter().find(|n| n["id"] == node_id.as_str()).unwrap();
     assert_eq!(n["allocated"]["cpu_millis"], 1000, "每個服務保留 250m");
 
-    // 刪除：agent 清除後紀錄與路由消失
+    // Info: (20261219 - Luphia) 刪除：agent 清除後紀錄與路由消失
     let (st, _) = env.call("DELETE", &format!("/api/admin/environments/{sub}"), &admin, None).await;
     assert_eq!(st, StatusCode::ACCEPTED);
     assert!(wait_env(&env, &admin, &sub, None).await.is_none());
@@ -2986,7 +2986,7 @@ async fn admin_opens_environment_on_isolated_runner() {
     plain.abort();
 }
 
-/// 驗證的煙霧測試目標（ADR 0020）：回 200
+/// Info: (20261219 - Luphia) 驗證的煙霧測試目標（ADR 0020）：回 200
 async fn smoke_server() -> String {
     let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = l.local_addr().unwrap().to_string();
@@ -3013,9 +3013,9 @@ async fn wait_deploy(env: &Env, cookie: &str, id: &str, done: impl Fn(&Value) ->
     panic!("deployment never finished: {}", v["deployment"]);
 }
 
-// FR-ENV-12（ADR 0018）：確認後部署 → agent 取得原始碼、gVisor BuildKit 建置、啟動 → 健康檢查 → 網址
+// Info: (20261219 - Luphia) FR-ENV-12（ADR 0018）：確認後部署 → agent 取得原始碼、gVisor BuildKit 建置、啟動 → 健康檢查 → 網址
 #[tokio::test]
-#[allow(clippy::async_yields_async)] // 回傳 agent 的 JoinHandle，測試結束時 abort
+#[allow(clippy::async_yields_async)] // Info: (20261219 - Luphia) 回傳 agent 的 JoinHandle，測試結束時 abort
 async fn project_deploys_to_production_through_runner() {
     use caloud_runner::client::{run_once, Options};
     use caloud_runner::envs::EnvRunner;
@@ -3047,7 +3047,7 @@ async fn project_deploys_to_production_through_runner() {
     let id = p["id"].as_str().unwrap().to_string();
     wait_project(&env, &member, &id).await;
 
-    // 未確認 → 409
+    // Info: (20261219 - Luphia) 未確認 → 409
     let path = format!("/api/projects/{id}/deploy");
     let deploy = || env.call("POST", &path, &member, None);
     let (st, e) = deploy().await;
@@ -3063,7 +3063,7 @@ async fn project_deploys_to_production_through_runner() {
         .await;
     assert_eq!(st, StatusCode::OK);
 
-    // 沒有具備建置環境的節點 → 409
+    // Info: (20261219 - Luphia) 沒有具備建置環境的節點 → 409
     let start = |name: &'static str, buildkit: bool| {
         let env_ref = &env;
         let admin = admin.clone();
@@ -3103,7 +3103,7 @@ async fn project_deploys_to_production_through_runner() {
     assert!(e["error"].as_str().unwrap().contains("建置環境"), "{e}");
     let agent = start("runner-build", true).await;
 
-    // ADR 0020：尚未驗證 → 先驗證，通過後部署
+    // Info: (20261219 - Luphia) ADR 0020：尚未驗證 → 先驗證，通過後部署
     let (st, d) = deploy().await;
     assert_eq!(st, StatusCode::ACCEPTED, "{d}");
     assert_eq!(d["verification"]["trigger"], "deploy", "{d}");
@@ -3130,11 +3130,11 @@ async fn project_deploys_to_production_through_runner() {
     );
     let compose = std::fs::read_to_string(env.dir.join(format!("runner-build/envs/{sub}/compose.yml"))).unwrap();
     assert!(compose.contains(&format!("image: caloud-env/{sub}/web:98b705d01234")), "{compose}");
-    // 路由：經節點通道到對外服務
+    // Info: (20261219 - Luphia) 路由：經節點通道到對外服務
     let up = env.routes.lookup_route(&format!("{sub}.caloud.tw")).expect("route");
     assert_eq!(up.target, "http://10.240.0.10:4000");
 
-    // FR-APP-19：容器 log 經節點通道讀取，依時間合併；可只看一個服務
+    // Info: (20261219 - Luphia) FR-APP-19：容器 log 經節點通道讀取，依時間合併；可只看一個服務
     let logs_url = format!("/api/projects/{id}/logs");
     let (st, lg) = env.call("GET", &logs_url, &member, None).await;
     assert_eq!(st, StatusCode::OK, "{lg}");
@@ -3180,7 +3180,7 @@ async fn project_deploys_to_production_through_runner() {
     let (st, _) = env.call("GET", &logs_url, &other, None).await;
     assert!(st == StatusCode::FORBIDDEN || st == StatusCode::NOT_FOUND, "{st}");
 
-    // 重新部署沿用同一個子網域；建置失敗時舊版繼續執行、路由不變
+    // Info: (20261219 - Luphia) 重新部署沿用同一個子網域；建置失敗時舊版繼續執行、路由不變
     std::fs::write(env.dir.join("docker.fail"), "").unwrap();
     let (st, d2) = deploy().await;
     assert_eq!(st, StatusCode::ACCEPTED);
@@ -3197,7 +3197,7 @@ async fn project_deploys_to_production_through_runner() {
     assert_eq!(before["deployment"]["strategy"]["mode"], "blue_green", "{}", before["deployment"]);
     deploy().await;
     wait_deploy(&env, &member, &id, |d| d["stage"] == "done").await;
-    // ADR 0031：藍綠——路由切到 slot B；第一次部署為先停後啟
+    // Info: (20261219 - Luphia) ADR 0031：藍綠——路由切到 slot B；第一次部署為先停後啟
     let up = env.routes.lookup_route(&format!("{sub}.caloud.tw")).expect("route");
     assert_eq!(up.target, "http://10.240.0.132:4000");
     let (_, hist) = env.call("GET", &format!("/api/projects/{id}/deployments"), &member, None).await;
@@ -3212,7 +3212,7 @@ async fn project_deploys_to_production_through_runner() {
         (first["strategy"].as_str(), first["strategy_reason"].as_str()),
         (Some("recreate"), Some("第一次部署"))
     );
-    // 設定為一律先停後啟：回到 slot A
+    // Info: (20261219 - Luphia) 設定為一律先停後啟：回到 slot A
     let (st, _) = env
         .call(
             "PATCH",
@@ -3244,7 +3244,7 @@ async fn project_deploys_to_production_through_runner() {
         .unwrap();
     assert_eq!(actions.len(), 4);
 
-    // 刪除專案：環境一併清除
+    // Info: (20261219 - Luphia) 刪除專案：環境一併清除
     let (st, _) = env.call("DELETE", &format!("/api/projects/{id}"), &member, None).await;
     assert_eq!(st, StatusCode::NO_CONTENT);
     assert!(wait_env(&env, &admin, &sub, None).await.is_none());
@@ -3253,7 +3253,7 @@ async fn project_deploys_to_production_through_runner() {
     nobuild.abort();
 }
 
-// FR-ENV-05（ADR 0019）：秘密變數加密保存、只寫不讀、部署時以行程環境變數注入；資料庫密碼由平臺產生且不變
+// Info: (20261219 - Luphia) FR-ENV-05（ADR 0019）：秘密變數加密保存、只寫不讀、部署時以行程環境變數注入；資料庫密碼由平臺產生且不變
 #[tokio::test]
 async fn project_vars_are_encrypted_and_injected() {
     use caloud_runner::client::{run_once, Options};
@@ -3315,7 +3315,7 @@ async fn project_vars_are_encrypted_and_injected() {
     assert_eq!((ss["set"].as_bool(), ss["needed"].as_bool()), (Some(false), Some(true)));
     assert_eq!(item(&l, "NEXT_PUBLIC_API_URL").unwrap()["build_time"], true);
 
-    // 權限與輸入檢查
+    // Info: (20261219 - Luphia) 權限與輸入檢查
     let (other, o) = env.login(acct(0xc7)).await;
     env.call(
         "PUT",
@@ -3355,7 +3355,7 @@ async fn project_vars_are_encrypted_and_injected() {
         .unwrap();
     assert!(stored.iter().all(|v| v.starts_with("v1:") && !v.contains("supersecret")));
 
-    // FR-ENV-20（ADR 0044）：確認的 compose 引用 CALOUD_GEN_*：部署前列為「平臺產生」、未設定
+    // Info: (20261219 - Luphia) FR-ENV-20（ADR 0044）：確認的 compose 引用 CALOUD_GEN_*：部署前列為「平臺產生」、未設定
     sqlx::query(
         "UPDATE analyses SET compose = COALESCE(compose, json_extract(result, '$.compose')) || char(10) || '# JWT: ${CALOUD_GEN_JWT_SECRET}' || char(10) \
          WHERE id = (SELECT confirmed_analysis FROM projects WHERE id = ?)",
@@ -3368,7 +3368,7 @@ async fn project_vars_are_encrypted_and_injected() {
     let g = item(&l, "CALOUD_GEN_JWT_SECRET").expect("listed before first deploy");
     assert_eq!((g["source"].as_str(), g["set"].as_bool()), (Some("generated"), Some(false)));
 
-    // Runner 與部署
+    // Info: (20261219 - Luphia) Runner 與部署
     let (_, jt) = env.call("POST", "/api/admin/nodes/join-tokens", &admin, Some(json!({}))).await;
     let mut runner = EnvRunner::new(
         env.dir.join("fake-docker.sh").display().to_string(),
@@ -3403,7 +3403,7 @@ async fn project_vars_are_encrypted_and_injected() {
     let sub = d["subdomain"].as_str().unwrap().to_string();
     assert_eq!(d["vars_pending"], false);
     assert_eq!(d["missing_vars"], json!(["NEXT_PUBLIC_API_URL"]));
-    // ADR 0031：第二次起以藍綠在 `<專案>-b` 啟動
+    // Info: (20261219 - Luphia) ADR 0031：第二次起以藍綠在 `<專案>-b` 啟動
     let upenv = |log: &str, project: &str| -> Vec<String> {
         log.lines()
             .filter_map(|l| {
@@ -3421,7 +3421,7 @@ async fn project_vars_are_encrypted_and_injected() {
         first[0].starts_with("UPENV S=supersecret-value-42 D=") && db_pw.len() == 32,
         "{first:?}"
     );
-    // 驗證環境：同樣的用戶變數、另外產生的資料庫密碼（ADR 0020）
+    // Info: (20261219 - Luphia) 驗證環境：同樣的用戶變數、另外產生的資料庫密碼（ADR 0020）
     let verify_up: Vec<&str> = env
         .docker_log()
         .lines()
@@ -3433,7 +3433,7 @@ async fn project_vars_are_encrypted_and_injected() {
         .docker_log()
         .lines()
         .any(|l| l.starts_with("UPENV") && !l.contains(&sub) && l.contains("S=supersecret-value-42") && !l.contains(&db_pw)));
-    // override 只列名稱，只給建置的服務；檔案中沒有值
+    // Info: (20261219 - Luphia) override 只列名稱，只給建置的服務；檔案中沒有值
     let ov = std::fs::read_to_string(env.dir.join(format!("runner-vars/envs/{sub}/caloud.override.yml"))).unwrap();
     assert_eq!(ov.matches("environment:").count(), 1, "只有 web：{ov}");
     assert!(ov.contains("- SESSION_SECRET"), "{ov}");
@@ -3443,7 +3443,7 @@ async fn project_vars_are_encrypted_and_injected() {
     assert_eq!((g["source"].as_str(), g["set"].as_bool()), (Some("generated"), Some(true)));
     assert!(g["hint"].is_null());
 
-    // 變更後提示重新部署；資料庫密碼不變
+    // Info: (20261219 - Luphia) 變更後提示重新部署；資料庫密碼不變
     env.call(
         "PUT",
         &vars,
@@ -3459,7 +3459,7 @@ async fn project_vars_are_encrypted_and_injected() {
     let second = upenv(&env.docker_log(), &sub);
     assert_eq!(second.last().unwrap(), &format!("UPENV S=rotated-secret-99 D={db_pw}"));
 
-    // 稽核只有名稱
+    // Info: (20261219 - Luphia) 稽核只有名稱
     let details: Vec<String> = sqlx::query_scalar("SELECT detail FROM audit_log WHERE action = 'project_vars' ORDER BY id")
         .fetch_all(&env.db)
         .await
@@ -3471,7 +3471,7 @@ async fn project_vars_are_encrypted_and_injected() {
             "via=web; production: set SESSION_SECRET; unset SHORT"
         ]
     );
-    // FR-ENV-20：第一次部署時產生 CALOUD_GEN_*（平臺產生、加密、不給提示）
+    // Info: (20261219 - Luphia) FR-ENV-20：第一次部署時產生 CALOUD_GEN_*（平臺產生、加密、不給提示）
     let gen_enc = |name: &'static str| {
         sqlx::query_scalar::<_, String>("SELECT value_enc FROM project_vars WHERE env = 'production' AND name = ? AND generated = 1")
             .bind(name)
@@ -3483,7 +3483,7 @@ async fn project_vars_are_encrypted_and_injected() {
     assert_eq!((g["source"].as_str(), g["set"].as_bool()), (Some("generated"), Some(true)));
     assert!(g["hint"].is_null());
 
-    // 產生隨機值：一般名稱存為用戶變數；CALOUD_GEN_* 重新產生；值不回傳
+    // Info: (20261219 - Luphia) 產生隨機值：一般名稱存為用戶變數；CALOUD_GEN_* 重新產生；值不回傳
     let generate = format!("/api/projects/{id}/vars/generate");
     let rev = l["rev"].as_i64().unwrap();
     let (st, l) = env
@@ -3518,7 +3518,7 @@ async fn project_vars_are_encrypted_and_injected() {
         .unwrap();
     assert_eq!(n, 1, "稽核只記名稱");
 
-    // 刪除專案時一併刪除變數
+    // Info: (20261219 - Luphia) 刪除專案時一併刪除變數
     env.call("DELETE", &format!("/api/projects/{id}"), &member, None).await;
     let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM project_vars")
         .fetch_one(&env.db)
@@ -3528,7 +3528,7 @@ async fn project_vars_are_encrypted_and_injected() {
     agent.abort();
 }
 
-// ADR 0019：沒有主金鑰時拒絕保存
+// Info: (20261219 - Luphia) ADR 0019：沒有主金鑰時拒絕保存
 #[tokio::test]
 async fn project_vars_require_master_key() {
     let env = Env::with_master_key(false).await;
@@ -3567,7 +3567,7 @@ async fn wait_verification(env: &Env, cookie: &str, vid: &str) -> Value {
     panic!("verification {vid} never finished");
 }
 
-// FR-CI-01～04、FR-RPT-01～03、FR-ENV-12（ADR 0020）：驗證、報告、與前次比較、取消、部署關卡、稽核來源
+// Info: (20261219 - Luphia) FR-CI-01～04、FR-RPT-01～03、FR-ENV-12（ADR 0020）：驗證、報告、與前次比較、取消、部署關卡、稽核來源
 #[tokio::test]
 #[allow(clippy::async_yields_async)]
 async fn verification_reports_gate_and_compare() {
@@ -3638,7 +3638,7 @@ async fn verification_reports_gate_and_compare() {
     let agent = tokio::spawn(async move { run_once(&opts).await });
     wait_node(&env, &admin, "runner-v", "active").await;
 
-    // 1. 有秘密外洩 → 未通過
+    // Info: (20261219 - Luphia) 1. 有秘密外洩 → 未通過
     let (st, v1) = env.call("POST", &verify, &member, None).await;
     assert_eq!(st, StatusCode::ACCEPTED, "{v1}");
     assert_eq!((v1["status"].as_str(), v1["trigger"].as_str()), (Some("running"), Some("manual")));
@@ -3668,7 +3668,7 @@ async fn verification_reports_gate_and_compare() {
         "{}",
         d1["logs"]
     );
-    // 測試在 gVisor 沙箱執行；驗證環境已銷毀、紀錄刪除
+    // Info: (20261219 - Luphia) 測試在 gVisor 沙箱執行；驗證環境已銷毀、紀錄刪除
     let log = env.docker_log();
     assert!(
         log.contains("--runtime runsc --network caloud-build") && log.contains("sh -c npm ci && npm run test"),
@@ -3680,7 +3680,7 @@ async fn verification_reports_gate_and_compare() {
         .unwrap();
     assert_eq!(envs_left, 0);
 
-    // 報告：JSON、Markdown（附件）
+    // Info: (20261219 - Luphia) 報告：JSON、Markdown（附件）
     let r = env
         .http
         .get(env.url(&format!("/api/verifications/{vid1}/report?format=md")))
@@ -3704,7 +3704,7 @@ async fn verification_reports_gate_and_compare() {
         .unwrap();
     assert!(r.headers()["content-disposition"].to_str().unwrap().contains(".json"));
 
-    // FR-MCP-13（ADR 0028）：專案唯讀金鑰讀取驗證結果
+    // Info: (20261219 - Luphia) FR-MCP-13（ADR 0028）：專案唯讀金鑰讀取驗證結果
     let keys = format!("/api/projects/{id}/keys");
     let (st, k) = env
         .call("POST", &keys, &member, Some(json!({ "name": "Claude Code", "days": 7 })))
@@ -3782,7 +3782,7 @@ async fn verification_reports_gate_and_compare() {
     assert_eq!(w["structuredContent"]["done"], false, "{w}");
     let rp = env.tool(&key, "get_report", json!({ "verification_id": vid1 })).await;
     assert!(rp["structuredContent"]["markdown"].as_str().unwrap().contains("# 驗證報告"));
-    // 使用者權杖：需帶 project_id，且只能讀自己的專案
+    // Info: (20261219 - Luphia) 使用者權杖：需帶 project_id，且只能讀自己的專案
     let ut = env
         .tool(&member_token, "list_verifications", json!({ "project_id": id, "limit": 5 }))
         .await;
@@ -3795,7 +3795,7 @@ async fn verification_reports_gate_and_compare() {
         )
         .await;
     assert_eq!(missing["error"]["code"], -32602);
-    // 撤銷後 401
+    // Info: (20261219 - Luphia) 撤銷後 401
     let kid = list[0]["id"].as_str().unwrap();
     let (st, _) = env.call("DELETE", &format!("{keys}/{kid}"), &member, None).await;
     assert_eq!(st, StatusCode::NO_CONTENT);
@@ -3803,7 +3803,7 @@ async fn verification_reports_gate_and_compare() {
     let (st, _, _) = env.mcp_raw(Some(&key), &body, &[]).await;
     assert_eq!(st, StatusCode::UNAUTHORIZED);
 
-    // 權限
+    // Info: (20261219 - Luphia) 權限
     let (other, o) = env.login(acct(0xd1)).await;
     env.call(
         "PUT",
@@ -3817,7 +3817,7 @@ async fn verification_reports_gate_and_compare() {
     let (st, _) = env.call("POST", &verify, &other, None).await;
     assert_eq!(st, StatusCode::FORBIDDEN);
 
-    // 2. 部署關卡：未通過 → 部署改為先驗證；member 不能強制；admin 可強制並留稽核
+    // Info: (20261219 - Luphia) 2. 部署關卡：未通過 → 部署改為先驗證；member 不能強制；admin 可強制並留稽核
     let deploy = format!("/api/projects/{id}/deploy");
     let (_, g) = env.call("POST", &deploy, &member, None).await;
     let vid2 = g["verification"]["id"].as_str().unwrap().to_string();
@@ -3832,7 +3832,7 @@ async fn verification_reports_gate_and_compare() {
     assert!(d["subdomain"].is_string(), "{d}");
     wait_deploy(&env, &member, &id, |d| d["stage"] == "done").await;
 
-    // 3. 修正後通過：與前次比較 → 已修正
+    // Info: (20261219 - Luphia) 3. 修正後通過：與前次比較 → 已修正
     set_repo(
         &env,
         &[
@@ -3853,12 +3853,12 @@ async fn verification_reports_gate_and_compare() {
     assert_eq!(v["verification"]["verified"], true);
     let (_, list) = env.call("GET", "/api/projects", &member, None).await;
     assert_eq!(list[0]["verify_status"], "passed");
-    // 已通過 → 直接部署
+    // Info: (20261219 - Luphia) 已通過 → 直接部署
     let (_, d) = env.call("POST", &deploy, &member, None).await;
     assert!(d["subdomain"].is_string(), "{d}");
     wait_deploy(&env, &member, &id, |d| d["stage"] == "done").await;
 
-    // 4. 同分支的新驗證取消舊的；手動取消
+    // Info: (20261219 - Luphia) 4. 同分支的新驗證取消舊的；手動取消
     std::fs::write(env.dir.join("docker.slow"), "").unwrap();
     let (_, a) = env.call("POST", &verify, &member, None).await;
     let (_, b) = env.call("POST", &verify, &member, None).await;
@@ -3872,7 +3872,7 @@ async fn verification_reports_gate_and_compare() {
     let (st, _) = env.call("POST", &format!("/api/verifications/{bid}/cancel"), &member, None).await;
     assert_eq!(st, StatusCode::CONFLICT);
     std::fs::remove_file(env.dir.join("docker.slow")).unwrap();
-    // 取消的環境由 agent 清除
+    // Info: (20261219 - Luphia) 取消的環境由 agent 清除
     for _ in 0..200 {
         let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM environments WHERE kind = 'verify'")
             .fetch_one(&env.db)
@@ -3889,7 +3889,7 @@ async fn verification_reports_gate_and_compare() {
         .unwrap();
     assert_eq!(n, 0);
 
-    // 稽核來源（FR-OPS-01）
+    // Info: (20261219 - Luphia) 稽核來源（FR-OPS-01）
     let rows: Vec<(String, Option<String>)> =
         sqlx::query_as("SELECT action, detail FROM audit_log WHERE action IN ('project_verify', 'project_deploy') ORDER BY id")
             .fetch_all(&env.db)
@@ -3907,8 +3907,8 @@ async fn verification_reports_gate_and_compare() {
     agent.abort();
 }
 
-// ADR 0024（FR-AN-04、FR-AN-12、FR-ENV-15）：設定相同時沿用確認、驗證期間重新確認不影響自動部署、
-// 部署指定版本與回滾、變數分類與「不需要」、加上 volume、驗證耗時
+// Info: (20261219 - Luphia) ADR 0024（FR-AN-04、FR-AN-12、FR-ENV-15）：設定相同時沿用確認、驗證期間重新確認不影響自動部署、
+// Info: (20261219 - Luphia) 部署指定版本與回滾、變數分類與「不需要」、加上 volume、驗證耗時
 #[tokio::test]
 #[allow(clippy::async_yields_async)]
 async fn settings_carry_over_rollback_vars_and_volume() {
@@ -3965,7 +3965,7 @@ async fn settings_carry_over_rollback_vars_and_volume() {
     };
     assert_eq!(env_of(&v, "MODE")["optional"], true);
     assert_eq!(env_of(&v, "API_KEY")["optional"], false);
-    // 用戶在 compose 提供 DATA_DIR
+    // Info: (20261219 - Luphia) 用戶在 compose 提供 DATA_DIR
     let mut doc: serde_yaml::Value = serde_yaml::from_str(v["analysis"]["result"]["compose"].as_str().unwrap()).unwrap();
     doc["services"]["web"]["environment"]["DATA_DIR"] = "/app/.data".into();
     let edited = serde_yaml::to_string(&doc).unwrap();
@@ -3979,7 +3979,7 @@ async fn settings_carry_over_rollback_vars_and_volume() {
         .await;
     assert_eq!(st, StatusCode::OK, "{e}");
 
-    // 變數分類：必填、選填、compose 提供；「不需要」
+    // Info: (20261219 - Luphia) 變數分類：必填、選填、compose 提供；「不需要」
     let vars = format!("/api/projects/{id}/vars");
     let (_, l) = env.call("GET", &vars, &member, None).await;
     let item = |l: &Value, n: &str| l["items"].as_array().unwrap().iter().find(|i| i["name"] == n).cloned().unwrap();
@@ -4025,7 +4025,7 @@ async fn settings_carry_over_rollback_vars_and_volume() {
     let agent = tokio::spawn(async move { run_once(&opts).await });
     wait_node(&env, &admin, "runner-s", "active").await;
 
-    // 1. 第一次部署：先驗證，通過後自動部署 c1
+    // Info: (20261219 - Luphia) 1. 第一次部署：先驗證，通過後自動部署 c1
     let deploy = format!("/api/projects/{id}/deploy");
     let (_, g) = env.call("POST", &deploy, &member, None).await;
     let vid = g["verification"]["id"].as_str().expect("先驗證").to_string();
@@ -4039,7 +4039,7 @@ async fn settings_carry_over_rollback_vars_and_volume() {
     let dep = wait_deploy(&env, &member, &id, |d| d["running_commit"] == c1).await;
     assert_eq!(dep["missing_vars"], json!(["API_KEY"]), "選填與 compose 提供的不算");
 
-    // 2. push（相同設定）：自動沿用確認；驗證期間手動重新確認也不影響自動部署
+    // Info: (20261219 - Luphia) 2. push（相同設定）：自動沿用確認；驗證期間手動重新確認也不影響自動部署
     head(c2);
     put_repo(files("v2"));
     env.call("POST", &format!("/api/projects/{id}/analysis"), &member, None).await;
@@ -4070,7 +4070,7 @@ async fn settings_carry_over_rollback_vars_and_volume() {
     assert!(d["verification"]["deploy_note"].is_null(), "{d}");
     wait_deploy(&env, &member, &id, |d| d["running_commit"] == c2 && d["stage"] == "done").await;
 
-    // 3. 回到 c1；不能部署沒驗證也沒上線過的版本
+    // Info: (20261219 - Luphia) 3. 回到 c1；不能部署沒驗證也沒上線過的版本
     let (st, e) = env.call("POST", &deploy, &member, Some(json!({ "commit": c3 }))).await;
     assert_eq!(st, StatusCode::CONFLICT, "{e}");
     let (st, _) = env.call("POST", &deploy, &member, Some(json!({ "commit": "abc" }))).await;
@@ -4079,7 +4079,7 @@ async fn settings_carry_over_rollback_vars_and_volume() {
         .call("POST", &deploy, &admin, Some(json!({ "commit": c1, "force": true })))
         .await;
     assert_eq!(st, StatusCode::BAD_REQUEST);
-    head(c1); // 替身 git 只回傳 git.head
+    head(c1); // Info: (20261219 - Luphia) 替身 git 只回傳 git.head
     let (st, e) = env.call("POST", &deploy, &member, Some(json!({ "commit": c1 }))).await;
     assert_eq!(st, StatusCode::ACCEPTED, "{e}");
     wait_deploy(&env, &member, &id, |d| d["running_commit"] == c1 && d["stage"] == "done").await;
@@ -4103,7 +4103,7 @@ async fn settings_carry_over_rollback_vars_and_volume() {
             .unwrap();
     assert!(analysis.is_some(), "部署記錄使用的解析");
 
-    // 4. 加上 volume：預覽差異 → 寫入確認的 compose；設定改變，需要重新驗證
+    // Info: (20261219 - Luphia) 4. 加上 volume：預覽差異 → 寫入確認的 compose；設定改變，需要重新驗證
     let (st, pv) = env
         .call(
             "GET",
@@ -4141,7 +4141,7 @@ async fn settings_carry_over_rollback_vars_and_volume() {
     assert!(g["verification"].is_object(), "{g}");
     wait_verification(&env, &member, g["verification"]["id"].as_str().unwrap()).await;
 
-    // 5. 設定改變的推送：不沿用確認，列出差異
+    // Info: (20261219 - Luphia) 5. 設定改變的推送：不沿用確認，列出差異
     head(c3);
     put_repo(vec![
         (
@@ -4165,7 +4165,7 @@ async fn settings_carry_over_rollback_vars_and_volume() {
     agent.abort();
 }
 
-// FR-ENV-16（ADR 0025）：Admin 設專案上限、compose 宣告服務用量、套用到 override
+// Info: (20261219 - Luphia) FR-ENV-16（ADR 0025）：Admin 設專案上限、compose 宣告服務用量、套用到 override
 #[tokio::test]
 #[allow(clippy::async_yields_async)]
 async fn project_resource_limits() {
@@ -4204,7 +4204,7 @@ async fn project_resource_limits() {
     let confirm = format!("/api/projects/{id}/analysis");
     let body = json!({ "public_service": "web", "compose": compose });
 
-    // 沒有放寬上限：每個服務最多 1 GB
+    // Info: (20261219 - Luphia) 沒有放寬上限：每個服務最多 1 GB
     let (st, e) = env.call("PUT", &confirm, &member, Some(body.clone())).await;
     assert_eq!(st, StatusCode::BAD_REQUEST, "{e}");
     assert!(e["error"].as_str().unwrap().contains("聯絡 Admin"), "{e}");
@@ -4269,7 +4269,7 @@ async fn project_resource_limits() {
     let o = std::fs::read_to_string(env.dir.join("runner-l/envs").join(&sub).join("caloud.override.yml")).unwrap();
     let ov: serde_yaml::Value = serde_yaml::from_str(&o).unwrap();
     assert_eq!(ov["services"]["web"]["mem_limit"], "2048m", "{o}");
-    // 排程預留：宣告的 2 GB
+    // Info: (20261219 - Luphia) 排程預留：宣告的 2 GB
     let mem: i64 = sqlx::query_scalar("SELECT memory_bytes FROM environments WHERE subdomain = ?")
         .bind(&sub)
         .fetch_one(&env.db)
@@ -4277,7 +4277,7 @@ async fn project_resource_limits() {
         .unwrap();
     assert_eq!(mem, 2048 * 1024 * 1024);
 
-    // 上限調低後，部署回 409
+    // Info: (20261219 - Luphia) 上限調低後，部署回 409
     env.call("PUT", &limits, &admin, Some(json!({ "memory_mb": null }))).await;
     let (st, e) = env.call("POST", &deploy, &admin, Some(json!({ "force": true }))).await;
     assert_eq!(st, StatusCode::CONFLICT, "{e}");
@@ -4286,7 +4286,7 @@ async fn project_resource_limits() {
     agent.abort();
 }
 
-// FR-ENV-17（ADR 0026）：暫停與恢復；暫停期間不部署、路由回 503
+// Info: (20261219 - Luphia) FR-ENV-17（ADR 0026）：暫停與恢復；暫停期間不部署、路由回 503
 #[tokio::test]
 #[allow(clippy::async_yields_async)]
 async fn project_pause_and_resume() {
@@ -4363,7 +4363,7 @@ async fn project_pause_and_resume() {
     let dep = wait_deploy(&env, &member, &id, |d| d["status"] == "running" && d["stage"] == "done").await;
     let commit = dep["running_commit"].as_str().unwrap().to_string();
 
-    // 其他人不能暫停
+    // Info: (20261219 - Luphia) 其他人不能暫停
     let (other, o) = env.login(acct(0xd7)).await;
     env.call(
         "PUT",
@@ -4375,7 +4375,7 @@ async fn project_pause_and_resume() {
     let (st, _) = env.call("POST", &pause, &other, None).await;
     assert_eq!(st, StatusCode::FORBIDDEN);
 
-    // 暫停：停止容器、路由標記暫停
+    // Info: (20261219 - Luphia) 暫停：停止容器、路由標記暫停
     let (st, d) = env.call("POST", &pause, &member, None).await;
     assert_eq!(st, StatusCode::ACCEPTED, "{d}");
     assert_eq!(d["status"], "paused");
@@ -4394,7 +4394,7 @@ async fn project_pause_and_resume() {
     let (st, _) = env.call("POST", &pause, &member, None).await;
     assert_eq!(st, StatusCode::CONFLICT, "已經暫停");
 
-    // 暫停期間不部署
+    // Info: (20261219 - Luphia) 暫停期間不部署
     let (st, e) = env.call("POST", &deploy, &member, None).await;
     assert_eq!(st, StatusCode::CONFLICT, "{e}");
     assert!(e["error"].as_str().unwrap().contains("暫停"));
@@ -4403,7 +4403,7 @@ async fn project_pause_and_resume() {
     let (st, _) = env.call("POST", &deploy, &admin, Some(json!({ "force": true }))).await;
     assert_eq!(st, StatusCode::CONFLICT);
 
-    // 恢復：以原容器啟動
+    // Info: (20261219 - Luphia) 恢復：以原容器啟動
     let (st, d) = env.call("POST", &resume, &member, None).await;
     assert_eq!(st, StatusCode::ACCEPTED, "{d}");
     let d = wait_deploy(&env, &member, &id, |d| d["status"] == "running").await;
@@ -4422,7 +4422,7 @@ async fn project_pause_and_resume() {
     agent.abort();
 }
 
-// FR-ENV-02（ADR 0032）：staging 部署通過驗證的版本、變數沿用 production 可覆寫、休眠與喚醒、MCP、刪除
+// Info: (20261219 - Luphia) FR-ENV-02（ADR 0032）：staging 部署通過驗證的版本、變數沿用 production 可覆寫、休眠與喚醒、MCP、刪除
 #[tokio::test]
 async fn staging_deploys_sleeps_and_wakes() {
     use caloud_runner::client::{run_once, Options};
@@ -4527,7 +4527,7 @@ async fn staging_deploys_sleeps_and_wakes() {
             panic!("staging never {want}: {}", v["staging"]);
         }
     };
-    // 輸入與版本檢查
+    // Info: (20261219 - Luphia) 輸入與版本檢查
     let (st, _) = env.call("POST", &staging, &member, Some(json!({ "commit": "xyz" }))).await;
     assert_eq!(st, StatusCode::BAD_REQUEST);
     let (st, e) = env
@@ -4541,7 +4541,7 @@ async fn staging_deploys_sleeps_and_wakes() {
     let (st, _) = env.call("DELETE", &staging, &member, None).await;
     assert_eq!(st, StatusCode::NOT_FOUND);
 
-    // 部署曾上線的版本：12 字元子網域、先停後啟、沿用 production 的變數
+    // Info: (20261219 - Luphia) 部署曾上線的版本：12 字元子網域、先停後啟、沿用 production 的變數
     let (st, s) = env.call("POST", &staging, &member, Some(json!({ "commit": commit }))).await;
     assert_eq!(st, StatusCode::ACCEPTED, "{s}");
     let sub = s["subdomain"].as_str().unwrap().to_string();
@@ -4565,7 +4565,7 @@ async fn staging_deploys_sleeps_and_wakes() {
         (Some("staging"), Some("recreate"))
     );
 
-    // 變數：staging 列出沿用的值，覆寫後只影響 staging
+    // Info: (20261219 - Luphia) 變數：staging 列出沿用的值，覆寫後只影響 staging
     let item = |l: &Value, n: &str| l["items"].as_array().unwrap().iter().find(|i| i["name"] == n).cloned().unwrap();
     let (st, l) = env.call("GET", &format!("{vars}?env=staging"), &member, None).await;
     assert_eq!(st, StatusCode::OK, "{l}");
@@ -4587,7 +4587,7 @@ async fn staging_deploys_sleeps_and_wakes() {
     assert_eq!(item(&l, "SESSION_SECRET")["inherited"], false, "{l}");
     let (_, l) = env.call("GET", &vars, &member, None).await;
     assert_eq!(item(&l, "SESSION_SECRET")["hint"], "…ue-1", "production 不變");
-    // 上次請求很久以前：重新部署後要重設，不會立刻休眠
+    // Info: (20261219 - Luphia) 上次請求很久以前：重新部署後要重設，不會立刻休眠
     sqlx::query("UPDATE environments SET last_request_at = 1 WHERE kind = 'staging'")
         .execute(&env.db)
         .await
@@ -4603,7 +4603,7 @@ async fn staging_deploys_sleeps_and_wakes() {
         .to_string();
     assert!(last.contains("S=staging-secret-value-2"), "{last}");
 
-    // 休眠：停止容器、路由標記休眠
+    // Info: (20261219 - Luphia) 休眠：停止容器、路由標記休眠
     caloud_api::service::staging::sweep(&env.state, 3600, true).await.unwrap();
     assert_eq!(wait_staging("running").await["status"], "running", "還沒閒置");
     caloud_api::service::staging::sweep(&env.state, -1, true).await.unwrap();
@@ -4621,14 +4621,14 @@ async fn staging_deploys_sleeps_and_wakes() {
         "production 不受影響"
     );
 
-    // 喚醒：以原容器啟動
+    // Info: (20261219 - Luphia) 喚醒：以原容器啟動
     assert!(caloud_api::service::staging::wake(&env.state, &host).await.unwrap());
     assert!(!caloud_api::service::staging::wake(&env.state, &host).await.unwrap(), "只觸發一次");
     let s = wait_staging("running").await;
     assert!(s["last_request_at"].as_i64().is_some());
     assert!(!env.routes.lookup_route(&host).unwrap().sleeping);
 
-    // MCP：個人權杖可部署 staging；get_project_status 有 staging
+    // Info: (20261219 - Luphia) MCP：個人權杖可部署 staging；get_project_status 有 staging
     let token = env.create_token(&member, "cli").await;
     let tl = env.rpc(&token, "tools/list", json!({})).await;
     assert!(tl["result"]["tools"]
@@ -4648,7 +4648,7 @@ async fn staging_deploys_sleeps_and_wakes() {
     let st = env.tool(&token, "get_project_status", json!({ "project_id": id })).await;
     assert_eq!(st["structuredContent"]["staging"]["url"], format!("https://{host}"), "{st}");
 
-    // 刪除 staging；production 不受影響
+    // Info: (20261219 - Luphia) 刪除 staging；production 不受影響
     let (st, _) = env.call("DELETE", &staging, &member, None).await;
     assert_eq!(st, StatusCode::NO_CONTENT);
     let (_, v) = env.call("GET", &format!("/api/projects/{id}"), &member, None).await;
@@ -4677,9 +4677,9 @@ async fn staging_deploys_sleeps_and_wakes() {
     agent.abort();
 }
 
-// ───────────────────────── Edge TLS 與憑證（ADR 0016） ─────────────────────────
+// Info: (20261219 - Luphia) ───────────────────────── Edge TLS 與憑證（ADR 0016） ─────────────────────────
 
-// FR-OPS-03、FR-OPS-14：Cloudflare 權杖經驗證後加密保存，只回傳提示；FR-OPS-10、FR-DOM-05、FR-DOM-08：需要的憑證
+// Info: (20261219 - Luphia) FR-OPS-03、FR-OPS-14：Cloudflare 權杖經驗證後加密保存，只回傳提示；FR-OPS-10、FR-DOM-05、FR-DOM-08：需要的憑證
 #[tokio::test]
 async fn admin_sets_cloudflare_token_and_certificates_follow_domains() {
     use caloud_api::certs::{wanted, Kind};
@@ -4688,7 +4688,7 @@ async fn admin_sets_cloudflare_token_and_certificates_follow_domains() {
     let pool =
         |token: &str| json!({ "root": "caloud.tw", "purposes": ["verify"], "cloudflare_zone": "caloud.tw", "cloudflare_token": token });
 
-    // 權杖無效、沒有 zone → 400；member → 403
+    // Info: (20261219 - Luphia) 權杖無效、沒有 zone → 400；member → 403
     let (st, v) = env.call("POST", "/api/admin/domain-pools", &admin, Some(pool("cf-bad"))).await;
     assert_eq!(st, StatusCode::BAD_REQUEST, "{v}");
     assert!(v["error"].as_str().unwrap_or_default().contains("Invalid API Token"), "{v}");
@@ -4711,7 +4711,7 @@ async fn admin_sets_cloudflare_token_and_certificates_follow_domains() {
         .unwrap()
         .is_empty());
 
-    // 設定成功：回應只有提示；資料庫存密文
+    // Info: (20261219 - Luphia) 設定成功：回應只有提示；資料庫存密文
     let (st, p) = env.call("POST", "/api/admin/domain-pools", &admin, Some(pool("cf-good"))).await;
     assert_eq!(st, StatusCode::CREATED, "{p}");
     assert_eq!(p["cloudflare_token_hint"], "…good");
@@ -4726,13 +4726,13 @@ async fn admin_sets_cloudflare_token_and_certificates_follow_domains() {
     let key = env.state.master_key.as_ref().unwrap();
     assert_eq!(key.open("cloudflare_token", "caloud.tw", &enc).unwrap(), b"cf-good");
 
-    // 網域池 wildcard（DNS-01）
+    // Info: (20261219 - Luphia) 網域池 wildcard（DNS-01）
     let w = wanted(&env.state).await.unwrap();
     assert_eq!(w.len(), 1);
     assert_eq!((w[0].name.as_str(), w[0].kind), ("caloud.tw", Kind::Dns01));
     assert_eq!(w[0].names, vec!["caloud.tw", "*.caloud.tw"]);
 
-    // 憑證列表：admin 可看、member 不行
+    // Info: (20261219 - Luphia) 憑證列表：admin 可看、member 不行
     let (st, certs) = env.call("GET", "/api/admin/certificates", &admin, None).await;
     assert_eq!((st, certs), (StatusCode::OK, json!([])));
     assert_eq!(
@@ -4740,7 +4740,7 @@ async fn admin_sets_cloudflare_token_and_certificates_follow_domains() {
         StatusCode::FORBIDDEN
     );
 
-    // 同一 App 綁多個網域（FR-DOM-08）：已驗證、綁定運作中 App 的網域需要 HTTP-01 憑證；wildcard 涵蓋的不另外申請
+    // Info: (20261219 - Luphia) 同一 App 綁多個網域（FR-DOM-08）：已驗證、綁定運作中 App 的網域需要 HTTP-01 憑證；wildcard 涵蓋的不另外申請
     let (_, app) = env
         .call(
             "POST",
@@ -4783,11 +4783,11 @@ async fn admin_sets_cloudflare_token_and_certificates_follow_domains() {
         ]
     );
 
-    // App 停止 → 不再需要 HTTP-01 憑證
+    // Info: (20261219 - Luphia) App 停止 → 不再需要 HTTP-01 憑證
     env.call("POST", &format!("/api/apps/{id}/stop"), &admin, None).await;
     assert_eq!(wanted(&env.state).await.unwrap().len(), 1);
 
-    // 換 zone 必須重新輸入權杖；清除權杖後不再申請 wildcard
+    // Info: (20261219 - Luphia) 換 zone 必須重新輸入權杖；清除權杖後不再申請 wildcard
     let (st, _) = env
         .call(
             "PUT",
@@ -4818,7 +4818,7 @@ async fn admin_sets_cloudflare_token_and_certificates_follow_domains() {
     assert!(wanted(&env.state).await.unwrap().is_empty());
 }
 
-// FR-OPS-14：沒有主金鑰時拒絕保存權杖
+// Info: (20261219 - Luphia) FR-OPS-14：沒有主金鑰時拒絕保存權杖
 #[tokio::test]
 async fn cloudflare_token_requires_master_key() {
     let env = Env::with_master_key(false).await;
@@ -4833,7 +4833,7 @@ async fn cloudflare_token_requires_master_key() {
         .await;
     assert_eq!(st, StatusCode::BAD_REQUEST);
     assert!(v["error"].as_str().unwrap_or_default().contains("CALOUD_MASTER_KEY"), "{v}");
-    // 不帶權杖仍可建立
+    // Info: (20261219 - Luphia) 不帶權杖仍可建立
     let (st, p) = env
         .call(
             "POST",
@@ -4845,10 +4845,10 @@ async fn cloudflare_token_requires_master_key() {
     assert_eq!((st, &p["cloudflare_token_hint"]), (StatusCode::CREATED, &Value::Null));
 }
 
-// FR-OPS-10、FR-DOM-05：以 Pebble 實際走一次 ACME（DNS-01 經 Cloudflare 替身、HTTP-01）。
-// 需先啟動 Pebble（PEBBLE_VA_ALWAYS_VALID=1），並設定 PEBBLE_DIRECTORY、PEBBLE_CA：
-//   PEBBLE_VA_ALWAYS_VALID=1 pebble -config pebble-config.json &
-//   PEBBLE_DIRECTORY=https://localhost:14000/dir PEBBLE_CA=<pebble.minica.pem> cargo test -p caloud-api -- --ignored pebble
+// Info: (20261219 - Luphia) FR-OPS-10、FR-DOM-05：以 Pebble 實際走一次 ACME（DNS-01 經 Cloudflare 替身、HTTP-01）。
+// Info: (20261219 - Luphia) 需先啟動 Pebble（PEBBLE_VA_ALWAYS_VALID=1），並設定 PEBBLE_DIRECTORY、PEBBLE_CA：
+// Info: (20261219 - Luphia)   PEBBLE_VA_ALWAYS_VALID=1 pebble -config pebble-config.json &
+// Info: (20261219 - Luphia)   PEBBLE_DIRECTORY=https://localhost:14000/dir PEBBLE_CA=<pebble.minica.pem> cargo test -p caloud-api -- --ignored pebble
 #[tokio::test]
 #[ignore]
 async fn acme_issues_certificates_with_pebble() {
@@ -4902,7 +4902,7 @@ async fn acme_issues_certificates_with_pebble() {
     assert!(env.state.certs.resolve("shop.example.test").is_some());
     let (_, doms) = env.call("GET", "/api/domains", &admin, None).await;
     assert_eq!(doms[0]["tls_status"], "issued");
-    // ACME TXT 用完即刪；帳號金鑰與私鑰權限 0600
+    // Info: (20261219 - Luphia) ACME TXT 用完即刪；帳號金鑰與私鑰權限 0600
     assert!(env
         .mock
         .txt
@@ -4919,13 +4919,13 @@ async fn acme_issues_certificates_with_pebble() {
         assert_eq!(std::fs::metadata(acct).unwrap().permissions().mode() & 0o777, 0o600);
     }
 
-    // 已簽發且未近到期 → 不重簽
+    // Info: (20261219 - Luphia) 已簽發且未近到期 → 不重簽
     let before = env.state.certs.resolve("abc.caloud.test").unwrap().not_after;
     caloud_api::certs::scan(&env.state).await.unwrap();
     assert_eq!(env.state.certs.resolve("abc.caloud.test").unwrap().not_after, before);
 }
 
-// ───────────────────────── GitHub App 與主控台防護（ADR 0017） ─────────────────────────
+// Info: (20261219 - Luphia) ───────────────────────── GitHub App 與主控台防護（ADR 0017） ─────────────────────────
 
 fn gh_sig(secret: &str, body: &str) -> String {
     let key = ring::hmac::Key::new(ring::hmac::HMAC_SHA256, secret.as_bytes());
@@ -4949,7 +4949,7 @@ impl Env {
     }
 }
 
-// FR-GH-05、FR-GH-01、FR-GH-02
+// Info: (20261219 - Luphia) FR-GH-05、FR-GH-01、FR-GH-02
 #[tokio::test]
 async fn github_app_install_private_import_and_webhook() {
     let env = Env::new().await;
@@ -4957,10 +4957,10 @@ async fn github_app_install_private_import_and_webhook() {
     let pem = include_str!("fixtures/github-app-test.pem");
     let wh = "whsec-0123456789abcdef";
 
-    // 未設定時無法安裝
+    // Info: (20261219 - Luphia) 未設定時無法安裝
     let (st, _) = env.call("GET", "/api/github/install", &member, None).await;
     assert_eq!(st, StatusCode::CONFLICT);
-    // 後台設定：member 不行；首次缺機密 → 400；私鑰錯誤 → 400；成功只回提示
+    // Info: (20261219 - Luphia) 後台設定：member 不行；首次缺機密 → 400；私鑰錯誤 → 400；成功只回提示
     let body =
         json!({ "app_id": 5826601, "client_id": "Iv23liTest", "client_secret": "cs-secret", "private_key": pem, "webhook_secret": wh });
     assert_eq!(
@@ -4990,7 +4990,7 @@ async fn github_app_install_private_import_and_webhook() {
         .await
         .unwrap();
     assert!(enc.starts_with("v1:") && !enc.contains("PRIVATE"));
-    // 更新時省略機密：維持原值
+    // Info: (20261219 - Luphia) 更新時省略機密：維持原值
     let (st, _) = env
         .call(
             "PUT",
@@ -5001,12 +5001,12 @@ async fn github_app_install_private_import_and_webhook() {
         .await;
     assert_eq!(st, StatusCode::OK);
 
-    // 安裝：state 一次性且綁定帳號
+    // Info: (20261219 - Luphia) 安裝：state 一次性且綁定帳號
     let (_, v) = env.call("GET", "/api/github/install", &member, None).await;
     let url = v["url"].as_str().unwrap();
     assert!(url.contains("/ghweb/apps/caloud-test/installations/new?state="), "{url}");
     let state = url.split("state=").nth(1).unwrap().to_string();
-    // 回呼只轉回主控台，不綁定
+    // Info: (20261219 - Luphia) 回呼只轉回主控台，不綁定
     let res = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .build()
@@ -5022,7 +5022,7 @@ async fn github_app_install_private_import_and_webhook() {
         res.headers()["location"],
         format!("/#github-complete/code=good-code&installation_id=42&state={state}&setup_action=install").as_str()
     );
-    // 別人不能用這個 state；用錯 code 失敗且 state 作廢
+    // Info: (20261219 - Luphia) 別人不能用這個 state；用錯 code 失敗且 state 作廢
     let done = |code: &str, st: &str| json!({ "code": code, "installation_id": 42, "state": st });
     assert_eq!(
         env.call("POST", "/api/github/complete", &admin, Some(done("good-code", &state)))
@@ -5043,7 +5043,7 @@ async fn github_app_install_private_import_and_webhook() {
         .call("POST", "/api/github/complete", &member, Some(done("bad-code", &state)))
         .await;
     assert_eq!(st, StatusCode::BAD_REQUEST, "{v}");
-    // 安裝不屬於該 GitHub 使用者 → 403
+    // Info: (20261219 - Luphia) 安裝不屬於該 GitHub 使用者 → 403
     let (_, v) = env.call("GET", "/api/github/install", &member, None).await;
     let state = v["url"].as_str().unwrap().split("state=").nth(1).unwrap().to_string();
     let (st, _) = env
@@ -5055,7 +5055,7 @@ async fn github_app_install_private_import_and_webhook() {
         )
         .await;
     assert_eq!(st, StatusCode::FORBIDDEN);
-    // 成功
+    // Info: (20261219 - Luphia) 成功
     let (_, v) = env.call("GET", "/api/github/install", &member, None).await;
     let state = v["url"].as_str().unwrap().split("state=").nth(1).unwrap().to_string();
     let (st, inst) = env
@@ -5065,7 +5065,7 @@ async fn github_app_install_private_import_and_webhook() {
     assert_eq!(inst[0]["account_login"], "CAFECA-IO");
     let (_, list) = env.call("GET", "/api/github/installations", &member, None).await;
     assert_eq!(list.as_array().unwrap().len(), 1);
-    // ADR 0027：組織的其他成員以 OAuth 連結同一個安裝，只看得到自己有權限的儲存庫
+    // Info: (20261219 - Luphia) ADR 0027：組織的其他成員以 OAuth 連結同一個安裝，只看得到自己有權限的儲存庫
     let (bob, b) = env.login(acct(0xb0)).await;
     env.call(
         "PUT",
@@ -5111,7 +5111,7 @@ async fn github_app_install_private_import_and_webhook() {
         .await;
     assert_eq!(st, StatusCode::ACCEPTED, "{e}");
     wait_project(&env, &bob, e["id"].as_str().unwrap()).await;
-    // 沒有任何安裝的 GitHub 帳號
+    // Info: (20261219 - Luphia) 沒有任何安裝的 GitHub 帳號
     let (carol, c) = env.login(acct(0xc0)).await;
     env.call(
         "PUT",
@@ -5133,7 +5133,7 @@ async fn github_app_install_private_import_and_webhook() {
     assert_eq!(st, StatusCode::CONFLICT);
     let (st, _) = env.call("GET", "/api/github/installations/42/repositories", &carol, None).await;
     assert_eq!(st, StatusCode::FORBIDDEN);
-    // 移除自己的連結：只影響自己；不能移除他人的（admin 可以）
+    // Info: (20261219 - Luphia) 移除自己的連結：只影響自己；不能移除他人的（admin 可以）
     let (st, _) = env
         .call(
             "DELETE",
@@ -5150,7 +5150,7 @@ async fn github_app_install_private_import_and_webhook() {
     let (_, list) = env.call("GET", "/api/github/installations", &member, None).await;
     assert_eq!(list.as_array().unwrap().len(), 1, "其他成員不受影響");
 
-    // 儲存庫列表
+    // Info: (20261219 - Luphia) 儲存庫列表
     let (st, repos) = env.call("GET", "/api/github/installations/42/repositories", &member, None).await;
     assert_eq!(st, StatusCode::OK, "{repos}");
     assert_eq!(repos[0]["full_name"], "CAFECA-IO/docs");
@@ -5159,7 +5159,7 @@ async fn github_app_install_private_import_and_webhook() {
     assert_eq!(repos[1]["pushed_at"], 1_796_112_000);
     assert!(repos[0]["description"].is_null() && repos[0]["pushed_at"].is_null(), "{repos}");
 
-    // 以安裝匯入私有儲存庫：權杖只經環境變數給 git
+    // Info: (20261219 - Luphia) 以安裝匯入私有儲存庫：權杖只經環境變數給 git
     std::fs::write(env.dir.join("gitrepo/index.html"), "<h1>hi</h1>").unwrap();
     let (st, p) = env
         .call(
@@ -5184,7 +5184,7 @@ async fn github_app_install_private_import_and_webhook() {
         !log.lines().any(|l| l.split(" [auth=").next().unwrap().contains("inst-tok")),
         "權杖不在參數中"
     );
-    // 別人的安裝不能匯入
+    // Info: (20261219 - Luphia) 別人的安裝不能匯入
     let (st, _) = env
         .call(
             "POST",
@@ -5195,7 +5195,7 @@ async fn github_app_install_private_import_and_webhook() {
         .await;
     assert_eq!(st, StatusCode::NOT_FOUND);
 
-    // webhook：簽章錯誤 → 401；push 到預設分支 → 重新解析；重送不重複
+    // Info: (20261219 - Luphia) webhook：簽章錯誤 → 401；push 到預設分支 → 重新解析；重送不重複
     let push = json!({ "ref": "refs/heads/main", "installation": { "id": 42 },
         "repository": { "full_name": "CAFECA-IO/secret-app", "default_branch": "main" } });
     assert_eq!(
@@ -5211,26 +5211,26 @@ async fn github_app_install_private_import_and_webhook() {
     tokio::time::sleep(Duration::from_millis(200)).await;
     let log = std::fs::read_to_string(env.dir.join("git.log")).unwrap();
     assert_eq!(log.lines().filter(|l| l.contains(" fetch ")).count(), before + 1, "重送不重複解析");
-    // 其他分支的 push 不觸發
+    // Info: (20261219 - Luphia) 其他分支的 push 不觸發
     let mut other = push.clone();
     other["ref"] = json!("refs/heads/feature");
     assert_eq!(env.webhook("push", "d-2", &other, wh).await, StatusCode::OK);
     tokio::time::sleep(Duration::from_millis(200)).await;
     let log = std::fs::read_to_string(env.dir.join("git.log")).unwrap();
     assert_eq!(log.lines().filter(|l| l.contains(" fetch ")).count(), before + 1);
-    // 移除安裝
+    // Info: (20261219 - Luphia) 移除安裝
     let del = json!({ "action": "deleted", "installation": { "id": 42 } });
     assert_eq!(env.webhook("installation", "d-3", &del, wh).await, StatusCode::OK);
     let (_, list) = env.call("GET", "/api/github/installations", &member, None).await;
     assert!(list.as_array().unwrap().is_empty());
 }
 
-// M2-07（NFR-SEC-01）：Origin、速率限制、安全標頭
+// Info: (20261219 - Luphia) M2-07（NFR-SEC-01）：Origin、速率限制、安全標頭
 #[tokio::test]
 async fn public_console_guard() {
     let env = Env::new().await;
     let (admin, _) = env.login(acct(0xa1)).await;
-    // 跨站 Origin 的寫入 → 403；同源 → 正常
+    // Info: (20261219 - Luphia) 跨站 Origin 的寫入 → 403；同源 → 正常
     let post = |origin: &str| {
         env.http
             .post(env.url("/api/tokens"))
@@ -5241,7 +5241,7 @@ async fn public_console_guard() {
     };
     assert_eq!(post("https://evil.example").await.unwrap().status(), StatusCode::FORBIDDEN);
     assert_eq!(post(&env.origin).await.unwrap().status(), StatusCode::CREATED);
-    // 速率限制：經 Edge（X-Forwarded-For）的登入 nonce 每分鐘 20 次
+    // Info: (20261219 - Luphia) 速率限制：經 Edge（X-Forwarded-For）的登入 nonce 每分鐘 20 次
     let mut last = StatusCode::OK;
     for _ in 0..21 {
         last = env
@@ -5254,7 +5254,7 @@ async fn public_console_guard() {
             .status();
     }
     assert_eq!(last, StatusCode::TOO_MANY_REQUESTS);
-    // 其他 IP 不受影響；本機直接連線不限速
+    // Info: (20261219 - Luphia) 其他 IP 不受影響；本機直接連線不限速
     let ok = env
         .http
         .post(env.url("/api/auth/nonce"))
@@ -5263,7 +5263,7 @@ async fn public_console_guard() {
         .await
         .unwrap();
     assert_eq!(ok.status(), StatusCode::OK);
-    // 安全標頭
+    // Info: (20261219 - Luphia) 安全標頭
     let res = env.http.get(env.url("/")).send().await.unwrap();
     let h = res.headers();
     assert_eq!(h["x-frame-options"], "DENY");
@@ -5278,7 +5278,7 @@ async fn public_console_guard() {
     assert_eq!(res.headers()["x-content-type-options"], "nosniff");
 }
 
-// ───────────────────────── Checks、PR 驗證、建置配額、發布前任務（ADR 0021） ─────────────────────────
+// Info: (20261219 - Luphia) ───────────────────────── Checks、PR 驗證、建置配額、發布前任務（ADR 0021） ─────────────────────────
 
 async fn wait_deploys(env: &Env, n: usize) -> Vec<(String, Value)> {
     for _ in 0..400 {
@@ -5302,7 +5302,7 @@ async fn wait_gh(env: &Env, n: usize) -> Vec<(String, String, Value)> {
     panic!("GitHub calls: {:?}", env.mock.gh.lock().unwrap());
 }
 
-// FR-GH-03、FR-CI-06、FR-CI-07、FR-ENV-08
+// Info: (20261219 - Luphia) FR-GH-03、FR-CI-06、FR-CI-07、FR-ENV-08
 #[tokio::test]
 #[allow(clippy::async_yields_async)]
 async fn checks_pr_quota_and_release_tasks() {
@@ -5318,7 +5318,7 @@ async fn checks_pr_quota_and_release_tasks() {
         Some(json!({ "root": "caloud.tw", "purposes": ["production", "staging", "verify"] })),
     )
     .await;
-    // GitHub App 與安裝
+    // Info: (20261219 - Luphia) GitHub App 與安裝
     let wh = "whsec-0123456789abcdef";
     let body = json!({ "app_id": 5826601, "client_id": "Iv23liTest", "client_secret": "cs-secret",
         "private_key": include_str!("fixtures/github-app-test.pem"), "webhook_secret": wh });
@@ -5335,7 +5335,7 @@ async fn checks_pr_quota_and_release_tasks() {
         .await;
     assert_eq!(st, StatusCode::OK, "{inst}");
 
-    // Prisma 且有 migrations → 發布前任務
+    // Info: (20261219 - Luphia) Prisma 且有 migrations → 發布前任務
     set_repo(
         &env,
         &[
@@ -5416,7 +5416,7 @@ async fn checks_pr_quota_and_release_tasks() {
     let agent = tokio::spawn(async move { run_once(&opts).await });
     wait_node(&env, &admin, "runner-c", "active").await;
 
-    // 1. 專案分支驗證 → 建立並完成 Check；驗證時執行發布前任務（含用戶變數）
+    // Info: (20261219 - Luphia) 1. 專案分支驗證 → 建立並完成 Check；驗證時執行發布前任務（含用戶變數）
     let verify = format!("/api/projects/{id}/verify");
     let (st, v1) = env.call("POST", &verify, &member, None).await;
     assert_eq!(st, StatusCode::ACCEPTED, "{v1}");
@@ -5449,7 +5449,7 @@ async fn checks_pr_quota_and_release_tasks() {
         "{log}"
     );
 
-    // 2. 部署：先以 next 設定執行發布前任務，成功才 up
+    // Info: (20261219 - Luphia) 2. 部署：先以 next 設定執行發布前任務，成功才 up
     let deploy = format!("/api/projects/{id}/deploy");
     let (st, d) = env.call("POST", &deploy, &member, None).await;
     assert_eq!(st, StatusCode::ACCEPTED, "{d}");
@@ -5462,7 +5462,7 @@ async fn checks_pr_quota_and_release_tasks() {
         .expect("release with next files");
     let up = lines.iter().rposition(|l| l.contains(" up ")).unwrap();
     assert!(run < up, "{log}");
-    // ADR 0023：執行中版本、實際映像、平臺變數、部署紀錄、Edge 標頭、GitHub Deployments
+    // Info: (20261219 - Luphia) ADR 0023：執行中版本、實際映像、平臺變數、部署紀錄、Edge 標頭、GitHub Deployments
     let a = "98b705d0123456789abcdef0123456789abcdef0";
     let (_, pv) = env.call("GET", &format!("/api/projects/{id}"), &member, None).await;
     let d = &pv["deployment"];
@@ -5493,7 +5493,7 @@ async fn checks_pr_quota_and_release_tasks() {
     assert_eq!(calls[1].1["state"], "in_progress");
     assert_eq!(calls[2].1["state"], "success");
     assert_eq!(calls[2].1["environment_url"], format!("https://{host}"));
-    // 關閉版本標頭
+    // Info: (20261219 - Luphia) 關閉版本標頭
     let (st, _) = env
         .call(
             "PATCH",
@@ -5513,7 +5513,7 @@ async fn checks_pr_quota_and_release_tasks() {
     .await;
     assert!(env.routes.lookup_route(&host).unwrap().commit.is_some());
 
-    // 新 commit 的發布前任務失敗 → 回報 release 階段失敗，不 up，舊版繼續執行，執行中版本不變
+    // Info: (20261219 - Luphia) 新 commit 的發布前任務失敗 → 回報 release 階段失敗，不 up，舊版繼續執行，執行中版本不變
     let b = "b".repeat(40);
     std::fs::write(env.dir.join("git.head"), &b).unwrap();
     env.call("POST", &format!("/api/projects/{id}/analysis"), &member, None).await;
@@ -5559,7 +5559,7 @@ async fn checks_pr_quota_and_release_tasks() {
     assert_eq!(prod, 1, "舊版保留");
     std::fs::remove_file(env.dir.join("release.fail")).unwrap();
 
-    // 3. PR webhook：base 為專案分支 → PR 驗證；不注入用戶變數、不部署；留言只新增一次
+    // Info: (20261219 - Luphia) 3. PR webhook：base 為專案分支 → PR 驗證；不注入用戶變數、不部署；留言只新增一次
     let deploys: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM deploy_logs")
         .fetch_one(&env.db)
         .await
@@ -5571,7 +5571,7 @@ async fn checks_pr_quota_and_release_tasks() {
             "pull_request": { "number": 5, "head": { "sha": sha, "ref": "feature" }, "base": { "ref": base } } })
     };
     let sha1 = "1".repeat(40);
-    // 其他 base 不觸發
+    // Info: (20261219 - Luphia) 其他 base 不觸發
     assert_eq!(
         env.webhook("pull_request", "p-0", &pr("opened", &sha1, "dev"), wh).await,
         StatusCode::OK
@@ -5615,7 +5615,7 @@ async fn checks_pr_quota_and_release_tasks() {
     let pr_log = env.docker_log()[before..].to_string();
     assert!(pr_log.contains("RUNENV S=\n"), "PR 驗證也執行發布前任務：{pr_log}");
     assert!(!pr_log.contains("supersecret-pr-guard"), "PR 驗證不注入用戶變數：{pr_log}");
-    // 新 commit：更新同一則留言
+    // Info: (20261219 - Luphia) 新 commit：更新同一則留言
     let sha2 = "2".repeat(40);
     std::fs::write(env.dir.join("git.head"), &sha2).unwrap();
     assert_eq!(
@@ -5635,7 +5635,7 @@ async fn checks_pr_quota_and_release_tasks() {
         .unwrap();
     assert_eq!(after, deploys, "PR 驗證不部署");
 
-    // 4. 建置配額：member 不能改；達上限 → verify、deploy 回 409
+    // Info: (20261219 - Luphia) 4. 建置配額：member 不能改；達上限 → verify、deploy 回 409
     let settings = json!({ "cpus": 2, "memory_mb": 4096, "minutes_monthly": 1 });
     assert_eq!(
         env.call("PUT", "/api/admin/build-settings", &member, Some(settings.clone()))
@@ -5677,9 +5677,9 @@ async fn checks_pr_quota_and_release_tasks() {
     agent.abort();
 }
 
-// ───────────────────────── GPU（ADR 0022） ─────────────────────────
+// Info: (20261219 - Luphia) ───────────────────────── GPU（ADR 0022） ─────────────────────────
 
-// FR-ENV-13：宣告 GPU 的專案只排到 GPU 就緒的節點，服務以 runsc-gpu 執行
+// Info: (20261219 - Luphia) FR-ENV-13：宣告 GPU 的專案只排到 GPU 就緒的節點，服務以 runsc-gpu 執行
 #[tokio::test]
 #[allow(clippy::async_yields_async)]
 async fn gpu_projects_only_go_to_gpu_ready_nodes() {
@@ -5767,7 +5767,7 @@ async fn gpu_projects_only_go_to_gpu_ready_nodes() {
             agent
         }
     };
-    // 只有 CPU 節點 → 409
+    // Info: (20261219 - Luphia) 只有 CPU 節點 → 409
     let cpu = start("runner-cpu", false).await;
     let deploy = format!("/api/projects/{id}/deploy");
     let (st, d) = env.call("POST", &deploy, &member, None).await;
@@ -5778,9 +5778,9 @@ async fn gpu_projects_only_go_to_gpu_ready_nodes() {
     assert_eq!(n["specs"]["gpu_ready"], false);
     assert!(n["specs"]["gpu_check"].as_str().unwrap().contains("runsc-gpu"));
 
-    // GPU 就緒的節點 → 驗證與部署都排到它，服務以 runsc-gpu 執行
+    // Info: (20261219 - Luphia) GPU 就緒的節點 → 驗證與部署都排到它，服務以 runsc-gpu 執行
     let gpu = start("runner-gpu", true).await;
-    // 測試主機沒有 nvidia-smi：補上一張 16 GB 的卡；nvidia-smi 回報的總量扣掉驅動保留，以 16 GB 計（ADR 0047）
+    // Info: (20261219 - Luphia) 測試主機沒有 nvidia-smi：補上一張 16 GB 的卡；nvidia-smi 回報的總量扣掉驅動保留，以 16 GB 計（ADR 0047）
     sqlx::query("UPDATE nodes SET specs = json_set(specs, '$.gpus', json('[{\"name\":\"NVIDIA L4\",\"memory_mb\":16376}]')) WHERE name = 'runner-gpu'")
         .execute(&env.db)
         .await
@@ -5799,7 +5799,7 @@ async fn gpu_projects_only_go_to_gpu_ready_nodes() {
         .unwrap();
     assert_eq!(node, "runner-gpu");
     let o = std::fs::read_to_string(env.dir.join(format!("runner-gpu/envs/{sub}/caloud.override.yml"))).unwrap();
-    // FR-ENV-21：沒有宣告顯示記憶體 → 獨占第 0 張卡，只掛這張並注入配置量
+    // Info: (20261219 - Luphia) FR-ENV-21：沒有宣告顯示記憶體 → 獨占第 0 張卡，只掛這張並注入配置量
     assert!(
         o.contains("runtime: runsc-gpu") && o.contains("caloud.dev/gpu=0") && o.contains("devices: !reset []"),
         "{o}"
@@ -5814,7 +5814,7 @@ async fn gpu_projects_only_go_to_gpu_ready_nodes() {
     assert_eq!(v["gpu"]["assigned"][0]["card"], "NVIDIA L4", "{v}");
     assert_eq!(v["gpu"]["largest_card_mb"], 16384, "{v}");
 
-    // 設定頁宣告需求：寫進確認的 compose；格式與服務檢查
+    // Info: (20261219 - Luphia) 設定頁宣告需求：寫進確認的 compose；格式與服務檢查
     let gpu_url = format!("/api/projects/{id}/gpu");
     let (st, e) = env
         .call(
@@ -5844,14 +5844,14 @@ async fn gpu_projects_only_go_to_gpu_ready_nodes() {
         .await;
     assert_eq!(st, StatusCode::OK, "{g}");
     assert_eq!(g["services"][0]["memory_mb"], 32768, "{g}");
-    // 超過平臺上最大的一張卡 → 部署回 409
+    // Info: (20261219 - Luphia) 超過平臺上最大的一張卡 → 部署回 409
     let (st, e) = env.call("POST", &deploy, &admin, Some(json!({ "force": true }))).await;
     assert_eq!(st, StatusCode::CONFLICT, "{e}");
-    // FR-ENV-24：原節點放不下時先找其他節點，都放不下才回錯誤
+    // Info: (20261219 - Luphia) FR-ENV-24：原節點放不下時先找其他節點，都放不下才回錯誤
     assert!(e["error"].as_str().unwrap().contains("GPU 顯示記憶體"), "{e}");
     assert!(e["error"].as_str().unwrap().contains("也沒有其他放得下"), "{e}");
     assert!(e["error"].as_str().unwrap().contains("gpu_memory: 12g"), "{e}");
-    // 宣告量剛好等於卡的容量（16 GB）→ 放得下
+    // Info: (20261219 - Luphia) 宣告量剛好等於卡的容量（16 GB）→ 放得下
     let (st, g) = env
         .call(
             "PUT",
@@ -5886,7 +5886,7 @@ async fn gpu_projects_only_go_to_gpu_ready_nodes() {
     gpu.abort();
 }
 
-// FR-OPS-04（ADR 0018 補充）：Runner 安裝腳本與 agent 執行檔由控制面提供，不需登入
+// Info: (20261219 - Luphia) FR-OPS-04（ADR 0018 補充）：Runner 安裝腳本與 agent 執行檔由控制面提供，不需登入
 #[tokio::test]
 async fn runner_setup_script_and_agent_are_served() {
     let env = Env::new().await;
@@ -5896,7 +5896,7 @@ async fn runner_setup_script_and_agent_are_served() {
     let body = r.text().await.unwrap();
     assert_eq!(body, include_str!("../../../scripts/runner-setup.sh"));
     assert!(body.starts_with("#!/usr/bin/env bash"));
-    // 測試執行檔旁沒有 caloud-agent：回 404，而非其他檔案
+    // Info: (20261219 - Luphia) 測試執行檔旁沒有 caloud-agent：回 404，而非其他檔案
     let r = env.http.get(env.url("/runner/caloud-agent")).send().await.unwrap();
     if r.status() == StatusCode::OK {
         let sum = r.headers()["x-caloud-agent-sha256"].to_str().unwrap().to_string();
@@ -5908,7 +5908,7 @@ async fn runner_setup_script_and_agent_are_served() {
     }
 }
 
-// FR-OPS-15（ADR 0023）：版本、回應標頭、管理介面快取
+// Info: (20261219 - Luphia) FR-OPS-15（ADR 0023）：版本、回應標頭、管理介面快取
 #[tokio::test]
 async fn version_header_and_console_caching() {
     let env = Env::new().await;
@@ -5927,7 +5927,7 @@ async fn version_header_and_console_caching() {
     let v = format!("?v={}", caloud_core::build::COMMIT);
     assert!(html.contains(&format!("<meta name=\"caloud-build\" content=\"{}\">", caloud_core::build::COMMIT)));
     assert!(html.contains(&format!("/assets/ds/ui.js{v}\"")), "資源網址帶版本");
-    // 本機建置（dev）不長期快取、不回 304
+    // Info: (20261219 - Luphia) 本機建置（dev）不長期快取、不回 304
     let r = env.http.get(env.url("/")).header("if-none-match", &etag).send().await.unwrap();
     assert_eq!(r.status(), StatusCode::OK);
     let r = env.http.get(env.url(&format!("/assets/ds/ui.js{v}"))).send().await.unwrap();
@@ -5935,7 +5935,7 @@ async fn version_header_and_console_caching() {
     assert!(r.headers().contains_key("x-caloud-build"));
 }
 
-// M7-36（FR-AUTH-01）：RPC 回 HTTP 500 或節點錯誤時改用備用 RPC；都無法使用回明確的訊息
+// Info: (20261219 - Luphia) M7-36（FR-AUTH-01）：RPC 回 HTTP 500 或節點錯誤時改用備用 RPC；都無法使用回明確的訊息
 #[tokio::test]
 async fn cafeca_rpc_falls_back_and_reports_outage() {
     let env = Env::new().await;
@@ -5945,7 +5945,7 @@ async fn cafeca_rpc_falls_back_and_reports_outage() {
         .as_secs();
     let wallet = env.state.cfg.cafeca_wallet.clone();
     let res = |nonce: &str| -> caloud_auth::SignInResponse { serde_json::from_value(env.sign_with(acct(0xe1), nonce, |_, _| {})).unwrap() };
-    // 只有故障的 RPC：明確的訊息
+    // Info: (20261219 - Luphia) 只有故障的 RPC：明確的訊息
     for broken in ["rpc-500", "rpc-err"] {
         let v = CafecaVerifier::new(wallet.clone(), Some(format!("{wallet}/{broken}")));
         let e = v.verify(&res("n1"), &env.origin, "n1", now).await.unwrap_err();
@@ -5961,12 +5961,12 @@ async fn cafeca_rpc_falls_back_and_reports_outage() {
         .unwrap_err()
         .to_string()
         .contains("HTTP 500"));
-    // 備用 RPC 正常：登入成功
+    // Info: (20261219 - Luphia) 備用 RPC 正常：登入成功
     let v = CafecaVerifier::new(wallet.clone(), Some(format!("{wallet}/rpc-500")))
         .with_fallbacks(vec![format!("{wallet}/rpc-err"), format!("{wallet}/rpc")]);
     let ok = v.verify(&res("n2"), &env.origin, "n2", now).await.unwrap();
     assert_eq!(ok.account, format!("{:#x}", acct(0xe1)));
-    // 簽章錯誤仍是「簽章無效」，不會改用備用 RPC 重試成功
+    // Info: (20261219 - Luphia) 簽章錯誤仍是「簽章無效」，不會改用備用 RPC 重試成功
     let mut bad: caloud_auth::SignInResponse = res("n3");
     bad.signature = Some(Bytes::from(vec![1u8; 32]));
     assert!(matches!(
@@ -5975,7 +5975,7 @@ async fn cafeca_rpc_falls_back_and_reports_outage() {
     ));
 }
 
-// ADR 0035（FR-OPS-07）：原節點離線時，部署改在其他節點重建，子網域不變；節點上還有環境時不能移除
+// Info: (20261219 - Luphia) ADR 0035（FR-OPS-07）：原節點離線時，部署改在其他節點重建，子網域不變；節點上還有環境時不能移除
 #[tokio::test]
 async fn offline_node_envs_are_rebuilt_elsewhere() {
     use caloud_runner::client::{run_once, Options};
@@ -6056,7 +6056,7 @@ async fn offline_node_envs_are_rebuilt_elsewhere() {
     let sub = d["subdomain"].as_str().unwrap().to_string();
     assert_eq!(d["node"], node_a.as_str());
 
-    // 節點 A 斷線但仍為 active：不重建
+    // Info: (20261219 - Luphia) 節點 A 斷線但仍為 active：不重建
     agent_a.abort();
     let (_agent_b, node_b) = start("runner-b").await;
     for _ in 0..200 {
@@ -6069,7 +6069,7 @@ async fn offline_node_envs_are_rebuilt_elsewhere() {
     assert_eq!(st, StatusCode::CONFLICT, "{e}");
     assert!(e["error"].as_str().unwrap().contains("離線"), "{e}");
 
-    // 節點 A 標為離線：移除被擋下，部署改在 B 重建
+    // Info: (20261219 - Luphia) 節點 A 標為離線：移除被擋下，部署改在 B 重建
     sqlx::query("UPDATE nodes SET status = 'offline' WHERE id = ?")
         .bind(&node_a)
         .execute(&env.db)
@@ -6097,8 +6097,8 @@ async fn offline_node_envs_are_rebuilt_elsewhere() {
     assert_eq!(st, StatusCode::NO_CONTENT);
 }
 
-// FR-OPS-22、FR-OPS-23（ADR 0048、0049）：Admin 預檢後帶資料遷移；volume 與建置映像搬到新節點並比對；
-// 比對不一致時回到原節點；原節點標為殘留環境
+// Info: (20261219 - Luphia) FR-OPS-22、FR-OPS-23（ADR 0048、0049）：Admin 預檢後帶資料遷移；volume 與建置映像搬到新節點並比對；
+// Info: (20261219 - Luphia) 比對不一致時回到原節點；原節點標為殘留環境
 #[tokio::test]
 async fn admin_migrates_environment_with_data() {
     use caloud_runner::client::{run_once, Options};
@@ -6137,7 +6137,7 @@ async fn admin_migrates_environment_with_data() {
         Some(json!({ "public_service": "web" })),
     )
     .await;
-    // 每台 Runner 自己的替身 docker：volume 與映像存成檔案
+    // Info: (20261219 - Luphia) 每台 Runner 自己的替身 docker：volume 與映像存成檔案
     let fake = |name: &str| {
         let d = env.dir.join(format!("{name}-docker"));
         std::fs::create_dir_all(d.join("vols")).unwrap();
@@ -6211,7 +6211,7 @@ async fn admin_migrates_environment_with_data() {
     let sub = d["subdomain"].as_str().unwrap().to_string();
     assert_eq!(d["node"], node_a.as_str());
     let (_agent_b, node_b, dir_b) = start("runner-b").await;
-    // 原節點上的資料：一個 volume、上線版本的建置映像
+    // Info: (20261219 - Luphia) 原節點上的資料：一個 volume、上線版本的建置映像
     let vol = format!("caloud-env-{sub}_web-data");
     std::fs::write(dir_a.join("vols").join(&vol), "user uploads and database pages").unwrap();
     let tag = format!("caloud-env/{sub}/web:98b705d01234");
@@ -6239,7 +6239,7 @@ async fn admin_migrates_environment_with_data() {
         .collect();
     assert_eq!(codes, ["downtime"], "{c}");
 
-    // 帶資料遷移（要求預同步，走過 level 0＋level 1）
+    // Info: (20261219 - Luphia) 帶資料遷移（要求預同步，走過 level 0＋level 1）
     let (st, m) = env
         .call("POST", &url, &admin, Some(json!({ "node": node_b, "presync": true })))
         .await;
@@ -6276,7 +6276,7 @@ async fn admin_migrates_environment_with_data() {
     let (_, v) = env.call("GET", &format!("/api/projects/{id}"), &member, None).await;
     let logs = v["deployment"]["logs"].to_string();
     assert!(logs.contains("遷移完成"), "{logs}");
-    // 擁有者看到遷移結果（不含節點資訊）
+    // Info: (20261219 - Luphia) 擁有者看到遷移結果（不含節點資訊）
     assert_eq!(v["deployment"]["migration"]["status"], "done", "{v}");
     assert!(v["deployment"]["migration"].get("to_node").is_none());
     let actions: Vec<String> = sqlx::query_scalar("SELECT action FROM audit_log WHERE action LIKE 'env_migrate%' ORDER BY rowid")
@@ -6284,7 +6284,7 @@ async fn admin_migrates_environment_with_data() {
         .await
         .unwrap();
     assert_eq!(actions, ["env_migrate", "env_migrate_done"]);
-    // 原節點：停止並標為殘留環境（保留 volume）
+    // Info: (20261219 - Luphia) 原節點：停止並標為殘留環境（保留 volume）
     let fenced = env.dir.join(format!("runner-a/envs/{sub}/fenced"));
     for _ in 0..200 {
         if fenced.exists() {
@@ -6294,7 +6294,7 @@ async fn admin_migrates_environment_with_data() {
     }
     assert!(fenced.exists(), "原節點應標為殘留環境");
 
-    // 遷回 A，但 A 寫入的資料損壞：比對不一致 → 回到 B 繼續服務
+    // Info: (20261219 - Luphia) 遷回 A，但 A 寫入的資料損壞：比對不一致 → 回到 B 繼續服務
     std::fs::write(dir_a.join("corrupt"), "").unwrap();
     let (st, m) = env.call("POST", &url, &admin, Some(json!({ "node": node_a }))).await;
     assert_eq!(st, StatusCode::ACCEPTED, "{m}");
@@ -6314,7 +6314,7 @@ async fn admin_migrates_environment_with_data() {
     );
 }
 
-// FR-OPS-20、FR-OPS-21、FR-ENV-18：節點離線超過門檻後自動搬移、誤判防護、原節點重新連線時停止已搬走的環境
+// Info: (20261219 - Luphia) FR-OPS-20、FR-OPS-21、FR-ENV-18：節點離線超過門檻後自動搬移、誤判防護、原節點重新連線時停止已搬走的環境
 #[tokio::test]
 async fn offline_node_production_fails_over_automatically() {
     use caloud_api::service::failover::sweep;
@@ -6355,7 +6355,7 @@ async fn offline_node_production_fails_over_automatically() {
     )
     .await;
     let smoke = smoke_server().await;
-    // `join`：第一次以加入權杖註冊；之後以狀態目錄裡的節點權杖重新連線
+    // Info: (20261219 - Luphia) `join`：第一次以加入權杖註冊；之後以狀態目錄裡的節點權杖重新連線
     let start = |name: &'static str, join: bool| {
         let env = &env;
         let admin = admin.clone();
@@ -6403,7 +6403,7 @@ async fn offline_node_production_fails_over_automatically() {
     let host = d["hostname"].as_str().unwrap().to_string();
     assert_eq!(d["node"], node_a.as_str());
 
-    // 後台設定：預設啟用、門檻 5 分鐘；Member 不能看；門檻範圍 1～60
+    // Info: (20261219 - Luphia) 後台設定：預設啟用、門檻 5 分鐘；Member 不能看；門檻範圍 1～60
     let (st, f) = env.call("GET", "/api/admin/failover", &admin, None).await;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(f["enabled"], true);
@@ -6418,11 +6418,11 @@ async fn offline_node_production_fails_over_automatically() {
         )
         .await;
     assert_eq!(st, StatusCode::BAD_REQUEST);
-    // 專案沒有 volume：預設自動搬移
+    // Info: (20261219 - Luphia) 專案沒有 volume：預設自動搬移
     let (_, v) = env.call("GET", &format!("/api/projects/{id}"), &member, None).await;
     assert_eq!(v["failover"], json!({ "mode": null, "effective": "auto", "has_volumes": false }));
 
-    // 節點 A 離線、B 加入
+    // Info: (20261219 - Luphia) 節點 A 離線、B 加入
     agent_a.abort();
     let (_agent_b, node_b) = start("runner-b", true).await;
     let t = caloud_core::now();
@@ -6455,12 +6455,12 @@ async fn offline_node_production_fails_over_automatically() {
         }
     };
 
-    // 離線還沒超過門檻（心跳逾時 60 秒＋5 分鐘）：不動
+    // Info: (20261219 - Luphia) 離線還沒超過門檻（心跳逾時 60 秒＋5 分鐘）：不動
     offline_for(200).await;
     sweep(&env.state, t).await.unwrap();
     assert_eq!(node_of().await, node_a);
     offline_for(400).await;
-    // 整體關閉、或這個節點關閉：不動
+    // Info: (20261219 - Luphia) 整體關閉、或這個節點關閉：不動
     env.call(
         "PUT",
         "/api/admin/failover",
@@ -6487,7 +6487,7 @@ async fn offline_node_production_fails_over_automatically() {
     assert_eq!(node_of().await, node_a);
     env.call("PUT", &node_switch, &admin, Some(json!({ "enabled": true }))).await;
 
-    // 專案設為不自動搬移：只記錄一次，不搬
+    // Info: (20261219 - Luphia) 專案設為不自動搬移：只記錄一次，不搬
     let patch = format!("/api/projects/{id}");
     let (st, _) = env.call("PATCH", &patch, &member, Some(json!({ "failover": "nope" }))).await;
     assert_eq!(st, StatusCode::BAD_REQUEST);
@@ -6501,7 +6501,7 @@ async fn offline_node_production_fails_over_automatically() {
     let (_, v) = env.call("GET", &format!("/api/projects/{id}"), &member, None).await;
     assert!(v["deployment"]["failover_note"].as_str().unwrap().contains("不自動搬移"), "{v}");
 
-    // 大量離線保護：兩個平臺節點都離線 → 暫停，不搬移
+    // Info: (20261219 - Luphia) 大量離線保護：兩個平臺節點都離線 → 暫停，不搬移
     env.call("PATCH", &patch, &member, Some(json!({ "failover": null }))).await;
     sqlx::query("UPDATE nodes SET status = 'offline' WHERE id = ?")
         .bind(&node_b)
@@ -6520,7 +6520,7 @@ async fn offline_node_production_fails_over_automatically() {
         .await
         .unwrap();
 
-    // 自動搬移：改在 B 以同一個版本重建，子網域不變
+    // Info: (20261219 - Luphia) 自動搬移：改在 B 以同一個版本重建，子網域不變
     sweep(&env.state, t).await.unwrap();
     assert_eq!(node_of().await, node_b);
     assert_eq!(count("failover_resume").await, 1);
@@ -6541,11 +6541,11 @@ async fn offline_node_production_fails_over_automatically() {
             .await
             .unwrap();
     assert_eq!(trigger, "failover");
-    // 30 分鐘內不再處理同一個環境
+    // Info: (20261219 - Luphia) 30 分鐘內不再處理同一個環境
     sweep(&env.state, t + 60).await.unwrap();
     assert_eq!(count("env_failover").await, 1);
 
-    // 原節點重新連線：停止已搬走的環境、保留資料、回報殘留
+    // Info: (20261219 - Luphia) 原節點重新連線：停止已搬走的環境、保留資料、回報殘留
     let (_agent_a2, node_a2) = start("runner-a", false).await;
     assert_eq!(node_a2, node_a, "以節點權杖重新連線，身分不變");
     let mut orphans = json!([]);
@@ -6561,11 +6561,11 @@ async fn offline_node_production_fails_over_automatically() {
     assert_eq!(orphans[0]["node_name"], "runner-a");
     assert!(env.dir.join("runner-a/envs").join(&sub).join("fenced").exists());
     assert!(!env.dir.join("runner-b/envs").join(&sub).join("fenced").exists());
-    // 在 B 上的環境不受影響
+    // Info: (20261219 - Luphia) 在 B 上的環境不受影響
     let (_, v) = env.call("GET", &format!("/api/projects/{id}"), &member, None).await;
     assert_eq!(v["deployment"]["status"], "running");
 
-    // Admin 刪除殘留資料
+    // Info: (20261219 - Luphia) Admin 刪除殘留資料
     let orphan = format!("/api/admin/nodes/{node_a}/orphans/{sub}");
     assert_eq!(env.call("DELETE", &orphan, &member, None).await.0, StatusCode::FORBIDDEN);
     assert_eq!(
@@ -6588,7 +6588,7 @@ async fn offline_node_production_fails_over_automatically() {
     assert_eq!(v["deployment"]["status"], "running", "刪除殘留不影響搬移後的環境");
 }
 
-// FR-ENV-18：搬移中的環境保留路由並回 503；有 volume 的專案預設不自動搬移
+// Info: (20261219 - Luphia) FR-ENV-18：搬移中的環境保留路由並回 503；有 volume 的專案預設不自動搬移
 #[tokio::test]
 async fn moving_route_and_volume_projects_stay_put() {
     use caloud_api::service::failover::sweep;
@@ -6597,7 +6597,7 @@ async fn moving_route_and_volume_projects_stay_put() {
     let owner = format!("{:#x}", acct(0xb2));
     seed_project_env(&env, &owner, "p-vol", "vo1ume5x", "n-dead", 6).await;
     seed_project_env(&env, &owner, "p-mov", "mo7ing3k", "n-live", 7).await;
-    // 第三個平臺節點在線，離線的才不到半數
+    // Info: (20261219 - Luphia) 第三個平臺節點在線，離線的才不到半數
     sqlx::query(
         "INSERT INTO nodes (id, name, specs, alloc_cpu, alloc_mem, token_hash, last_seen, created_at) VALUES ('n-third', 'third', '{}', 1000, 1000, 'h-third', 0, 0)",
     )
@@ -6626,7 +6626,7 @@ async fn moving_route_and_volume_projects_stay_put() {
     assert_eq!(node, "n-dead", "有 volume 的專案不自動搬移");
     assert!(note.unwrap().contains("有資料 volume"));
 
-    // 搬移中：沒有服務 IP 也保留路由，並標示 moving（Edge 回 503）
+    // Info: (20261219 - Luphia) 搬移中：沒有服務 IP 也保留路由，並標示 moving（Edge 回 503）
     env.call("POST", "/api/my/domains", &member, Some(json!({ "hostname": "moving.dev" })))
         .await;
     sqlx::query("UPDATE domains SET verified = 1 WHERE hostname = 'moving.dev'")
@@ -6647,7 +6647,7 @@ async fn moving_route_and_volume_projects_stay_put() {
         None,
         "自動搬移沒有估計時間"
     );
-    // FR-OPS-24：遷移進度帶到 Edge；格式錯誤視為沒有估計時間
+    // Info: (20261219 - Luphia) FR-OPS-24：遷移進度帶到 Edge；格式錯誤視為沒有估計時間
     sqlx::query(
         "UPDATE environments SET moving_progress = '{\"stage\":1,\"percent\":40,\"eta_at\":1900000000}' WHERE subdomain = 'mo7ing3k'",
     )
@@ -6665,7 +6665,7 @@ async fn moving_route_and_volume_projects_stay_put() {
         .unwrap();
     env.routes.reload(&env.db).await.unwrap();
     assert_eq!(env.routes.lookup_route("mo7ing3k.caloud.tw").unwrap().moving_progress, None);
-    // 一般的部署中（不是搬移）沒有路由
+    // Info: (20261219 - Luphia) 一般的部署中（不是搬移）沒有路由
     sqlx::query("UPDATE environments SET moving = 0 WHERE subdomain = 'mo7ing3k'")
         .execute(&env.db)
         .await
@@ -6674,9 +6674,9 @@ async fn moving_route_and_volume_projects_stay_put() {
     assert!(env.routes.lookup_route("mo7ing3k.caloud.tw").is_none());
 }
 
-// ───────────────────────── 固定 IP 池（ADR 0037、ADR 0040） ─────────────────────────
+// Info: (20261219 - Luphia) ───────────────────────── 固定 IP 池（ADR 0037、ADR 0040） ─────────────────────────
 
-// FR-OPS-18、ADR 0040：轉接容器把訪客連到的 IP 帶給 Edge；專屬 IP 只服務分配對象的網域
+// Info: (20261219 - Luphia) FR-OPS-18、ADR 0040：轉接容器把訪客連到的 IP 帶給 Edge；專屬 IP 只服務分配對象的網域
 #[tokio::test]
 async fn relay_carries_destination_ip_and_dedicated_ip_filters_hosts() {
     use caloud_core::model::Route;
@@ -6695,7 +6695,7 @@ async fn relay_carries_destination_ip_and_dedicated_ip_filters_hosts() {
         moving_progress: None,
     };
     routes.replace(vec![route("mine.test"), route("other.test")]);
-    // 本體的內部 port：只信任 127.0.0.1 送來的 PROXY 標頭
+    // Info: (20261219 - Luphia) 本體的內部 port：只信任 127.0.0.1 送來的 PROXY 標頭
     let inner = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let inner_addr = inner.local_addr().unwrap();
     tokio::spawn(caloud_proxy::serve_relay_http_listener(
@@ -6705,7 +6705,7 @@ async fn relay_carries_destination_ip_and_dedicated_ip_filters_hosts() {
         Default::default(),
         vec!["127.0.0.1".parse().unwrap()],
     ));
-    // 轉接容器：監聽所有位址，轉給本體
+    // Info: (20261219 - Luphia) 轉接容器：監聽所有位址，轉給本體
     let relay = tokio::net::TcpListener::bind("0.0.0.0:0").await.unwrap();
     let port = relay.local_addr().unwrap().port();
     tokio::spawn(caloud_proxy::serve_relay_listener(relay, inner_addr));
@@ -6723,13 +6723,13 @@ async fn relay_carries_destination_ip_and_dedicated_ip_filters_hosts() {
             (r.status(), r.text().await.unwrap())
         }
     };
-    // 訪客連到哪個 IP，Edge 就看到哪個 IP
+    // Info: (20261219 - Luphia) 訪客連到哪個 IP，Edge 就看到哪個 IP
     assert_eq!(get("127.0.0.1", "mine.test", "/.well-known/caloud-ip").await.1, "127.0.0.1");
     assert_eq!(get("127.0.0.2", "mine.test", "/.well-known/caloud-ip").await.1, "127.0.0.2");
-    // 沒有規則時都是共用 IP
+    // Info: (20261219 - Luphia) 沒有規則時都是共用 IP
     assert_eq!(get("127.0.0.2", "other.test", "/hello").await.0, StatusCode::OK);
 
-    // 127.0.0.2 設為 mine.test 的專屬 IP、127.0.0.3 是還沒分配的專屬 IP
+    // Info: (20261219 - Luphia) 127.0.0.2 設為 mine.test 的專屬 IP、127.0.0.3 是還沒分配的專屬 IP
     routes.set_ip_rules(vec![("127.0.0.2".into(), vec!["mine.test".into()]), ("127.0.0.3".into(), vec![])]);
     let (st, body) = get("127.0.0.2", "mine.test", "/hello").await;
     assert_eq!(st, StatusCode::OK);
@@ -6738,11 +6738,11 @@ async fn relay_carries_destination_ip_and_dedicated_ip_filters_hosts() {
     assert_eq!(st, StatusCode::NOT_FOUND);
     assert!(body.contains("這個 IP 不提供此網域"), "{body}");
     assert_eq!(get("127.0.0.3", "mine.test", "/hello").await.0, StatusCode::NOT_FOUND);
-    // 共用 IP 不受影響，分配對象在共用 IP 上也照常服務
+    // Info: (20261219 - Luphia) 共用 IP 不受影響，分配對象在共用 IP 上也照常服務
     assert_eq!(get("127.0.0.1", "other.test", "/hello").await.0, StatusCode::OK);
     assert_eq!(get("127.0.0.1", "mine.test", "/hello").await.0, StatusCode::OK);
 
-    // 直接連內部 port、沒有 PROXY 標頭：關閉連線，不當成 HTTP 處理
+    // Info: (20261219 - Luphia) 直接連內部 port、沒有 PROXY 標頭：關閉連線，不當成 HTTP 處理
     let mut raw = tokio::net::TcpStream::connect(inner_addr).await.unwrap();
     raw.write_all(b"GET /hello HTTP/1.1\r\nHost: other.test\r\n\r\n").await.unwrap();
     let mut buf = Vec::new();
@@ -6752,7 +6752,7 @@ async fn relay_carries_destination_ip_and_dedicated_ip_filters_hosts() {
         .unwrap_or(0);
     assert_eq!(n, 0, "{}", String::from_utf8_lossy(&buf));
 
-    // 來源不在信任清單：即使標頭合法也拒絕
+    // Info: (20261219 - Luphia) 來源不在信任清單：即使標頭合法也拒絕
     let strict = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let strict_addr = strict.local_addr().unwrap();
     tokio::spawn(caloud_proxy::serve_relay_http_listener(
@@ -6774,7 +6774,7 @@ async fn relay_carries_destination_ip_and_dedicated_ip_filters_hosts() {
     assert_eq!(n, 0);
 }
 
-// FR-OPS-16、FR-OPS-17：登記、用途、分配與收回；專屬 IP 的規則即時生效；用戶網域改指專屬 IP
+// Info: (20261219 - Luphia) FR-OPS-16、FR-OPS-17：登記、用途、分配與收回；專屬 IP 的規則即時生效；用戶網域改指專屬 IP
 #[tokio::test]
 async fn admin_manages_ip_pool_and_assignments() {
     let env = Env::new().await;
@@ -6793,7 +6793,7 @@ async fn admin_manages_ip_pool_and_assignments() {
             "{bad}"
         );
     }
-    // 登記：位址正規化；重複登記 409
+    // Info: (20261219 - Luphia) 登記：位址正規化；重複登記 409
     let (st, ip) = env
         .call(
             "POST",
@@ -6814,7 +6814,7 @@ async fn admin_manages_ip_pool_and_assignments() {
         .call("POST", ips, &admin, Some(json!({ "address": "203.0.113.9", "usage": "dedicated" })))
         .await;
     assert_eq!(st, StatusCode::CREATED);
-    // 至少保留一個共用 IP
+    // Info: (20261219 - Luphia) 至少保留一個共用 IP
     assert_eq!(
         env.call("DELETE", "/api/admin/ips/203.0.113.1", &admin, None).await.0,
         StatusCode::CONFLICT
@@ -6824,13 +6824,13 @@ async fn admin_manages_ip_pool_and_assignments() {
         .await;
     assert_eq!(st, StatusCode::CONFLICT);
 
-    // 還沒分配的專屬 IP 不服務任何網域；共用 IP 不限制
+    // Info: (20261219 - Luphia) 還沒分配的專屬 IP 不服務任何網域；共用 IP 不限制
     let ip9 = Some("203.0.113.9".parse().unwrap());
     let ip1 = Some("203.0.113.1".parse().unwrap());
     assert!(!env.routes.ip_allows(ip9, "ip4envx9.caloud.tw"));
     assert!(env.routes.ip_allows(ip1, "ip4envx9.caloud.tw"));
 
-    // 分配給專案的 production 環境：平臺子網域與指到它的用戶主機名稱都能用
+    // Info: (20261219 - Luphia) 分配給專案的 production 環境：平臺子網域與指到它的用戶主機名稱都能用
     seed_project_env(&env, &owner, "p-ip", "ip4envx9", "n-ip", 8).await;
     env.call("POST", "/api/my/domains", &member, Some(json!({ "hostname": "fixed.dev" })))
         .await;
@@ -6869,7 +6869,7 @@ async fn admin_manages_ip_pool_and_assignments() {
     assert!(ip["target_label"].as_str().unwrap().contains("ip4envx9.caloud.tw"), "{ip}");
     assert!(env.routes.ip_allows(ip9, "ip4envx9.caloud.tw") && env.routes.ip_allows(ip9, "fixed.dev"));
     assert!(!env.routes.ip_allows(ip9, "elsewhere.dev"));
-    // 分配中的 IP 不能移除、不能改為共用
+    // Info: (20261219 - Luphia) 分配中的 IP 不能移除、不能改為共用
     assert_eq!(
         env.call("DELETE", "/api/admin/ips/203.0.113.9", &admin, None).await.0,
         StatusCode::CONFLICT
@@ -6878,10 +6878,10 @@ async fn admin_manages_ip_pool_and_assignments() {
         .call("PUT", "/api/admin/ips/203.0.113.9", &admin, Some(json!({ "usage": "shared" })))
         .await;
     assert_eq!(st, StatusCode::CONFLICT);
-    // 專案看得到自己的專屬 IP
+    // Info: (20261219 - Luphia) 專案看得到自己的專屬 IP
     let (_, pj) = env.call("GET", "/api/projects/p-ip", &member, None).await;
     assert_eq!(pj["ips"], json!(["203.0.113.9"]));
-    // 還沒檢查通過的 IP 不會拿來請用戶設定 DNS：退回環境平臺子網域解析到的位址
+    // Info: (20261219 - Luphia) 還沒檢查通過的 IP 不會拿來請用戶設定 DNS：退回環境平臺子網域解析到的位址
     env.mock
         .a
         .lock()
@@ -6892,7 +6892,7 @@ async fn admin_manages_ip_pool_and_assignments() {
         l["domains"][0]["hosts"][0]["dns_records"],
         json!([{ "type": "A", "name": "fixed.dev", "value": "198.51.100.50" }])
     );
-    // 檢查通過後，根網域的 A 記錄改指專屬 IP
+    // Info: (20261219 - Luphia) 檢查通過後，根網域的 A 記錄改指專屬 IP
     sqlx::query("UPDATE ip_addresses SET status = 'ready'")
         .execute(&env.db)
         .await
@@ -6902,7 +6902,7 @@ async fn admin_manages_ip_pool_and_assignments() {
         l["domains"][0]["hosts"][0]["dns_records"],
         json!([{ "type": "A", "name": "fixed.dev", "value": "203.0.113.9" }])
     );
-    // 「已指向」以 IP 池為準：指到專屬 IP 才算
+    // Info: (20261219 - Luphia) 「已指向」以 IP 池為準：指到專屬 IP 才算
     env.mock.a.lock().unwrap().insert("fixed.dev".into(), "203.0.113.1".into());
     sqlx::query("UPDATE domains SET dns_checked_at = 0").execute(&env.db).await.unwrap();
     let (_, h) = env.call("POST", "/api/my/hosts/fixed.dev/check", &member, None).await;
@@ -6912,18 +6912,18 @@ async fn admin_manages_ip_pool_and_assignments() {
     let (_, h) = env.call("POST", "/api/my/hosts/fixed.dev/check", &member, None).await;
     assert_eq!(h["dns_ok"], true);
 
-    // 改派給單一網域：只剩那個主機名稱
+    // Info: (20261219 - Luphia) 改派給單一網域：只剩那個主機名稱
     let (st, ip) = env
         .call("PUT", assign, &admin, Some(json!({ "kind": "domain", "target": "Fixed.dev" })))
         .await;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(ip["target"], "fixed.dev");
     assert!(env.routes.ip_allows(ip9, "fixed.dev") && !env.routes.ip_allows(ip9, "ip4envx9.caloud.tw"));
-    // 收回後可以改用途、移除
+    // Info: (20261219 - Luphia) 收回後可以改用途、移除
     let (st, ip) = env.call("DELETE", assign, &admin, None).await;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(ip["target"], Value::Null);
-    // PUT null 同樣是收回
+    // Info: (20261219 - Luphia) PUT null 同樣是收回
     env.call("PUT", assign, &admin, Some(json!({ "kind": "domain", "target": "fixed.dev" })))
         .await;
     let (st, ip) = env.call("PUT", assign, &admin, Some(Value::Null)).await;
@@ -6958,8 +6958,8 @@ async fn admin_manages_ip_pool_and_assignments() {
     assert_eq!(actions, ["ip_assign", "ip_create", "ip_delete", "ip_release", "ip_update"]);
 }
 
-// FR-OPS-17（ADR 0037 §5）：取得專屬 IP 的平臺子網域自動建立 Cloudflare A 記錄，IP 檢查通過才建立；
-// 收回時先刪除記錄，刪不掉就不收回
+// Info: (20261219 - Luphia) FR-OPS-17（ADR 0037 §5）：取得專屬 IP 的平臺子網域自動建立 Cloudflare A 記錄，IP 檢查通過才建立；
+// Info: (20261219 - Luphia) 收回時先刪除記錄，刪不掉就不收回
 #[tokio::test]
 async fn dedicated_ip_manages_cloudflare_records() {
     let env = Env::new().await;
@@ -6986,11 +6986,11 @@ async fn dedicated_ip_manages_cloudflare_records() {
     let records = || env.mock.records.lock().unwrap().clone();
     let to = |sub: &str| Some(json!({ "kind": "environment", "target": sub }));
 
-    // IP 還沒檢查通過：不建立記錄，等待檢查
+    // Info: (20261219 - Luphia) IP 還沒檢查通過：不建立記錄，等待檢查
     let (st, ip) = env.call("PUT", assign, &admin, to("dnsenv01")).await;
     assert_eq!((st, &ip["dns_status"]), (StatusCode::OK, &json!("pending")), "{ip}");
     assert!(records().is_empty());
-    // 檢查通過後建立 A 記錄（覆蓋 wildcard）；重複同步不會多建
+    // Info: (20261219 - Luphia) 檢查通過後建立 A 記錄（覆蓋 wildcard）；重複同步不會多建
     sqlx::query("UPDATE ip_addresses SET status = 'ready'")
         .execute(&env.db)
         .await
@@ -7003,7 +7003,7 @@ async fn dedicated_ip_manages_cloudflare_records() {
         records(),
         [("A".to_string(), "dnsenv01.caloud.tw".to_string(), "203.0.113.9".to_string())]
     );
-    // 刪除失敗：不收回、不改派，分配維持原狀
+    // Info: (20261219 - Luphia) 刪除失敗：不收回、不改派，分配維持原狀
     *env.mock.cf_delete_fails.lock().unwrap() = true;
     for (method, body) in [("DELETE", None), ("PUT", to("dnsenv02"))] {
         let (st, e) = env.call(method, assign, &admin, body).await;
@@ -7015,7 +7015,7 @@ async fn dedicated_ip_manages_cloudflare_records() {
     let (_, list) = env.call("GET", "/api/admin/ips", &admin, None).await;
     let ip = list.as_array().unwrap().iter().find(|i| i["address"] == "203.0.113.9").unwrap();
     assert_eq!((&ip["target"], &ip["dns_status"]), (&json!("dnsenv01"), &json!("ok")));
-    // 改派：先刪舊記錄再建新記錄
+    // Info: (20261219 - Luphia) 改派：先刪舊記錄再建新記錄
     *env.mock.cf_delete_fails.lock().unwrap() = false;
     let (st, ip) = env.call("PUT", assign, &admin, to("dnsenv02")).await;
     assert_eq!((st, &ip["dns_status"]), (StatusCode::OK, &json!("ok")), "{ip}");
@@ -7023,7 +7023,7 @@ async fn dedicated_ip_manages_cloudflare_records() {
         records(),
         [("A".to_string(), "dnsenv02.caloud.tw".to_string(), "203.0.113.9".to_string())]
     );
-    // 記錄已被手動刪除：收回照樣成功
+    // Info: (20261219 - Luphia) 記錄已被手動刪除：收回照樣成功
     env.mock.records.lock().unwrap().clear();
     *env.mock.cf_delete_fails.lock().unwrap() = true;
     let (st, ip) = env.call("DELETE", assign, &admin, None).await;
@@ -7039,7 +7039,7 @@ async fn dedicated_ip_manages_cloudflare_records() {
     assert_eq!(actions, ["ip_dns_create", "ip_dns_delete", "ip_dns_create"]);
 }
 
-// FR-OPS-17（ADR 0037 §5）：系統服務的主機 port 在下一次部署時改綁到專屬 IP；還沒部署前標示尚未生效
+// Info: (20261219 - Luphia) FR-OPS-17（ADR 0037 §5）：系統服務的主機 port 在下一次部署時改綁到專屬 IP；還沒部署前標示尚未生效
 #[tokio::test]
 async fn system_service_binds_ports_to_dedicated_ip_on_next_deploy() {
     let env = Env::new().await;
@@ -7072,7 +7072,7 @@ async fn system_service_binds_ports_to_dedicated_ip_on_next_deploy() {
     assert_eq!(ip["redeploy_needed"], true, "分配後還沒部署");
     assert_eq!(ip["dns_status"], "none");
 
-    // 重新部署：port 綁在主機上實際的位址（一對一 NAT 時是 bind_address），host 網路的服務取得環境變數
+    // Info: (20261219 - Luphia) 重新部署：port 綁在主機上實際的位址（一對一 NAT 時是 bind_address），host 網路的服務取得環境變數
     let (st, _) = env.call("POST", &format!("/api/apps/{id}/deploy"), &admin, None).await;
     assert!(st.is_success(), "{st}");
     env.wait_app_status(&admin, &id, "running").await;
@@ -7083,7 +7083,7 @@ async fn system_service_binds_ports_to_dedicated_ip_on_next_deploy() {
     let ip = list.as_array().unwrap().iter().find(|i| i["address"] == "203.0.113.9").unwrap();
     assert_eq!(ip["redeploy_needed"], false, "{ip}");
 
-    // 收回後下一次部署解除綁定
+    // Info: (20261219 - Luphia) 收回後下一次部署解除綁定
     assert_eq!(env.call("DELETE", assign, &admin, None).await.0, StatusCode::OK);
     env.call("POST", &format!("/api/apps/{id}/deploy"), &admin, None).await;
     env.wait_app_status(&admin, &id, "running").await;
@@ -7091,8 +7091,8 @@ async fn system_service_binds_ports_to_dedicated_ip_on_next_deploy() {
     assert!(!ov.contains("10.0.0.9"), "{ov}");
 }
 
-// FR-OPS-18（ADR 0041）：專屬 IP 的 TCP port 轉發表：只能指到分配對象的 service、不可轉發的 port、
-// 目標跟著環境狀態更新、改派時清除
+// Info: (20261219 - Luphia) FR-OPS-18（ADR 0041）：專屬 IP 的 TCP port 轉發表：只能指到分配對象的 service、不可轉發的 port、
+// Info: (20261219 - Luphia) 目標跟著環境狀態更新、改派時清除
 #[tokio::test]
 async fn admin_manages_ip_port_forwards() {
     let env = Env::new().await;
@@ -7109,7 +7109,7 @@ async fn admin_manages_ip_port_forwards() {
     let fw = "/api/admin/ips/203.0.113.9/forwards";
     let db = json!({ "service": "db", "target_port": 5432 });
     assert_eq!(env.call("GET", fw, &member, None).await.0, StatusCode::FORBIDDEN);
-    // 共用 IP、還沒分配的專屬 IP 都不能設定
+    // Info: (20261219 - Luphia) 共用 IP、還沒分配的專屬 IP 都不能設定
     for path in ["/api/admin/ips/203.0.113.1/forwards/5432", &format!("{fw}/5432")] {
         assert_eq!(
             env.call("PUT", path, &admin, Some(db.clone())).await.0,
@@ -7124,7 +7124,7 @@ async fn admin_manages_ip_port_forwards() {
     assert_eq!(st, StatusCode::OK);
     assert_eq!(v, json!({ "forwards": [], "services": ["web", "api", "db"] }));
 
-    // 不可轉發的 port、範圍外的 port、不是對象的 service
+    // Info: (20261219 - Luphia) 不可轉發的 port、範圍外的 port、不是對象的 service
     for (port, body, why) in [
         (25, db.clone(), "25"),
         (80, db.clone(), "80"),
@@ -7143,7 +7143,7 @@ async fn admin_manages_ip_port_forwards() {
         v["forwards"],
         json!([{ "protocol": "tcp", "port": 5432, "service": "db", "target_port": 5432, "proxy_protocol": false, "listening": null }])
     );
-    // 路由立即生效：目標是服務在環境網段的固定 IP，經環境所在節點的通道
+    // Info: (20261219 - Luphia) 路由立即生效：目標是服務在環境網段的固定 IP，經環境所在節點的通道
     let dst = "203.0.113.9:5432".parse().unwrap();
     let f = env.routes.lookup_forward(dst).unwrap();
     assert_eq!(
@@ -7151,7 +7151,7 @@ async fn admin_manages_ip_port_forwards() {
         (Some("10.240.11.12:5432"), Some("n-fw"), false)
     );
     assert_eq!(env.routes.forward_listeners(), [dst]);
-    // 更新同一個 port；轉接容器回報後顯示監聽狀態
+    // Info: (20261219 - Luphia) 更新同一個 port；轉接容器回報後顯示監聽狀態
     let (_, v) = env
         .call(
             "PUT",
@@ -7173,7 +7173,7 @@ async fn admin_manages_ip_port_forwards() {
     let ip = list.as_array().unwrap().iter().find(|i| i["address"] == "203.0.113.9").unwrap();
     assert_eq!(ip["forwards"], 1);
 
-    // 環境不在執行中：位址照樣監聽，但沒有目標
+    // Info: (20261219 - Luphia) 環境不在執行中：位址照樣監聽，但沒有目標
     sqlx::query("UPDATE environments SET status = 'failed' WHERE subdomain = 'fwenv001'")
         .execute(&env.db)
         .await
@@ -7181,7 +7181,7 @@ async fn admin_manages_ip_port_forwards() {
     env.routes.reload(&env.db).await.unwrap();
     assert_eq!(env.routes.lookup_forward(dst).unwrap().target, None);
 
-    // 每個 IP 最多 32 筆
+    // Info: (20261219 - Luphia) 每個 IP 最多 32 筆
     for port in 6000..6031 {
         sqlx::query("INSERT INTO ip_forwards (address, port, service, target_port, created_by, created_at) VALUES ('203.0.113.9', ?, 'web', 1, 'x', 0)")
             .bind(port)
@@ -7198,14 +7198,14 @@ async fn admin_manages_ip_port_forwards() {
         StatusCode::OK,
         "更新既有的不受上限影響"
     );
-    // 刪除；不存在回 404
+    // Info: (20261219 - Luphia) 刪除；不存在回 404
     let (st, v) = env.call("DELETE", &format!("{fw}/6000"), &admin, None).await;
     assert_eq!((st, v["forwards"].as_array().unwrap().len()), (StatusCode::OK, 31));
     assert_eq!(
         env.call("DELETE", &format!("{fw}/6000"), &admin, None).await.0,
         StatusCode::NOT_FOUND
     );
-    // 重複分配給同一個對象不動轉發表；改派到另一個對象時清除
+    // Info: (20261219 - Luphia) 重複分配給同一個對象不動轉發表；改派到另一個對象時清除
     env.call("PUT", assign, &admin, Some(json!({ "kind": "environment", "target": "fwenv001" })))
         .await;
     let (_, v) = env.call("GET", fw, &admin, None).await;
@@ -7222,8 +7222,8 @@ async fn admin_manages_ip_port_forwards() {
     assert_eq!(actions, ["ip_forward_delete", "ip_forward_set"]);
 }
 
-// FR-OPS-19（ADR 0042）：Runner 直連的專屬 IP：網段群組、只給群組內節點上的 production 環境、
-// TCP／UDP 轉發與出站、真正的 agent 套用清單並回報狀態、收回後移除
+// Info: (20261219 - Luphia) FR-OPS-19（ADR 0042）：Runner 直連的專屬 IP：網段群組、只給群組內節點上的 production 環境、
+// Info: (20261219 - Luphia) TCP／UDP 轉發與出站、真正的 agent 套用清單並回報狀態、收回後移除
 #[tokio::test]
 async fn runner_direct_ip_is_bound_by_the_agent() {
     use caloud_runner::client::{run_once, Options};
@@ -7232,7 +7232,7 @@ async fn runner_direct_ip_is_bound_by_the_agent() {
     let (admin, member) = admin_and_member(&env).await;
     let owner = format!("{:#x}", acct(0xb2));
 
-    // 替身 ip／iptables：記錄指令；`ip addr` 會反映加減過的位址
+    // Info: (20261219 - Luphia) 替身 ip／iptables：記錄指令；`ip addr` 會反映加減過的位址
     let bin = env.dir.join("ipbin");
     std::fs::create_dir_all(&bin).unwrap();
     let script = |name: &str, body: String| {
@@ -7274,7 +7274,7 @@ async fn runner_direct_ip_is_bound_by_the_agent() {
     let node_id = node["id"].as_str().unwrap().to_string();
     assert_eq!(node["segment"], Value::Null);
 
-    // 群組還沒有節點：不能登記；設定群組（名稱檢查、權限）
+    // Info: (20261219 - Luphia) 群組還沒有節點：不能登記；設定群組（名稱檢查、權限）
     let direct = json!({ "address": "211.22.118.147", "usage": "dedicated", "location": "office" });
     assert_eq!(
         env.call("POST", "/api/admin/ips", &admin, Some(direct.clone())).await.0,
@@ -7294,7 +7294,7 @@ async fn runner_direct_ip_is_bound_by_the_agent() {
     }
     let (st, n) = env.call("PUT", &seg, &admin, Some(json!({ "segment": "Office" }))).await;
     assert_eq!((st, &n["segment"]), (StatusCode::OK, &json!("office")), "{n}");
-    // 直連 IP：只能是專屬、IPv4
+    // Info: (20261219 - Luphia) 直連 IP：只能是專屬、IPv4
     for (body, why) in [
         (json!({ "address": "211.22.118.147", "location": "office" }), "共用"),
         (
@@ -7311,7 +7311,7 @@ async fn runner_direct_ip_is_bound_by_the_agent() {
     let (st, ip) = env.call("POST", "/api/admin/ips", &admin, Some(direct)).await;
     assert_eq!((st, &ip["location"]), (StatusCode::CREATED, &json!("office")), "{ip}");
 
-    // 只能分配給這個群組節點上的 production 環境
+    // Info: (20261219 - Luphia) 只能分配給這個群組節點上的 production 環境
     seed_project_env(&env, &owner, "p-dr", "drenv001", &node_id, 13).await;
     seed_project_env(&env, &owner, "p-dr2", "drenv002", "n-elsewhere", 14).await;
     let assign = "/api/admin/ips/211.22.118.147/assignment";
@@ -7338,7 +7338,7 @@ async fn runner_direct_ip_is_bound_by_the_agent() {
         (&json!(true), &json!("runner-ip"), &json!("none"))
     );
 
-    // 轉發表：UDP 可以、80 可以（直連不經平臺的 HTTP）、25 與 PROXY protocol 不行
+    // Info: (20261219 - Luphia) 轉發表：UDP 可以、80 可以（直連不經平臺的 HTTP）、25 與 PROXY protocol 不行
     let fw = "/api/admin/ips/211.22.118.147/forwards";
     for (port, body, want) in [
         (
@@ -7368,7 +7368,7 @@ async fn runner_direct_ip_is_bound_by_the_agent() {
     assert_eq!(v["forwards"][0]["listening"], Value::Null);
     assert!(env.routes.forward_listeners().is_empty(), "直連的轉發不經 Edge");
 
-    // agent 套用：加位址、DNAT（TCP 與 UDP）、其餘丟棄、出站 SNAT；回報後狀態為可用
+    // Info: (20261219 - Luphia) agent 套用：加位址、DNAT（TCP 與 UDP）、其餘丟棄、出站 SNAT；回報後狀態為可用
     let mut ready = false;
     for _ in 0..100 {
         let (_, list) = env.call("GET", "/api/admin/ips", &admin, None).await;
@@ -7394,7 +7394,7 @@ async fn runner_direct_ip_is_bound_by_the_agent() {
         log.contains("-A CALOUD-IP-SNAT -s 10.240.0.0/24 ! -o cld+ -j SNAT --to-source 211.22.118.147"),
         "{log}"
     );
-    // 使用中不能改群組；Edge 的 IP 不能轉 UDP、不能設出站
+    // Info: (20261219 - Luphia) 使用中不能改群組；Edge 的 IP 不能轉 UDP、不能設出站
     assert_eq!(
         env.call("PUT", &seg, &admin, Some(json!({ "segment": null }))).await.0,
         StatusCode::CONFLICT
@@ -7435,7 +7435,7 @@ async fn runner_direct_ip_is_bound_by_the_agent() {
         .await;
     assert_eq!(st, StatusCode::BAD_REQUEST);
 
-    // 刪除一筆轉發（指定協定）；收回後 agent 移除位址，狀態回到尚未檢查，群組可以清除
+    // Info: (20261219 - Luphia) 刪除一筆轉發（指定協定）；收回後 agent 移除位址，狀態回到尚未檢查，群組可以清除
     let (st, v) = env.call("DELETE", &format!("{fw}/7842?protocol=udp"), &admin, None).await;
     assert_eq!((st, v["forwards"].as_array().unwrap().len()), (StatusCode::OK, 2));
     let (st, ip) = env.call("DELETE", assign, &admin, None).await;
@@ -7453,7 +7453,7 @@ async fn runner_direct_ip_is_bound_by_the_agent() {
         tokio::time::sleep(Duration::from_millis(30)).await;
     }
     assert!(gone, "{}", cmds());
-    // 替身 ip 先記下指令才改寫位址檔：等檔案更新，避免在負載高時讀到舊內容
+    // Info: (20261219 - Luphia) 替身 ip 先記下指令才改寫位址檔：等檔案更新，避免在負載高時讀到舊內容
     for _ in 0..100 {
         if !std::fs::read_to_string(&addrs).unwrap().contains("211.22.118.147") {
             break;
@@ -7470,9 +7470,9 @@ async fn runner_direct_ip_is_bound_by_the_agent() {
     agent.abort();
 }
 
-// ───────────────────────── 用戶托管網域（ADR 0038） ─────────────────────────
+// Info: (20261219 - Luphia) ───────────────────────── 用戶托管網域（ADR 0038） ─────────────────────────
 
-/// 建立一個節點、屬於 `owner` 的專案與運作中的 production 環境（web 為對外服務，另有 api）
+/// Info: (20261219 - Luphia) 建立一個節點、屬於 `owner` 的專案與運作中的 production 環境（web 為對外服務，另有 api）
 async fn seed_project_env(env: &Env, owner: &str, pid: &str, sub: &str, node: &str, octet: u8) {
     sqlx::query(
         "INSERT INTO nodes (id, name, specs, alloc_cpu, alloc_mem, token_hash, last_seen, created_at) VALUES (?, 'n', '{}', 1000, 1000, ?, 0, 0) \
@@ -7522,7 +7522,7 @@ async fn approve(env: &Env, admin: &str, user: &Value) {
     assert_eq!(st, StatusCode::OK);
 }
 
-// FR-DOM-11、FR-DOM-12、FR-DOM-14：托管、驗證、主機名稱指到自己專案的服務、DNS 指向後才申請憑證
+// Info: (20261219 - Luphia) FR-DOM-11、FR-DOM-12、FR-DOM-14：托管、驗證、主機名稱指到自己專案的服務、DNS 指向後才申請憑證
 #[tokio::test]
 async fn user_hosts_domain_and_points_hosts_at_own_project() {
     let env = Env::new().await;
@@ -7540,7 +7540,7 @@ async fn user_hosts_domain_and_points_hosts_at_own_project() {
     )
     .await;
 
-    // 托管：正規化、產生 TXT
+    // Info: (20261219 - Luphia) 托管：正規化、產生 TXT
     let (st, d) = env
         .call("POST", "/api/my/domains", &member, Some(json!({ "hostname": " Example.COM. " })))
         .await;
@@ -7553,12 +7553,12 @@ async fn user_hosts_domain_and_points_hosts_at_own_project() {
     assert_eq!(d["hosts"][0]["hostname"], "example.com");
     assert_eq!(d["hosts"][0]["state"], "unverified");
 
-    // 不能托管：公共後綴、平臺網域、格式錯誤
+    // Info: (20261219 - Luphia) 不能托管：公共後綴、平臺網域、格式錯誤
     for bad in ["com.tw", "github.io", "x.caloud.tw", "caloud.tw", "nodot"] {
         let (st, _) = env.call("POST", "/api/my/domains", &member, Some(json!({ "hostname": bad }))).await;
         assert_eq!(st, StatusCode::BAD_REQUEST, "{bad}");
     }
-    // 全站唯一，含上層與下層
+    // Info: (20261219 - Luphia) 全站唯一，含上層與下層
     for taken in ["example.com", "shop.example.com"] {
         let (st, _) = env
             .call("POST", "/api/my/domains", &other, Some(json!({ "hostname": taken })))
@@ -7574,7 +7574,7 @@ async fn user_hosts_domain_and_points_hosts_at_own_project() {
         .await;
     assert_eq!(st, StatusCode::CONFLICT, "下層已被他人托管");
 
-    // 驗證：TXT 不存在 → 400；設定後通過
+    // Info: (20261219 - Luphia) 驗證：TXT 不存在 → 400；設定後通過
     let (st, _) = env.call("POST", "/api/my/domains/example.com/verify", &member, None).await;
     assert_eq!(st, StatusCode::BAD_REQUEST);
     let (st, _) = env.call("POST", "/api/my/domains/example.com/verify", &other, None).await;
@@ -7587,7 +7587,7 @@ async fn user_hosts_domain_and_points_hosts_at_own_project() {
     seed_project_env(&env, &owner, "p-mine", "zb0s9r4b", "n-ud", 1).await;
     seed_project_env(&env, o["account"].as_str().unwrap(), "p-theirs", "ab1cd2ef", "n-ud", 2).await;
 
-    // 可以指向的目標：自己的專案、環境、服務與宣告的 port
+    // Info: (20261219 - Luphia) 可以指向的目標：自己的專案、環境、服務與宣告的 port
     let (st, t) = env.call("GET", "/api/my/hosts/example.com/targets", &member, None).await;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(t["projects"].as_array().unwrap().len(), 1);
@@ -7598,7 +7598,7 @@ async fn user_hosts_domain_and_points_hosts_at_own_project() {
     assert_eq!(ports("web"), json!([3000]));
     assert_eq!(ports("api"), json!([8080]));
 
-    // 主機名稱必須在托管網域之下；指向要合法，失敗時不留下半成品
+    // Info: (20261219 - Luphia) 主機名稱必須在托管網域之下；指向要合法，失敗時不留下半成品
     let hosts = "/api/my/domains/example.com/hosts";
     for (body, why) in [
         (json!({ "hostname": "api.elsewhere.com" }), "不在托管網域之下"),
@@ -7629,7 +7629,7 @@ async fn user_hosts_domain_and_points_hosts_at_own_project() {
         .await;
     assert_eq!(st, StatusCode::FORBIDDEN);
 
-    // 子網域指到 api 服務的 8080：經環境所在節點的通道，目標是該服務的固定 IP
+    // Info: (20261219 - Luphia) 子網域指到 api 服務的 8080：經環境所在節點的通道，目標是該服務的固定 IP
     let (st, h) = env
         .call(
             "POST",
@@ -7649,7 +7649,7 @@ async fn user_hosts_domain_and_points_hosts_at_own_project() {
     let up = env.routes.lookup_route("api.example.com").unwrap();
     assert_eq!(up.target, "http://10.240.1.11:8080");
     assert_eq!(up.node.as_deref(), Some("n-ud"));
-    // 托管網域本身（根網域）可從「新增主機名稱」指到對外服務
+    // Info: (20261219 - Luphia) 托管網域本身（根網域）可從「新增主機名稱」指到對外服務
     let (st, h) = env
         .call(
             "POST",
@@ -7665,7 +7665,7 @@ async fn user_hosts_domain_and_points_hosts_at_own_project() {
         "{h}"
     );
     assert_eq!(env.routes.lookup("example.com").as_deref(), Some("http://10.240.1.10:3000"));
-    // 已指向時再「新增」→ 409，改指用 PUT
+    // Info: (20261219 - Luphia) 已指向時再「新增」→ 409，改指用 PUT
     let (st, e) = env
         .call(
             "POST",
@@ -7679,7 +7679,7 @@ async fn user_hosts_domain_and_points_hosts_at_own_project() {
         .call("PUT", "/api/my/hosts/example.com", &member, Some(json!({ "project_id": "p-mine" })))
         .await;
     assert_eq!(st, StatusCode::OK, "{h}");
-    // 直通：443 依 SNI 轉到服務的 tls_port，80 仍照 port 轉發
+    // Info: (20261219 - Luphia) 直通：443 依 SNI 轉到服務的 tls_port，80 仍照 port 轉發
     let (st, _) = env
         .call(
             "POST",
@@ -7693,7 +7693,7 @@ async fn user_hosts_domain_and_points_hosts_at_own_project() {
         env.routes.lookup_passthrough("tls.example.com").as_deref(),
         Some("10.240.1.11:8443")
     );
-    // 其他人不能改、不能看目標
+    // Info: (20261219 - Luphia) 其他人不能改、不能看目標
     for (method, path) in [
         ("PUT", "/api/my/hosts/api.example.com"),
         ("GET", "/api/my/hosts/api.example.com/targets"),
@@ -7707,7 +7707,7 @@ async fn user_hosts_domain_and_points_hosts_at_own_project() {
             "{method} {path}"
         );
     }
-    // 系統服務的網域 API 看不到用戶網域
+    // Info: (20261219 - Luphia) 系統服務的網域 API 看不到用戶網域
     let (_, sys) = env.call("GET", "/api/domains", &admin, None).await;
     assert_eq!(sys, json!([]));
     assert_eq!(
@@ -7715,7 +7715,7 @@ async fn user_hosts_domain_and_points_hosts_at_own_project() {
         StatusCode::NOT_FOUND
     );
 
-    // DNS 尚未指向：不申請憑證
+    // Info: (20261219 - Luphia) DNS 尚未指向：不申請憑證
     let wanted = || async {
         caloud_api::certs::wanted(&env.state)
             .await
@@ -7725,7 +7725,7 @@ async fn user_hosts_domain_and_points_hosts_at_own_project() {
             .collect::<Vec<_>>()
     };
     assert!(!wanted().await.iter().any(|n| n.ends_with("example.com")));
-    // DNS 指到環境平臺子網域解析到的位址後：已指向、申請憑證；直通的主機名稱不申請
+    // Info: (20261219 - Luphia) DNS 指到環境平臺子網域解析到的位址後：已指向、申請憑證；直通的主機名稱不申請
     {
         let mut a = env.mock.a.lock().unwrap();
         a.insert("zb0s9r4b.caloud.tw".into(), "203.0.113.9".into());
@@ -7741,10 +7741,10 @@ async fn user_hosts_domain_and_points_hosts_at_own_project() {
     assert_eq!(st, StatusCode::OK);
     assert_eq!(h["dns_ok"], true);
     assert_eq!(h["state"], "live");
-    // 指到別處的不算
+    // Info: (20261219 - Luphia) 指到別處的不算
     let (_, h) = env.call("POST", "/api/my/hosts/example.com/check", &member, None).await;
     assert_eq!(h["dns_ok"], false);
-    // 根網域用 A 記錄，值為環境平臺子網域目前的位址
+    // Info: (20261219 - Luphia) 根網域用 A 記錄，值為環境平臺子網域目前的位址
     assert_eq!(
         h["dns_records"],
         json!([{ "type": "A", "name": "example.com", "value": "203.0.113.9" }])
@@ -7754,7 +7754,7 @@ async fn user_hosts_domain_and_points_hosts_at_own_project() {
     assert!(names.contains(&"api.example.com".to_string()), "{names:?}");
     assert!(!names.contains(&"example.com".to_string()) && !names.contains(&"tls.example.com".to_string()));
 
-    // 列表：托管網域本身排第一，其餘依名稱
+    // Info: (20261219 - Luphia) 列表：托管網域本身排第一，其餘依名稱
     let (_, l) = env.call("GET", "/api/my/domains", &member, None).await;
     assert_eq!(l["limits"], json!({ "max_domains": 5, "max_hosts": 20 }));
     let list: Vec<&str> = l["domains"][0]["hosts"]
@@ -7767,11 +7767,11 @@ async fn user_hosts_domain_and_points_hosts_at_own_project() {
     let (_, l) = env.call("GET", "/api/my/domains?all=true", &admin, None).await;
     assert_eq!(l["domains"].as_array().unwrap().len(), 2);
     assert_eq!(l["limits"], Value::Null);
-    // 專案頁列出指向它的主機名稱
+    // Info: (20261219 - Luphia) 專案頁列出指向它的主機名稱
     let (_, p) = env.call("GET", "/api/projects/p-mine", &member, None).await;
     assert_eq!(p["hosts"].as_array().unwrap().len(), 3);
 
-    // 改指不需要重新驗證；解除指向即停止轉發
+    // Info: (20261219 - Luphia) 改指不需要重新驗證；解除指向即停止轉發
     let (st, h) = env
         .call(
             "PUT",
@@ -7797,7 +7797,7 @@ async fn user_hosts_domain_and_points_hosts_at_own_project() {
     )
     .await;
 
-    // 封鎖清單擋路由；解除後恢復
+    // Info: (20261219 - Luphia) 封鎖清單擋路由；解除後恢復
     env.call(
         "POST",
         "/api/admin/blocked-hosts",
@@ -7808,7 +7808,7 @@ async fn user_hosts_domain_and_points_hosts_at_own_project() {
     assert!(env.routes.lookup("api.example.com").is_none() && env.routes.lookup("example.com").is_some());
     env.call("DELETE", "/api/admin/blocked-hosts/api.example.com", &admin, None).await;
     assert!(env.routes.lookup("api.example.com").is_some());
-    // 用戶停用即停止路由
+    // Info: (20261219 - Luphia) 用戶停用即停止路由
     let m_path = format!("/api/users/{owner}");
     env.call("PUT", &m_path, &admin, Some(json!({ "role": "disabled" }))).await;
     assert!(env.routes.lookup("api.example.com").is_none() && env.routes.lookup("example.com").is_none());
@@ -7816,7 +7816,7 @@ async fn user_hosts_domain_and_points_hosts_at_own_project() {
     assert!(env.routes.lookup("example.com").is_some());
     let (member, _) = env.login(acct(0xb2)).await;
 
-    // 環境刪除 → 主機名稱改為未指向，但保留
+    // Info: (20261219 - Luphia) 環境刪除 → 主機名稱改為未指向，但保留
     sqlx::query("DELETE FROM environments WHERE subdomain = 'zb0s9r4b'")
         .execute(&env.db)
         .await
@@ -7826,7 +7826,7 @@ async fn user_hosts_domain_and_points_hosts_at_own_project() {
     let (_, l) = env.call("GET", "/api/my/domains", &member, None).await;
     assert!(l["domains"][0]["hosts"].as_array().unwrap().iter().all(|h| h["state"] == "unbound"));
 
-    // 刪除：托管網域本身不能用主機名稱端點刪；刪除托管網域連同主機名稱
+    // Info: (20261219 - Luphia) 刪除：托管網域本身不能用主機名稱端點刪；刪除托管網域連同主機名稱
     assert_eq!(
         env.call("DELETE", "/api/my/hosts/example.com", &member, None).await.0,
         StatusCode::BAD_REQUEST
@@ -7859,7 +7859,7 @@ async fn user_hosts_domain_and_points_hosts_at_own_project() {
     );
 }
 
-// FR-DOM-13：數量上限、每日重驗、失效 7 天停止路由、再 30 天釋出、未驗證 7 天釋出
+// Info: (20261219 - Luphia) FR-DOM-13：數量上限、每日重驗、失效 7 天停止路由、再 30 天釋出、未驗證 7 天釋出
 #[tokio::test]
 async fn user_domain_limits_reverify_and_release() {
     use caloud_api::service::user_domains::{sweep, RELEASE_AFTER, SUSPEND_AFTER};
@@ -7869,7 +7869,7 @@ async fn user_domain_limits_reverify_and_release() {
     let owner = format!("{:#x}", acct(0xb2));
     let host = |h: &str| json!({ "hostname": h });
 
-    // 後台設定上限；Member 不能看
+    // Info: (20261219 - Luphia) 後台設定上限；Member 不能看
     assert_eq!(
         env.call("GET", "/api/admin/domain-settings", &member, None).await.0,
         StatusCode::FORBIDDEN
@@ -7901,7 +7901,7 @@ async fn user_domain_limits_reverify_and_release() {
         env.call("POST", "/api/my/domains", &member, Some(host("two.com"))).await.0,
         StatusCode::CONFLICT
     );
-    // 個別用戶的上限覆蓋全站預設
+    // Info: (20261219 - Luphia) 個別用戶的上限覆蓋全站預設
     let (st, set) = env
         .call(
             "PUT",
@@ -7916,7 +7916,7 @@ async fn user_domain_limits_reverify_and_release() {
         env.call("POST", "/api/my/domains", &member, Some(host("two.com"))).await.0,
         StatusCode::CREATED
     );
-    // 每個托管網域的主機名稱數
+    // Info: (20261219 - Luphia) 每個托管網域的主機名稱數
     let hosts = "/api/my/domains/one.com/hosts";
     assert_eq!(
         env.call("POST", hosts, &member, Some(host("a.one.com"))).await.0,
@@ -7926,7 +7926,7 @@ async fn user_domain_limits_reverify_and_release() {
         env.call("POST", hosts, &member, Some(host("b.one.com"))).await.0,
         StatusCode::CONFLICT
     );
-    // Admin 不受限
+    // Info: (20261219 - Luphia) Admin 不受限
     for h in ["adm1.net", "adm2.net"] {
         assert_eq!(
             env.call("POST", "/api/my/domains", &admin, Some(host(h))).await.0,
@@ -7934,7 +7934,7 @@ async fn user_domain_limits_reverify_and_release() {
         );
     }
 
-    // 驗證 one.com 並指到環境
+    // Info: (20261219 - Luphia) 驗證 one.com 並指到環境
     let token: String = sqlx::query_scalar("SELECT verify_token FROM domains WHERE hostname = 'one.com'")
         .fetch_one(&env.db)
         .await
@@ -7960,16 +7960,16 @@ async fn user_domain_limits_reverify_and_release() {
     };
     let t0 = caloud_core::now();
 
-    // 24 小時內不重複檢查；TXT 還在 → 維持
+    // Info: (20261219 - Luphia) 24 小時內不重複檢查；TXT 還在 → 維持
     env.mock.txt.lock().unwrap().remove("_caloud-challenge.one.com");
     sweep(&env.state, t0 + 3600).await.unwrap();
     assert_eq!(state().await.as_deref(), Some("verified"));
-    // TXT 失效：先標記，仍在轉發
+    // Info: (20261219 - Luphia) TXT 失效：先標記，仍在轉發
     let t1 = t0 + DAY + 60;
     sweep(&env.state, t1).await.unwrap();
     assert_eq!(state().await.as_deref(), Some("failing"));
     assert!(env.routes.lookup("one.com").is_some());
-    // 期間恢復 → 清除
+    // Info: (20261219 - Luphia) 期間恢復 → 清除
     env.mock
         .txt
         .lock()
@@ -7977,7 +7977,7 @@ async fn user_domain_limits_reverify_and_release() {
         .insert("_caloud-challenge.one.com".into(), token.clone());
     sweep(&env.state, t1 + DAY).await.unwrap();
     assert_eq!(state().await.as_deref(), Some("verified"));
-    // 再次失效，連續 7 天 → 停止路由
+    // Info: (20261219 - Luphia) 再次失效，連續 7 天 → 停止路由
     env.mock.txt.lock().unwrap().remove("_caloud-challenge.one.com");
     let t2 = t1 + 2 * DAY;
     sweep(&env.state, t2).await.unwrap();
@@ -7986,12 +7986,12 @@ async fn user_domain_limits_reverify_and_release() {
     sweep(&env.state, t2 + SUSPEND_AFTER).await.unwrap();
     assert_eq!(state().await.as_deref(), Some("suspended"));
     assert!(env.routes.lookup("one.com").is_none());
-    // 停止後 TXT 恢復 → 自動恢復路由
+    // Info: (20261219 - Luphia) 停止後 TXT 恢復 → 自動恢復路由
     env.mock.txt.lock().unwrap().insert("_caloud-challenge.one.com".into(), token);
     sweep(&env.state, t2 + SUSPEND_AFTER + DAY).await.unwrap();
     assert_eq!(state().await.as_deref(), Some("verified"));
     assert!(env.routes.lookup("one.com").is_some());
-    // 失效後再 30 天 → 釋出，其他人可以托管
+    // Info: (20261219 - Luphia) 失效後再 30 天 → 釋出，其他人可以托管
     env.mock.txt.lock().unwrap().remove("_caloud-challenge.one.com");
     let t3 = t2 + SUSPEND_AFTER + 2 * DAY;
     sweep(&env.state, t3).await.unwrap();
@@ -8006,7 +8006,7 @@ async fn user_domain_limits_reverify_and_release() {
         .unwrap();
     assert_eq!(left, 0, "主機名稱一併釋出");
 
-    // 一直沒有驗證的托管網域 7 天後釋出（上面的 sweep 已超過 7 天）
+    // Info: (20261219 - Luphia) 一直沒有驗證的托管網域 7 天後釋出（上面的 sweep 已超過 7 天）
     let pending: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM domains WHERE hostname IN ('two.com', 'adm1.net')")
         .fetch_one(&env.db)
         .await
@@ -8021,7 +8021,7 @@ async fn user_domain_limits_reverify_and_release() {
     assert_eq!(actions, ["domain_release", "domain_settings", "domain_suspend"]);
 }
 
-// FR-DOM-14：指到 staging 的主機名稱也能喚醒休眠中的環境、計入閒置時間；背景任務重新檢查尚未指向的 DNS
+// Info: (20261219 - Luphia) FR-DOM-14：指到 staging 的主機名稱也能喚醒休眠中的環境、計入閒置時間；背景任務重新檢查尚未指向的 DNS
 #[tokio::test]
 async fn user_host_wakes_staging_and_dns_is_rechecked() {
     use caloud_api::service::{staging, user_domains};
@@ -8052,7 +8052,7 @@ async fn user_host_wakes_staging_and_dns_is_rechecked() {
     assert_eq!(h["env"], "staging");
     assert!(env.routes.lookup_route("beta.wake.dev").unwrap().sleeping);
 
-    // 請求時間記在環境上
+    // Info: (20261219 - Luphia) 請求時間記在環境上
     env.routes.touch("beta.wake.dev");
     staging::sweep(&env.state, 7200, false).await.unwrap();
     let last: Option<i64> = sqlx::query_scalar("SELECT last_request_at FROM environments WHERE subdomain = 'stg4wake8abc'")
@@ -8060,11 +8060,11 @@ async fn user_host_wakes_staging_and_dns_is_rechecked() {
         .await
         .unwrap();
     assert!(last.is_some_and(|t| t > 0));
-    // 節點沒有連線時不喚醒（與平臺子網域相同的規則），但找得到環境
+    // Info: (20261219 - Luphia) 節點沒有連線時不喚醒（與平臺子網域相同的規則），但找得到環境
     assert!(!staging::wake(&env.state, "beta.wake.dev").await.unwrap());
     assert!(!staging::wake(&env.state, "nope.wake.dev").await.unwrap());
 
-    // DNS 之後才指向：背景任務 5 分鐘後重新檢查
+    // Info: (20261219 - Luphia) DNS 之後才指向：背景任務 5 分鐘後重新檢查
     assert_eq!(h["dns_ok"], false);
     {
         let mut a = env.mock.a.lock().unwrap();
@@ -8084,7 +8084,7 @@ async fn user_host_wakes_staging_and_dns_is_rechecked() {
     assert!(ok().await);
 }
 
-// FR-DOM-15：Member 的 MCP 網域工具
+// Info: (20261219 - Luphia) FR-DOM-15：Member 的 MCP 網域工具
 #[tokio::test]
 async fn mcp_tools_manage_user_domains() {
     let env = Env::new().await;
@@ -8115,7 +8115,7 @@ async fn mcp_tools_manage_user_domains() {
     let d = &r["structuredContent"];
     assert_eq!(d["hostname"], "shop.example.org");
     let txt = d["dns_records"][0].clone();
-    // 尚未驗證：錯誤以 isError 回報
+    // Info: (20261219 - Luphia) 尚未驗證：錯誤以 isError 回報
     let r = env.tool(&token, "verify_my_domain", json!({ "domain": "shop.example.org" })).await;
     assert_eq!(r["isError"], true);
     env.mock.txt.lock().unwrap().insert(
@@ -8130,7 +8130,7 @@ async fn mcp_tools_manage_user_domains() {
     assert_eq!(r["structuredContent"]["domains"][0]["hostname"], "shop.example.org");
     assert_eq!(r["structuredContent"]["targets"][0]["id"], "p-mcp");
 
-    // 主機名稱不存在時自動建立在所屬的托管網域下
+    // Info: (20261219 - Luphia) 主機名稱不存在時自動建立在所屬的托管網域下
     let r = env
         .tool(
             &token,
@@ -8144,7 +8144,7 @@ async fn mcp_tools_manage_user_domains() {
         env.routes.lookup("api.shop.example.org").as_deref(),
         Some("http://10.240.5.11:8080")
     );
-    // 已存在時改指；直通
+    // Info: (20261219 - Luphia) 已存在時改指；直通
     let r = env
         .tool(
             &token,
@@ -8170,7 +8170,7 @@ async fn mcp_tools_manage_user_domains() {
         .await;
     assert_eq!(r["structuredContent"]["state"], "unbound");
 
-    // 刪除類需要 confirm
+    // Info: (20261219 - Luphia) 刪除類需要 confirm
     let r = env
         .tool(
             &token,
@@ -8203,7 +8203,7 @@ async fn mcp_tools_manage_user_domains() {
     assert!(via[0].contains("via=mcp:Claude Code"), "{via:?}");
 }
 
-// FR-DOM-16：系統服務網域開放申請子網域（ADR 0043 補充）
+// Info: (20261219 - Luphia) FR-DOM-16：系統服務網域開放申請子網域（ADR 0043 補充）
 #[tokio::test]
 async fn system_domain_can_open_subdomain_claims() {
     let env = Env::new().await;
@@ -8223,7 +8223,7 @@ async fn system_domain_can_open_subdomain_claims() {
     assert_eq!(d["claimable"], false);
     let url = "/api/domains/cafeca.io/claimable";
     let on = json!({ "claimable": true });
-    // 只有主網域可以開放：子網域、與平臺網域池重疊的網域 → 409 並說明原因
+    // Info: (20261219 - Luphia) 只有主網域可以開放：子網域、與平臺網域池重疊的網域 → 409 並說明原因
     for (host, why) in [("relay.cafeca.io", "子網域"), ("www.caloud.tw", "caloud.tw")] {
         let (st, _) = env.call("POST", "/api/domains", &admin, Some(json!({ "hostname": host }))).await;
         assert_eq!(st, StatusCode::CREATED);
@@ -8246,18 +8246,18 @@ async fn system_domain_can_open_subdomain_claims() {
             .cloned()
             .unwrap()
     };
-    // 網域池也在清單上（萬用字元 DNS 由 Cloudflare 管理）
+    // Info: (20261219 - Luphia) 網域池也在清單上（萬用字元 DNS 由 Cloudflare 管理）
     assert_eq!(
         (row(&l, "caloud.tw")["source"].as_str(), row(&l, "caloud.tw")["claimable"].as_bool()),
         (Some("pool"), Some(false))
     );
     assert_eq!(row(&l, "cafeca.io")["source"], "system");
     assert!(row(&l, "cafeca.io")["blocked"].is_null(), "{l}");
-    // 清單不查 DNS
+    // Info: (20261219 - Luphia) 清單不查 DNS
     assert!(row(&l, "cafeca.io")["dns_ok"].is_null(), "{l}");
     assert!(row(&l, "relay.cafeca.io")["blocked"].as_str().unwrap().contains("子網域"));
     assert!(row(&l, "www.caloud.tw")["blocked"].as_str().unwrap().contains("caloud.tw"));
-    // 未驗證 → 409
+    // Info: (20261219 - Luphia) 未驗證 → 409
     let (st, e) = env.call("PUT", url, &admin, Some(on.clone())).await;
     assert_eq!(st, StatusCode::CONFLICT, "{e}");
     env.mock
@@ -8267,7 +8267,7 @@ async fn system_domain_can_open_subdomain_claims() {
         .insert("_caloud-challenge.cafeca.io".into(), d["verify_token"].as_str().unwrap().into());
     let (st, _) = env.call("POST", "/api/domains/cafeca.io/verify", &admin, None).await;
     assert_eq!(st, StatusCode::OK);
-    // 萬用字元 DNS 沒有設定，或沒有指到 Edge → 409 並說明要設定的紀錄
+    // Info: (20261219 - Luphia) 萬用字元 DNS 沒有設定，或沒有指到 Edge → 409 並說明要設定的紀錄
     let (st, e) = env.call("PUT", url, &admin, Some(on.clone())).await;
     assert_eq!(st, StatusCode::CONFLICT, "{e}");
     assert!(e["error"].as_str().unwrap().contains("*.cafeca.io"), "{e}");
@@ -8275,7 +8275,7 @@ async fn system_domain_can_open_subdomain_claims() {
     let (st, e) = env.call("PUT", url, &admin, Some(on.clone())).await;
     assert_eq!(st, StatusCode::CONFLICT, "{e}");
     assert!(e["error"].as_str().unwrap().contains("203.0.113.10"), "{e}");
-    // 開著 Cloudflare 代理：查到 Cloudflare 位址 → 提示改成 DNS only
+    // Info: (20261219 - Luphia) 開著 Cloudflare 代理：查到 Cloudflare 位址 → 提示改成 DNS only
     env.mock.a.lock().unwrap().insert("*.cafeca.io".into(), "104.21.84.142".into());
     let (st, e) = env.call("PUT", url, &admin, Some(on.clone())).await;
     assert_eq!(st, StatusCode::CONFLICT, "{e}");
@@ -8289,7 +8289,7 @@ async fn system_domain_can_open_subdomain_claims() {
         (Some(false), Some(true)),
         "{r}"
     );
-    // Member 不能設定
+    // Info: (20261219 - Luphia) Member 不能設定
     let (st, _) = env.call("PUT", url, &member, Some(on.clone())).await;
     assert_eq!(st, StatusCode::FORBIDDEN);
     env.mock.a.lock().unwrap().insert("*.cafeca.io".into(), "203.0.113.10".into());
@@ -8297,7 +8297,7 @@ async fn system_domain_can_open_subdomain_claims() {
     assert_eq!(st, StatusCode::OK, "{d}");
     assert_eq!(d["claimable"], true);
 
-    // Member 可以申請；名稱本身不由網域池憑證涵蓋（HTTP-01 個別申請）
+    // Info: (20261219 - Luphia) Member 可以申請；名稱本身不由網域池憑證涵蓋（HTTP-01 個別申請）
     let (_, list) = env.call("GET", "/api/my/domains", &member, None).await;
     assert_eq!(list["claim"]["pools"], json!(["cafeca.io"]));
     let (st, c) = env
@@ -8314,7 +8314,7 @@ async fn system_domain_can_open_subdomain_claims() {
         (Some("aquamind.cafeca.io"), Some("cafeca.io"), Some(false)),
         "{c}"
     );
-    // 管理清單：DNS 就緒、已申請 1 個
+    // Info: (20261219 - Luphia) 管理清單：DNS 就緒、已申請 1 個
     let (_, l) = env.call("GET", "/api/admin/claimable-domains", &admin, None).await;
     assert_eq!((l["claimed"].as_i64(), l["users"].as_i64()), (Some(1), Some(1)), "{l}");
     let (_, r) = env.call("GET", "/api/admin/claimable-domains/cafeca.io", &admin, None).await;
@@ -8323,15 +8323,15 @@ async fn system_domain_can_open_subdomain_claims() {
         (Some(true), Some(true), Some(1)),
         "{r}"
     );
-    // 底下的名稱只能申請，不能另外托管
+    // Info: (20261219 - Luphia) 底下的名稱只能申請，不能另外托管
     let (st, e) = env
         .call("POST", "/api/my/domains", &member, Some(json!({ "hostname": "shop.cafeca.io" })))
         .await;
     assert_eq!(st, StatusCode::BAD_REQUEST, "{e}");
-    // 還有申請的名稱：不能刪除網域
+    // Info: (20261219 - Luphia) 還有申請的名稱：不能刪除網域
     let (st, e) = env.call("DELETE", "/api/domains/cafeca.io", &admin, None).await;
     assert_eq!(st, StatusCode::CONFLICT, "{e}");
-    // 關閉：停止新的申請，已申請的名稱照常
+    // Info: (20261219 - Luphia) 關閉：停止新的申請，已申請的名稱照常
     let (st, d) = env.call("PUT", url, &admin, Some(json!({ "claimable": false }))).await;
     assert_eq!((st, d["claimable"].as_bool()), (StatusCode::OK, Some(false)));
     let (_, list) = env.call("GET", "/api/my/domains", &member, None).await;
@@ -8348,14 +8348,14 @@ async fn system_domain_can_open_subdomain_claims() {
     assert_eq!(audits, 2);
 }
 
-// FR-DOM-16、FR-DOM-17：依字數等級申請平臺子網域（ADR 0043）
+// Info: (20261219 - Luphia) FR-DOM-16、FR-DOM-17：依字數等級申請平臺子網域（ADR 0043）
 #[tokio::test]
 async fn user_claims_platform_subdomain_by_tier() {
     let env = Env::new().await;
     let (admin, member) = admin_and_member(&env).await;
     let owner = format!("{:#x}", acct(0xb2));
 
-    // 沒有開放申請的網域池
+    // Info: (20261219 - Luphia) 沒有開放申請的網域池
     let (st, b) = env
         .call("POST", "/api/my/claims", &member, Some(json!({ "name": "aquamind" })))
         .await;
@@ -8370,7 +8370,7 @@ async fn user_claims_platform_subdomain_by_tier() {
         .await;
     assert_eq!(st, StatusCode::CREATED);
 
-    // 預設等級：只有一般（5 字以上）1 個
+    // Info: (20261219 - Luphia) 預設等級：只有一般（5 字以上）1 個
     let (_, list) = env.call("GET", "/api/my/domains", &member, None).await;
     assert_eq!(list["claim"]["pools"], json!(["caloud.tw"]));
     let tiers = list["claim"]["tiers"].as_array().unwrap();
@@ -8379,7 +8379,7 @@ async fn user_claims_platform_subdomain_by_tier() {
     assert_eq!(tiers[3]["quota"], 1);
     assert_eq!(tiers[0]["quota"], 0);
 
-    // 檢查：可申請、等級、不可申請的原因
+    // Info: (20261219 - Luphia) 檢查：可申請、等級、不可申請的原因
     let check = |name: &str| format!("/api/my/claims/check?name={name}");
     let (st, c) = env.call("GET", &check("AquaMind"), &member, None).await;
     assert_eq!(st, StatusCode::OK);
@@ -8401,14 +8401,14 @@ async fn user_claims_platform_subdomain_by_tier() {
     let (_, c) = env.call("GET", &check("happy"), &member, None).await;
     assert_eq!(c["available"], true, "app 只擋分段，不擋包含：{c}");
 
-    // 環境正在使用的子網域不能申請
+    // Info: (20261219 - Luphia) 環境正在使用的子網域不能申請
     seed_project_env(&env, &owner, "p-claim", "zb0s9r4b", "n-cl", 1).await;
     let (st, _) = env
         .call("POST", "/api/my/claims", &member, Some(json!({ "name": "zb0s9r4b" })))
         .await;
     assert_eq!(st, StatusCode::CONFLICT);
 
-    // 申請：免驗證、免 DNS，計入一般等級
+    // Info: (20261219 - Luphia) 申請：免驗證、免 DNS，計入一般等級
     let (st, d) = env
         .call("POST", "/api/my/claims", &member, Some(json!({ "name": "aquamind.caloud.tw" })))
         .await;
@@ -8426,11 +8426,11 @@ async fn user_claims_platform_subdomain_by_tier() {
         .call("POST", "/api/my/claims", &member, Some(json!({ "name": "secondname" })))
         .await;
     assert_eq!(st, StatusCode::CONFLICT, "一般配額已滿：{b}");
-    // 不計入托管網域數，也不參與 TXT 重驗
+    // Info: (20261219 - Luphia) 不計入托管網域數，也不參與 TXT 重驗
     let (_, list) = env.call("GET", "/api/my/domains", &member, None).await;
     assert_eq!(list["claim"]["tiers"][3]["used"], 1);
 
-    // 指向：DNS 由平臺設定，立即「已指向」，不需要用戶設定記錄
+    // Info: (20261219 - Luphia) 指向：DNS 由平臺設定，立即「已指向」，不需要用戶設定記錄
     let (st, h) = env
         .call(
             "PUT",
@@ -8444,7 +8444,7 @@ async fn user_claims_platform_subdomain_by_tier() {
     assert_eq!(h["state"], "live");
     assert_eq!(h["dns_records"], json!([]));
     assert!(env.routes.lookup_route("aquamind.caloud.tw").is_some());
-    // 底下可以建立主機名稱（不受「平臺網域」限制）
+    // Info: (20261219 - Luphia) 底下可以建立主機名稱（不受「平臺網域」限制）
     let (st, h) = env
         .call(
             "POST",
@@ -8455,18 +8455,18 @@ async fn user_claims_platform_subdomain_by_tier() {
         .await;
     assert_eq!(st, StatusCode::CREATED, "{h}");
     assert_eq!(h["dns_records"], json!([]));
-    // 驗證端點對申請的名稱是空操作
+    // Info: (20261219 - Luphia) 驗證端點對申請的名稱是空操作
     let (st, d) = env.call("POST", "/api/my/domains/aquamind.caloud.tw/verify", &member, None).await;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(d["state"], "verified");
-    // 每日重驗不會停用申請的名稱
+    // Info: (20261219 - Luphia) 每日重驗不會停用申請的名稱
     caloud_api::service::user_domains::sweep(&env.state, caloud_core::now() + 40 * 86_400)
         .await
         .unwrap();
     let (_, list) = env.call("GET", "/api/my/domains", &member, None).await;
     assert_eq!(list["domains"][0]["state"], "verified");
 
-    // 後台：等級重疊被拒、整份取代；個別用戶配額
+    // Info: (20261219 - Luphia) 後台：等級重疊被拒、整份取代；個別用戶配額
     let (st, set) = env.call("GET", "/api/admin/domain-settings", &admin, None).await;
     assert_eq!(st, StatusCode::OK);
     let ids: Vec<i64> = set["tiers"].as_array().unwrap().iter().map(|t| t["id"].as_i64().unwrap()).collect();
@@ -8526,17 +8526,17 @@ async fn user_claims_platform_subdomain_by_tier() {
         .await;
     assert_eq!(st, StatusCode::BAD_REQUEST, "不存在的等級");
 
-    // Admin 不受保留字與配額限制
+    // Info: (20261219 - Luphia) Admin 不受保留字與配額限制
     let (st, d) = env.call("POST", "/api/my/claims", &admin, Some(json!({ "name": "www" }))).await;
     assert_eq!(st, StatusCode::CREATED, "{d}");
 
-    // 釋放後可被他人申請；環境 ID 產生器不會用到已申請的名稱（domains 已登記）
+    // Info: (20261219 - Luphia) 釋放後可被他人申請；環境 ID 產生器不會用到已申請的名稱（domains 已登記）
     let (st, _) = env.call("DELETE", "/api/my/domains/aqua.caloud.tw", &member, None).await;
     assert_eq!(st, StatusCode::NO_CONTENT);
     let (_, c) = env.call("GET", &check("aqua"), &admin, None).await;
     assert_eq!(c["available"], true);
 
-    // 稽核
+    // Info: (20261219 - Luphia) 稽核
     let actions: Vec<String> = sqlx::query_scalar(
         "SELECT DISTINCT action FROM audit_log WHERE action IN ('domain_claim', 'claim_tiers', 'claim_limits') ORDER BY action",
     )
@@ -8546,7 +8546,7 @@ async fn user_claims_platform_subdomain_by_tier() {
     assert_eq!(actions, vec!["claim_limits", "claim_tiers", "domain_claim"]);
 }
 
-// FR-DOM-18（ADR 0045）：可用的自訂網域成為主要網址，並改寫用戶變數中的舊網址
+// Info: (20261219 - Luphia) FR-DOM-18（ADR 0045）：可用的自訂網域成為主要網址，並改寫用戶變數中的舊網址
 #[tokio::test]
 async fn custom_domain_becomes_primary_and_rewrites_origin_vars() {
     let env = Env::new().await;
@@ -8606,7 +8606,7 @@ async fn custom_domain_becomes_primary_and_rewrites_origin_vars() {
     };
     let host_of = |p: &Value, h: &str| p["hosts"].as_array().unwrap().iter().find(|x| x["hostname"] == h).cloned().unwrap();
 
-    // 指向後（平臺子網域，DNS 立即可用）成為主要網址；變數改寫
+    // Info: (20261219 - Luphia) 指向後（平臺子網域，DNS 立即可用）成為主要網址；變數改寫
     for name in ["aquamind", "shopfront"] {
         let (st, b) = env.call("POST", "/api/my/claims", &member, Some(json!({ "name": name }))).await;
         assert_eq!(st, StatusCode::CREATED, "{b}");
@@ -8636,7 +8636,7 @@ async fn custom_domain_becomes_primary_and_rewrites_origin_vars() {
         assert_eq!(p["deployment"]["system_url"], format!("https://{sys}"));
     }
 
-    // 第二個指向的不會取代最早的；設為主要後改寫；指定沒有指到這個環境的主機名稱 → 400
+    // Info: (20261219 - Luphia) 第二個指向的不會取代最早的；設為主要後改寫；指定沒有指到這個環境的主機名稱 → 400
     env.call(
         "PUT",
         "/api/my/hosts/shopfront.caloud.tw",
@@ -8660,7 +8660,7 @@ async fn custom_domain_becomes_primary_and_rewrites_origin_vars() {
     let (st, _) = env.call("PUT", primary, &admin, Some(json!({ "env": "staging" }))).await;
     assert_eq!(st, StatusCode::BAD_REQUEST, "沒有 staging 環境");
 
-    // 解除指定的主機名稱：退回最早指向的
+    // Info: (20261219 - Luphia) 解除指定的主機名稱：退回最早指向的
     env.call(
         "PUT",
         "/api/my/hosts/shopfront.caloud.tw",
@@ -8670,7 +8670,7 @@ async fn custom_domain_becomes_primary_and_rewrites_origin_vars() {
     .await;
     assert_eq!(value("SITE_URL").await, "https://aquamind.caloud.tw/app");
 
-    // DNS 不再指向（背景任務）：退回平臺子網域
+    // Info: (20261219 - Luphia) DNS 不再指向（背景任務）：退回平臺子網域
     sqlx::query("UPDATE domains SET dns_ok = 0, dns_checked_at = ? WHERE hostname = 'aquamind.caloud.tw'")
         .bind(caloud_core::now())
         .execute(&env.db)
@@ -8683,7 +8683,7 @@ async fn custom_domain_becomes_primary_and_rewrites_origin_vars() {
     let (_, p) = env.call("GET", "/api/projects/p-prim", &member, None).await;
     assert_eq!(host_of(&p, "aquamind.caloud.tw")["primary"], false);
 
-    // 稽核：系統改寫只記名稱與主機名稱；設定主要網址
+    // Info: (20261219 - Luphia) 稽核：系統改寫只記名稱與主機名稱；設定主要網址
     let details: Vec<String> =
         sqlx::query_scalar("SELECT detail FROM audit_log WHERE action = 'project_vars' AND detail LIKE '%rewrite%' ORDER BY id")
             .fetch_all(&env.db)
@@ -8700,9 +8700,9 @@ async fn custom_domain_becomes_primary_and_rewrites_origin_vars() {
     assert_eq!(n, 1);
 }
 
-// ───────────────────────── MCP OAuth（FR-MCP-14、FR-MCP-09、FR-MCP-15，ADR 0046） ─────────────────────────
+// Info: (20261219 - Luphia) ───────────────────────── MCP OAuth（FR-MCP-14、FR-MCP-09、FR-MCP-15，ADR 0046） ─────────────────────────
 
-/// 以 Client ID Metadata Document 識別的替身用戶端（開發模式允許 http 與本機位址）
+/// Info: (20261219 - Luphia) 以 Client ID Metadata Document 識別的替身用戶端（開發模式允許 http 與本機位址）
 async fn spawn_cimd(name: &str) -> String {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let client_id = format!("http://{}/client.json", listener.local_addr().unwrap());
@@ -8743,12 +8743,12 @@ impl Env {
             .unwrap()
     }
 
-    /// 走完授權頁：回傳授權碼與 PKCE verifier；`keep` 為送出時勾選的範圍（caloud:read 一律送出）
+    /// Info: (20261219 - Luphia) 走完授權頁：回傳授權碼與 PKCE verifier；`keep` 為送出時勾選的範圍（caloud:read 一律送出）
     async fn oauth_code(&self, cookie: &str, client_id: &str, scope: &str, keep: &[&str]) -> (String, String) {
         self.oauth_code_with(cookie, client_id, scope, keep, None).await
     }
 
-    /// `origin_header`：表單送出時的 `Origin`（None＝本站）；瀏覽器在某些情況送 `null`，此時以 `Sec-Fetch-Site` 判斷
+    /// Info: (20261219 - Luphia) `origin_header`：表單送出時的 `Origin`（None＝本站）；瀏覽器在某些情況送 `null`，此時以 `Sec-Fetch-Site` 判斷
     async fn oauth_code_with(
         &self,
         cookie: &str,
@@ -8827,7 +8827,7 @@ async fn mcp_oauth_authorization_flow() {
     let client_id = spawn_cimd("Test Client").await;
     let ping = r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#;
 
-    // 探索：401 指向受保護資源中繼資料
+    // Info: (20261219 - Luphia) 探索：401 指向受保護資源中繼資料
     let (st, h, _) = env.mcp_raw(None, ping, &[]).await;
     assert_eq!(st, StatusCode::UNAUTHORIZED);
     let wa = h["www-authenticate"].to_str().unwrap();
@@ -8877,7 +8877,7 @@ async fn mcp_oauth_authorization_flow() {
         ]
     };
 
-    // 未登入（SameSite=Strict 的 cookie 不會跨站帶上）：導回管理介面確認登入
+    // Info: (20261219 - Luphia) 未登入（SameSite=Strict 的 cookie 不會跨站帶上）：導回管理介面確認登入
     let res = http
         .get(env.url("/oauth/authorize"))
         .query(&base_q("http://localhost:1/callback"))
@@ -8888,7 +8888,7 @@ async fn mcp_oauth_authorization_flow() {
     let loc = res.headers()["location"].to_str().unwrap().to_string();
     assert!(query_param(&loc, "next").unwrap().starts_with("/oauth/authorize?"), "{loc}");
 
-    // 回呼網址不在 CIMD 清單：顯示錯誤，不轉址
+    // Info: (20261219 - Luphia) 回呼網址不在 CIMD 清單：顯示錯誤，不轉址
     let res = http
         .get(env.url("/oauth/authorize"))
         .query(&base_q("https://evil.example/cb"))
@@ -8898,7 +8898,7 @@ async fn mcp_oauth_authorization_flow() {
         .unwrap();
     assert_eq!(res.status(), StatusCode::BAD_REQUEST);
     assert!(res.headers().get("location").is_none());
-    // 不是 CIMD 網址的 client_id（動態註冊的用戶端）
+    // Info: (20261219 - Luphia) 不是 CIMD 網址的 client_id（動態註冊的用戶端）
     let mut q = base_q("http://localhost:1/callback");
     q[1].1 = "abc123".into();
     let res = http
@@ -8909,7 +8909,7 @@ async fn mcp_oauth_authorization_flow() {
         .await
         .unwrap();
     assert_eq!(res.status(), StatusCode::BAD_REQUEST);
-    // 沒有 PKCE：轉址回用戶端帶錯誤
+    // Info: (20261219 - Luphia) 沒有 PKCE：轉址回用戶端帶錯誤
     let mut q = base_q("http://localhost:1/callback");
     q.retain(|(k, _)| k != "code_challenge_method");
     let res = http
@@ -8925,7 +8925,7 @@ async fn mcp_oauth_authorization_flow() {
         Some("invalid_request")
     );
 
-    // 授權頁：用戶端名稱、範圍、CSP、不含 JavaScript
+    // Info: (20261219 - Luphia) 授權頁：用戶端名稱、範圍、CSP、不含 JavaScript
     let res = http
         .get(env.url("/oauth/authorize"))
         .query(&base_q("http://localhost:1/callback"))
@@ -8941,11 +8941,11 @@ async fn mcp_oauth_authorization_flow() {
     );
     assert!(!csp.contains("unsafe-inline"), "{csp}");
     assert_eq!(res.headers()["cache-control"], "no-store");
-    // no-referrer 會讓瀏覽器把表單的 Origin 送成 null（實機發現）
+    // Info: (20261219 - Luphia) no-referrer 會讓瀏覽器把表單的 Origin 送成 null（實機發現）
     assert_eq!(res.headers()["referrer-policy"], "same-origin");
     let html = res.text().await.unwrap();
     assert!(html.contains("Test Client") && html.contains("caloud:admin") && !html.contains("<script"));
-    // 跨站送出（沒有本站 Origin）被拒
+    // Info: (20261219 - Luphia) 跨站送出（沒有本站 Origin）被拒
     let res = http
         .post(env.url("/oauth/authorize"))
         .header("cookie", &admin)
@@ -8970,7 +8970,7 @@ async fn mcp_oauth_authorization_flow() {
         assert_eq!(req.send().await.unwrap().status(), StatusCode::FORBIDDEN, "{origin} {site:?}");
     }
 
-    // ── 只授權 caloud:read（取消 caloud:deploy）
+    // Info: (20261219 - Luphia) ── 只授權 caloud:read（取消 caloud:deploy）
     let (code, verifier) = env.oauth_code(&admin, &client_id, "caloud:read caloud:deploy", &[]).await;
     let redirect = "http://localhost:4567/callback";
     let (st, v) = env
@@ -9002,7 +9002,7 @@ async fn mcp_oauth_authorization_flow() {
     let at1 = t1["access_token"].as_str().unwrap().to_string();
     assert!(at1.starts_with("cld_at_"));
 
-    // 範圍篩選：只有讀取工具；範圍外的工具說明缺少的範圍
+    // Info: (20261219 - Luphia) 範圍篩選：只有讀取工具；範圍外的工具說明缺少的範圍
     let list = env.rpc(&at1, "tools/list", json!({})).await;
     let names: Vec<&str> = list["result"]["tools"]
         .as_array()
@@ -9020,7 +9020,7 @@ async fn mcp_oauth_authorization_flow() {
     let who = env.tool(&at1, "whoami", json!({})).await;
     assert_eq!(who["structuredContent"]["account"], format!("{:#x}", acct(0xa1)).to_lowercase());
 
-    // refresh 輪替；舊的 refresh token 重放 → 撤銷整個授權
+    // Info: (20261219 - Luphia) refresh 輪替；舊的 refresh token 重放 → 撤銷整個授權
     let rt1 = t1["refresh_token"].as_str().unwrap().to_string();
     let (st, t2) = env
         .oauth_token(&[("grant_type", "refresh_token"), ("refresh_token", &rt1), ("client_id", &client_id)])
@@ -9035,7 +9035,7 @@ async fn mcp_oauth_authorization_flow() {
     assert_eq!((st, v["error"].as_str()), (StatusCode::BAD_REQUEST, Some("invalid_grant")));
     let (st, _, _) = env.mcp_raw(Some(&at2), ping, &[]).await;
     assert_eq!(st, StatusCode::UNAUTHORIZED, "重放後整個授權失效");
-    // 授權碼重放
+    // Info: (20261219 - Luphia) 授權碼重放
     let (st, _) = env
         .oauth_token(&[
             ("grant_type", "authorization_code"),
@@ -9047,7 +9047,7 @@ async fn mcp_oauth_authorization_flow() {
         .await;
     assert_eq!(st, StatusCode::BAD_REQUEST);
 
-    // ── 授權 caloud:read＋caloud:deploy
+    // Info: (20261219 - Luphia) ── 授權 caloud:read＋caloud:deploy
     let (code, verifier) = env
         .oauth_code(&admin, &client_id, "caloud:read caloud:deploy", &["caloud:deploy"])
         .await;
@@ -9075,7 +9075,7 @@ async fn mcp_oauth_authorization_flow() {
         "沒有要求 caloud:delete"
     );
 
-    // 我授權的應用程式
+    // Info: (20261219 - Luphia) 我授權的應用程式
     let (st, grants) = env.call("GET", "/api/oauth/grants", &admin, None).await;
     assert_eq!(st, StatusCode::OK);
     let grants = grants.as_array().unwrap();
@@ -9084,7 +9084,7 @@ async fn mcp_oauth_authorization_flow() {
     assert_eq!(grants[0]["client_host"], "127.0.0.1");
     assert_eq!(grants[0]["scopes"], json!(["caloud:read", "caloud:deploy"]));
 
-    // 30 天未使用 → 失效
+    // Info: (20261219 - Luphia) 30 天未使用 → 失效
     sqlx::query("UPDATE oauth_grants SET last_used_at = 1")
         .execute(&env.db)
         .await
@@ -9097,7 +9097,7 @@ async fn mcp_oauth_authorization_flow() {
         .await;
     assert_eq!(st, StatusCode::BAD_REQUEST);
 
-    // 用戶端撤銷與使用者撤銷；這次以瀏覽器送 Origin: null 的情況授權（Sec-Fetch-Site: same-origin）
+    // Info: (20261219 - Luphia) 用戶端撤銷與使用者撤銷；這次以瀏覽器送 Origin: null 的情況授權（Sec-Fetch-Site: same-origin）
     let (code, verifier) = env.oauth_code_with(&admin, &client_id, "caloud:read", &[], Some("null")).await;
     let (_, t4) = env
         .oauth_token(&[
@@ -9145,7 +9145,7 @@ async fn mcp_oauth_authorization_flow() {
     );
 }
 
-// FR-MCP-14：Member 看不到 caloud:admin；pending 不能授權；停用後 token 立即失效
+// Info: (20261219 - Luphia) FR-MCP-14：Member 看不到 caloud:admin；pending 不能授權；停用後 token 立即失效
 #[tokio::test]
 async fn mcp_oauth_follows_role() {
     let env = Env::new().await;
@@ -9217,7 +9217,7 @@ async fn mcp_oauth_follows_role() {
     );
 }
 
-// FR-MCP-09：個人權杖的範圍；舊權杖擁有全部範圍；可用範圍與工具清單（ADR 0046 §8）
+// Info: (20261219 - Luphia) FR-MCP-09：個人權杖的範圍；舊權杖擁有全部範圍；可用範圍與工具清單（ADR 0046 §8）
 #[tokio::test]
 async fn api_token_scopes() {
     let env = Env::new().await;
@@ -9232,7 +9232,7 @@ async fn api_token_scopes() {
     )
     .await;
 
-    // 省略範圍＝只有 caloud:read
+    // Info: (20261219 - Luphia) 省略範圍＝只有 caloud:read
     let (st, v) = env.call("POST", "/api/tokens", &admin, Some(json!({ "name": "ci" }))).await;
     assert_eq!(st, StatusCode::CREATED, "{v}");
     assert_eq!(v["api_token"]["scopes"], json!(["caloud:read"]));
@@ -9256,7 +9256,7 @@ async fn api_token_scopes() {
     assert_eq!(out["result"]["isError"], true);
     assert!(out["result"]["content"][0]["text"].as_str().unwrap().contains("caloud:delete"));
 
-    // 不合法的範圍
+    // Info: (20261219 - Luphia) 不合法的範圍
     for (cookie, scopes) in [
         (&member, json!(["caloud:read", "caloud:admin"])),
         (&admin, json!(["caloud:deploy"])),
@@ -9268,7 +9268,7 @@ async fn api_token_scopes() {
         assert_eq!(st, StatusCode::BAD_REQUEST, "{v}");
     }
 
-    // 範圍功能之前建立的權杖：全部範圍
+    // Info: (20261219 - Luphia) 範圍功能之前建立的權杖：全部範圍
     sqlx::query("UPDATE api_tokens SET scopes = NULL").execute(&env.db).await.unwrap();
     let (_, list) = env.call("GET", "/api/tokens", &admin, None).await;
     assert_eq!(list[0]["legacy"], true);
@@ -9280,7 +9280,7 @@ async fn api_token_scopes() {
         .iter()
         .any(|t| t["name"] == "set_user_role"));
 
-    // 可用範圍與工具：Member 沒有 caloud:admin
+    // Info: (20261219 - Luphia) 可用範圍與工具：Member 沒有 caloud:admin
     let (st, v) = env.call("GET", "/api/oauth/scopes", &member, None).await;
     assert_eq!(st, StatusCode::OK);
     let scopes: Vec<&str> = v["scopes"]
@@ -9304,11 +9304,11 @@ async fn api_token_scopes() {
         .any(|t| t["name"] == "set_user_role"));
 }
 
-// ───────────────────────── Runner 遠端更新（ADR 0051） ─────────────────────────
+// Info: (20261219 - Luphia) ───────────────────────── Runner 遠端更新（ADR 0051） ─────────────────────────
 
 type AgentWs = tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
 
-/// 假 agent：送出 register，回傳連線與 ack
+/// Info: (20261219 - Luphia) 假 agent：送出 register，回傳連線與 ack
 async fn fake_agent(env: &Env, register: Value) -> (AgentWs, Value) {
     use futures_util::{SinkExt, StreamExt};
     use tokio_tungstenite::tungstenite::Message;
@@ -9322,7 +9322,7 @@ async fn fake_agent(env: &Env, register: Value) -> (AgentWs, Value) {
     }
 }
 
-/// 等到某種訊息（略過其他）
+/// Info: (20261219 - Luphia) 等到某種訊息（略過其他）
 async fn next_of(ws: &mut AgentWs, kind: &str) -> Value {
     use futures_util::StreamExt;
     use tokio_tungstenite::tungstenite::Message;
@@ -9375,7 +9375,7 @@ async fn upgrade_row(env: &Env, id: &str) -> Value {
     json!({ "status": row.0, "waiting_reason": row.1, "error": row.2 })
 }
 
-// FR-OPS-28、FR-OPS-29（ADR 0051）：前置檢查、等待進行中的工作、送出更新、新版連上完成、換回舊版停止批次、自動更新
+// Info: (20261219 - Luphia) FR-OPS-28、FR-OPS-29（ADR 0051）：前置檢查、等待進行中的工作、送出更新、新版連上完成、換回舊版停止批次、自動更新
 #[tokio::test]
 async fn runner_upgrade_from_console() {
     use caloud_api::service::upgrade;
@@ -9396,7 +9396,7 @@ async fn runner_upgrade_from_console() {
     assert_eq!(p["current"], "old0001");
     assert_eq!(p["target"], target);
 
-    // 節點上有進行中的遷移：等它完成才更新
+    // Info: (20261219 - Luphia) 節點上有進行中的遷移：等它完成才更新
     sqlx::query("INSERT INTO env_migrations (id, env, from_node, to_node, phase, status, started_at) VALUES ('m1', 'abcdefgh', ?, 'other', 'sync', 'running', 1)")
         .bind(&a_id)
         .execute(&env.db)
@@ -9418,7 +9418,7 @@ async fn runner_upgrade_from_console() {
     upgrade::advance(&env.state, caloud_core::now()).await.unwrap();
     assert_eq!(upgrade_row(&env, &uid).await["status"], "running");
 
-    // agent 收到更新：版本與兩個雜湊
+    // Info: (20261219 - Luphia) agent 收到更新：版本與兩個雜湊
     let msg = next_of(&mut a, "upgrade").await;
     assert_eq!(msg["id"], uid.as_str());
     assert_eq!(msg["commit"], target);
@@ -9441,12 +9441,12 @@ async fn runner_upgrade_from_console() {
     ))
     .await
     .unwrap();
-    // 更新中的節點列出更新狀態
+    // Info: (20261219 - Luphia) 更新中的節點列出更新狀態
     let (_, nodes) = env.call("GET", "/api/admin/nodes", &admin, None).await;
     let n = nodes.as_array().unwrap().iter().find(|n| n["id"] == a_id.as_str()).unwrap().clone();
     assert_eq!(n["upgrade"]["status"], "running");
 
-    // 新版 agent 重新連線、自我檢查通過 → 完成
+    // Info: (20261219 - Luphia) 新版 agent 重新連線、自我檢查通過 → 完成
     drop(a);
     let (_a2, ack) = fake_agent(
         &env,
@@ -9464,7 +9464,7 @@ async fn runner_upgrade_from_console() {
     let (_, p) = env.call("GET", &format!("/api/admin/nodes/{a_id}/upgrade"), &admin, None).await;
     assert_eq!(p["blockers"][0]["code"], "up_to_date");
 
-    // 舊版 agent 不支援：顯示手動指令
+    // Info: (20261219 - Luphia) 舊版 agent 不支援：顯示手動指令
     let (_old, old_id, _) = join_fake(&env, &admin, "up-old", "old0002", false).await;
     let (_, p) = env.call("GET", &format!("/api/admin/nodes/{old_id}/upgrade"), &admin, None).await;
     assert_eq!(p["blockers"][0]["code"], "unsupported");
@@ -9472,7 +9472,7 @@ async fn runner_upgrade_from_console() {
     let (st, _) = env.call("POST", &format!("/api/admin/nodes/{old_id}/upgrade"), &admin, None).await;
     assert_eq!(st, StatusCode::CONFLICT);
 
-    // 批次：B、C 依序；B 換回舊版 → C 取消
+    // Info: (20261219 - Luphia) 批次：B、C 依序；B 換回舊版 → C 取消
     let (mut b, b_id, b_token) = join_fake(&env, &admin, "up-b", "old0003", true).await;
     let (_c, c_id, _) = join_fake(&env, &admin, "up-c", "old0004", true).await;
     let (st, list) = env.call("POST", "/api/admin/nodes/upgrade", &admin, None).await;
@@ -9484,7 +9484,7 @@ async fn runner_upgrade_from_console() {
         .map(|u| u["node"].as_str().unwrap().to_string())
         .collect();
     assert_eq!(ids, vec![b_id.clone(), c_id.clone()]);
-    // 背景掃描、kick 與這裡可能同時推進：同時呼叫也只能送出一台（曾因競態讓 B、C 同時 running）
+    // Info: (20261219 - Luphia) 背景掃描、kick 與這裡可能同時推進：同時呼叫也只能送出一台（曾因競態讓 B、C 同時 running）
     let t = caloud_core::now();
     let (r1, r2, r3) = tokio::join!(
         upgrade::advance(&env.state, t),
@@ -9501,7 +9501,7 @@ async fn runner_upgrade_from_console() {
     assert_eq!(running, 1, "一次只能有一台在更新");
     let msg = next_of(&mut b, "upgrade").await;
     let bid = msg["id"].as_str().unwrap().to_string();
-    // 一次一台：C 還在排隊
+    // Info: (20261219 - Luphia) 一次一台：C 還在排隊
     let c_row = upgrade_row(&env, list[1]["id"].as_str().unwrap()).await;
     assert_eq!(c_row["status"], "queued");
     drop(b);
@@ -9524,7 +9524,7 @@ async fn runner_upgrade_from_console() {
     let c_row = upgrade_row(&env, list[1]["id"].as_str().unwrap()).await;
     assert_eq!(c_row["status"], "canceled");
 
-    // 逾時：送出後 10 分鐘沒有完成
+    // Info: (20261219 - Luphia) 逾時：送出後 10 分鐘沒有完成
     let (_, u) = env.call("POST", &format!("/api/admin/nodes/{c_id}/upgrade"), &admin, None).await;
     let cid = u["id"].as_str().unwrap().to_string();
     let t = caloud_core::now();
@@ -9535,7 +9535,7 @@ async fn runner_upgrade_from_console() {
     assert_eq!(row["status"], "failed");
     assert!(row["error"].as_str().unwrap().contains("逾時"));
 
-    // 自動更新：預設每天台北 03:00；同一天只做一次
+    // Info: (20261219 - Luphia) 自動更新：預設每天台北 03:00；同一天只做一次
     let (_, st) = env.call("GET", "/api/admin/upgrade-settings", &admin, None).await;
     assert_eq!(st["auto_enabled"], true);
     assert_eq!(st["auto_time"], "03:00");
@@ -9549,18 +9549,18 @@ async fn runner_upgrade_from_console() {
         )
         .await;
     assert_eq!(code, StatusCode::BAD_REQUEST);
-    // 2026-12-14 02:59 台北：還沒到
+    // Info: (20261219 - Luphia) 2026-12-14 02:59 台北：還沒到
     let before = 1_797_188_400 - 60;
     assert_eq!(upgrade::auto(&env.state, before).await.unwrap(), None);
     let n = upgrade::auto(&env.state, before + 120).await.unwrap();
-    assert_eq!(n, Some(2), "B、C 仍是舊版"); // old 節點不支援，不列入
+    assert_eq!(n, Some(2), "B、C 仍是舊版"); // Info: (20261219 - Luphia) old 節點不支援，不列入
     assert_eq!(upgrade::auto(&env.state, before + 600).await.unwrap(), None);
     let auto_rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM node_upgrades WHERE trigger = 'auto' AND status = 'queued'")
         .fetch_one(&env.db)
         .await
         .unwrap();
     assert_eq!(auto_rows, 2);
-    // 排隊中的可以取消
+    // Info: (20261219 - Luphia) 排隊中的可以取消
     let (_, list) = env.call("GET", "/api/admin/node-upgrades", &admin, None).await;
     let q = list.as_array().unwrap().iter().find(|u| u["status"] == "queued").unwrap()["id"]
         .as_str()
@@ -9571,7 +9571,7 @@ async fn runner_upgrade_from_console() {
         .await;
     assert_eq!(st, StatusCode::OK);
     assert_eq!(u["status"], "canceled");
-    // 關閉自動更新
+    // Info: (20261219 - Luphia) 關閉自動更新
     let (code, st) = env
         .call(
             "PUT",
@@ -9589,7 +9589,7 @@ async fn runner_upgrade_from_console() {
     assert!(audits >= 6, "{audits}");
 }
 
-// FR-ENV-24 的測試共用：每台 Runner 自己的替身 docker（volume 與映像存成檔案；有 fakesize 檔時以它當 volume 大小）
+// Info: (20261219 - Luphia) FR-ENV-24 的測試共用：每台 Runner 自己的替身 docker（volume 與映像存成檔案；有 fakesize 檔時以它當 volume 大小）
 fn runner_fake_docker(env: &Env, name: &str) -> (String, std::path::PathBuf) {
     let d = env.dir.join(format!("{name}-docker"));
     std::fs::create_dir_all(d.join("vols")).unwrap();
@@ -9625,7 +9625,7 @@ fn runner_fake_docker(env: &Env, name: &str) -> (String, std::path::PathBuf) {
     (p.display().to_string(), d)
 }
 
-/// 啟動一台用 [`runner_fake_docker`] 的 Runner，回傳節點 ID 與替身 docker 的目錄；agent 執行到測試結束
+/// Info: (20261219 - Luphia) 啟動一台用 [`runner_fake_docker`] 的 Runner，回傳節點 ID 與替身 docker 的目錄；agent 執行到測試結束
 async fn start_fake_runner(env: &Env, admin: &str, smoke: String, name: &'static str, gpu_ready: bool) -> (String, std::path::PathBuf) {
     use caloud_runner::client::{run_once, Options};
     use caloud_runner::envs::EnvRunner;
@@ -9657,7 +9657,7 @@ async fn start_fake_runner(env: &Env, admin: &str, smoke: String, name: &'static
     (node["id"].as_str().unwrap().to_string(), d)
 }
 
-/// 等這個環境以 `forced` 觸發、成功的部署達到 `want` 筆（不含遷移自己的那一次）
+/// Info: (20261219 - Luphia) 等這個環境以 `forced` 觸發、成功的部署達到 `want` 筆（不含遷移自己的那一次）
 async fn forced_deploys(env: &Env, sub: &str, want: i64) {
     for _ in 0..600 {
         let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM deployments WHERE env = ? AND trigger = 'forced' AND status = 'success'")
@@ -9673,7 +9673,7 @@ async fn forced_deploys(env: &Env, sub: &str, want: i64) {
     panic!("deployment {want} never finished");
 }
 
-/// 環境所在節點的名稱
+/// Info: (20261219 - Luphia) 環境所在節點的名稱
 async fn env_node_name(env: &Env, sub: &str) -> String {
     sqlx::query_scalar("SELECT n.name FROM environments e JOIN nodes n ON n.id = e.node WHERE e.subdomain = ?")
         .bind(sub)
@@ -9682,8 +9682,8 @@ async fn env_node_name(env: &Env, sub: &str) -> String {
         .unwrap()
 }
 
-// FR-ENV-24（ADR 0053）：部署時原節點放不下新的需求、其他節點放得下 → 先帶資料遷移再部署新的設定；
-// 沒有任何節點放得下才回 409；volume 合計 1 GB 以上須確認（`needs_migration` → `confirm_migration`）
+// Info: (20261219 - Luphia) FR-ENV-24（ADR 0053）：部署時原節點放不下新的需求、其他節點放得下 → 先帶資料遷移再部署新的設定；
+// Info: (20261219 - Luphia) 沒有任何節點放得下才回 409；volume 合計 1 GB 以上須確認（`needs_migration` → `confirm_migration`）
 #[tokio::test]
 async fn deploy_migrates_when_node_cannot_fit() {
     let env = Env::new().await;
@@ -9733,7 +9733,7 @@ async fn deploy_migrates_when_node_cannot_fit() {
     assert_eq!(st, StatusCode::OK, "{e}");
 
     let smoke = smoke_server().await;
-    // 節點帶一張指定大小的 GPU（測試主機沒有 nvidia-smi，直接寫進節點規格）
+    // Info: (20261219 - Luphia) 節點帶一張指定大小的 GPU（測試主機沒有 nvidia-smi，直接寫進節點規格）
     let start = |name: &'static str, card_mb: u64| {
         let (env, admin, smoke) = (&env, admin.clone(), smoke.clone());
         async move {
@@ -9764,7 +9764,7 @@ async fn deploy_migrates_when_node_cannot_fit() {
             assert_eq!(st, StatusCode::OK, "{g}");
         }
     };
-    // 節點 A（16 GB 的卡）：第一次部署，獨占整張卡
+    // Info: (20261219 - Luphia) 節點 A（16 GB 的卡）：第一次部署，獨占整張卡
     let (node_a, dir_a) = start("runner-a", 16384).await;
     let (st, d) = env.call("POST", &deploy, &admin, Some(json!({ "force": true }))).await;
     assert_eq!(st, StatusCode::ACCEPTED, "{d}");
@@ -9775,7 +9775,7 @@ async fn deploy_migrates_when_node_cannot_fit() {
     let tag = format!("caloud-env/{sub}/{public}:98b705d01234");
     std::fs::write(dir_a.join("images").join(tag.replace('/', "__")), format!("{tag}\nlayers")).unwrap();
 
-    // 需求提高到 20 GB：A 放不下，平臺上也沒有其他節點 → 409，服務不受影響
+    // Info: (20261219 - Luphia) 需求提高到 20 GB：A 放不下，平臺上也沒有其他節點 → 409，服務不受影響
     set_gpu(20480).await;
     let (st, e) = env.call("POST", &deploy, &admin, Some(json!({ "force": true }))).await;
     assert_eq!(st, StatusCode::CONFLICT, "{e}");
@@ -9784,7 +9784,7 @@ async fn deploy_migrates_when_node_cannot_fit() {
     assert!(e.get("needs_migration").is_none(), "{e}");
     assert_eq!(env_node_name(&env, &sub).await, "runner-a");
 
-    // 節點 B（24 GB 的卡）加入：沒有 volume → 直接遷移到 B，再部署新的設定
+    // Info: (20261219 - Luphia) 節點 B（24 GB 的卡）加入：沒有 volume → 直接遷移到 B，再部署新的設定
     let (_node_b, dir_b) = start("runner-b", 24576).await;
     let (st, d) = env.call("POST", &deploy, &admin, Some(json!({ "force": true }))).await;
     assert_eq!(st, StatusCode::ACCEPTED, "{d}");
@@ -9812,7 +9812,7 @@ async fn deploy_migrates_when_node_cannot_fit() {
         "{details:?}"
     );
 
-    // 節點 C（48 GB 的卡）加入；B 上有 1.5 GB 的 volume：需求提高到 40 GB → 需要確認
+    // Info: (20261219 - Luphia) 節點 C（48 GB 的卡）加入；B 上有 1.5 GB 的 volume：需求提高到 40 GB → 需要確認
     let (_node_c, dir_c) = start("runner-c", 49152).await;
     let vol = format!("caloud-env-{sub}_models");
     std::fs::write(dir_b.join("vols").join(&vol), "model weights").unwrap();
@@ -9828,7 +9828,7 @@ async fn deploy_migrates_when_node_cannot_fit() {
     assert!(e["error"].as_str().unwrap().contains("確認"), "{e}");
     assert_eq!(env_node_name(&env, &sub).await, "runner-b", "沒有確認前不遷移");
 
-    // 確認後：帶資料遷移到 C，再部署新的設定
+    // Info: (20261219 - Luphia) 確認後：帶資料遷移到 C，再部署新的設定
     let (st, d) = env
         .call("POST", &deploy, &admin, Some(json!({ "force": true, "confirm_migration": true })))
         .await;
@@ -9850,8 +9850,8 @@ async fn deploy_migrates_when_node_cannot_fit() {
     assert_eq!(actions, ["env_migrate", "env_migrate_done", "env_migrate", "env_migrate_done"]);
 }
 
-// FR-ENV-24（ADR 0053）：記憶體需求增加、原節點扣掉自己之後放不下 → 遷移到放得下的節點；
-// 需求沒有增加時不檢查，節點事後變成超額配置也照舊可以重新部署
+// Info: (20261219 - Luphia) FR-ENV-24（ADR 0053）：記憶體需求增加、原節點扣掉自己之後放不下 → 遷移到放得下的節點；
+// Info: (20261219 - Luphia) 需求沒有增加時不檢查，節點事後變成超額配置也照舊可以重新部署
 #[tokio::test]
 async fn deploy_migrates_when_memory_grows() {
     let env = Env::new().await;
@@ -9885,7 +9885,7 @@ async fn deploy_migrates_when_memory_grows() {
     assert_eq!(st, StatusCode::OK, "{e}");
     let smoke = smoke_server().await;
     let gib = 1u64 << 30;
-    // 節點的可配置量（控制面在註冊時由規格算出，保留 10% 給主機）
+    // Info: (20261219 - Luphia) 節點的可配置量（控制面在註冊時由規格算出，保留 10% 給主機）
     let set_specs = |name: &'static str, cores: u32, mem: u64| {
         let env = &env;
         async move {
@@ -9908,7 +9908,7 @@ async fn deploy_migrates_when_memory_grows() {
         }
     };
 
-    // 節點 A：4 核 4 GB（可配置 3.6 GB）；第一次部署用預設的 1 GB
+    // Info: (20261219 - Luphia) 節點 A：4 核 4 GB（可配置 3.6 GB）；第一次部署用預設的 1 GB
     let (node_a, dir_a) = start_fake_runner(&env, &admin, smoke.clone(), "runner-a", false).await;
     set_specs("runner-a", 4, 4 * gib).await;
     let deploy = format!("/api/projects/{id}/deploy");
@@ -9921,7 +9921,7 @@ async fn deploy_migrates_when_memory_grows() {
     let tag = format!("caloud-env/{sub}/web:98b705d01234");
     std::fs::write(dir_a.join("images").join(tag.replace('/', "__")), format!("{tag}\nlayers")).unwrap();
 
-    // 節點 B：16 核 64 GB。Admin 放寬專案上限，服務宣告 6 GB：A 放不下 → 遷移到 B 再部署
+    // Info: (20261219 - Luphia) 節點 B：16 核 64 GB。Admin 放寬專案上限，服務宣告 6 GB：A 放不下 → 遷移到 B 再部署
     start_fake_runner(&env, &admin, smoke, "runner-b", false).await;
     set_specs("runner-b", 16, 64 * gib).await;
     let (st, l) = env
@@ -9952,7 +9952,7 @@ async fn deploy_migrates_when_memory_grows() {
         "{details:?}"
     );
 
-    // B 縮成 2 GB（已經超額配置）：需求沒有增加，重新部署留在原節點、不遷移
+    // Info: (20261219 - Luphia) B 縮成 2 GB（已經超額配置）：需求沒有增加，重新部署留在原節點、不遷移
     set_specs("runner-b", 16, 2 * gib).await;
     let (st, d) = env.call("POST", &deploy, &admin, Some(json!({ "force": true }))).await;
     assert_eq!(st, StatusCode::ACCEPTED, "{d}");
@@ -9961,8 +9961,8 @@ async fn deploy_migrates_when_memory_grows() {
     assert_eq!(migrations().await.len(), 1);
 }
 
-// FR-OPS-30（ADR 0054）：把系統服務的 volume 交給專案——預檢的阻擋、控制面送出與 agent 接收、
-// 兩端比對、失敗後清空目標、目標已有資料時不覆寫
+// Info: (20261219 - Luphia) FR-OPS-30（ADR 0054）：把系統服務的 volume 交給專案——預檢的阻擋、控制面送出與 agent 接收、
+// Info: (20261219 - Luphia) 兩端比對、失敗後清空目標、目標已有資料時不覆寫
 #[tokio::test]
 async fn app_volumes_are_handed_over_to_project() {
     let env = Env::new().await;
@@ -9975,7 +9975,7 @@ async fn app_volumes_are_handed_over_to_project() {
     )
     .await;
 
-    // 系統服務：兩個具名 volume，建立後不部署（已停止）
+    // Info: (20261219 - Luphia) 系統服務：兩個具名 volume，建立後不部署（已停止）
     let compose = "services:\n  node:\n    image: ghcr.io/cafeca-io/borg-node:c054\n    volumes:\n      - chain3:/data\n      - logs:/logs\nvolumes:\n  chain3:\n  logs:\n";
     let (st, app) = env
         .call(
@@ -9995,7 +9995,7 @@ async fn app_volumes_are_handed_over_to_project() {
     std::fs::create_dir_all(env.dir.join("hostvols")).unwrap();
     std::fs::write(host_vol("chain3"), "blocks and validator keys").unwrap();
 
-    // 專案：compose 宣告具名 volume `chain`
+    // Info: (20261219 - Luphia) 專案：compose 宣告具名 volume `chain`
     set_repo(
         &env,
         &[(
@@ -10033,17 +10033,17 @@ async fn app_volumes_are_handed_over_to_project() {
             .collect()
     };
 
-    // 只有 Admin 以上能用
+    // Info: (20261219 - Luphia) 只有 Admin 以上能用
     let (st, _) = env.call("POST", &check, &member, Some(pair.clone())).await;
     assert_eq!(st, StatusCode::FORBIDDEN);
 
-    // 專案還沒部署：擋下，但列得出系統服務的 volume
+    // Info: (20261219 - Luphia) 專案還沒部署：擋下，但列得出系統服務的 volume
     let (st, c) = env.call("POST", &check, &admin, Some(pair.clone())).await;
     assert_eq!(st, StatusCode::OK, "{c}");
     assert_eq!(c["app_volumes"], json!(["chain3", "logs"]), "{c}");
     assert!(codes(&c).contains(&"no_env".to_string()), "{c}");
 
-    // 部署一次（volume 從空的開始）；運作中仍然擋下
+    // Info: (20261219 - Luphia) 部署一次（volume 從空的開始）；運作中仍然擋下
     let smoke = smoke_server().await;
     let (_node, dir_a) = start_fake_runner(&env, &admin, smoke, "runner-a", false).await;
     let (st, d) = env
@@ -10064,7 +10064,7 @@ async fn app_volumes_are_handed_over_to_project() {
     assert_eq!(st, StatusCode::CONFLICT, "{e}");
     assert!(e["error"].as_str().unwrap().contains("暫停"), "{e}");
 
-    // 暫停專案後：預檢通過，列出大小與節點
+    // Info: (20261219 - Luphia) 暫停專案後：預檢通過，列出大小與節點
     let (st, e) = env.call("POST", &format!("/api/projects/{id}/pause"), &member, None).await;
     assert_eq!(st, StatusCode::ACCEPTED, "{e}");
     let (_, c) = env.call("POST", &check, &admin, Some(pair.clone())).await;
@@ -10081,7 +10081,7 @@ async fn app_volumes_are_handed_over_to_project() {
     );
     assert_eq!(c["total_bytes"], 25, "{c}");
 
-    // 對應錯誤：來源沒有資料（主機上沒有這個 volume）、目標不在專案的 compose、名稱不合法、系統服務運作中
+    // Info: (20261219 - Luphia) 對應錯誤：來源沒有資料（主機上沒有這個 volume）、目標不在專案的 compose、名稱不合法、系統服務運作中
     let bad = json!({ "project_id": id, "volumes": [{ "from": "logs", "to": "chain" }] });
     let (_, c) = env.call("POST", &check, &admin, Some(bad)).await;
     assert_eq!(codes(&c), ["source"], "{c}");
@@ -10120,7 +10120,7 @@ async fn app_volumes_are_handed_over_to_project() {
     };
     let target = dir_a.join("vols").join(format!("caloud-env-{sub}_chain"));
 
-    // 接收端寫入失敗：搬遷失敗，目標清不掉時留下紀錄；排除後由 Admin 清空
+    // Info: (20261219 - Luphia) 接收端寫入失敗：搬遷失敗，目標清不掉時留下紀錄；排除後由 Admin 清空
     std::fs::write(dir_a.join("extract.fail"), "").unwrap();
     let (st, h) = env.call("POST", &start, &admin, Some(pair.clone())).await;
     assert_eq!(st, StatusCode::ACCEPTED, "{h}");
@@ -10146,7 +10146,7 @@ async fn app_volumes_are_handed_over_to_project() {
     let (st, _) = env.call("POST", &format!("/api/admin/handovers/{hid}/cancel"), &admin, None).await;
     assert_eq!(st, StatusCode::CONFLICT, "已結束的搬遷不能取消");
 
-    // 成功：資料到了專案的 volume，兩端比對一致；來源保留；專案仍然暫停
+    // Info: (20261219 - Luphia) 成功：資料到了專案的 volume，兩端比對一致；來源保留；專案仍然暫停
     let (st, h) = env.call("POST", &start, &admin, Some(pair.clone())).await;
     assert_eq!(st, StatusCode::ACCEPTED, "{h}");
     let h = wait("done").await;
@@ -10170,12 +10170,12 @@ async fn app_volumes_are_handed_over_to_project() {
         "主機端的輔助容器沒有網路、來源唯讀：{host_log}"
     );
 
-    // 目標已經有資料：不覆寫
+    // Info: (20261219 - Luphia) 目標已經有資料：不覆寫
     let (st, e) = env.call("POST", &start, &admin, Some(pair.clone())).await;
     assert_eq!(st, StatusCode::CONFLICT, "{e}");
     assert!(e["error"].as_str().unwrap().contains("已經有資料"), "{e}");
 
-    // 明確清空目標（需要 confirm、只接受專案 compose 裡的 volume）之後可以再搬
+    // Info: (20261219 - Luphia) 明確清空目標（需要 confirm、只接受專案 compose 裡的 volume）之後可以再搬
     let clear = format!("/api/admin/apps/{app_id}/handover/clear-target");
     let (st, e) = env
         .call("POST", &clear, &admin, Some(json!({ "project_id": id, "volume": "chain" })))

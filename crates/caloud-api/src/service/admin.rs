@@ -1,6 +1,6 @@
-//! 平臺後台：網域資源、子網域 ID、Runner 節點（ADR 0010、ADR 0011）。
+//! Info: (20261219 - Luphia) 平臺後台：網域資源、子網域 ID、Runner 節點（ADR 0010、ADR 0011）。
 //!
-//! FR-OPS-03、FR-ENV-07、FR-OPS-04、FR-OPS-06。Admin API 與 Agent 端點都只經由這裡操作資料。
+//! Info: (20261219 - Luphia) FR-OPS-03、FR-ENV-07、FR-OPS-04、FR-OPS-06。Admin API 與 Agent 端點都只經由這裡操作資料。
 use super::normalize_hostname;
 use crate::auth::hash_token;
 use crate::error::{ApiError, ApiResult};
@@ -12,23 +12,23 @@ use caloud_core::placement::{allocatable, NodeStatus, Resources};
 use caloud_core::subdomain::{valid_reserved_name, validate_id, EnvKind, IdLengths, IdRules};
 use serde::{Deserialize, Serialize};
 
-/// 網域池用途
+/// Info: (20261219 - Luphia) 網域池用途
 pub const PURPOSES: [&str; 5] = ["production", "staging", "verify", "system", "claim"];
-/// 產生子網域 ID 的最大嘗試次數
+/// Info: (20261219 - Luphia) 產生子網域 ID 的最大嘗試次數
 const ID_ATTEMPTS: usize = 16;
 
 fn bad(msg: impl Into<String>) -> ApiError {
     ApiError::BadRequest(msg.into())
 }
 
-// ───────────────────────── 網域池 ─────────────────────────
+// Info: (20261219 - Luphia) ───────────────────────── 網域池 ─────────────────────────
 
 #[derive(Debug, Clone, Serialize)]
 pub struct DomainPool {
     pub root: String,
     pub purposes: Vec<String>,
     pub cloudflare_zone: Option<String>,
-    /// 權杖末 4 碼；權杖本身只寫不讀（FR-OPS-03、FR-OPS-14）
+    /// Info: (20261219 - Luphia) 權杖末 4 碼；權杖本身只寫不讀（FR-OPS-03、FR-OPS-14）
     pub cloudflare_token_hint: Option<String>,
     pub id_lengths: IdLengths,
     pub created_at: i64,
@@ -60,27 +60,27 @@ impl From<PoolRow> for DomainPool {
     }
 }
 
-/// 網域池的輸入（POST 含 `root`，PUT 不含）
+/// Info: (20261219 - Luphia) 網域池的輸入（POST 含 `root`，PUT 不含）
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PoolInput {
     pub root: Option<String>,
     pub purposes: Vec<String>,
     pub cloudflare_zone: Option<String>,
-    /// 只寫：省略不變、空字串清除（FR-OPS-03）
+    /// Info: (20261219 - Luphia) 只寫：省略不變、空字串清除（FR-OPS-03）
     pub cloudflare_token: Option<String>,
     pub id_lengths: Option<IdLengths>,
 }
 
-/// 網域池權杖的變更
+/// Info: (20261219 - Luphia) 網域池權杖的變更
 enum TokenChange {
     Keep,
     Clear,
-    /// （密文, 提示, zone id）
+    /// Info: (20261219 - Luphia) （密文, 提示, zone id）
     Set(String, String, String),
 }
 
-/// FR-OPS-03、FR-OPS-14：先經 Cloudflare 驗證權杖並取得 zone id，再以主金鑰加密
+/// Info: (20261219 - Luphia) FR-OPS-03、FR-OPS-14：先經 Cloudflare 驗證權杖並取得 zone id，再以主金鑰加密
 async fn token_change(s: &AppState, root: &str, zone: Option<&str>, input: &PoolInput) -> ApiResult<TokenChange> {
     let Some(token) = input.cloudflare_token.as_deref().map(str::trim) else {
         return Ok(TokenChange::Keep);
@@ -127,13 +127,13 @@ async fn pools(s: &AppState) -> ApiResult<Vec<DomainPool>> {
     Ok(rows.into_iter().map(Into::into).collect())
 }
 
-/// FR-OPS-03
+/// Info: (20261219 - Luphia) FR-OPS-03
 pub async fn list_pools(s: &AppState, me: &CurrentUser) -> ApiResult<Vec<DomainPool>> {
     me.require_admin()?;
     pools(s).await
 }
 
-/// 檢查用途、長度、zone；環境用途（production／staging／verify）只能屬於一個網域池；`claim` 可多個（ADR 0043）
+/// Info: (20261219 - Luphia) 檢查用途、長度、zone；環境用途（production／staging／verify）只能屬於一個網域池；`claim` 可多個（ADR 0043）
 async fn check_pool(s: &AppState, root: &str, input: &PoolInput) -> ApiResult<(Vec<String>, IdLengths, Option<String>)> {
     let mut purposes: Vec<String> = Vec::new();
     for p in &input.purposes {
@@ -177,7 +177,7 @@ async fn get_pool(s: &AppState, root: &str) -> ApiResult<DomainPool> {
     row.map(Into::into).ok_or(ApiError::NotFound)
 }
 
-/// FR-OPS-03
+/// Info: (20261219 - Luphia) FR-OPS-03
 pub async fn create_pool(s: &AppState, me: &CurrentUser, input: PoolInput) -> ApiResult<DomainPool> {
     me.require_admin()?;
     let root = normalize_hostname(input.root.as_deref().unwrap_or_default())?;
@@ -213,7 +213,7 @@ pub async fn create_pool(s: &AppState, me: &CurrentUser, input: PoolInput) -> Ap
     get_pool(s, &root).await
 }
 
-/// FR-OPS-03
+/// Info: (20261219 - Luphia) FR-OPS-03
 pub async fn update_pool(s: &AppState, me: &CurrentUser, root: &str, input: PoolInput) -> ApiResult<DomainPool> {
     me.require_admin()?;
     if input.root.is_some() {
@@ -250,7 +250,7 @@ pub async fn update_pool(s: &AppState, me: &CurrentUser, root: &str, input: Pool
     get_pool(s, &root).await
 }
 
-/// FR-OPS-03
+/// Info: (20261219 - Luphia) FR-OPS-03
 pub async fn delete_pool(s: &AppState, me: &CurrentUser, root: &str) -> ApiResult<()> {
     me.require_admin()?;
     let root = root.to_ascii_lowercase();
@@ -273,13 +273,13 @@ pub async fn delete_pool(s: &AppState, me: &CurrentUser, root: &str) -> ApiResul
     Ok(())
 }
 
-/// FR-OPS-10、FR-DOM-05（ADR 0016）
+/// Info: (20261219 - Luphia) FR-OPS-10、FR-DOM-05（ADR 0016）
 pub async fn list_certs(s: &AppState, me: &CurrentUser) -> ApiResult<Vec<crate::certs::Certificate>> {
     me.require_admin()?;
     Ok(crate::certs::list(s).await?)
 }
 
-// ───────────────────────── 保留字 ─────────────────────────
+// Info: (20261219 - Luphia) ───────────────────────── 保留字 ─────────────────────────
 
 #[derive(Debug, Clone, Serialize, sqlx::FromRow)]
 pub struct ReservedName {
@@ -287,7 +287,7 @@ pub struct ReservedName {
     pub created_at: i64,
 }
 
-/// FR-OPS-03
+/// Info: (20261219 - Luphia) FR-OPS-03
 pub async fn list_reserved(s: &AppState, me: &CurrentUser) -> ApiResult<Vec<ReservedName>> {
     me.require_admin()?;
     Ok(sqlx::query_as("SELECT * FROM reserved_names ORDER BY name")
@@ -295,7 +295,7 @@ pub async fn list_reserved(s: &AppState, me: &CurrentUser) -> ApiResult<Vec<Rese
         .await?)
 }
 
-/// FR-OPS-03
+/// Info: (20261219 - Luphia) FR-OPS-03
 pub async fn add_reserved(s: &AppState, me: &CurrentUser, name: &str) -> ApiResult<ReservedName> {
     me.require_admin()?;
     let name = name.trim().to_ascii_lowercase();
@@ -320,7 +320,7 @@ pub async fn add_reserved(s: &AppState, me: &CurrentUser, name: &str) -> ApiResu
     Ok(row)
 }
 
-/// FR-OPS-03
+/// Info: (20261219 - Luphia) FR-OPS-03
 pub async fn remove_reserved(s: &AppState, me: &CurrentUser, name: &str) -> ApiResult<()> {
     me.require_admin()?;
     let r = sqlx::query("DELETE FROM reserved_names WHERE name = ?")
@@ -341,7 +341,7 @@ pub async fn remove_reserved(s: &AppState, me: &CurrentUser, name: &str) -> ApiR
     Ok(())
 }
 
-// ───────────────────────── 封鎖清單 ─────────────────────────
+// Info: (20261219 - Luphia) ───────────────────────── 封鎖清單 ─────────────────────────
 
 #[derive(Debug, Clone, Serialize, sqlx::FromRow)]
 pub struct BlockedHost {
@@ -351,7 +351,7 @@ pub struct BlockedHost {
     pub created_at: i64,
 }
 
-/// FR-OPS-03
+/// Info: (20261219 - Luphia) FR-OPS-03
 pub async fn list_blocked(s: &AppState, me: &CurrentUser) -> ApiResult<Vec<BlockedHost>> {
     me.require_admin()?;
     Ok(sqlx::query_as("SELECT * FROM blocked_hosts ORDER BY created_at DESC")
@@ -359,7 +359,7 @@ pub async fn list_blocked(s: &AppState, me: &CurrentUser) -> ApiResult<Vec<Block
         .await?)
 }
 
-/// FR-OPS-03
+/// Info: (20261219 - Luphia) FR-OPS-03
 pub async fn block_host(s: &AppState, me: &CurrentUser, hostname: &str, reason: &str) -> ApiResult<BlockedHost> {
     me.require_admin()?;
     let hostname = normalize_hostname(hostname)?;
@@ -385,12 +385,12 @@ pub async fn block_host(s: &AppState, me: &CurrentUser, hostname: &str, reason: 
         me.audit_detail(Some(reason)).as_deref(),
     )
     .await;
-    // FR-DOM-11：封鎖清單同時擋用戶網域的路由（ADR 0038）
+    // Info: (20261219 - Luphia) FR-DOM-11：封鎖清單同時擋用戶網域的路由（ADR 0038）
     s.routes.reload(&s.db).await?;
     Ok(row)
 }
 
-/// FR-OPS-03
+/// Info: (20261219 - Luphia) FR-OPS-03
 pub async fn unblock_host(s: &AppState, me: &CurrentUser, hostname: &str) -> ApiResult<()> {
     me.require_admin()?;
     let hostname = hostname.to_ascii_lowercase();
@@ -413,9 +413,9 @@ pub async fn unblock_host(s: &AppState, me: &CurrentUser, hostname: &str) -> Api
     Ok(())
 }
 
-// ───────────────────────── 子網域 ID ─────────────────────────
+// Info: (20261219 - Luphia) ───────────────────────── 子網域 ID ─────────────────────────
 
-/// FR-ENV-07：依用途的網域池產生一個目前可用的 ID，回傳 `(id, hostname)`；不保留
+/// Info: (20261219 - Luphia) FR-ENV-07：依用途的網域池產生一個目前可用的 ID，回傳 `(id, hostname)`；不保留
 pub async fn new_env_id(s: &AppState, kind: EnvKind) -> ApiResult<(String, String)> {
     let pool = pools(s)
         .await?
@@ -448,14 +448,14 @@ pub async fn new_env_id(s: &AppState, kind: EnvKind) -> ApiResult<(String, Strin
     Err(ApiError::Conflict("無法產生可用的子網域 ID，請檢查保留字是否過多或過短。".into()))
 }
 
-/// FR-ENV-07：後台預覽一個可用 ID
+/// Info: (20261219 - Luphia) FR-ENV-07：後台預覽一個可用 ID
 pub async fn preview_env_id(s: &AppState, me: &CurrentUser, kind: &str) -> ApiResult<(String, String)> {
     me.require_admin()?;
     let kind = EnvKind::parse(kind).ok_or_else(|| bad("kind 需為 production、staging 或 verify。"))?;
     new_env_id(s, kind).await
 }
 
-// ───────────────────────── Runner 節點 ─────────────────────────
+// Info: (20261219 - Luphia) ───────────────────────── Runner 節點 ─────────────────────────
 
 #[derive(Debug, Clone, Serialize)]
 pub struct Node {
@@ -469,15 +469,15 @@ pub struct Node {
     pub used: Resources,
     pub last_seen: i64,
     pub created_at: i64,
-    /// 網段群組（ADR 0042）
+    /// Info: (20261219 - Luphia) 網段群組（ADR 0042）
     pub segment: Option<String>,
-    /// 每張卡的顯示記憶體配置（ADR 0047）；只在節點列表提供
+    /// Info: (20261219 - Luphia) 每張卡的顯示記憶體配置（ADR 0047）；只在節點列表提供
     #[serde(skip_serializing_if = "Option::is_none")]
     pub gpu_usage: Option<Vec<serde_json::Value>>,
-    /// 節點上的環境數（ADR 0048）；只在節點列表提供
+    /// Info: (20261219 - Luphia) 節點上的環境數（ADR 0048）；只在節點列表提供
     #[serde(skip_serializing_if = "Option::is_none")]
     pub env_count: Option<i64>,
-    /// 進行中或 24 小時內的遠端更新（ADR 0051）；只在節點列表提供
+    /// Info: (20261219 - Luphia) 進行中或 24 小時內的遠端更新（ADR 0051）；只在節點列表提供
     #[serde(skip_serializing_if = "Option::is_none")]
     pub upgrade: Option<super::upgrade::NodeUpgrade>,
 }
@@ -537,7 +537,7 @@ pub(crate) async fn get_node(s: &AppState, id: &str) -> ApiResult<Node> {
     row.ok_or(ApiError::NotFound)?.try_into()
 }
 
-/// FR-OPS-04：平臺節點與自有設備全部列出（後台）
+/// Info: (20261219 - Luphia) FR-OPS-04：平臺節點與自有設備全部列出（後台）
 pub async fn list_nodes(s: &AppState, me: &CurrentUser) -> ApiResult<Vec<Node>> {
     me.require_admin()?;
     let rows: Vec<NodeRow> = sqlx::query_as("SELECT * FROM nodes ORDER BY owner IS NOT NULL, name")
@@ -557,7 +557,7 @@ pub async fn list_nodes(s: &AppState, me: &CurrentUser) -> ApiResult<Vec<Node>> 
     Ok(out)
 }
 
-/// FR-OPS-04：一次性加入權杖（平臺節點），只在此回傳一次；回傳 `(token, expires_at)`
+/// Info: (20261219 - Luphia) FR-OPS-04：一次性加入權杖（平臺節點），只在此回傳一次；回傳 `(token, expires_at)`
 pub async fn create_join_token(s: &AppState, me: &CurrentUser, minutes: Option<i64>) -> ApiResult<(String, i64)> {
     me.require_admin()?;
     let minutes = minutes.unwrap_or(60);
@@ -583,7 +583,7 @@ pub async fn create_join_token(s: &AppState, me: &CurrentUser, minutes: Option<i
     Ok((token, expires_at))
 }
 
-/// FR-OPS-06：排空或恢復節點，並通知已連線的 agent
+/// Info: (20261219 - Luphia) FR-OPS-06：排空或恢復節點，並通知已連線的 agent
 pub async fn set_node_status(s: &AppState, me: &CurrentUser, id: &str, to: NodeStatus) -> ApiResult<Node> {
     me.require_admin()?;
     let node = get_node(s, id).await?;
@@ -624,14 +624,14 @@ pub async fn set_node_status(s: &AppState, me: &CurrentUser, id: &str, to: NodeS
     get_node(s, id).await
 }
 
-/// FR-OPS-06：只有排空中或離線的節點可移除；移除後節點權杖失效並中斷連線
+/// Info: (20261219 - Luphia) FR-OPS-06：只有排空中或離線的節點可移除；移除後節點權杖失效並中斷連線
 pub async fn delete_node(s: &AppState, me: &CurrentUser, id: &str) -> ApiResult<()> {
     me.require_admin()?;
     let node = get_node(s, id).await?;
     if node.status == NodeStatus::Active.as_str() {
         return Err(ApiError::Conflict("請先排空節點，等工作搬移完成後再移除。".into()));
     }
-    // ADR 0035：環境參照節點；先重新部署到其他節點
+    // Info: (20261219 - Luphia) ADR 0035：環境參照節點；先重新部署到其他節點
     let envs: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM environments WHERE node = ?")
         .bind(&node.id)
         .fetch_one(&s.db)
@@ -653,7 +653,7 @@ pub async fn delete_node(s: &AppState, me: &CurrentUser, id: &str) -> ApiResult<
     Ok(())
 }
 
-/// agent 註冊時送來的規格是否合理（只用於調度，不作權限判斷）
+/// Info: (20261219 - Luphia) agent 註冊時送來的規格是否合理（只用於調度，不作權限判斷）
 fn check_specs(specs: &NodeSpecs) -> ApiResult<()> {
     let ok = (1..=4096).contains(&specs.cpu_cores)
         && specs.memory_bytes > 0
@@ -667,7 +667,7 @@ fn check_specs(specs: &NodeSpecs) -> ApiResult<()> {
     ok.then_some(()).ok_or_else(|| bad("節點規格格式錯誤。"))
 }
 
-/// FR-OPS-04：agent 註冊。以加入權杖首次註冊（回傳新的節點權杖），或以節點權杖重連
+/// Info: (20261219 - Luphia) FR-OPS-04：agent 註冊。以加入權杖首次註冊（回傳新的節點權杖），或以節點權杖重連
 pub(crate) async fn register_node(
     s: &AppState,
     join_token: Option<&str>,
@@ -685,7 +685,7 @@ pub(crate) async fn register_node(
     match (join_token, node_token) {
         (Some(join), None) if join.starts_with(JOIN_PREFIX) => {
             let hash = hash_token(join);
-            // 不論成功與否，權杖都作廢；只有原本未使用且未過期才算有效
+            // Info: (20261219 - Luphia) 不論成功與否，權杖都作廢；只有原本未使用且未過期才算有效
             let row: Option<(Option<String>, String, i64, Option<i64>)> =
                 sqlx::query_as("SELECT owner, created_by, expires_at, used_at FROM node_join_tokens WHERE token_hash = ?")
                     .bind(&hash)
@@ -742,7 +742,7 @@ pub(crate) async fn register_node(
     }
 }
 
-/// 通道驗證（docs/06 §6.1）：節點權杖 → 節點 id（節點必須存在）
+/// Info: (20261219 - Luphia) 通道驗證（docs/06 §6.1）：節點權杖 → 節點 id（節點必須存在）
 pub(crate) async fn node_by_token(s: &AppState, token: &str) -> ApiResult<String> {
     if !token.starts_with(NODE_PREFIX) {
         return Err(ApiError::Unauthorized);
@@ -754,7 +754,7 @@ pub(crate) async fn node_by_token(s: &AppState, token: &str) -> ApiResult<String
     id.ok_or(ApiError::Unauthorized)
 }
 
-/// FR-OPS-04：心跳。回傳節點是否仍存在（已移除則 agent 應斷線）
+/// Info: (20261219 - Luphia) FR-OPS-04：心跳。回傳節點是否仍存在（已移除則 agent 應斷線）
 pub(crate) async fn heartbeat(s: &AppState, node_id: &str, used: Resources) -> ApiResult<bool> {
     let r = sqlx::query(
         "UPDATE nodes SET used_cpu = ?, used_mem = ?, last_seen = ?, \

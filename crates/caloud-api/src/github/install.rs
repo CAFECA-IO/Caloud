@@ -1,10 +1,10 @@
-//! GitHub App 安裝與擁有者確認（FR-GH-01，ADR 0017）。
+//! Info: (20261219 - Luphia) GitHub App 安裝與擁有者確認（FR-GH-01，ADR 0017）。
 //!
-//! 1. `install_url`：一次性 state（綁定發起的 Caloud 帳號，10 分鐘）
-//! 2. GitHub 回呼 `/api/github/callback` → 302 到主控台，由同站的頁面呼叫 `complete`
-//!    （session cookie 為 SameSite=Strict，跨站導回時不會帶上）
-//! 3. `complete`：確認 session 與 state 是同一個帳號，交換一次性 user token，
-//!    以 `GET /user/installations` 確認安裝屬於這個 GitHub 使用者，再綁定
+//! Info: (20261219 - Luphia) 1. `install_url`：一次性 state（綁定發起的 Caloud 帳號，10 分鐘）
+//! Info: (20261219 - Luphia) 2. GitHub 回呼 `/api/github/callback` → 302 到主控台，由同站的頁面呼叫 `complete`
+//! Info: (20261219 - Luphia)    （session cookie 為 SameSite=Strict，跨站導回時不會帶上）
+//! Info: (20261219 - Luphia) 3. `complete`：確認 session 與 state 是同一個帳號，交換一次性 user token，
+//! Info: (20261219 - Luphia)    以 `GET /user/installations` 確認安裝屬於這個 GitHub 使用者，再綁定
 use super::app::{creds, gh_get, installation_token};
 use crate::error::{ApiError, ApiResult};
 use crate::{AppState, CurrentUser};
@@ -29,13 +29,13 @@ pub struct Repo {
     pub full_name: String,
     pub private: bool,
     pub default_branch: String,
-    /// GitHub 儲存庫說明（沒有時 null）
+    /// Info: (20261219 - Luphia) GitHub 儲存庫說明（沒有時 null）
     pub description: Option<String>,
-    /// 最近一次 push（Unix 秒；沒有時 null），匯入畫面依此排序
+    /// Info: (20261219 - Luphia) 最近一次 push（Unix 秒；沒有時 null），匯入畫面依此排序
     pub pushed_at: Option<i64>,
 }
 
-/// GitHub 的 RFC 3339 時間 → Unix 秒
+/// Info: (20261219 - Luphia) GitHub 的 RFC 3339 時間 → Unix 秒
 fn unix(v: &Value) -> Option<i64> {
     let t = time::OffsetDateTime::parse(v.as_str()?, &time::format_description::well_known::Rfc3339).ok()?;
     Some(t.unix_timestamp())
@@ -53,7 +53,7 @@ fn bad(m: impl Into<String>) -> ApiError {
     ApiError::BadRequest(m.into())
 }
 
-/// FR-GH-01：安裝網址（state 一次性、綁定帳號、10 分鐘）
+/// Info: (20261219 - Luphia) FR-GH-01：安裝網址（state 一次性、綁定帳號、10 分鐘）
 pub async fn install_url(s: &AppState, me: &CurrentUser) -> ApiResult<String> {
     me.require_deploy()?;
     let c = creds(s)
@@ -64,7 +64,7 @@ pub async fn install_url(s: &AppState, me: &CurrentUser) -> ApiResult<String> {
     Ok(format!("{}/apps/{}/installations/new?state={state}", s.cfg.github_web, c.slug))
 }
 
-/// ADR 0027：連結已安裝的組織（OAuth 授權，回到同一個 callback）
+/// Info: (20261219 - Luphia) ADR 0027：連結已安裝的組織（OAuth 授權，回到同一個 callback）
 pub async fn authorize_url(s: &AppState, me: &CurrentUser) -> ApiResult<String> {
     me.require_deploy()?;
     let c = creds(s)
@@ -78,7 +78,7 @@ pub async fn authorize_url(s: &AppState, me: &CurrentUser) -> ApiResult<String> 
     ))
 }
 
-/// 這位 GitHub 使用者在安裝中可存取的儲存庫（最多 500 個）
+/// Info: (20261219 - Luphia) 這位 GitHub 使用者在安裝中可存取的儲存庫（最多 500 個）
 async fn user_repos(s: &AppState, user_auth: &str, id: i64) -> ApiResult<Vec<String>> {
     let mut out = Vec::new();
     for page in 1..=5 {
@@ -100,7 +100,7 @@ async fn user_repos(s: &AppState, user_auth: &str, id: i64) -> ApiResult<Vec<Str
     Ok(out)
 }
 
-/// FR-GH-01、ADR 0027：確認 GitHub 使用者可存取的安裝並加入成員
+/// Info: (20261219 - Luphia) FR-GH-01、ADR 0027：確認 GitHub 使用者可存取的安裝並加入成員
 pub async fn complete(s: &AppState, me: &CurrentUser, input: CompleteInput) -> ApiResult<Vec<Installation>> {
     me.require_deploy()?;
     let account = s
@@ -111,7 +111,7 @@ pub async fn complete(s: &AppState, me: &CurrentUser, input: CompleteInput) -> A
         return Err(ApiError::Forbidden);
     }
     let c = creds(s).await?.ok_or_else(|| ApiError::Conflict("GitHub App 尚未設定。".into()))?;
-    // 一次性 user token：只用於確認身分與可存取的儲存庫，不保存
+    // Info: (20261219 - Luphia) 一次性 user token：只用於確認身分與可存取的儲存庫，不保存
     let res: Value = s
         .http
         .post(format!("{}/login/oauth/access_token", s.cfg.github_web))
@@ -202,7 +202,7 @@ pub async fn complete(s: &AppState, me: &CurrentUser, input: CompleteInput) -> A
     Ok(out)
 }
 
-/// 自己連結的安裝（admin+ 看全部）
+/// Info: (20261219 - Luphia) 自己連結的安裝（admin+ 看全部）
 pub async fn list(s: &AppState, me: &CurrentUser) -> ApiResult<Vec<Installation>> {
     me.require_deploy()?;
     let q = if me.role().is_admin() {
@@ -217,7 +217,7 @@ pub async fn list(s: &AppState, me: &CurrentUser) -> ApiResult<Vec<Installation>
     Ok(q.fetch_all(&s.db).await?)
 }
 
-/// 必須是安裝的成員（或 admin+）；回傳安裝與可匯入的儲存庫（None＝全部）
+/// Info: (20261219 - Luphia) 必須是安裝的成員（或 admin+）；回傳安裝與可匯入的儲存庫（None＝全部）
 pub async fn member(s: &AppState, me: &CurrentUser, id: i64) -> ApiResult<(Installation, Option<Vec<String>>)> {
     me.require_deploy()?;
     let i: Installation = sqlx::query_as("SELECT * FROM github_installations WHERE id = ?")
@@ -238,7 +238,7 @@ pub async fn member(s: &AppState, me: &CurrentUser, id: i64) -> ApiResult<(Insta
     }
 }
 
-/// 可匯入的儲存庫（最多 500 個；成員只看到自己在 GitHub 有權限的）
+/// Info: (20261219 - Luphia) 可匯入的儲存庫（最多 500 個；成員只看到自己在 GitHub 有權限的）
 pub async fn repositories(s: &AppState, me: &CurrentUser, id: i64) -> ApiResult<Vec<Repo>> {
     let (inst, allowed) = member(s, me, id).await?;
     if inst.suspended {
@@ -280,7 +280,7 @@ pub async fn repositories(s: &AppState, me: &CurrentUser, id: i64) -> ApiResult<
     Ok(out)
 }
 
-/// 匯入前檢查：成員可匯入這個儲存庫（ADR 0027）
+/// Info: (20261219 - Luphia) 匯入前檢查：成員可匯入這個儲存庫（ADR 0027）
 pub async fn can_import(s: &AppState, me: &CurrentUser, id: i64, full_name: &str) -> ApiResult<Installation> {
     let (inst, allowed) = member(s, me, id).await?;
     if let Some(a) = allowed {
@@ -293,7 +293,7 @@ pub async fn can_import(s: &AppState, me: &CurrentUser, id: i64, full_name: &str
     Ok(inst)
 }
 
-/// `DELETE /api/github/installations/{id}/link`：移除連結（admin+ 可指定他人）
+/// Info: (20261219 - Luphia) `DELETE /api/github/installations/{id}/link`：移除連結（admin+ 可指定他人）
 pub async fn unlink(s: &AppState, me: &CurrentUser, id: i64, account: Option<&str>) -> ApiResult<()> {
     me.require_deploy()?;
     let target = match account {
@@ -316,7 +316,7 @@ pub async fn unlink(s: &AppState, me: &CurrentUser, id: i64, account: Option<&st
     Ok(())
 }
 
-/// `owner/repo` 格式
+/// Info: (20261219 - Luphia) `owner/repo` 格式
 pub fn valid_full_name(s: &str) -> bool {
     let mut parts = s.split('/');
     let ok = |p: Option<&str>| {

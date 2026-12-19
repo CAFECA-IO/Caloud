@@ -1,6 +1,6 @@
-//! 平臺專案：以公開儲存庫匯入、背景解析、確認（FR-GH-04、FR-AN-03、FR-AN-04、FR-AN-06、FR-AN-10）。
+//! Info: (20261219 - Luphia) 平臺專案：以公開儲存庫匯入、背景解析、確認（FR-GH-04、FR-AN-03、FR-AN-04、FR-AN-06、FR-AN-10）。
 //!
-//! 規格見 docs/06-api-spec.md §3.7。REST handler 只經由這裡操作專案。
+//! Info: (20261219 - Luphia) 規格見 docs/06-api-spec.md §3.7。REST handler 只經由這裡操作專案。
 use super::{check_git_ref, check_repo_path, check_repo_url};
 use crate::error::{ApiError, ApiResult};
 use crate::{AppState, CurrentUser};
@@ -13,19 +13,19 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use std::path::PathBuf;
 
-/// 每位用戶的專案上限（FR-AN-10）
+/// Info: (20261219 - Luphia) 每位用戶的專案上限（FR-AN-10）
 pub const MAX_PROJECTS: i64 = 20;
 
 fn bad(msg: impl Into<String>) -> ApiError {
     ApiError::BadRequest(msg.into())
 }
 
-/// 專案原始碼目錄
+/// Info: (20261219 - Luphia) 專案原始碼目錄
 fn src_dir(s: &AppState, id: &str) -> PathBuf {
     s.cfg.data_dir.join("projects").join(id)
 }
 
-/// 從網址取儲存庫名稱：`https://github.com/a/b.git` → `b`
+/// Info: (20261219 - Luphia) 從網址取儲存庫名稱：`https://github.com/a/b.git` → `b`
 fn repo_name(url: &str) -> String {
     url.trim_end_matches('/')
         .rsplit('/')
@@ -45,7 +45,7 @@ fn check_name(name: &str) -> ApiResult<String> {
     Ok(n.to_string())
 }
 
-/// 取得專案並確認為擁有者或 admin+
+/// Info: (20261219 - Luphia) 取得專案並確認為擁有者或 admin+
 pub async fn owned(s: &AppState, me: &CurrentUser, id: &str) -> ApiResult<Project> {
     me.require_deploy()?;
     let p: Project = sqlx::query_as("SELECT * FROM projects WHERE id = ?")
@@ -56,7 +56,7 @@ pub async fn owned(s: &AppState, me: &CurrentUser, id: &str) -> ApiResult<Projec
     me.can_manage(&p.owner).then_some(p).ok_or(ApiError::Forbidden)
 }
 
-/// admin+ 看全部，其餘只看自己的
+/// Info: (20261219 - Luphia) admin+ 看全部，其餘只看自己的
 pub async fn list(s: &AppState, me: &CurrentUser) -> ApiResult<Vec<Project>> {
     me.require_deploy()?;
     let rows = if me.role().is_admin() {
@@ -75,41 +75,41 @@ pub async fn list(s: &AppState, me: &CurrentUser) -> ApiResult<Vec<Project>> {
 #[derive(Debug, Default, Deserialize)]
 pub struct ProjectInput {
     pub repo_url: Option<String>,
-    /// 以 GitHub App 安裝匯入私有儲存庫（取代 `repo_url`，ADR 0017）
+    /// Info: (20261219 - Luphia) 以 GitHub App 安裝匯入私有儲存庫（取代 `repo_url`，ADR 0017）
     pub installation_id: Option<i64>,
     pub repo_full_name: Option<String>,
     pub git_ref: Option<String>,
     pub root: Option<String>,
     pub name: Option<String>,
-    /// 專案環境的回應帶 `X-Caloud-Commit`（ADR 0023）
+    /// Info: (20261219 - Luphia) 專案環境的回應帶 `X-Caloud-Commit`（ADR 0023）
     pub commit_header: Option<bool>,
-    /// 部署策略（ADR 0031）：`auto` 或 `recreate`
+    /// Info: (20261219 - Luphia) 部署策略（ADR 0031）：`auto` 或 `recreate`
     pub deploy_strategy: Option<String>,
-    /// 節點離線時的搬移方式（ADR 0039）：`auto`｜`restore`｜`manual`；明確傳 null 回到預設
+    /// Info: (20261219 - Luphia) 節點離線時的搬移方式（ADR 0039）：`auto`｜`restore`｜`manual`；明確傳 null 回到預設
     #[serde(default, deserialize_with = "present")]
     pub failover: Option<Option<String>>,
 }
 
-/// 區分「沒有帶這個欄位」與「帶了 null」
+/// Info: (20261219 - Luphia) 區分「沒有帶這個欄位」與「帶了 null」
 fn present<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Option<String>>, D::Error> {
     Option::<String>::deserialize(d).map(Some)
 }
 
-/// 空字串視為「未指定」
+/// Info: (20261219 - Luphia) 空字串視為「未指定」
 fn opt(v: &Option<String>) -> Option<String> {
     v.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_string)
 }
 
-/// FR-GH-04：建立專案並在背景解析
+/// Info: (20261219 - Luphia) FR-GH-04：建立專案並在背景解析
 pub async fn create(s: &AppState, me: &CurrentUser, input: ProjectInput) -> ApiResult<Project> {
     me.require_deploy()?;
-    // FR-GH-01：以安裝匯入時，安裝必須屬於自己
+    // Info: (20261219 - Luphia) FR-GH-01：以安裝匯入時，安裝必須屬於自己
     let (url, installation_id, full_name) = match (input.installation_id, opt(&input.repo_full_name)) {
         (Some(inst), Some(full)) => {
             if !crate::github::install::valid_full_name(&full) {
                 return Err(bad("儲存庫名稱格式為 owner/repo。"));
             }
-            // ADR 0027：必須是安裝的成員，且儲存庫在自己可匯入的清單中
+            // Info: (20261219 - Luphia) ADR 0027：必須是安裝的成員，且儲存庫在自己可匯入的清單中
             let i = crate::github::install::can_import(s, me, inst, &full).await?;
             if i.suspended {
                 return Err(ApiError::Conflict("這個 GitHub 安裝已暫停。".into()));
@@ -197,7 +197,7 @@ fn analysis_json(a: &AnalysisRow) -> Value {
     })
 }
 
-/// 專案、最新一筆解析、已確認的解析
+/// Info: (20261219 - Luphia) 專案、最新一筆解析、已確認的解析
 pub async fn get(s: &AppState, me: &CurrentUser, id: &str) -> ApiResult<Value> {
     let p = owned(s, me, id).await?;
     let last = latest(s, id).await?;
@@ -210,7 +210,7 @@ pub async fn get(s: &AppState, me: &CurrentUser, id: &str) -> ApiResult<Value> {
         }
         None => None,
     };
-    // ADR 0024：最新解析未沿用確認時，與確認版本的 compose 差異
+    // Info: (20261219 - Luphia) ADR 0024：最新解析未沿用確認時，與確認版本的 compose 差異
     let confirmed_diff = match (&last, &confirmed) {
         (Some(l), Some(c)) if l.id != c.id => {
             let parse = |a: &AnalysisRow| serde_json::from_str::<Analysis>(&a.result).ok();
@@ -222,10 +222,10 @@ pub async fn get(s: &AppState, me: &CurrentUser, id: &str) -> ApiResult<Value> {
     };
     let confirmed_compose = super::deploy::confirmed_compose(s, &p).await?;
     let limits = super::limits::view(&p, confirmed_compose.as_ref());
-    // FR-ENV-21：GPU 顯示記憶體需求與分到的卡
+    // Info: (20261219 - Luphia) FR-ENV-21：GPU 顯示記憶體需求與分到的卡
     let gpu = super::gpu::view(s, &p, confirmed_compose.as_ref()).await?;
     let mut deployment = super::deploy::deployment(s, &p).await?;
-    // ADR 0039：最近一次自動搬移的紀錄與專案的搬移方式
+    // Info: (20261219 - Luphia) ADR 0039：最近一次自動搬移的紀錄與專案的搬移方式
     if let Some(d) = deployment.as_mut() {
         super::failover::annotate(s, d).await?;
     }
@@ -252,14 +252,14 @@ pub async fn get(s: &AppState, me: &CurrentUser, id: &str) -> ApiResult<Value> {
         "verification": verification,
         "build_usage": build_usage,
         "failover": failover,
-        // FR-OPS-17：這個專案 production 環境的專屬 IP
+        // Info: (20261219 - Luphia) FR-OPS-17：這個專案 production 環境的專屬 IP
         "ips": super::ips::of_project(s, id).await?,
-        // FR-DOM-15：指向這個專案的用戶主機名稱
+        // Info: (20261219 - Luphia) FR-DOM-15：指向這個專案的用戶主機名稱
         "hosts": super::user_domains::hosts_of_project(s, id).await?,
     }))
 }
 
-/// FR-AN-06：改名稱、ref 或根目錄；ref 或根目錄改變時重新解析
+/// Info: (20261219 - Luphia) FR-AN-06：改名稱、ref 或根目錄；ref 或根目錄改變時重新解析
 pub async fn update(s: &AppState, me: &CurrentUser, id: &str, input: ProjectInput) -> ApiResult<Project> {
     let p = owned(s, me, id).await?;
     let name = match &input.name {
@@ -310,7 +310,7 @@ pub async fn update(s: &AppState, me: &CurrentUser, id: &str, input: ProjectInpu
     if commit_header != p.commit_header {
         crate::service::environments::reload_routes(s).await;
     }
-    // ADR 0039：改了搬移方式就重新判斷，不受冷卻時間限制
+    // Info: (20261219 - Luphia) ADR 0039：改了搬移方式就重新判斷，不受冷卻時間限制
     if failover != p.failover {
         sqlx::query("UPDATE environments SET failover_at = NULL WHERE project = ?")
             .bind(id)
@@ -331,7 +331,7 @@ pub async fn update(s: &AppState, me: &CurrentUser, id: &str, input: ProjectInpu
     get_project(s, id).await
 }
 
-/// 標為解析中並在背景解析
+/// Info: (20261219 - Luphia) 標為解析中並在背景解析
 async fn start(s: &AppState, id: &str) -> ApiResult<()> {
     let n = sqlx::query("UPDATE projects SET status = 'analyzing', error = NULL, updated_at = ? WHERE id = ? AND status != 'analyzing'")
         .bind(now())
@@ -346,7 +346,7 @@ async fn start(s: &AppState, id: &str) -> ApiResult<()> {
     Ok(())
 }
 
-/// FR-AN-10：以目前設定重新解析
+/// Info: (20261219 - Luphia) FR-AN-10：以目前設定重新解析
 pub async fn reanalyze(s: &AppState, me: &CurrentUser, id: &str) -> ApiResult<Project> {
     owned(s, me, id).await?;
     start(s, id).await?;
@@ -363,7 +363,7 @@ pub async fn reanalyze(s: &AppState, me: &CurrentUser, id: &str) -> ApiResult<Pr
 
 pub async fn delete(s: &AppState, me: &CurrentUser, id: &str) -> ApiResult<()> {
     let p = owned(s, me, id).await?;
-    // 專案的環境一併刪除（FR-ENV-12）
+    // Info: (20261219 - Luphia) 專案的環境一併刪除（FR-ENV-12）
     let envs: Vec<String> = sqlx::query_scalar("SELECT subdomain FROM environments WHERE project = ?")
         .bind(id)
         .fetch_all(&s.db)
@@ -389,7 +389,7 @@ pub async fn delete(s: &AppState, me: &CurrentUser, id: &str) -> ApiResult<()> {
     Ok(())
 }
 
-/// 背景：取得儲存庫 → 解析 → 寫入一筆 analyses；`deploy_after` 時解析成功後自動重新部署（GitHub push，ADR 0018）
+/// Info: (20261219 - Luphia) 背景：取得儲存庫 → 解析 → 寫入一筆 analyses；`deploy_after` 時解析成功後自動重新部署（GitHub push，ADR 0018）
 pub(crate) fn spawn_analysis(s: AppState, p: Project, deploy_after: bool) {
     tokio::spawn(async move {
         let out = run_analysis(&s, &p).await;
@@ -425,11 +425,11 @@ pub(crate) fn spawn_analysis(s: AppState, p: Project, deploy_after: bool) {
     });
 }
 
-/// 失敗時回傳給用戶看的訊息（NFR-SEC-03：不含主機路徑等內部細節）
+/// Info: (20261219 - Luphia) 失敗時回傳給用戶看的訊息（NFR-SEC-03：不含主機路徑等內部細節）
 async fn run_analysis(s: &AppState, p: &Project) -> Result<(), String> {
     let dir = src_dir(s, &p.id).join("src");
     let fetched = match p.installation_id {
-        // ADR 0017：私有儲存庫以 installation token 取得，權杖只經 git 環境變數傳入
+        // Info: (20261219 - Luphia) ADR 0017：私有儲存庫以 installation token 取得，權杖只經 git 環境變數傳入
         Some(inst) => {
             let mut tries = 0;
             loop {
@@ -439,7 +439,7 @@ async fn run_analysis(s: &AppState, p: &Project) -> Result<(), String> {
                 let auth = crate::github::app::git_auth_header(&token);
                 let r =
                     caloud_orchestrator::git::fetch_repo_with_auth(&s.runner.git_bin, &dir, &p.repo_url, p.git_ref.as_deref(), &auth).await;
-                // 快取的權杖可能是權限變更前簽發的：丟掉後以新權杖重試一次
+                // Info: (20261219 - Luphia) 快取的權杖可能是權限變更前簽發的：丟掉後以新權杖重試一次
                 match r {
                     Err(e) if tries == 0 && e.to_string().contains("not found") => {
                         s.github.forget_token(inst);
@@ -498,7 +498,7 @@ async fn run_analysis(s: &AppState, p: &Project) -> Result<(), String> {
     Ok(())
 }
 
-/// ADR 0027：以網址匯入私有（或不存在的）儲存庫時，git 要求帳密
+/// Info: (20261219 - Luphia) ADR 0027：以網址匯入私有（或不存在的）儲存庫時，git 要求帳密
 const PRIVATE_HINT: &str = "儲存庫不存在或是私有儲存庫。私有儲存庫請先連結 GitHub，再從「GitHub」匯入。";
 
 fn needs_auth(git_error: &str) -> bool {
@@ -507,13 +507,13 @@ fn needs_auth(git_error: &str) -> bool {
         .any(|k| git_error.contains(k))
 }
 
-/// 有效 compose：用戶編輯版，否則解析產生的版本
+/// Info: (20261219 - Luphia) 有效 compose：用戶編輯版，否則解析產生的版本
 fn effective_compose(a: &AnalysisRow, r: &Analysis) -> Option<String> {
     a.compose.clone().or_else(|| r.compose.clone())
 }
 
-/// ADR 0024：新解析產生的設定與確認時相同、對外服務仍在、沒有新的低信心項目時，沿用上一份確認。
-/// 回傳是否沿用
+/// Info: (20261219 - Luphia) ADR 0024：新解析產生的設定與確認時相同、對外服務仍在、沒有新的低信心項目時，沿用上一份確認。
+/// Info: (20261219 - Luphia) 回傳是否沿用
 pub(crate) async fn auto_confirm(s: &AppState, project: &str, new_id: &str) -> ApiResult<bool> {
     let p = get_project(s, project).await?;
     let Some(cid) = p.confirmed_analysis.clone() else {
@@ -545,7 +545,7 @@ pub(crate) async fn auto_confirm(s: &AppState, project: &str, new_id: &str) -> A
         Ok(v) if v.services.contains(&public) => {}
         _ => return Ok(false),
     }
-    // 低信心項目：新的每一項都要在上次確認時勾選過（以訊息比對）
+    // Info: (20261219 - Luphia) 低信心項目：新的每一項都要在上次確認時勾選過（以訊息比對）
     let acked: Vec<usize> = serde_json::from_str(&c.acknowledged).unwrap_or_default();
     let acked_msgs: std::collections::HashSet<&str> = acked
         .iter()
@@ -570,7 +570,7 @@ pub(crate) async fn auto_confirm(s: &AppState, project: &str, new_id: &str) -> A
     .bind(new_id)
     .execute(&s.db)
     .await?;
-    // 只在確認沒有被同時改掉時切換
+    // Info: (20261219 - Luphia) 只在確認沒有被同時改掉時切換
     let switched = sqlx::query("UPDATE projects SET confirmed_analysis = ?, updated_at = ? WHERE id = ? AND confirmed_analysis = ?")
         .bind(new_id)
         .bind(now())
@@ -605,7 +605,7 @@ pub struct ConfirmInput {
     pub acknowledged: Vec<usize>,
 }
 
-/// FR-AN-03、FR-AN-04：確認最新一筆解析（可附用戶編輯的 compose）
+/// Info: (20261219 - Luphia) FR-AN-03、FR-AN-04：確認最新一筆解析（可附用戶編輯的 compose）
 pub async fn confirm(s: &AppState, me: &CurrentUser, id: &str, input: ConfirmInput) -> ApiResult<Project> {
     let p = owned(s, me, id).await?;
     if p.status == "analyzing" {
@@ -614,7 +614,7 @@ pub async fn confirm(s: &AppState, me: &CurrentUser, id: &str, input: ConfirmInp
     let row = latest(s, id).await?.ok_or_else(|| ApiError::Conflict("還沒有解析結果。".into()))?;
     let analysis: Analysis = serde_json::from_str(&row.result).map_err(|e| ApiError::Internal(e.into()))?;
 
-    // 低信心項目全部確認
+    // Info: (20261219 - Luphia) 低信心項目全部確認
     let missing: Vec<String> = analysis
         .findings
         .iter()
@@ -626,7 +626,7 @@ pub async fn confirm(s: &AppState, me: &CurrentUser, id: &str, input: ConfirmInp
         return Err(bad(format!("以下低信心項目尚未確認：{}", missing.join("；"))));
     }
 
-    // compose：用戶編輯版或產生的版本，都以平臺政策檢查
+    // Info: (20261219 - Luphia) compose：用戶編輯版或產生的版本，都以平臺政策檢查
     let edited = input.compose.clone().filter(|c| !c.trim().is_empty());
     if let Some(c) = &edited {
         if c.len() > 256 * 1024 {
@@ -643,7 +643,7 @@ pub async fn confirm(s: &AppState, me: &CurrentUser, id: &str, input: ConfirmInp
     if !compose.services.contains(&public) {
         return Err(bad(format!("compose 中沒有服務 `{public}`。")));
     }
-    // ADR 0025：宣告的資源不可超過專案上限
+    // Info: (20261219 - Luphia) ADR 0025：宣告的資源不可超過專案上限
     super::limits::resolve(&compose, p.memory_limit_mb, p.cpu_limit).map_err(bad)?;
 
     let edited = edited.filter(|c| Some(c) != analysis.compose.as_ref());

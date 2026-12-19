@@ -1,7 +1,7 @@
-//! Runner 通道（docs/06 §6.1、FR-OPS-09）：第二條 WebSocket 承載 yamux，agent 為 server。
+//! Info: (20261219 - Luphia) Runner 通道（docs/06 §6.1、FR-OPS-09）：第二條 WebSocket 承載 yamux，agent 為 server。
 //!
-//! 控制面開 stream 送 `CONNECT host:port`；agent 檢查目標後連線並回 `OK`，之後雙向轉送原始位元組。
-//! 另有 `XFER <id>`（遷移資料流，ADR 0049）與 `LOGS …`（容器 log，FR-APP-06）。
+//! Info: (20261219 - Luphia) 控制面開 stream 送 `CONNECT host:port`；agent 檢查目標後連線並回 `OK`，之後雙向轉送原始位元組。
+//! Info: (20261219 - Luphia) 另有 `XFER <id>`（遷移資料流，ADR 0049）與 `LOGS …`（容器 log，FR-APP-06）。
 use crate::client::ws_url;
 use bytes::Bytes;
 use caloud_core::agent::CONNECT_PATH;
@@ -18,13 +18,13 @@ use tokio_tungstenite::tungstenite::http::header::AUTHORIZATION;
 use tokio_tungstenite::tungstenite::Message;
 use tokio_yamux::{Config, Session, StreamHandle};
 
-/// 通道 WebSocket 位址
+/// Info: (20261219 - Luphia) 通道 WebSocket 位址
 pub fn tunnel_url(server: &str) -> anyhow::Result<String> {
     let url = ws_url(server)?;
     Ok(format!("{}{TUNNEL_PATH}", url.trim_end_matches(CONNECT_PATH)))
 }
 
-/// 控制面主機的 IP（迴圈位址除外）：不允許經通道回連（docs/07）
+/// Info: (20261219 - Luphia) 控制面主機的 IP（迴圈位址除外）：不允許經通道回連（docs/07）
 async fn control_plane_ips(server: &str) -> Vec<IpAddr> {
     let rest = server.split("://").nth(1).unwrap_or(server);
     let authority = rest.split('/').next().unwrap_or(rest);
@@ -39,7 +39,7 @@ async fn control_plane_ips(server: &str) -> Vec<IpAddr> {
     }
 }
 
-/// 連上通道並服務到中斷為止
+/// Info: (20261219 - Luphia) 連上通道並服務到中斷為止
 pub async fn run(server: &str, node_token: &str, envs: crate::envs::EnvRunner) -> anyhow::Result<()> {
     let mut req = tunnel_url(server)?.into_client_request()?;
     req.headers_mut().insert(AUTHORIZATION, format!("Bearer {node_token}").parse()?);
@@ -76,11 +76,11 @@ pub async fn run(server: &str, node_token: &str, envs: crate::envs::EnvRunner) -
 
 async fn serve_stream(mut s: StreamHandle, blocked: &[IpAddr], envs: &crate::envs::EnvRunner) -> io::Result<()> {
     let line = read_line(&mut s).await?;
-    // ADR 0049：帶資料遷移的資料流
+    // Info: (20261219 - Luphia) ADR 0049：帶資料遷移的資料流
     if let Some(id) = line.strip_prefix("XFER ") {
         return envs.transfers.serve_stream(id.trim(), s).await;
     }
-    // FR-APP-19：容器 log；回 `OK` 後送一份 JSON（ContainerLogs）並結束
+    // Info: (20261219 - Luphia) FR-APP-19：容器 log；回 `OK` 後送一份 JSON（ContainerLogs）並結束
     if line.starts_with("LOGS ") {
         let res = match caloud_core::agent::LogsRequest::parse(&line) {
             Ok(req) => envs.container_logs(&req).await.map_err(|e| e.to_string()),
@@ -89,7 +89,7 @@ async fn serve_stream(mut s: StreamHandle, blocked: &[IpAddr], envs: &crate::env
         match res {
             Ok(logs) => {
                 write_line(&mut s, "OK").await?;
-                // 回應常超過一個 yamux 視窗（256 KiB）：只寫不讀時要處理 window update
+                // Info: (20261219 - Luphia) 回應常超過一個 yamux 視窗（256 KiB）：只寫不讀時要處理 window update
                 let mut w = caloud_core::tunnel::WriteOnly(&mut s);
                 w.write_all(&serde_json::to_vec(&logs).map_err(io::Error::other)?).await?;
                 w.shutdown().await?;
@@ -110,7 +110,7 @@ async fn serve_stream(mut s: StreamHandle, blocked: &[IpAddr], envs: &crate::env
     Ok(())
 }
 
-/// 依 `CONNECT` 行連到目標；拒絕 metadata 與控制面主機
+/// Info: (20261219 - Luphia) 依 `CONNECT` 行連到目標；拒絕 metadata 與控制面主機
 async fn connect_target(line: &str, blocked: &[IpAddr]) -> Result<TcpStream, String> {
     let (host, port) = parse_connect(line)?;
     let addrs: Vec<SocketAddr> = tokio::net::lookup_host((host.as_str(), port))
@@ -143,7 +143,7 @@ fn allowed(ip: IpAddr, blocked: &[IpAddr]) -> Result<(), ()> {
 mod tests {
     use super::*;
 
-    // FR-OPS-09
+    // Info: (20261219 - Luphia) FR-OPS-09
     #[test]
     fn builds_tunnel_url() {
         assert_eq!(
@@ -153,7 +153,7 @@ mod tests {
         assert_eq!(tunnel_url("http://127.0.0.1:8080").unwrap(), "ws://127.0.0.1:8080/agent/v1/tunnel");
     }
 
-    // FR-OPS-09
+    // Info: (20261219 - Luphia) FR-OPS-09
     #[tokio::test]
     async fn screens_connect_targets() {
         let blocked: Vec<IpAddr> = vec!["10.0.0.5".parse().unwrap()];
@@ -170,7 +170,7 @@ mod tests {
         let port = l.local_addr().unwrap().port();
         assert!(connect_target(&format!("CONNECT 127.0.0.1:{port}"), &blocked).await.is_ok());
         drop(l);
-        // 不用剛釋放的埠：平行測試可能立刻重用它；port 1 沒有服務
+        // Info: (20261219 - Luphia) 不用剛釋放的埠：平行測試可能立刻重用它；port 1 沒有服務
         assert_eq!(
             connect_target("CONNECT 127.0.0.1:1", &blocked).await.unwrap_err(),
             "connection refused"

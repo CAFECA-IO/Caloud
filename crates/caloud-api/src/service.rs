@@ -1,7 +1,7 @@
-//! 服務層：App、網域、使用者的業務操作（ADR 0008）。
+//! Info: (20261219 - Luphia) 服務層：App、網域、使用者的業務操作（ADR 0008）。
 //!
-//! REST handler 與 MCP 工具都只能經由這裡操作資源；權限檢查、輸入驗證、稽核紀錄都在此完成，
-//! 確保兩個入口的行為一致（docs/05-components.md §B）。
+//! Info: (20261219 - Luphia) REST handler 與 MCP 工具都只能經由這裡操作資源；權限檢查、輸入驗證、稽核紀錄都在此完成，
+//! Info: (20261219 - Luphia) 確保兩個入口的行為一致（docs/05-components.md §B）。
 use crate::error::{ApiError, ApiResult};
 use crate::{AppState, CurrentUser};
 use caloud_core::db::audit;
@@ -37,9 +37,9 @@ pub mod vars;
 pub mod verify;
 pub mod volume;
 
-// ───────────────────────── App ─────────────────────────
+// Info: (20261219 - Luphia) ───────────────────────── App ─────────────────────────
 
-/// ADR 0033：建立、變更 App 與網域只給 Admin 以上（系統服務）
+/// Info: (20261219 - Luphia) ADR 0033：建立、變更 App 與網域只給 Admin 以上（系統服務）
 pub fn require_system(me: &CurrentUser) -> ApiResult<()> {
     me.require_deploy()?;
     if me.role().is_admin() {
@@ -49,7 +49,7 @@ pub fn require_system(me: &CurrentUser) -> ApiResult<()> {
     }
 }
 
-/// FR-APP-01：admin+ 看全部，其餘只看自己的
+/// Info: (20261219 - Luphia) FR-APP-01：admin+ 看全部，其餘只看自己的
 pub async fn list_apps(s: &AppState, me: &CurrentUser) -> ApiResult<Vec<App>> {
     me.require_deploy()?;
     let rows = if me.role().is_admin() {
@@ -65,7 +65,7 @@ pub async fn list_apps(s: &AppState, me: &CurrentUser) -> ApiResult<Vec<App>> {
     Ok(rows)
 }
 
-/// 取得 App 並確認為擁有者或 admin+
+/// Info: (20261219 - Luphia) 取得 App 並確認為擁有者或 admin+
 pub async fn owned_app(s: &AppState, me: &CurrentUser, id: &str) -> ApiResult<App> {
     me.require_deploy()?;
     let app: App = sqlx::query_as("SELECT * FROM apps WHERE id = ?")
@@ -76,11 +76,11 @@ pub async fn owned_app(s: &AppState, me: &CurrentUser, id: &str) -> ApiResult<Ap
     me.can_manage(&app.owner).then_some(app).ok_or(ApiError::Forbidden)
 }
 
-/// 建立或更新 App 的輸入（REST 與 MCP 共用，docs/06-api-spec.md §3.4）
+/// Info: (20261219 - Luphia) 建立或更新 App 的輸入（REST 與 MCP 共用，docs/06-api-spec.md §3.4）
 #[derive(Debug, Default, Clone, serde::Deserialize)]
 pub struct AppInput {
     pub name: Option<String>,
-    /// `compose`（預設）或 `git`
+    /// Info: (20261219 - Luphia) `compose`（預設）或 `git`
     pub source: Option<String>,
     pub compose_yaml: Option<String>,
     pub git_url: Option<String>,
@@ -102,7 +102,7 @@ fn bad(msg: impl Into<String>) -> ApiError {
     ApiError::BadRequest(msg.into())
 }
 
-/// Git 網址：`https://`、不含帳密與空白（docs/07-security.md §1、§3.5）
+/// Info: (20261219 - Luphia) Git 網址：`https://`、不含帳密與空白（docs/07-security.md §1、§3.5）
 pub(crate) fn check_repo_url(url: &str) -> ApiResult<()> {
     let rest = url.strip_prefix("https://").ok_or_else(|| bad("Git 網址必須以 https:// 開頭。"))?;
     let authority = rest.split('/').next().unwrap_or_default();
@@ -116,7 +116,7 @@ fn git_word(v: &str) -> bool {
     !v.is_empty() && v.len() <= 200 && !v.starts_with('-') && v.chars().all(|c| c.is_ascii_alphanumeric() || "._/-".contains(c))
 }
 
-/// 分支、標籤或 commit
+/// Info: (20261219 - Luphia) 分支、標籤或 commit
 pub(crate) fn check_git_ref(git_ref: &str) -> ApiResult<()> {
     if !git_word(git_ref) || git_ref.contains("..") {
         return Err(bad("ref 只能包含英數字與 . _ / -，例如 main 或 v1.2.0。"));
@@ -124,7 +124,7 @@ pub(crate) fn check_git_ref(git_ref: &str) -> ApiResult<()> {
     Ok(())
 }
 
-/// 儲存庫內的相對目錄（"" 為根目錄）
+/// Info: (20261219 - Luphia) 儲存庫內的相對目錄（"" 為根目錄）
 pub(crate) fn check_repo_path(path: &str) -> ApiResult<()> {
     if !path.is_empty() && (!git_word(path) || path.starts_with('/') || path.split('/').any(|c| c == "..")) {
         return Err(bad("目錄必須是儲存庫內的相對路徑，例如 deploy/livekit。"));
@@ -132,7 +132,7 @@ pub(crate) fn check_repo_path(path: &str) -> ApiResult<()> {
     Ok(())
 }
 
-/// Git 來源的設定檢查（docs/07-security.md §3.5）
+/// Info: (20261219 - Luphia) Git 來源的設定檢查（docs/07-security.md §3.5）
 fn check_git(url: &str, git_ref: &str, path: &str, file: &str) -> ApiResult<()> {
     check_repo_url(url)?;
     check_git_ref(git_ref)?;
@@ -143,7 +143,7 @@ fn check_git(url: &str, git_ref: &str, path: &str, file: &str) -> ApiResult<()> 
     Ok(())
 }
 
-/// FR-APP-14：`.env` 內容檢查
+/// Info: (20261219 - Luphia) FR-APP-14：`.env` 內容檢查
 fn check_env(env: &str) -> ApiResult<()> {
     if env.len() > 64 * 1024 {
         return Err(bad("環境變數內容過長（上限 64 KB）。"));
@@ -197,14 +197,14 @@ fn check_services(compose: &ValidatedCompose, services: &Option<Vec<String>>) ->
     Ok(())
 }
 
-/// FR-APP-13：取得 Git 來源並依政策檢查，回傳 compose 原文與檢查結果
+/// Info: (20261219 - Luphia) FR-APP-13：取得 Git 來源並依政策檢查，回傳 compose 原文與檢查結果
 async fn fetch_and_validate(s: &AppState, app_id: &str, git: &GitSource, privileged: bool) -> ApiResult<(String, ValidatedCompose)> {
     let yaml = s.runner.fetch_git(app_id, git).await.map_err(|e| bad(e.to_string()))?;
     let compose = validate_compose(&yaml, privileged, Some(git))?;
     Ok((yaml, compose))
 }
 
-/// 綁定目標主機：host 網路 service 走主機閘道，其餘走 edge 網路 alias（FR-DOM-10）
+/// Info: (20261219 - Luphia) 綁定目標主機：host 網路 service 走主機閘道，其餘走 edge 網路 alias（FR-DOM-10）
 fn target_host(app: &App, service: &str) -> String {
     let host_network = caloud_orchestrator::validate_with(&app.compose_yaml, policy(app.privileged, git_source(app).as_ref()))
         .ok()
@@ -217,7 +217,7 @@ fn target_host(app: &App, service: &str) -> String {
     }
 }
 
-/// FR-APP-02：App、compose 原文、service 清單與容器狀態
+/// Info: (20261219 - Luphia) FR-APP-02：App、compose 原文、service 清單與容器狀態
 pub async fn get_app(s: &AppState, me: &CurrentUser, id: &str) -> ApiResult<Value> {
     let app = owned_app(s, me, id).await?;
     let git = git_source(&app);
@@ -228,7 +228,7 @@ pub async fn get_app(s: &AppState, me: &CurrentUser, id: &str) -> ApiResult<Valu
     Ok(json!({ "app": app, "compose_yaml": app.compose_yaml, "services": services, "containers": containers }))
 }
 
-/// FR-APP-01～03、FR-APP-13～16：建立 App；`deploy` 為 true 時立即在背景部署
+/// Info: (20261219 - Luphia) FR-APP-01～03、FR-APP-13～16：建立 App；`deploy` 為 true 時立即在背景部署
 pub async fn create_app(s: &AppState, me: &CurrentUser, input: AppInput) -> ApiResult<App> {
     require_system(me)?;
     let source = input
@@ -324,11 +324,11 @@ pub async fn create_app(s: &AppState, me: &CurrentUser, input: AppInput) -> ApiR
     Ok(app)
 }
 
-/// FR-APP-04、FR-APP-13～16：更新 App；省略的欄位維持原值；`deploy` 為 true 時立即重新部署
+/// Info: (20261219 - Luphia) FR-APP-04、FR-APP-13～16：更新 App；省略的欄位維持原值；`deploy` 為 true 時立即重新部署
 pub async fn update_app(s: &AppState, me: &CurrentUser, id: &str, input: AppInput) -> ApiResult<App> {
     require_system(me)?;
     let old = owned_app(s, me, id).await?;
-    // FR-APP-08：部署中不能改設定（Git 來源會在建置中被重新取得）
+    // Info: (20261219 - Luphia) FR-APP-08：部署中不能改設定（Git 來源會在建置中被重新取得）
     if old.status == "deploying" {
         return Err(ApiError::Conflict(APP_DEPLOYING.into()));
     }
@@ -387,7 +387,7 @@ pub async fn update_app(s: &AppState, me: &CurrentUser, id: &str, input: AppInpu
     .bind(id)
     .fetch_one(&s.db)
     .await?;
-    // 綁定到此 App 的網域重新解析轉發目標（service 可能改為 host 網路）
+    // Info: (20261219 - Luphia) 綁定到此 App 的網域重新解析轉發目標（service 可能改為 host 網路）
     let bound: Vec<(String, String)> = sqlx::query_as("SELECT hostname, service FROM domains WHERE app_id = ? AND service IS NOT NULL")
         .bind(id)
         .fetch_all(&s.db)
@@ -416,7 +416,7 @@ pub async fn update_app(s: &AppState, me: &CurrentUser, id: &str, input: AppInpu
     Ok(app)
 }
 
-/// FR-APP-03：重新部署（背景執行；Git 來源會重新取得指定 ref）
+/// Info: (20261219 - Luphia) FR-APP-03：重新部署（背景執行；Git 來源會重新取得指定 ref）
 pub async fn deploy_app(s: &AppState, me: &CurrentUser, id: &str) -> ApiResult<()> {
     require_system(me)?;
     let app = owned_app(s, me, id).await?;
@@ -430,10 +430,10 @@ pub async fn deploy_app(s: &AppState, me: &CurrentUser, id: &str) -> ApiResult<(
     Ok(())
 }
 
-/// FR-APP-05
+/// Info: (20261219 - Luphia) FR-APP-05
 pub async fn stop_app(s: &AppState, me: &CurrentUser, id: &str) -> ApiResult<()> {
     let app = owned_app(s, me, id).await?;
-    // FR-APP-08：先中止執行中的部署，避免停止後又被部署任務啟動
+    // Info: (20261219 - Luphia) FR-APP-08：先中止執行中的部署，避免停止後又被部署任務啟動
     s.app_deploys.cancel(id);
     s.runner.stop(id, git_source(&app).as_ref()).await?;
     set_status(s, id, "stopped", None).await?;
@@ -442,7 +442,7 @@ pub async fn stop_app(s: &AppState, me: &CurrentUser, id: &str) -> ApiResult<()>
     Ok(())
 }
 
-/// FR-APP-05：預設保留 volume
+/// Info: (20261219 - Luphia) FR-APP-05：預設保留 volume
 pub async fn delete_app(s: &AppState, me: &CurrentUser, id: &str, purge_volumes: bool) -> ApiResult<()> {
     let app = owned_app(s, me, id).await?;
     s.app_deploys.cancel(id);
@@ -461,7 +461,7 @@ pub async fn delete_app(s: &AppState, me: &CurrentUser, id: &str, purge_volumes:
     Ok(())
 }
 
-/// FR-APP-06：tail 預設 200、上限 5000；FR-APP-17：`source` 為 `deploy` 時回傳最近一次部署的輸出
+/// Info: (20261219 - Luphia) FR-APP-06：tail 預設 200、上限 5000；FR-APP-17：`source` 為 `deploy` 時回傳最近一次部署的輸出
 pub async fn app_logs(
     s: &AppState,
     me: &CurrentUser,
@@ -479,7 +479,7 @@ pub async fn app_logs(
     }
 }
 
-/// FR-APP-19：系統服務的容器與結構化 log
+/// Info: (20261219 - Luphia) FR-APP-19：系統服務的容器與結構化 log
 pub async fn app_container_logs(
     s: &AppState,
     me: &CurrentUser,
@@ -509,12 +509,12 @@ async fn set_status(s: &AppState, id: &str, status: &str, err: Option<&str>) -> 
     Ok(())
 }
 
-/// 部署中 Caloud 重新啟動時寫入 `last_error` 的訊息（FR-APP-09）
+/// Info: (20261219 - Luphia) 部署中 Caloud 重新啟動時寫入 `last_error` 的訊息（FR-APP-09）
 pub const DEPLOY_INTERRUPTED: &str = "部署因 Caloud 重新啟動而中斷，請重新部署。";
 
-/// FR-APP-09：部署是背景任務，Caloud 重新啟動後不會繼續，也沒有人寫回結果；
-/// 把留在 `deploying` 的 App 改為 `failed`，回傳筆數。
-/// 只能在啟動時、開始接受請求之前呼叫：執行中呼叫會把進行中的部署也判為失敗。
+/// Info: (20261219 - Luphia) FR-APP-09：部署是背景任務，Caloud 重新啟動後不會繼續，也沒有人寫回結果；
+/// Info: (20261219 - Luphia) 把留在 `deploying` 的 App 改為 `failed`，回傳筆數。
+/// Info: (20261219 - Luphia) 只能在啟動時、開始接受請求之前呼叫：執行中呼叫會把進行中的部署也判為失敗。
 pub async fn fail_interrupted_deploys(db: &caloud_core::db::Db) -> Result<u64, sqlx::Error> {
     let done = sqlx::query("UPDATE apps SET status = 'failed', last_error = ?, updated_at = ? WHERE status = 'deploying'")
         .bind(DEPLOY_INTERRUPTED)
@@ -524,11 +524,11 @@ pub async fn fail_interrupted_deploys(db: &caloud_core::db::Db) -> Result<u64, s
     Ok(done.rows_affected())
 }
 
-/// 部署中再部署或更新設定時的訊息（FR-APP-08）
+/// Info: (20261219 - Luphia) 部署中再部署或更新設定時的訊息（FR-APP-08）
 pub const APP_DEPLOYING: &str = "App 正在部署，請等目前的部署完成，或先停止 App。";
 
-/// FR-APP-08：取得部署權。以條件更新把狀態改為 `deploying`，已在部署中回 409。
-/// 重新啟動時由 `fail_interrupted_deploys` 釋放（FR-APP-09）。
+/// Info: (20261219 - Luphia) FR-APP-08：取得部署權。以條件更新把狀態改為 `deploying`，已在部署中回 409。
+/// Info: (20261219 - Luphia) 重新啟動時由 `fail_interrupted_deploys` 釋放（FR-APP-09）。
 async fn claim_deploy(s: &AppState, id: &str) -> ApiResult<()> {
     let n = sqlx::query("UPDATE apps SET status = 'deploying', last_error = NULL, updated_at = ? WHERE id = ? AND status != 'deploying'")
         .bind(now())
@@ -542,7 +542,7 @@ async fn claim_deploy(s: &AppState, id: &str) -> ApiResult<()> {
     Ok(())
 }
 
-/// 執行中的系統服務部署任務（ADR 0036）：停止、刪除 App 時中止，`docker compose` 隨之結束
+/// Info: (20261219 - Luphia) 執行中的系統服務部署任務（ADR 0036）：停止、刪除 App 時中止，`docker compose` 隨之結束
 #[derive(Clone, Default)]
 pub struct AppDeploys(Arc<Mutex<HashMap<String, tokio::task::AbortHandle>>>);
 
@@ -551,7 +551,7 @@ impl AppDeploys {
         self.0.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// 中止 App 執行中的部署；沒有時回傳 false
+    /// Info: (20261219 - Luphia) 中止 App 執行中的部署；沒有時回傳 false
     pub fn cancel(&self, app_id: &str) -> bool {
         match self.map().remove(app_id) {
             Some(h) => {
@@ -562,7 +562,7 @@ impl AppDeploys {
         }
     }
 
-    /// 部署任務結束時移除自己（同一個 App 已換成新的任務時不動）
+    /// Info: (20261219 - Luphia) 部署任務結束時移除自己（同一個 App 已換成新的任務時不動）
     fn done(&self, app_id: &str, task: tokio::task::Id) {
         let mut map = self.map();
         if map.get(app_id).map(|h| h.id()) == Some(task) {
@@ -571,13 +571,13 @@ impl AppDeploys {
     }
 }
 
-/// FR-APP-03、FR-DOM-04：背景部署 deploying → running / failed，完成後即時更新路由表。
-/// 呼叫前須先以 `claim_deploy` 取得部署權（FR-APP-08）。
-/// Git 來源未傳入 `compose` 時，先重新取得並檢查（FR-APP-13）。
-/// 整個部署超過 `app_deploy_timeout_secs` 時中止（FR-APP-17）。
+/// Info: (20261219 - Luphia) FR-APP-03、FR-DOM-04：背景部署 deploying → running / failed，完成後即時更新路由表。
+/// Info: (20261219 - Luphia) 呼叫前須先以 `claim_deploy` 取得部署權（FR-APP-08）。
+/// Info: (20261219 - Luphia) Git 來源未傳入 `compose` 時，先重新取得並檢查（FR-APP-13）。
+/// Info: (20261219 - Luphia) 整個部署超過 `app_deploy_timeout_secs` 時中止（FR-APP-17）。
 fn spawn_deploy(s: AppState, app: App, compose: Option<ValidatedCompose>) {
     let deploys = s.app_deploys.clone();
-    // 先鎖住再啟動任務，確保任務結束時一定看得到自己的登錄
+    // Info: (20261219 - Luphia) 先鎖住再啟動任務，確保任務結束時一定看得到自己的登錄
     let mut map = deploys.map();
     let id = app.id.clone();
     let tasks = deploys.clone();
@@ -607,7 +607,7 @@ fn spawn_deploy(s: AppState, app: App, compose: Option<ValidatedCompose>) {
             };
             let services = app.service_list();
             let reserved = s.cfg.reserved_ports();
-            // FR-OPS-17：特權 App 的主機 port 只綁在分配給它的專屬 IP
+            // Info: (20261219 - Luphia) FR-OPS-17：特權 App 的主機 port 只綁在分配給它的專屬 IP
             let bind_ips = if app.privileged {
                 ips::bind_addresses(&s.db, &app.id).await?
             } else {
@@ -623,7 +623,7 @@ fn spawn_deploy(s: AppState, app: App, compose: Option<ValidatedCompose>) {
                 bind_ips: &bind_ips,
             };
             let project = s.runner.deploy(&app.id, spec).await?;
-            // 記下這次部署套用的位址，後台據此標示分配是否已生效（ADR 0037 §5）
+            // Info: (20261219 - Luphia) 記下這次部署套用的位址，後台據此標示分配是否已生效（ADR 0037 §5）
             sqlx::query("UPDATE apps SET bind_ips = ? WHERE id = ?")
                 .bind(bind_ips.join(","))
                 .bind(&app.id)
@@ -642,7 +642,7 @@ fn spawn_deploy(s: AppState, app: App, compose: Option<ValidatedCompose>) {
             }
             Err(e) => {
                 tracing::warn!(app = %app.id, error = %e, "deploy failed");
-                // docker compose 的輸出已在部署輸出中，不重複寫入
+                // Info: (20261219 - Luphia) docker compose 的輸出已在部署輸出中，不重複寫入
                 let line = match e.downcast_ref::<ComposeFailed>() {
                     Some(_) => "▶ 部署失敗".to_string(),
                     None => format!("▶ 部署失敗：{e}"),
@@ -651,7 +651,7 @@ fn spawn_deploy(s: AppState, app: App, compose: Option<ValidatedCompose>) {
             }
         };
         let _ = s.runner.append_deploy_log(&app.id, &line).await;
-        // 狀態寫入失敗只影響顯示；錯誤寫入 log
+        // Info: (20261219 - Luphia) 狀態寫入失敗只影響顯示；錯誤寫入 log
         if let Err(e) = set_status(&s, &app.id, status, err.as_deref()).await {
             tracing::error!(error = %e, "set status failed");
         }
@@ -663,14 +663,14 @@ fn spawn_deploy(s: AppState, app: App, compose: Option<ValidatedCompose>) {
         }
     });
     if let Some(old) = map.insert(id, handle.abort_handle()) {
-        // 正常情況下不會發生（claim_deploy 已互斥）；保險起見中止舊任務
+        // Info: (20261219 - Luphia) 正常情況下不會發生（claim_deploy 已互斥）；保險起見中止舊任務
         old.abort();
     }
 }
 
-// ───────────────────────── 網域 ─────────────────────────
+// Info: (20261219 - Luphia) ───────────────────────── 網域 ─────────────────────────
 
-/// FR-DOM-01：admin+ 看全部，其餘只看自己的
+/// Info: (20261219 - Luphia) FR-DOM-01：admin+ 看全部，其餘只看自己的
 pub async fn list_domains(s: &AppState, me: &CurrentUser) -> ApiResult<Vec<Domain>> {
     me.require_deploy()?;
     let rows = if me.role().is_admin() {
@@ -686,7 +686,7 @@ pub async fn list_domains(s: &AppState, me: &CurrentUser) -> ApiResult<Vec<Domai
     Ok(rows)
 }
 
-/// FR-DOM-01：小寫、去結尾點、驗證 label 格式
+/// Info: (20261219 - Luphia) FR-DOM-01：小寫、去結尾點、驗證 label 格式
 pub fn normalize_hostname(h: &str) -> ApiResult<String> {
     let h = h.trim().trim_end_matches('.').to_ascii_lowercase();
     let ok = h.len() <= 253
@@ -702,7 +702,7 @@ pub fn normalize_hostname(h: &str) -> ApiResult<String> {
         .ok_or_else(|| ApiError::BadRequest("網域格式錯誤，請輸入完整主機名稱，例如 app.example.com。".into()))
 }
 
-/// 需要使用者設定的 DNS 紀錄（FR-DOM-02）
+/// Info: (20261219 - Luphia) 需要使用者設定的 DNS 紀錄（FR-DOM-02）
 pub fn dns_records(d: &Domain) -> Value {
     json!([
         { "type": "A", "name": d.hostname, "value": "Caloud 主機的 IP" },
@@ -710,7 +710,7 @@ pub fn dns_records(d: &Domain) -> Value {
     ])
 }
 
-/// FR-DOM-01、FR-DOM-02
+/// Info: (20261219 - Luphia) FR-DOM-01、FR-DOM-02
 pub async fn create_domain(s: &AppState, me: &CurrentUser, hostname: &str) -> ApiResult<Domain> {
     require_system(me)?;
     let hostname = normalize_hostname(hostname)?;
@@ -737,7 +737,7 @@ pub async fn create_domain(s: &AppState, me: &CurrentUser, hostname: &str) -> Ap
 async fn owned_domain(s: &AppState, me: &CurrentUser, hostname: &str) -> ApiResult<Domain> {
     me.require_deploy()?;
     let hostname = hostname.trim().trim_end_matches('.').to_ascii_lowercase();
-    // 用戶托管網域（scope = user）由 `user_domains` 管理
+    // Info: (20261219 - Luphia) 用戶托管網域（scope = user）由 `user_domains` 管理
     let d: Domain = sqlx::query_as("SELECT * FROM domains WHERE scope = 'system' AND hostname = ?")
         .bind(&hostname)
         .fetch_optional(&s.db)
@@ -746,7 +746,7 @@ async fn owned_domain(s: &AppState, me: &CurrentUser, hostname: &str) -> ApiResu
     me.can_manage(&d.owner).then_some(d).ok_or(ApiError::Forbidden)
 }
 
-/// FR-DOM-02：透過 DNS-over-HTTPS 查詢 TXT 紀錄驗證擁有權
+/// Info: (20261219 - Luphia) FR-DOM-02：透過 DNS-over-HTTPS 查詢 TXT 紀錄驗證擁有權
 pub async fn verify_domain(s: &AppState, me: &CurrentUser, hostname: &str) -> ApiResult<Domain> {
     require_system(me)?;
     let d = owned_domain(s, me, hostname).await?;
@@ -785,22 +785,22 @@ pub async fn verify_domain(s: &AppState, me: &CurrentUser, hostname: &str) -> Ap
         me.audit_detail(None).as_deref(),
     )
     .await;
-    // FR-DOM-05：路由表重新載入會觸發憑證管理檢查（ADR 0016）
+    // Info: (20261219 - Luphia) FR-DOM-05：路由表重新載入會觸發憑證管理檢查（ADR 0016）
     Ok(d)
 }
 
-/// 綁定設定（FR-DOM-03、FR-DOM-09）
+/// Info: (20261219 - Luphia) 綁定設定（FR-DOM-03、FR-DOM-09）
 #[derive(Debug, Default, Clone, serde::Deserialize)]
 pub struct BindInput {
     pub app_id: Option<String>,
     pub service: Option<String>,
     pub port: Option<u16>,
-    /// `none`（預設）或 `passthrough`
+    /// Info: (20261219 - Luphia) `none`（預設）或 `passthrough`
     pub tls_mode: Option<String>,
     pub tls_port: Option<u16>,
 }
 
-/// FR-DOM-03、FR-DOM-09、FR-DOM-10：將網域轉向某個 App 的 service:port；`app_id` 為 None 表示解除綁定
+/// Info: (20261219 - Luphia) FR-DOM-03、FR-DOM-09、FR-DOM-10：將網域轉向某個 App 的 service:port；`app_id` 為 None 表示解除綁定
 pub async fn bind_domain(s: &AppState, me: &CurrentUser, hostname: &str, b: BindInput) -> ApiResult<Domain> {
     require_system(me)?;
     let d = owned_domain(s, me, hostname).await?;
@@ -867,7 +867,7 @@ pub async fn bind_domain(s: &AppState, me: &CurrentUser, hostname: &str, b: Bind
     Ok(d)
 }
 
-/// Edge 對外的位址：IP 池中可用的共用 IP；沒有登記時取網域池萬用字元 DNS 解析到的位址
+/// Info: (20261219 - Luphia) Edge 對外的位址：IP 池中可用的共用 IP；沒有登記時取網域池萬用字元 DNS 解析到的位址
 async fn edge_addresses(s: &AppState) -> std::collections::BTreeSet<String> {
     let shared: Vec<String> = sqlx::query_scalar(
         "SELECT address FROM ip_addresses WHERE location = 'edge' AND usage = 'shared' AND status = 'ready' ORDER BY address",
@@ -893,8 +893,8 @@ async fn edge_addresses(s: &AppState) -> std::collections::BTreeSet<String> {
     Default::default()
 }
 
-/// 系統服務網域不能開放申請的原因（FR-DOM-16）：只有主網域（例：example.com、example.com.tw）、
-/// 且不與平臺網域池或主控台網域重疊才行；`None` 表示可以開放（仍需驗證與萬用字元 DNS）
+/// Info: (20261219 - Luphia) 系統服務網域不能開放申請的原因（FR-DOM-16）：只有主網域（例：example.com、example.com.tw）、
+/// Info: (20261219 - Luphia) 且不與平臺網域池或主控台網域重疊才行；`None` 表示可以開放（仍需驗證與萬用字元 DNS）
 async fn claim_blocker(s: &AppState, hostname: &str) -> ApiResult<Option<String>> {
     let platform: Vec<String> = sqlx::query_scalar("SELECT root FROM domain_pools").fetch_all(&s.db).await?;
     if let Some(p) = platform
@@ -914,11 +914,11 @@ async fn claim_blocker(s: &AppState, hostname: &str) -> ApiResult<Option<String>
     Ok(None)
 }
 
-/// 萬用字元 DNS 未就緒
+/// Info: (20261219 - Luphia) 萬用字元 DNS 未就緒
 struct DnsIssue {
-    /// `*.<網域>` 應指向的位址說明
+    /// Info: (20261219 - Luphia) `*.<網域>` 應指向的位址說明
     want: String,
-    /// 查到的是 Cloudflare 代理位址（紀錄開著橘色雲朵）
+    /// Info: (20261219 - Luphia) 查到的是 Cloudflare 代理位址（紀錄開著橘色雲朵）
     proxied: bool,
 }
 
@@ -938,7 +938,7 @@ impl DnsIssue {
     }
 }
 
-/// 萬用字元 DNS：隨機名稱 `caloud-check-<rand>.<網域>` 必須解析到 Edge；就緒時回傳應指向的位址說明
+/// Info: (20261219 - Luphia) 萬用字元 DNS：隨機名稱 `caloud-check-<rand>.<網域>` 必須解析到 Edge；就緒時回傳應指向的位址說明
 async fn wildcard_dns(s: &AppState, hostname: &str) -> Result<String, DnsIssue> {
     let probe = format!("caloud-check-{}.{hostname}", caloud_auth::new_token()[..8].to_ascii_lowercase());
     let got = user_domains::addresses(s, &probe).await.unwrap_or_default();
@@ -955,34 +955,34 @@ async fn wildcard_dns(s: &AppState, hostname: &str) -> Result<String, DnsIssue> 
     Err(DnsIssue { want, proxied })
 }
 
-/// `GET /api/admin/claimable-domains` 的一列：平臺網域池或系統服務網域
+/// Info: (20261219 - Luphia) `GET /api/admin/claimable-domains` 的一列：平臺網域池或系統服務網域
 #[derive(serde::Serialize)]
 pub struct ClaimableDomain {
     pub hostname: String,
-    /// `pool`（平臺網域池，萬用字元 DNS 與憑證由 Cloudflare 管理）或 `system`（系統服務網域）
+    /// Info: (20261219 - Luphia) `pool`（平臺網域池，萬用字元 DNS 與憑證由 Cloudflare 管理）或 `system`（系統服務網域）
     pub source: &'static str,
     pub verified: bool,
-    /// 開放申請中（網域池：用途含 `claim`；系統服務網域：`domains.claimable`）
+    /// Info: (20261219 - Luphia) 開放申請中（網域池：用途含 `claim`；系統服務網域：`domains.claimable`）
     pub claimable: bool,
-    /// 不能開放的原因；`null` 表示可以開放
+    /// Info: (20261219 - Luphia) 不能開放的原因；`null` 表示可以開放
     pub blocked: Option<String>,
-    /// 萬用字元 DNS 是否已指到平臺；清單不查（`null`），單一網域的檢查才查
+    /// Info: (20261219 - Luphia) 萬用字元 DNS 是否已指到平臺；清單不查（`null`），單一網域的檢查才查
     pub dns_ok: Option<bool>,
-    /// 檢查過 DNS 時，`*.<網域>` 應指向的位址
+    /// Info: (20261219 - Luphia) 檢查過 DNS 時，`*.<網域>` 應指向的位址
     pub dns_want: Option<String>,
-    /// 萬用字元紀錄開著 Cloudflare 代理（查到的是 Cloudflare 位址），應改成 DNS only
+    /// Info: (20261219 - Luphia) 萬用字元紀錄開著 Cloudflare 代理（查到的是 Cloudflare 位址），應改成 DNS only
     pub dns_proxied: bool,
-    /// 用戶已申請的子網域數
+    /// Info: (20261219 - Luphia) 用戶已申請的子網域數
     pub claims: i64,
 }
 
-/// `GET /api/admin/claimable-domains` 的回應
+/// Info: (20261219 - Luphia) `GET /api/admin/claimable-domains` 的回應
 #[derive(serde::Serialize)]
 pub struct ClaimableOverview {
     pub domains: Vec<ClaimableDomain>,
-    /// 已申請的名稱總數
+    /// Info: (20261219 - Luphia) 已申請的名稱總數
     pub claimed: i64,
-    /// 申請過名稱的用戶數
+    /// Info: (20261219 - Luphia) 申請過名稱的用戶數
     pub users: i64,
 }
 
@@ -996,7 +996,7 @@ async fn claim_counts(s: &AppState) -> ApiResult<HashMap<String, i64>> {
     )
 }
 
-/// 網域池與系統服務網域的列（不查 DNS）
+/// Info: (20261219 - Luphia) 網域池與系統服務網域的列（不查 DNS）
 async fn claimable_rows(s: &AppState) -> ApiResult<Vec<ClaimableDomain>> {
     let counts = claim_counts(s).await?;
     let pools: Vec<(String, String)> = sqlx::query_as("SELECT root, purposes FROM domain_pools ORDER BY root")
@@ -1039,8 +1039,8 @@ async fn claimable_rows(s: &AppState) -> ApiResult<Vec<ClaimableDomain>> {
     Ok(out)
 }
 
-/// `GET /api/admin/claimable-domains`（FR-DOM-16）：可開放申請子網域的網域（網域池與系統服務網域）、
-/// 不能開放的原因與已申請數。不查 DNS，頁面不必等；萬用字元 DNS 用單一網域的檢查。
+/// Info: (20261219 - Luphia) `GET /api/admin/claimable-domains`（FR-DOM-16）：可開放申請子網域的網域（網域池與系統服務網域）、
+/// Info: (20261219 - Luphia) 不能開放的原因與已申請數。不查 DNS，頁面不必等；萬用字元 DNS 用單一網域的檢查。
 pub async fn claimable_domains(s: &AppState, me: &CurrentUser) -> ApiResult<ClaimableOverview> {
     require_system(me)?;
     let (claimed, users): (i64, i64) =
@@ -1054,7 +1054,7 @@ pub async fn claimable_domains(s: &AppState, me: &CurrentUser) -> ApiResult<Clai
     })
 }
 
-/// `GET /api/admin/claimable-domains/{hostname}`（FR-DOM-16）：單一網域，並檢查系統服務網域的萬用字元 DNS
+/// Info: (20261219 - Luphia) `GET /api/admin/claimable-domains/{hostname}`（FR-DOM-16）：單一網域，並檢查系統服務網域的萬用字元 DNS
 pub async fn claimable_domain(s: &AppState, me: &CurrentUser, hostname: &str) -> ApiResult<ClaimableDomain> {
     require_system(me)?;
     let mut d = claimable_rows(s)
@@ -1078,8 +1078,8 @@ pub async fn claimable_domain(s: &AppState, me: &CurrentUser, hostname: &str) ->
     Ok(d)
 }
 
-/// `PUT /api/domains/{hostname}/claimable`（FR-DOM-16，ADR 0043 補充）：系統服務網域開放用戶申請一層子網域。
-/// 只有主網域可以開放；開放前確認萬用字元 DNS（`*.<網域>`）已指到 Edge；關閉只停止新的申請，已申請的名稱照常運作。
+/// Info: (20261219 - Luphia) `PUT /api/domains/{hostname}/claimable`（FR-DOM-16，ADR 0043 補充）：系統服務網域開放用戶申請一層子網域。
+/// Info: (20261219 - Luphia) 只有主網域可以開放；開放前確認萬用字元 DNS（`*.<網域>`）已指到 Edge；關閉只停止新的申請，已申請的名稱照常運作。
 pub async fn set_domain_claimable(s: &AppState, me: &CurrentUser, hostname: &str, on: bool) -> ApiResult<Domain> {
     require_system(me)?;
     let d = owned_domain(s, me, hostname).await?;
@@ -1110,10 +1110,10 @@ pub async fn set_domain_claimable(s: &AppState, me: &CurrentUser, hostname: &str
     owned_domain(s, me, &d.hostname).await
 }
 
-/// FR-DOM-01
+/// Info: (20261219 - Luphia) FR-DOM-01
 pub async fn delete_domain(s: &AppState, me: &CurrentUser, hostname: &str) -> ApiResult<()> {
     let d = owned_domain(s, me, hostname).await?;
-    // 用戶申請的子網域仍在使用：先由用戶釋放，或 Admin 在「用戶網域」移除
+    // Info: (20261219 - Luphia) 用戶申請的子網域仍在使用：先由用戶釋放，或 Admin 在「用戶網域」移除
     let claimed: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM domains WHERE scope = 'user' AND pool = ?")
         .bind(&d.hostname)
         .fetch_one(&s.db)
@@ -1140,16 +1140,16 @@ pub async fn delete_domain(s: &AppState, me: &CurrentUser, hostname: &str) -> Ap
     Ok(())
 }
 
-// ───────────────────────── 使用者 ─────────────────────────
+// Info: (20261219 - Luphia) ───────────────────────── 使用者 ─────────────────────────
 
-/// FR-USER-01
+/// Info: (20261219 - Luphia) FR-USER-01
 pub async fn list_users(s: &AppState, me: &CurrentUser) -> ApiResult<Vec<User>> {
     me.require_admin()?;
     Ok(sqlx::query_as("SELECT * FROM users ORDER BY created_at").fetch_all(&s.db).await?)
 }
 
-/// FR-USER-02：super_admin 不可被修改、也不可被授予（全站唯一）；只有 super_admin 能授予或撤銷 admin；不可修改自己
-/// FR-USER-03：停用即撤銷所有 session
+/// Info: (20261219 - Luphia) FR-USER-02：super_admin 不可被修改、也不可被授予（全站唯一）；只有 super_admin 能授予或撤銷 admin；不可修改自己
+/// Info: (20261219 - Luphia) FR-USER-03：停用即撤銷所有 session
 pub async fn set_user_role(s: &AppState, me: &CurrentUser, account: &str, role: Role) -> ApiResult<User> {
     me.require_admin()?;
     let account = account.trim().to_ascii_lowercase();
@@ -1178,7 +1178,7 @@ pub async fn set_user_role(s: &AppState, me: &CurrentUser, account: &str, role: 
             .execute(&s.db)
             .await?;
     }
-    // FR-DOM-13：停用即停止用戶網域的路由，恢復後重新載入
+    // Info: (20261219 - Luphia) FR-DOM-13：停用即停止用戶網域的路由，恢復後重新載入
     s.routes.reload(&s.db).await?;
     audit(
         &s.db,

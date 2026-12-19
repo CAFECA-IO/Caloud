@@ -1,10 +1,12 @@
-/* Caloud Design System — 基礎 Token（所有風格共用）
+/**
+ * Info: (20261219 - Luphia)
+ * Caloud Design System — 基礎 Token（所有風格共用）
  * 規格：docs/04-design-language.md §2。
  * 三層架構：基礎 Token（本檔）→ 語意 Token（theme.css）→ 元件（components.css）。
  * 元件只能引用 Token，不可寫死色碼與尺寸。 */
 
 :root {
-  /* 間距：4px 基準 */
+  /* Info: (20261219 - Luphia) 間距：4px 基準 */
   --space-0: 0;
   --space-1: 4px;
   --space-2: 8px;
@@ -17,7 +19,7 @@
   --space-12: 48px;
   --space-16: 64px;
 
-  /* 字級與行高 */
+  /* Info: (20261219 - Luphia) 字級與行高 */
   --text-xs: 12px;
   --text-sm: 13px;
   --text-md: 14px;
@@ -31,27 +33,27 @@
   --weight-medium: 500;
   --weight-semibold: 600;
 
-  /* 動態 */
+  /* Info: (20261219 - Luphia) 動態 */
   --duration-fast: 100ms;
   --duration: 160ms;
   --duration-slow: 240ms;
   --ease: cubic-bezier(0.2, 0, 0, 1);
 
-  /* 圖層 */
+  /* Info: (20261219 - Luphia) 圖層 */
   --z-sticky: 10;
   --z-overlay: 40;
   --z-drawer: 50;
   --z-toast: 60;
 
-  /* 版面 */
+  /* Info: (20261219 - Luphia) 版面 */
   --sidebar-width: 232px;
   --content-width: 1200px;
   --drawer-width: 560px;
-  --breakpoint-md: 768px; /* 僅供文件參照，CSS 媒體查詢寫死同值 */
+  --breakpoint-md: 768px; /* Info: (20261219 - Luphia) 僅供文件參照，CSS 媒體查詢寫死同值 */
 
 }
 
-/* 組合 Token：引用語意 Token */
+/* Info: (20261219 - Luphia) 組合 Token：引用語意 Token */
 :root {
   --border: 1px solid var(--color-border);
   --border-strong: 1px solid var(--color-border-strong);

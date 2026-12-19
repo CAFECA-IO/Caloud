@@ -1,4 +1,4 @@
-//! 個人 API 權杖（FR-MCP-02、FR-MCP-03，ADR 0008）。
+//! Info: (20261219 - Luphia) 個人 API 權杖（FR-MCP-02、FR-MCP-03，ADR 0008）。
 use crate::auth::hash_token;
 use crate::error::{ApiError, ApiResult};
 use crate::{AppState, CurrentUser};
@@ -20,7 +20,7 @@ struct TokenOwner {
     user: User,
 }
 
-/// API 回傳的權杖：範圍展開為陣列；`legacy`＝範圍功能之前建立，擁有全部範圍（ADR 0046 §8）
+/// Info: (20261219 - Luphia) API 回傳的權杖：範圍展開為陣列；`legacy`＝範圍功能之前建立，擁有全部範圍（ADR 0046 §8）
 fn view(t: &ApiToken) -> Value {
     let mut v = serde_json::to_value(t).unwrap_or_default();
     v["scopes"] = json!(t.scope_list().iter().map(Scope::as_str).collect::<Vec<_>>());
@@ -28,7 +28,7 @@ fn view(t: &ApiToken) -> Value {
     v
 }
 
-/// 建立時選的範圍：必須含 `caloud:read`、都認得、且角色用得到；省略為 `["caloud:read"]`
+/// Info: (20261219 - Luphia) 建立時選的範圍：必須含 `caloud:read`、都認得、且角色用得到；省略為 `["caloud:read"]`
 pub fn validate_scopes(input: Option<&[String]>, role: caloud_core::model::Role) -> ApiResult<Vec<Scope>> {
     let Some(list) = input else { return Ok(vec![Scope::Read]) };
     let mut out = Vec::new();
@@ -72,10 +72,10 @@ pub struct CreateToken {
     scopes: Option<Vec<String>>,
 }
 
-/// 權杖只在此回應出現一次
+/// Info: (20261219 - Luphia) 權杖只在此回應出現一次
 pub async fn create(State(s): State<AppState>, me: CurrentUser, Json(b): Json<CreateToken>) -> ApiResult<(StatusCode, Json<Value>)> {
     me.require_deploy()?;
-    // 只允許從網頁（CAFECA 登入）建立，避免權杖自我繁殖
+    // Info: (20261219 - Luphia) 只允許從網頁（CAFECA 登入）建立，避免權杖自我繁殖
     if me.1 != "web" {
         return Err(ApiError::Forbidden);
     }
@@ -129,7 +129,7 @@ pub async fn remove(State(s): State<AppState>, me: CurrentUser, Path(id): Path<S
     Ok(StatusCode::NO_CONTENT)
 }
 
-/// FR-MCP-03、FR-MCP-09：驗證 `Authorization: Bearer cld_…`；權限為權杖範圍 ∩ 使用者目前角色，pending／disabled 視為無效
+/// Info: (20261219 - Luphia) FR-MCP-03、FR-MCP-09：驗證 `Authorization: Bearer cld_…`；權限為權杖範圍 ∩ 使用者目前角色，pending／disabled 視為無效
 pub async fn authenticate(s: &AppState, authorization: Option<&str>) -> ApiResult<(CurrentUser, Vec<Scope>)> {
     let token = authorization
         .and_then(|h| h.strip_prefix("Bearer "))
@@ -154,7 +154,7 @@ pub async fn authenticate(s: &AppState, authorization: Option<&str>) -> ApiResul
     if user.role == "pending" || user.role == "disabled" {
         return Err(ApiError::Unauthorized);
     }
-    // 最後使用時間只供顯示，寫入失敗不影響驗證
+    // Info: (20261219 - Luphia) 最後使用時間只供顯示，寫入失敗不影響驗證
     if let Err(e) = sqlx::query("UPDATE api_tokens SET last_used_at = ? WHERE id = ?")
         .bind(now())
         .bind(&token_id)

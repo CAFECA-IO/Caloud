@@ -1,4 +1,4 @@
-//! 網域 REST handler：只做 HTTP 轉換，邏輯在 `service`（FR-DOM-*）。
+//! Info: (20261219 - Luphia) 網域 REST handler：只做 HTTP 轉換，邏輯在 `service`（FR-DOM-*）。
 use crate::error::ApiResult;
 use crate::{service, AppState, CurrentUser};
 use axum::extract::{Path, State};
@@ -39,7 +39,7 @@ pub struct Claimable {
     claimable: bool,
 }
 
-/// FR-DOM-16：系統服務網域開放用戶申請子網域
+/// Info: (20261219 - Luphia) FR-DOM-16：系統服務網域開放用戶申請子網域
 pub async fn set_claimable(
     State(s): State<AppState>,
     me: CurrentUser,
@@ -49,12 +49,12 @@ pub async fn set_claimable(
     Ok(Json(service::set_domain_claimable(&s, &me, &hostname, b.claimable).await?))
 }
 
-/// FR-DOM-16：系統服務網域能否開放申請子網域
+/// Info: (20261219 - Luphia) FR-DOM-16：系統服務網域能否開放申請子網域
 pub async fn claimable_list(State(s): State<AppState>, me: CurrentUser) -> ApiResult<Json<service::ClaimableOverview>> {
     Ok(Json(service::claimable_domains(&s, &me).await?))
 }
 
-/// FR-DOM-16：單一網域並檢查萬用字元 DNS
+/// Info: (20261219 - Luphia) FR-DOM-16：單一網域並檢查萬用字元 DNS
 pub async fn claimable_get(
     State(s): State<AppState>,
     me: CurrentUser,

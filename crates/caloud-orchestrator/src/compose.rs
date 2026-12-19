@@ -6,46 +6,46 @@ use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use tokio::process::Command;
 
-/// 以 `docker compose` CLI 管理每個 App（一個 App = 一個 compose project，ADR 0001）。
+/// Info: (20261219 - Luphia) 以 `docker compose` CLI 管理每個 App（一個 App = 一個 compose project，ADR 0001）。
 ///
-/// 目錄配置：`<data_dir>/apps/<app_id>/`
-/// - 上傳的 compose：`compose.yml`、`.env`、`caloud.override.yml`
-/// - Git 來源（ADR 0009）：`src/`（儲存庫）、`src/<path>/.env`、`caloud.override.yml`
+/// Info: (20261219 - Luphia) 目錄配置：`<data_dir>/apps/<app_id>/`
+/// Info: (20261219 - Luphia) - 上傳的 compose：`compose.yml`、`.env`、`caloud.override.yml`
+/// Info: (20261219 - Luphia) - Git 來源（ADR 0009）：`src/`（儲存庫）、`src/<path>/.env`、`caloud.override.yml`
 #[derive(Clone)]
 pub struct ComposeRunner {
     pub apps_dir: PathBuf,
-    /// 被代理的容器加入的共用網路（Caloud 自己也在這個網路上）
+    /// Info: (20261219 - Luphia) 被代理的容器加入的共用網路（Caloud 自己也在這個網路上）
     pub edge_network: String,
-    /// docker CLI 路徑（`CALOUD_DOCKER_BIN`）
+    /// Info: (20261219 - Luphia) docker CLI 路徑（`CALOUD_DOCKER_BIN`）
     pub docker_bin: String,
-    /// git CLI 路徑（`CALOUD_GIT_BIN`）
+    /// Info: (20261219 - Luphia) git CLI 路徑（`CALOUD_GIT_BIN`）
     pub git_bin: String,
 }
 
-/// Git 來源（FR-APP-13）
+/// Info: (20261219 - Luphia) Git 來源（FR-APP-13）
 #[derive(Debug, Clone)]
 pub struct GitSource {
     pub url: String,
     pub git_ref: String,
-    /// compose 所在目錄（相對儲存庫根目錄，"" 表示根目錄）
+    /// Info: (20261219 - Luphia) compose 所在目錄（相對儲存庫根目錄，"" 表示根目錄）
     pub path: String,
     pub compose_file: String,
 }
 
-/// 一次部署需要的設定
+/// Info: (20261219 - Luphia) 一次部署需要的設定
 #[derive(Debug, Clone, Copy)]
 pub struct DeploySpec<'a> {
     pub compose: &'a ValidatedCompose,
     pub git: Option<&'a GitSource>,
-    /// `.env` 內容（FR-APP-14）
+    /// Info: (20261219 - Luphia) `.env` 內容（FR-APP-14）
     pub env: Option<&'a str>,
-    /// 只啟動這些 service（FR-APP-15）
+    /// Info: (20261219 - Luphia) 只啟動這些 service（FR-APP-15）
     pub services: Option<&'a [String]>,
-    /// 特權 App（FR-APP-16）
+    /// Info: (20261219 - Luphia) 特權 App（FR-APP-16）
     pub privileged: bool,
-    /// Caloud 保留的主機連接埠，會從特權 App 的 `ports` 移除
+    /// Info: (20261219 - Luphia) Caloud 保留的主機連接埠，會從特權 App 的 `ports` 移除
     pub reserved_ports: &'a [u16],
-    /// 分配給這個 App 的專屬 IP（主機上實際綁定的位址）：主機 port 只綁在這些位址（FR-OPS-17，ADR 0037 §5）
+    /// Info: (20261219 - Luphia) 分配給這個 App 的專屬 IP（主機上實際綁定的位址）：主機 port 只綁在這些位址（FR-OPS-17，ADR 0037 §5）
     pub bind_ips: &'a [String],
 }
 
@@ -71,7 +71,7 @@ impl ComposeRunner {
         }
     }
 
-    /// 確保 edge 網路存在（啟動時呼叫一次）
+    /// Info: (20261219 - Luphia) 確保 edge 網路存在（啟動時呼叫一次）
     pub async fn ensure_edge_network(&self) -> anyhow::Result<()> {
         let ok = Command::new(&self.docker_bin)
             .args(["network", "inspect", &self.edge_network])
@@ -90,7 +90,7 @@ impl ComposeRunner {
         self.apps_dir.join(app_id)
     }
 
-    /// compose 專案目錄：上傳的 compose 為 App 目錄；Git 來源為儲存庫中的指定目錄
+    /// Info: (20261219 - Luphia) compose 專案目錄：上傳的 compose 為 App 目錄；Git 來源為儲存庫中的指定目錄
     fn project_dir(&self, app_id: &str, git: Option<&GitSource>) -> PathBuf {
         match git {
             Some(g) => self.app_dir(app_id).join("src").join(&g.path),
@@ -105,7 +105,7 @@ impl ComposeRunner {
         }
     }
 
-    /// FR-APP-13：重新取得儲存庫的指定 ref（淺層），回傳 compose 檔內容
+    /// Info: (20261219 - Luphia) FR-APP-13：重新取得儲存庫的指定 ref（淺層），回傳 compose 檔內容
     pub async fn fetch_git(&self, app_id: &str, git: &GitSource) -> anyhow::Result<String> {
         let src = self.app_dir(app_id).join("src");
         crate::git::fetch_repo(&self.git_bin, &src, &git.url, Some(&git.git_ref)).await?;
@@ -118,12 +118,12 @@ impl ComposeRunner {
         })
     }
 
-    /// 寫入 compose、`.env` 與 override，然後 `up -d --wait`（Git 來源加上 `--build`）。重複呼叫即為重新部署。
+    /// Info: (20261219 - Luphia) 寫入 compose、`.env` 與 override，然後 `up -d --wait`（Git 來源加上 `--build`）。重複呼叫即為重新部署。
     pub async fn deploy(&self, app_id: &str, spec: DeploySpec<'_>) -> anyhow::Result<String> {
         let project = caloud_core::project_name(app_id);
         let dir = self.app_dir(app_id);
         tokio::fs::create_dir_all(&dir).await?;
-        // Git 來源由呼叫端先以 fetch_git 取得並檢查（避免部署未經檢查的內容）
+        // Info: (20261219 - Luphia) Git 來源由呼叫端先以 fetch_git 取得並檢查（避免部署未經檢查的內容）
         if spec.git.is_none() {
             tokio::fs::write(dir.join("compose.yml"), serde_yaml::to_string(&spec.compose.doc)?).await?;
         }
@@ -131,7 +131,7 @@ impl ComposeRunner {
         match spec.env {
             Some(env) => tokio::fs::write(&env_path, env).await?,
             None if spec.git.is_none() => {
-                // 上傳的 compose 不保留舊的 .env；忽略不存在的情況
+                // Info: (20261219 - Luphia) 上傳的 compose 不保留舊的 .env；忽略不存在的情況
                 let _ = tokio::fs::remove_file(&env_path).await;
             }
             None => {}
@@ -142,7 +142,7 @@ impl ComposeRunner {
         let log = self.deploy_log_path(app_id);
         let mut pull = vec!["pull", "--quiet", "--ignore-buildable"];
         pull.extend(&services);
-        // 拉取失敗留給 up 回報
+        // Info: (20261219 - Luphia) 拉取失敗留給 up 回報
         let _ = self.compose_logged(app_id, spec.git, &pull, &log).await;
         let mut up = vec!["up", "-d", "--remove-orphans", "--wait", "--wait-timeout", "300"];
         if spec.git.is_some() {
@@ -153,19 +153,19 @@ impl ComposeRunner {
         Ok(project)
     }
 
-    /// 部署輸出檔（FR-APP-17、ADR 0036）：每次部署覆寫
+    /// Info: (20261219 - Luphia) 部署輸出檔（FR-APP-17、ADR 0036）：每次部署覆寫
     fn deploy_log_path(&self, app_id: &str) -> PathBuf {
         self.app_dir(app_id).join(DEPLOY_LOG)
     }
 
-    /// 開始一次部署：清空部署輸出並寫入第一行
+    /// Info: (20261219 - Luphia) 開始一次部署：清空部署輸出並寫入第一行
     pub async fn begin_deploy_log(&self, app_id: &str, line: &str) -> anyhow::Result<()> {
         tokio::fs::create_dir_all(self.app_dir(app_id)).await?;
         tokio::fs::write(self.deploy_log_path(app_id), format!("{line}\n")).await?;
         Ok(())
     }
 
-    /// 在部署輸出最後加一行（部署結果）；App 目錄不存在（已刪除）時略過
+    /// Info: (20261219 - Luphia) 在部署輸出最後加一行（部署結果）；App 目錄不存在（已刪除）時略過
     pub async fn append_deploy_log(&self, app_id: &str, line: &str) -> anyhow::Result<()> {
         use tokio::io::AsyncWriteExt;
         let dir = self.app_dir(app_id);
@@ -181,7 +181,7 @@ impl ComposeRunner {
         Ok(())
     }
 
-    /// 最近一次部署輸出的最後 `tail` 行；從未部署時為空字串
+    /// Info: (20261219 - Luphia) 最近一次部署輸出的最後 `tail` 行；從未部署時為空字串
     pub async fn deploy_log(&self, app_id: &str, tail: u32) -> anyhow::Result<String> {
         match tokio::fs::read(self.deploy_log_path(app_id)).await {
             Ok(b) => Ok(tail_lines(&String::from_utf8_lossy(&b), tail as usize, usize::MAX)),
@@ -194,21 +194,21 @@ impl ComposeRunner {
         self.compose(app_id, git, &["stop"]).await.map(|_| ())
     }
 
-    /// 移除容器與網路；`purge_volumes` 為 true 時一併刪除資料
+    /// Info: (20261219 - Luphia) 移除容器與網路；`purge_volumes` 為 true 時一併刪除資料
     pub async fn remove(&self, app_id: &str, git: Option<&GitSource>, purge_volumes: bool) -> anyhow::Result<()> {
         let mut args = vec!["down", "--remove-orphans"];
         if purge_volumes {
             args.push("--volumes");
         }
         self.compose(app_id, git, &args).await?;
-        // App 目錄可能不存在（從未部署）
+        // Info: (20261219 - Luphia) App 目錄可能不存在（從未部署）
         let _ = tokio::fs::remove_dir_all(self.app_dir(app_id)).await;
         Ok(())
     }
 
     pub async fn status(&self, app_id: &str, git: Option<&GitSource>) -> anyhow::Result<Vec<ServiceStatus>> {
         let out = self.compose(app_id, git, &["ps", "--all", "--format", "json"]).await?;
-        // 新版輸出 NDJSON，舊版輸出 JSON 陣列，兩者都接受
+        // Info: (20261219 - Luphia) 新版輸出 NDJSON，舊版輸出 JSON 陣列，兩者都接受
         if let Ok(v) = serde_json::from_str::<Vec<ServiceStatus>>(&out) {
             return Ok(v);
         }
@@ -228,7 +228,7 @@ impl ComposeRunner {
         self.compose(app_id, git, &args).await
     }
 
-    /// FR-APP-19：容器清單與依時間合併的 log（結構化，log 檢視器用）
+    /// Info: (20261219 - Luphia) FR-APP-19：容器清單與依時間合併的 log（結構化，log 檢視器用）
     pub async fn container_logs(
         &self,
         app_id: &str,
@@ -239,7 +239,7 @@ impl ComposeRunner {
         crate::logs::collect(&self.docker_bin, &caloud_core::project_name(app_id), service, tail, since).await
     }
 
-    /// FR-APP-07、FR-APP-16：Caloud 加入的設定（docs/07-security.md §3.4、§3.5）
+    /// Info: (20261219 - Luphia) FR-APP-07、FR-APP-16：Caloud 加入的設定（docs/07-security.md §3.4、§3.5）
     pub fn override_yaml(&self, app_id: &str, spec: &DeploySpec<'_>) -> anyhow::Result<String> {
         let project = caloud_core::project_name(app_id);
         let mut services = Mapping::new();
@@ -251,7 +251,7 @@ impl ComposeRunner {
             let host_network = orig.get("network_mode").and_then(Value::as_str) == Some("host");
             let mut svc = Mapping::new();
 
-            // host 網路的 service 不能加入其他網路；其餘接上 edge 網路並以 <project>-<service> 為 alias
+            // Info: (20261219 - Luphia) host 網路的 service 不能加入其他網路；其餘接上 edge 網路並以 <project>-<service> 為 alias
             if !host_network {
                 let mut edge = Mapping::new();
                 edge.insert(
@@ -267,16 +267,16 @@ impl ComposeRunner {
             labels.insert("io.caloud.app".into(), app_id.into());
             labels.insert("io.caloud.project".into(), project.clone().into());
             svc.insert("labels".into(), Value::Mapping(labels));
-            // 已設定的 restart 一律保留（例如一次性的初始化 service 為 "no"）
+            // Info: (20261219 - Luphia) 已設定的 restart 一律保留（例如一次性的初始化 service 為 "no"）
             if !orig.contains_key("restart") {
                 svc.insert("restart".into(), "unless-stopped".into());
             }
             if !spec.privileged {
-                // 預設資源上限，避免單一 App 拖垮主機（之後可改為依使用者配額）
+                // Info: (20261219 - Luphia) 預設資源上限，避免單一 App 拖垮主機（之後可改為依使用者配額）
                 svc.insert("mem_limit".into(), "1g".into());
                 svc.insert("pids_limit".into(), 512.into());
             }
-            // 特權 App：移除 Caloud 保留的主機連接埠，改由網域轉發；有專屬 IP 時其餘的 port 只綁在該 IP
+            // Info: (20261219 - Luphia) 特權 App：移除 Caloud 保留的主機連接埠，改由網域轉發；有專屬 IP 時其餘的 port 只綁在該 IP
             if let Some(ports) = orig.get("ports").and_then(Value::as_sequence) {
                 let kept: Vec<Value> = ports
                     .iter()
@@ -293,7 +293,7 @@ impl ComposeRunner {
                     );
                 }
             }
-            // host 網路的服務無法由 Docker 限制位址：交給服務自行綁定
+            // Info: (20261219 - Luphia) host 網路的服務無法由 Docker 限制位址：交給服務自行綁定
             if let Some(first) = spec.bind_ips.iter().find(|i| !i.contains(':')).or(spec.bind_ips.first()) {
                 let mut env = Mapping::new();
                 env.insert("CALOUD_BIND_IP".into(), first.clone().into());
@@ -313,16 +313,16 @@ impl ComposeRunner {
         Ok(serde_yaml::to_string(&Value::Mapping(root))?)
     }
 
-    /// 有 compose 檔時帶入檔案；沒有時（從未部署或已刪除）只以專案名稱操作既有容器
+    /// Info: (20261219 - Luphia) 有 compose 檔時帶入檔案；沒有時（從未部署或已刪除）只以專案名稱操作既有容器
     async fn compose(&self, app_id: &str, git: Option<&GitSource>, args: &[&str]) -> anyhow::Result<String> {
         run(&mut self.compose_cmd(app_id, git, args).await).await
     }
 
-    /// 同 `compose`，但 stdout 與 stderr 附加到部署輸出 `log`；失敗時錯誤訊息為輸出的最後幾行（ADR 0036）
+    /// Info: (20261219 - Luphia) 同 `compose`，但 stdout 與 stderr 附加到部署輸出 `log`；失敗時錯誤訊息為輸出的最後幾行（ADR 0036）
     async fn compose_logged(&self, app_id: &str, git: Option<&GitSource>, args: &[&str], log: &Path) -> anyhow::Result<()> {
         let mut cmd = self.compose_cmd(app_id, git, args).await;
         let out = std::fs::OpenOptions::new().create(true).append(true).open(log)?;
-        // 部署任務被中止或逾時（future 被丟棄）時一併結束 docker compose
+        // Info: (20261219 - Luphia) 部署任務被中止或逾時（future 被丟棄）時一併結束 docker compose
         let status = cmd
             .stdin(Stdio::null())
             .stdout(out.try_clone()?)
@@ -365,17 +365,17 @@ impl ComposeRunner {
     }
 }
 
-/// `docker compose` 部署失敗，訊息為部署輸出的最後幾行（已寫在部署輸出中，FR-APP-17）
+/// Info: (20261219 - Luphia) `docker compose` 部署失敗，訊息為部署輸出的最後幾行（已寫在部署輸出中，FR-APP-17）
 #[derive(Debug, thiserror::Error)]
 #[error("{0}")]
 pub struct ComposeFailed(pub String);
 
 const DEPLOY_LOG: &str = "deploy.log";
-/// 部署失敗時錯誤訊息保留的輸出行數與字數（FR-APP-17）
+/// Info: (20261219 - Luphia) 部署失敗時錯誤訊息保留的輸出行數與字數（FR-APP-17）
 const ERROR_LINES: usize = 20;
 const ERROR_CHARS: usize = 2000;
 
-/// 最後 `lines` 行，總長超過 `max_chars` 時從前面截掉
+/// Info: (20261219 - Luphia) 最後 `lines` 行，總長超過 `max_chars` 時從前面截掉
 fn tail_lines(text: &str, lines: usize, max_chars: usize) -> String {
     let all: Vec<&str> = text.trim_end().lines().collect();
     let out = all[all.len().saturating_sub(lines)..].join("\n");
@@ -386,7 +386,7 @@ fn tail_lines(text: &str, lines: usize, max_chars: usize) -> String {
     out.chars().skip(n - max_chars).collect()
 }
 
-/// ports 項目的主機埠；無法判斷（只有容器埠、變數、範圍）時回傳 None
+/// Info: (20261219 - Luphia) ports 項目的主機埠；無法判斷（只有容器埠、變數、範圍）時回傳 None
 fn host_port(p: &Value) -> Option<u16> {
     match p {
         Value::String(s) => {
@@ -408,7 +408,7 @@ fn host_port(p: &Value) -> Option<u16> {
     }
 }
 
-/// 把沒有指定主機位址的 port 改綁到每個專屬 IP；已寫明位址、只有容器埠或含變數的項目不動
+/// Info: (20261219 - Luphia) 把沒有指定主機位址的 port 改綁到每個專屬 IP；已寫明位址、只有容器埠或含變數的項目不動
 fn bind_port(p: &Value, ips: &[String]) -> Vec<Value> {
     if ips.is_empty() {
         return vec![p.clone()];
@@ -459,7 +459,7 @@ mod tests {
         ComposeRunner::new("/tmp".into(), "edge".into(), "docker".into(), "git".into())
     }
 
-    // FR-APP-17：錯誤訊息只取部署輸出的最後幾行
+    // Info: (20261219 - Luphia) FR-APP-17：錯誤訊息只取部署輸出的最後幾行
     #[test]
     fn tail_lines_keeps_last_lines_and_chars() {
         let text = (1..=30).map(|i| format!("line {i}")).collect::<Vec<_>>().join("\n") + "\n";
@@ -470,7 +470,7 @@ mod tests {
         assert_eq!(tail_lines("一二三四", 5, 2), "三四");
     }
 
-    // FR-APP-16：特權 App 移除保留連接埠、保留 restart、host 網路不加入 edge、不設資源上限
+    // Info: (20261219 - Luphia) FR-APP-16：特權 App 移除保留連接埠、保留 restart、host 網路不加入 edge、不設資源上限
     #[test]
     fn privileged_override_strips_reserved_ports() {
         let y = "services:\n  relay:\n    build: .\n    ports: ['80:80', '443:443', '7842:7842/udp']\n  init:\n    build: .\n    restart: 'no'\n  lk:\n    build: .\n    network_mode: host\n";
@@ -506,7 +506,7 @@ mod tests {
         assert!(relay.get("mem_limit").is_none());
     }
 
-    // FR-APP-07：一般 App 維持原本的隔離與上限
+    // Info: (20261219 - Luphia) FR-APP-07：一般 App 維持原本的隔離與上限
     #[test]
     fn regular_override_keeps_limits() {
         let c = crate::validate("services: {web: {image: nginx}}").unwrap();
@@ -525,7 +525,7 @@ mod tests {
         assert!(v["services"]["web"]["networks"].get("edge").is_some());
     }
 
-    // FR-OPS-17：有專屬 IP 時主機 port 只綁在該 IP，host 網路的服務取得 CALOUD_BIND_IP
+    // Info: (20261219 - Luphia) FR-OPS-17：有專屬 IP 時主機 port 只綁在該 IP，host 網路的服務取得 CALOUD_BIND_IP
     #[test]
     fn dedicated_ips_bind_host_ports() {
         let y = "services:\n  relay:\n    build: .\n    ports: ['80:80', '7842:7842/udp', '127.0.0.1:9000:9000', '3000', {target: 5349, published: 5349}]\n  lk:\n    build: .\n    network_mode: host\n";

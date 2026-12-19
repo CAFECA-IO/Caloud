@@ -18,10 +18,10 @@ pub async fn connect(data_dir: &Path) -> anyhow::Result<Db> {
     Ok(pool)
 }
 
-/// FR-AUTH-03／04：登入成功後建立或更新使用者（ADR 0004）。
+/// Info: (20261219 - Luphia) FR-AUTH-03／04：登入成功後建立或更新使用者（ADR 0004）。
 ///
-/// **第一位登入者即為 super admin**：角色在單一 INSERT 陳述式內以子查詢決定，
-/// SQLite 一次只允許一個寫入者，因此兩人同時登入也只會有一位拿到 super_admin。
+/// Info: (20261219 - Luphia) **第一位登入者即為 super admin**：角色在單一 INSERT 陳述式內以子查詢決定，
+/// Info: (20261219 - Luphia) SQLite 一次只允許一個寫入者，因此兩人同時登入也只會有一位拿到 super_admin。
 pub async fn upsert_login(db: &Db, account: &str, handle: Option<&str>, default_role: Role) -> anyhow::Result<User> {
     let now = crate::now();
     let user: User = sqlx::query_as(
@@ -43,7 +43,7 @@ pub async fn upsert_login(db: &Db, account: &str, handle: Option<&str>, default_
     Ok(user)
 }
 
-/// 目前所有可用路由（已驗證網域 + 綁定到 running 的 App）
+/// Info: (20261219 - Luphia) 目前所有可用路由（已驗證網域 + 綁定到 running 的 App）
 pub async fn load_routes(db: &Db) -> anyhow::Result<Vec<Route>> {
     #[derive(sqlx::FromRow)]
     struct Row {
@@ -65,7 +65,7 @@ pub async fn load_routes(db: &Db) -> anyhow::Result<Vec<Route>> {
     Ok(rows
         .into_iter()
         .map(|r| {
-            // FR-DOM-10：host 網路 service 以主機轉發；其餘使用 edge 網路 alias
+            // Info: (20261219 - Luphia) FR-DOM-10：host 網路 service 以主機轉發；其餘使用 edge 網路 alias
             let host = r.target_host.unwrap_or_else(|| crate::model_upstream_host(&r.app_id, &r.service));
             Route {
                 upstream: format!("http://{host}:{}", r.port),
@@ -73,7 +73,7 @@ pub async fn load_routes(db: &Db) -> anyhow::Result<Vec<Route>> {
                     .then(|| r.tls_port.map(|p| format!("{host}:{p}")))
                     .flatten(),
                 hostname: r.hostname,
-                // 單機 App 直接在控制面主機上
+                // Info: (20261219 - Luphia) 單機 App 直接在控制面主機上
                 node: None,
                 commit: None,
                 paused: false,
@@ -87,9 +87,9 @@ pub async fn load_routes(db: &Db) -> anyhow::Result<Vec<Route>> {
         .collect())
 }
 
-/// FR-DOM-14：用戶主機名稱 → 專案環境的服務（ADR 0038）。
+/// Info: (20261219 - Luphia) FR-DOM-14：用戶主機名稱 → 專案環境的服務（ADR 0038）。
 ///
-/// 條件：托管網域已驗證、擁有者未停用、不在封鎖清單、環境在運作（或暫停、休眠）且服務有固定 IP。
+/// Info: (20261219 - Luphia) 條件：托管網域已驗證、擁有者未停用、不在封鎖清單、環境在運作（或暫停、休眠）且服務有固定 IP。
 async fn load_user_routes(db: &Db) -> anyhow::Result<Vec<Route>> {
     #[derive(sqlx::FromRow)]
     struct Row {
@@ -127,7 +127,7 @@ async fn load_user_routes(db: &Db) -> anyhow::Result<Vec<Route>> {
     Ok(rows
         .into_iter()
         .filter_map(|r| {
-            // ADR 0039：搬移中還沒有服務 IP，只保留路由讓 Edge 回 503
+            // Info: (20261219 - Luphia) ADR 0039：搬移中還沒有服務 IP，只保留路由讓 Edge 回 503
             let ip = match r.service.as_deref() {
                 _ if r.moving => String::new(),
                 Some(svc) if svc != r.public_service => service_ip(&r.services, svc)?,
@@ -151,12 +151,12 @@ async fn load_user_routes(db: &Db) -> anyhow::Result<Vec<Route>> {
         .collect())
 }
 
-/// 遷移中才帶進度（FR-OPS-24）；格式錯誤視為沒有估計時間
+/// Info: (20261219 - Luphia) 遷移中才帶進度（FR-OPS-24）；格式錯誤視為沒有估計時間
 fn progress(moving: bool, json: Option<&str>) -> Option<crate::model::MoveProgress> {
     json.filter(|_| moving).and_then(|j| serde_json::from_str(j).ok())
 }
 
-/// `environments.services`（`[{name, ip}]`）中某個服務的固定 IP
+/// Info: (20261219 - Luphia) `environments.services`（`[{name, ip}]`）中某個服務的固定 IP
 fn service_ip(services: &str, name: &str) -> Option<String> {
     let list: Vec<serde_json::Value> = serde_json::from_str(services).ok()?;
     list.iter()
@@ -166,12 +166,12 @@ fn service_ip(services: &str, name: &str) -> Option<String> {
         .map(str::to_string)
 }
 
-/// FR-OPS-13：running 的平臺環境經所在節點的通道轉發到對外服務的固定 IP（ADR 0015）
+/// Info: (20261219 - Luphia) FR-OPS-13：running 的平臺環境經所在節點的通道轉發到對外服務的固定 IP（ADR 0015）
 async fn load_env_routes(db: &Db) -> anyhow::Result<Vec<Route>> {
-    // ADR 0023：專案環境帶執行中的 commit（專案可關閉）
-    // ADR 0026：暫停中的環境保留路由（憑證續期），Edge 回 503
-    // ADR 0032：休眠中的 staging 也保留路由，Edge 先喚醒
-    // ADR 0039：搬移中（moving 且 deploying）還沒有服務 IP，保留路由讓 Edge 回 503
+    // Info: (20261219 - Luphia) ADR 0023：專案環境帶執行中的 commit（專案可關閉）
+    // Info: (20261219 - Luphia) ADR 0026：暫停中的環境保留路由（憑證續期），Edge 回 503
+    // Info: (20261219 - Luphia) ADR 0032：休眠中的 staging 也保留路由，Edge 先喚醒
+    // Info: (20261219 - Luphia) ADR 0039：搬移中（moving 且 deploying）還沒有服務 IP，保留路由讓 Edge 回 503
     #[derive(sqlx::FromRow)]
     struct Row {
         hostname: String,
@@ -208,10 +208,10 @@ async fn load_env_routes(db: &Db) -> anyhow::Result<Vec<Route>> {
         .collect())
 }
 
-/// FR-OPS-18：每個專屬 IP 只服務哪些主機名稱（ADR 0037）。
+/// Info: (20261219 - Luphia) FR-OPS-18：每個專屬 IP 只服務哪些主機名稱（ADR 0037）。
 ///
-/// 分配對象為系統服務 → 綁到該 App 的已驗證網域；環境 → 平臺子網域與指到它的用戶主機名稱；單一網域 → 該主機名稱。
-/// 還沒分配的專屬 IP 回傳空清單（不服務任何網域）。
+/// Info: (20261219 - Luphia) 分配對象為系統服務 → 綁到該 App 的已驗證網域；環境 → 平臺子網域與指到它的用戶主機名稱；單一網域 → 該主機名稱。
+/// Info: (20261219 - Luphia) 還沒分配的專屬 IP 回傳空清單（不服務任何網域）。
 pub async fn load_ip_rules(db: &Db) -> anyhow::Result<Vec<(String, Vec<String>)>> {
     let ips: Vec<(String, Option<String>, Option<String>)> = sqlx::query_as(
         "SELECT i.address, a.target_kind, a.target FROM ip_addresses i LEFT JOIN ip_assignments a ON a.address = i.address \
@@ -247,10 +247,10 @@ pub async fn load_ip_rules(db: &Db) -> anyhow::Result<Vec<(String, Vec<String>)>
     Ok(out)
 }
 
-/// FR-OPS-18：專屬 IP 的 TCP port 轉發表（ADR 0041）。
+/// Info: (20261219 - Luphia) FR-OPS-18：專屬 IP 的 TCP port 轉發表（ADR 0041）。
 ///
-/// 目標依分配對象決定：環境 → 服務在環境網段的固定 IP，經所在節點的通道；系統服務 → Docker 網路別名。
-/// 環境不在執行中或找不到服務時 `target` 為 None：位址照樣監聽，連線進來直接關閉。
+/// Info: (20261219 - Luphia) 目標依分配對象決定：環境 → 服務在環境網段的固定 IP，經所在節點的通道；系統服務 → Docker 網路別名。
+/// Info: (20261219 - Luphia) 環境不在執行中或找不到服務時 `target` 為 None：位址照樣監聽，連線進來直接關閉。
 pub async fn load_ip_forwards(db: &Db) -> anyhow::Result<Vec<crate::model::IpForward>> {
     #[derive(sqlx::FromRow)]
     struct Row {
@@ -307,7 +307,7 @@ pub async fn load_ip_forwards(db: &Db) -> anyhow::Result<Vec<crate::model::IpFor
     Ok(out)
 }
 
-/// FR-AUD-01
+/// Info: (20261219 - Luphia) FR-AUD-01
 pub async fn audit(db: &Db, account: Option<&str>, action: &str, target: Option<&str>, detail: Option<&str>) {
     let r = sqlx::query("INSERT INTO audit_log (account, action, target, detail, at) VALUES (?, ?, ?, ?, ?)")
         .bind(account)
@@ -322,8 +322,8 @@ pub async fn audit(db: &Db, account: Option<&str>, action: &str, target: Option<
     }
 }
 
-/// FR-OPS-04：把超過 `OFFLINE_AFTER_SECS` 沒有心跳的 active 節點標為離線，回傳筆數。
-/// 排空中的節點維持 `draining`，以免重連後又開始接工作。
+/// Info: (20261219 - Luphia) FR-OPS-04：把超過 `OFFLINE_AFTER_SECS` 沒有心跳的 active 節點標為離線，回傳筆數。
+/// Info: (20261219 - Luphia) 排空中的節點維持 `draining`，以免重連後又開始接工作。
 pub async fn mark_offline_nodes(db: &Db, now: i64) -> sqlx::Result<u64> {
     let r = sqlx::query("UPDATE nodes SET status = 'offline' WHERE status = 'active' AND last_seen < ?")
         .bind(now - crate::agent::OFFLINE_AFTER_SECS)
@@ -336,7 +336,7 @@ pub async fn mark_offline_nodes(db: &Db, now: i64) -> sqlx::Result<u64> {
 mod tests {
     use super::*;
 
-    // FR-AUTH-03
+    // Info: (20261219 - Luphia) FR-AUTH-03
     #[tokio::test]
     async fn first_login_becomes_super_admin() {
         let dir = std::env::temp_dir().join(format!("caloud-test-{}", uuid::Uuid::new_v4()));

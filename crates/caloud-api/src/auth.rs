@@ -18,7 +18,7 @@ pub(crate) fn hash_token(t: &str) -> String {
     hex::encode(keccak256(t.as_bytes()))
 }
 
-/// 前端初始化 CafecaConnect 用；`first_user`：還沒有任何使用者（ADR 0024 登入頁說明）
+/// Info: (20261219 - Luphia) 前端初始化 CafecaConnect 用；`first_user`：還沒有任何使用者（ADR 0024 登入頁說明）
 pub async fn config(State(s): State<AppState>) -> Json<Value> {
     let users: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM users").fetch_one(&s.db).await.unwrap_or(1);
     Json(json!({ "wallet": s.verifier.wallet(), "domain": s.cfg.public_origin, "first_user": users == 0 }))
@@ -43,7 +43,7 @@ pub async fn login(State(s): State<AppState>, jar: CookieJar, Json(res): Json<Si
     Ok((jar, Json(user)))
 }
 
-/// 驗證錢包回傳的登入結果並建立 session；`/api/auth/login` 與 QR 登入共用（ADR 0030）
+/// Info: (20261219 - Luphia) 驗證錢包回傳的登入結果並建立 session；`/api/auth/login` 與 QR 登入共用（ADR 0030）
 async fn complete_login(s: &AppState, jar: CookieJar, res: &SignInResponse, via: &str) -> ApiResult<(CookieJar, User)> {
     if let Some(e) = &res.error {
         return Err(ApiError::BadRequest(format!("錢包回傳錯誤：{e}")));
@@ -53,7 +53,7 @@ async fn complete_login(s: &AppState, jar: CookieJar, res: &SignInResponse, via:
         .as_ref()
         .map(|m| m.nonce.clone())
         .ok_or_else(|| ApiError::BadRequest("缺少 message".into()))?;
-    // FR-AUTH-02：不論成功與否都作廢，一個 nonce 只能用一次
+    // Info: (20261219 - Luphia) FR-AUTH-02：不論成功與否都作廢，一個 nonce 只能用一次
     let valid: Option<i64> = sqlx::query_scalar("DELETE FROM login_nonces WHERE nonce = ? RETURNING expires_at")
         .bind(&nonce)
         .fetch_optional(&s.db)
@@ -67,19 +67,19 @@ async fn complete_login(s: &AppState, jar: CookieJar, res: &SignInResponse, via:
         .verify(res, &s.cfg.public_origin, &nonce, now() as u64)
         .await
         .map_err(|e| match e {
-            // M7-36：CAFECA 服務無法使用時回 503
+            // Info: (20261219 - Luphia) M7-36：CAFECA 服務無法使用時回 503
             caloud_auth::AuthError::Unavailable(_) => ApiError::Unavailable(e.to_string()),
             e => ApiError::BadRequest(e.to_string()),
         })?;
 
-    // FR-AUTH-03／04：第一位登入者為 super_admin，其餘為預設角色
+    // Info: (20261219 - Luphia) FR-AUTH-03／04：第一位登入者為 super_admin，其餘為預設角色
     let default_role = Role::parse(&s.cfg.default_role).unwrap_or(Role::Pending);
     let user = caloud_core::db::upsert_login(&s.db, &v.account, v.handle.as_deref(), default_role).await?;
     if user.role == "disabled" {
         return Err(ApiError::Forbidden);
     }
 
-    // FR-AUTH-05：DB 只存 token 雜湊
+    // Info: (20261219 - Luphia) FR-AUTH-05：DB 只存 token 雜湊
     let token = caloud_auth::new_token();
     sqlx::query("INSERT INTO sessions (token_hash, account, created_at, expires_at) VALUES (?, ?, ?, ?)")
         .bind(hash_token(&token))
@@ -105,12 +105,12 @@ async fn complete_login(s: &AppState, jar: CookieJar, res: &SignInResponse, via:
     Ok((jar.add(cookie), user))
 }
 
-// ───────────── 跨裝置 QR 登入（FR-AUTH-09，ADR 0030） ─────────────
+// Info: (20261219 - Luphia) ───────────── 跨裝置 QR 登入（FR-AUTH-09，ADR 0030） ─────────────
 
 const RELAY_COOKIE: &str = "caloud_relay";
 const RELAY_PATH: &str = "/api/auth/relay";
 const RELAY_TTL: i64 = 10 * 60;
-/// 錢包回傳本文上限
+/// Info: (20261219 - Luphia) 錢包回傳本文上限
 pub const RELAY_BODY_MAX: usize = 16 * 1024;
 
 #[derive(sqlx::FromRow)]
@@ -130,7 +130,7 @@ async fn relay(s: &AppState, id: &str) -> ApiResult<Relay> {
         .ok_or(ApiError::NotFound)
 }
 
-/// 只有發起的瀏覽器（帶 `caloud_relay` cookie）可以操作
+/// Info: (20261219 - Luphia) 只有發起的瀏覽器（帶 `caloud_relay` cookie）可以操作
 async fn own_relay(s: &AppState, jar: &CookieJar, id: &str) -> ApiResult<Relay> {
     let r = relay(s, id).await?;
     let secret = jar.get(RELAY_COOKIE).ok_or(ApiError::Forbidden)?;
@@ -139,7 +139,7 @@ async fn own_relay(s: &AppState, jar: &CookieJar, id: &str) -> ApiResult<Relay> 
         .ok_or(ApiError::Forbidden)
 }
 
-/// `POST /api/auth/relay`
+/// Info: (20261219 - Luphia) `POST /api/auth/relay`
 pub async fn relay_start(State(s): State<AppState>, jar: CookieJar) -> ApiResult<(CookieJar, Json<Value>)> {
     let t = now();
     sqlx::query("DELETE FROM login_relays WHERE expires_at < ?")
@@ -189,7 +189,7 @@ pub struct LinkInput {
     link: String,
 }
 
-/// `PUT /api/auth/relay/{id}/link`：只接受錢包的登入連結
+/// Info: (20261219 - Luphia) `PUT /api/auth/relay/{id}/link`：只接受錢包的登入連結
 pub async fn relay_link(
     State(s): State<AppState>,
     jar: CookieJar,
@@ -209,7 +209,7 @@ pub async fn relay_link(
     Ok(axum::http::StatusCode::NO_CONTENT)
 }
 
-/// `GET /api/auth/relay/{id}/go`：QR 的短網址，導向錢包
+/// Info: (20261219 - Luphia) `GET /api/auth/relay/{id}/go`：QR 的短網址，導向錢包
 pub async fn relay_go(State(s): State<AppState>, axum::extract::Path(id): axum::extract::Path<String>) -> axum::response::Response {
     use axum::response::IntoResponse;
     match relay(&s, &id).await.ok().and_then(|r| r.link) {
@@ -225,7 +225,7 @@ pub async fn relay_go(State(s): State<AppState>, axum::extract::Path(id): axum::
     }
 }
 
-/// `POST /api/auth/relay/callback`：錢包以 text/plain 送出；一律 204
+/// Info: (20261219 - Luphia) `POST /api/auth/relay/callback`：錢包以 text/plain 送出；一律 204
 pub async fn relay_callback(State(s): State<AppState>, body: axum::body::Bytes) -> axum::http::StatusCode {
     let ok = axum::http::StatusCode::NO_CONTENT;
     if body.len() > RELAY_BODY_MAX {
@@ -247,7 +247,7 @@ pub async fn relay_callback(State(s): State<AppState>, body: axum::body::Bytes) 
     ok
 }
 
-/// `POST /api/auth/relay/{id}/poll`
+/// Info: (20261219 - Luphia) `POST /api/auth/relay/{id}/poll`
 pub async fn relay_poll(
     State(s): State<AppState>,
     jar: CookieJar,
@@ -271,7 +271,7 @@ fn time_dur(secs: i64) -> time::Duration {
     time::Duration::seconds(secs)
 }
 
-/// FR-AUTH-06
+/// Info: (20261219 - Luphia) FR-AUTH-06
 pub async fn logout(State(s): State<AppState>, jar: CookieJar) -> ApiResult<CookieJar> {
     if let Some(c) = jar.get(COOKIE) {
         sqlx::query("DELETE FROM sessions WHERE token_hash = ?")
@@ -286,11 +286,11 @@ pub async fn me(user: CurrentUser) -> Json<User> {
     Json(user.0)
 }
 
-/// 已登入的使用者與操作來源：`web`（session cookie）或 `mcp:<權杖名稱>`（API 權杖）
+/// Info: (20261219 - Luphia) 已登入的使用者與操作來源：`web`（session cookie）或 `mcp:<權杖名稱>`（API 權杖）
 pub struct CurrentUser(pub User, pub String);
 
 impl CurrentUser {
-    /// FR-MCP-07、FR-OPS-01：稽核細節一律附上來源（`via=web`、`via=mcp:<權杖名稱>`；GitHub 觸發者為 `via=github`）
+    /// Info: (20261219 - Luphia) FR-MCP-07、FR-OPS-01：稽核細節一律附上來源（`via=web`、`via=mcp:<權杖名稱>`；GitHub 觸發者為 `via=github`）
     pub fn audit_detail(&self, extra: Option<&str>) -> Option<String> {
         Some(match extra {
             Some(x) => format!("via={}; {x}", self.1),
@@ -306,13 +306,13 @@ impl CurrentUser {
     pub fn require_admin(&self) -> ApiResult<()> {
         self.role().is_admin().then_some(()).ok_or(ApiError::Forbidden)
     }
-    /// 資源擁有者或 admin
+    /// Info: (20261219 - Luphia) 資源擁有者或 admin
     pub fn can_manage(&self, owner: &str) -> bool {
         self.0.account == owner || self.role().is_admin()
     }
 }
 
-/// 由 session cookie 取得使用者（含 pending）與 session 的雜湊；OAuth 授權頁用（ADR 0046）
+/// Info: (20261219 - Luphia) 由 session cookie 取得使用者（含 pending）與 session 的雜湊；OAuth 授權頁用（ADR 0046）
 pub(crate) async fn session_user(s: &AppState, headers: &axum::http::HeaderMap) -> Option<(User, String)> {
     let jar = CookieJar::from_headers(headers);
     let hash = hash_token(jar.get(COOKIE)?.value());

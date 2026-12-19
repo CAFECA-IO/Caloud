@@ -1,10 +1,10 @@
-//! 最小部署流程（FR-ENV-12，[ADR 0018](../../../../docs/adr/0018-minimal-deploy.md)）：
-//! 確認後部署到 production 環境、回報階段與 log、健康檢查後開放網址。
+//! Info: (20261219 - Luphia) 最小部署流程（FR-ENV-12，[ADR 0018](../../../../docs/adr/0018-minimal-deploy.md)）：
+//! Info: (20261219 - Luphia) 確認後部署到 production 環境、回報階段與 log、健康檢查後開放網址。
 //!
-//! - 每個專案一個 production 環境：8 碼子網域，之後固定不變；
-//! - 部署的 compose 是確認的版本；最新解析的 compose 與確認時相同，就部署最新的 commit，
-//!   否則部署確認時的 commit，並提示「設定有變動，請重新確認」；
-//! - 私有儲存庫附 installation token（只在 `Deploy` 訊息中）。
+//! Info: (20261219 - Luphia) - 每個專案一個 production 環境：8 碼子網域，之後固定不變；
+//! Info: (20261219 - Luphia) - 部署的 compose 是確認的版本；最新解析的 compose 與確認時相同，就部署最新的 commit，
+//! Info: (20261219 - Luphia)   否則部署確認時的 commit，並提示「設定有變動，請重新確認」；
+//! Info: (20261219 - Luphia) - 私有儲存庫附 installation token（只在 `Deploy` 訊息中）。
 use super::environments::{self as envs, Environment};
 use super::projects::owned;
 use crate::error::{ApiError, ApiResult};
@@ -20,7 +20,7 @@ use serde_json::{json, Value};
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-/// 專案頁顯示的 log 行數
+/// Info: (20261219 - Luphia) 專案頁顯示的 log 行數
 pub(crate) const SHOW_LOGS: i64 = 300;
 
 fn conflict(m: impl Into<String>) -> ApiError {
@@ -47,7 +47,7 @@ fn parse(a: &AnalysisRow) -> ApiResult<Analysis> {
     serde_json::from_str(&a.result).map_err(|e| ApiError::Internal(e.into()))
 }
 
-/// 要部署（或驗證）的內容
+/// Info: (20261219 - Luphia) 要部署（或驗證）的內容
 #[derive(Clone)]
 pub(crate) struct Target {
     pub compose: String,
@@ -55,31 +55,31 @@ pub(crate) struct Target {
     pub public_service: String,
     pub public_port: i64,
     pub commit: String,
-    /// 最新解析的設定與確認時不同
+    /// Info: (20261219 - Luphia) 最新解析的設定與確認時不同
     pub pending_changes: bool,
-    /// 確認的解析 ID（ADR 0020）
+    /// Info: (20261219 - Luphia) 確認的解析 ID（ADR 0020）
     pub analysis: String,
-    /// 設定指紋（部署關卡與自動部署比對，ADR 0024）
+    /// Info: (20261219 - Luphia) 設定指紋（部署關卡與自動部署比對，ADR 0024）
     pub settings: String,
-    /// 驗證計畫（ADR 0020）
+    /// Info: (20261219 - Luphia) 驗證計畫（ADR 0020）
     pub verify: caloud_analyzer::VerifyPlan,
-    /// GPU 服務的顯示記憶體需求（ADR 0022、ADR 0047）；空＝沒有 GPU 服務
+    /// Info: (20261219 - Luphia) GPU 服務的顯示記憶體需求（ADR 0022、ADR 0047）；空＝沒有 GPU 服務
     pub gpu: Vec<caloud_core::placement::GpuNeed>,
-    /// 各服務的資源上限與排程預留量（ADR 0025）
+    /// Info: (20261219 - Luphia) 各服務的資源上限與排程預留量（ADR 0025）
     pub limits: Vec<caloud_core::agent::ServiceLimit>,
     pub need: caloud_core::placement::Resources,
-    /// 帶資料遷移（ADR 0049）：compose 已改用搬過來的建置映像，不取得原始碼、不建置、不跑發布前任務
+    /// Info: (20261219 - Luphia) 帶資料遷移（ADR 0049）：compose 已改用搬過來的建置映像，不取得原始碼、不建置、不跑發布前任務
     pub migrate: bool,
-    /// 同上：原本從儲存庫建置的服務（注入變數用）
+    /// Info: (20261219 - Luphia) 同上：原本從儲存庫建置的服務（注入變數用）
     pub prebuilt: Vec<String>,
-    /// 擁有者已確認遷移（FR-ENV-24，ADR 0053）：原節點放不下、volume 合計 1 GB 以上時才需要
+    /// Info: (20261219 - Luphia) 擁有者已確認遷移（FR-ENV-24，ADR 0053）：原節點放不下、volume 合計 1 GB 以上時才需要
     pub confirm_migration: bool,
-    /// 這次部署接在自動遷移之後（FR-ENV-24）：新節點仍放不下時回錯誤，不再遷移
+    /// Info: (20261219 - Luphia) 這次部署接在自動遷移之後（FR-ENV-24）：新節點仍放不下時回錯誤，不再遷移
     pub migrated: bool,
 }
 
-/// 設定指紋（ADR 0024）：有效 compose（編輯過的優先）、compose 目錄、對外服務。
-/// 部署與驗證只依這三項建置與啟動；指紋相同即同一份設定。
+/// Info: (20261219 - Luphia) 設定指紋（ADR 0024）：有效 compose（編輯過的優先）、compose 目錄、對外服務。
+/// Info: (20261219 - Luphia) 部署與驗證只依這三項建置與啟動；指紋相同即同一份設定。
 pub(crate) fn settings_key(a: &AnalysisRow) -> Option<String> {
     let r: Analysis = serde_json::from_str(&a.result).ok()?;
     let compose = a.compose.clone().or(r.compose)?;
@@ -89,7 +89,7 @@ pub(crate) fn settings_key(a: &AnalysisRow) -> Option<String> {
     ))
 }
 
-/// 改動一筆解析的確認內容前，先把引用它、還沒有記錄設定指紋的驗證固定下來（ADR 0024）
+/// Info: (20261219 - Luphia) 改動一筆解析的確認內容前，先把引用它、還沒有記錄設定指紋的驗證固定下來（ADR 0024）
 pub(crate) async fn freeze_settings(s: &AppState, a: &AnalysisRow) -> ApiResult<()> {
     if let Some(key) = settings_key(a) {
         sqlx::query("UPDATE verifications SET settings = ? WHERE analysis = ? AND settings IS NULL")
@@ -101,7 +101,7 @@ pub(crate) async fn freeze_settings(s: &AppState, a: &AnalysisRow) -> ApiResult<
     Ok(())
 }
 
-/// 確認的解析
+/// Info: (20261219 - Luphia) 確認的解析
 pub(crate) async fn confirmed(s: &AppState, p: &Project) -> ApiResult<AnalysisRow> {
     let cid = p
         .confirmed_analysis
@@ -110,7 +110,7 @@ pub(crate) async fn confirmed(s: &AppState, p: &Project) -> ApiResult<AnalysisRo
     analysis(s, cid).await?.ok_or_else(|| conflict("請先確認解析結果再部署。"))
 }
 
-/// 最新解析產生的設定與確認時相同（compose 與 compose 目錄）
+/// Info: (20261219 - Luphia) 最新解析產生的設定與確認時相同（compose 與 compose 目錄）
 fn same_generated(a: &Analysis, b: &Analysis) -> bool {
     a.compose.is_some() && a.compose == b.compose && a.compose_dir == b.compose_dir
 }
@@ -131,7 +131,7 @@ pub(crate) async fn target(s: &AppState, p: &Project) -> ApiResult<Target> {
     target_for(p, &c, commit, pending_changes)
 }
 
-/// 確認的有效 compose（通過平臺政策）；沒有確認時為 None
+/// Info: (20261219 - Luphia) 確認的有效 compose（通過平臺政策）；沒有確認時為 None
 pub(crate) async fn confirmed_compose(s: &AppState, p: &Project) -> ApiResult<Option<caloud_orchestrator::ValidatedCompose>> {
     let Some(cid) = p.confirmed_analysis.as_deref() else {
         return Ok(None);
@@ -145,7 +145,7 @@ pub(crate) async fn confirmed_compose(s: &AppState, p: &Project) -> ApiResult<Op
         .and_then(|y| validate_with(&y, Policy::platform(depth)).ok()))
 }
 
-/// 以一筆（已確認的）解析與指定 commit 組成部署內容（ADR 0024：部署指定版本）
+/// Info: (20261219 - Luphia) 以一筆（已確認的）解析與指定 commit 組成部署內容（ADR 0024：部署指定版本）
 pub(crate) fn target_for(p: &Project, c: &AnalysisRow, commit: String, pending_changes: bool) -> ApiResult<Target> {
     let ca = parse(c)?;
     let compose = c
@@ -166,7 +166,7 @@ pub(crate) fn target_for(p: &Project, c: &AnalysisRow, commit: String, pending_c
                 "對外服務 `{public_service}` 沒有偵測到連接埠，請在 compose 加上 expose 後重新解析。"
             ))
         })?;
-    // ADR 0025：依專案上限決定各服務資源
+    // Info: (20261219 - Luphia) ADR 0025：依專案上限決定各服務資源
     let resolved = super::limits::resolve(&v, p.memory_limit_mb, p.cpu_limit).map_err(conflict)?;
     Ok(Target {
         need: super::limits::need(&resolved),
@@ -192,7 +192,7 @@ pub(crate) async fn production(s: &AppState, project: &str) -> ApiResult<Option<
     env_of(s, project, EnvKind::Production).await
 }
 
-/// 專案某種環境（production／staging，ADR 0032）
+/// Info: (20261219 - Luphia) 專案某種環境（production／staging，ADR 0032）
 pub(crate) async fn env_of(s: &AppState, project: &str, kind: EnvKind) -> ApiResult<Option<Environment>> {
     let sub: Option<String> = sqlx::query_scalar("SELECT subdomain FROM environments WHERE project = ? AND kind = ?")
         .bind(project)
@@ -205,10 +205,10 @@ pub(crate) async fn env_of(s: &AppState, project: &str, kind: EnvKind) -> ApiRes
     }
 }
 
-/// 超過這個時間沒有進展，視為中斷（agent 重啟等），可以重新部署
+/// Info: (20261219 - Luphia) 超過這個時間沒有進展，視為中斷（agent 重啟等），可以重新部署
 const STALE_SECS: i64 = 40 * 60;
 
-/// 部署進行中：在某個階段、尚未失敗且仍有進展
+/// Info: (20261219 - Luphia) 部署進行中：在某個階段、尚未失敗且仍有進展
 pub(crate) fn in_progress(e: &Environment) -> bool {
     e.error.is_none()
         && now() - e.updated_at < STALE_SECS
@@ -216,14 +216,14 @@ pub(crate) fn in_progress(e: &Environment) -> bool {
         && matches!(e.stage.as_deref(), Some("fetch" | "build" | "release" | "start" | "health"))
 }
 
-/// 專案已暫停或恢復中（ADR 0026）
+/// Info: (20261219 - Luphia) 專案已暫停或恢復中（ADR 0026）
 pub(crate) fn paused(e: &Environment) -> bool {
     matches!(e.status.as_str(), "paused" | "resuming")
 }
 
 const PAUSED: &str = "專案已暫停，請先恢復。";
 
-/// 暫停中的專案不能部署（ADR 0026）
+/// Info: (20261219 - Luphia) 暫停中的專案不能部署（ADR 0026）
 pub(crate) async fn ensure_not_paused(s: &AppState, project: &str) -> ApiResult<()> {
     match production(s, project).await? {
         Some(e) if paused(&e) => Err(conflict(PAUSED)),
@@ -231,7 +231,7 @@ pub(crate) async fn ensure_not_paused(s: &AppState, project: &str) -> ApiResult<
     }
 }
 
-/// `POST /api/projects/{id}/pause`（ADR 0026）：停止容器，保留 volume、子網域與預留量
+/// Info: (20261219 - Luphia) `POST /api/projects/{id}/pause`（ADR 0026）：停止容器，保留 volume、子網域與預留量
 pub async fn pause(s: &AppState, me: &CurrentUser, id: &str) -> ApiResult<Value> {
     let p = owned(s, me, id).await?;
     let e = production(s, &p.id).await?.ok_or_else(|| conflict("專案還沒有部署。"))?;
@@ -268,7 +268,7 @@ pub async fn pause(s: &AppState, me: &CurrentUser, id: &str) -> ApiResult<Value>
     Ok(deployment(s, &p).await?.unwrap_or(Value::Null))
 }
 
-/// `POST /api/projects/{id}/resume`（ADR 0026）：以原容器啟動
+/// Info: (20261219 - Luphia) `POST /api/projects/{id}/resume`（ADR 0026）：以原容器啟動
 pub async fn resume(s: &AppState, me: &CurrentUser, id: &str) -> ApiResult<Value> {
     let p = owned(s, me, id).await?;
     let e = production(s, &p.id).await?.ok_or_else(|| conflict("專案還沒有部署。"))?;
@@ -300,8 +300,8 @@ pub async fn resume(s: &AppState, me: &CurrentUser, id: &str) -> ApiResult<Value
     Ok(deployment(s, &p).await?.unwrap_or(Value::Null))
 }
 
-/// 平臺變數（ADR 0023）：App 可讀的版本資訊
-/// `host`：環境的主要主機名稱（ADR 0045）
+/// Info: (20261219 - Luphia) 平臺變數（ADR 0023）：App 可讀的版本資訊
+/// Info: (20261219 - Luphia) `host`：環境的主要主機名稱（ADR 0045）
 pub(crate) fn platform_vars(commit: &str, branch: &str, kind: &str, host: &str) -> Vec<PlatformVar> {
     let at = time::OffsetDateTime::now_utc()
         .format(&time::format_description::well_known::Rfc3339)
@@ -320,29 +320,29 @@ pub(crate) fn platform_vars(commit: &str, branch: &str, kind: &str, host: &str) 
     .collect()
 }
 
-/// 平臺映像 `caloud-env/<env>/<service>:<commit 前 12 碼>` 的 commit；現成映像為 None
+/// Info: (20261219 - Luphia) 平臺映像 `caloud-env/<env>/<service>:<commit 前 12 碼>` 的 commit；現成映像為 None
 pub(crate) fn image_commit(image: &str) -> Option<String> {
     let rest = image.strip_prefix("caloud-env/")?;
     let (_, tag) = rest.rsplit_once(':')?;
     (!tag.is_empty() && tag.len() <= 40 && tag.bytes().all(|b| b.is_ascii_hexdigit())).then(|| tag.to_string())
 }
 
-/// `POST /api/projects/{id}/deploy` 的選項
+/// Info: (20261219 - Luphia) `POST /api/projects/{id}/deploy` 的選項
 #[derive(Debug, Default, serde::Deserialize)]
 pub struct DeployInput {
-    /// admin+：略過驗證（ADR 0020）
+    /// Info: (20261219 - Luphia) admin+：略過驗證（ADR 0020）
     #[serde(default)]
     pub force: bool,
-    /// 部署指定版本（ADR 0024）：已通過驗證或曾成功上線的 commit
+    /// Info: (20261219 - Luphia) 部署指定版本（ADR 0024）：已通過驗證或曾成功上線的 commit
     #[serde(default)]
     pub commit: Option<String>,
-    /// 原節點放不下、需要遷移時的確認（FR-ENV-24，ADR 0053）
+    /// Info: (20261219 - Luphia) 原節點放不下、需要遷移時的確認（FR-ENV-24，ADR 0053）
     #[serde(default)]
     pub confirm_migration: bool,
 }
 
-/// 指定版本使用的設定（ADR 0024）：最近一次通過驗證所用的解析；沒有時用曾成功部署時的解析。
-/// 回傳（解析、是否為回到舊版）
+/// Info: (20261219 - Luphia) 指定版本使用的設定（ADR 0024）：最近一次通過驗證所用的解析；沒有時用曾成功部署時的解析。
+/// Info: (20261219 - Luphia) 回傳（解析、是否為回到舊版）
 pub(crate) async fn analysis_for_commit(s: &AppState, project: &str, commit: &str) -> ApiResult<(AnalysisRow, bool)> {
     let verified: Option<String> = sqlx::query_scalar(
         "SELECT analysis FROM verifications WHERE project = ? AND commit_sha = ? AND status = 'passed' AND trigger != 'pr' \
@@ -373,8 +373,8 @@ pub(crate) async fn analysis_for_commit(s: &AppState, project: &str, commit: &st
     Err(conflict("這個版本沒有通過驗證，也沒有成功上線過，不能直接部署。"))
 }
 
-/// `POST /api/projects/{id}/deploy`：目標 commit 未通過驗證時先驗證（ADR 0020）；
-/// 帶 `commit` 時部署指定版本（ADR 0024）
+/// Info: (20261219 - Luphia) `POST /api/projects/{id}/deploy`：目標 commit 未通過驗證時先驗證（ADR 0020）；
+/// Info: (20261219 - Luphia) 帶 `commit` 時部署指定版本（ADR 0024）
 pub async fn deploy(s: &AppState, me: &CurrentUser, id: &str, input: DeployInput) -> ApiResult<Value> {
     let p = owned(s, me, id).await?;
     ensure_not_paused(s, &p.id).await?;
@@ -444,7 +444,7 @@ pub async fn deploy(s: &AppState, me: &CurrentUser, id: &str, input: DeployInput
     Ok(deployment(s, &p).await?.unwrap_or(Value::Null))
 }
 
-/// 驗證通過後部署（`deploy_after`，ADR 0020）：部署通過驗證的那個 commit；`by` 為觸發驗證的人
+/// Info: (20261219 - Luphia) 驗證通過後部署（`deploy_after`，ADR 0020）：部署通過驗證的那個 commit；`by` 為觸發驗證的人
 pub(crate) async fn deploy_verified(s: &AppState, p: &Project, commit: &str, via: &str, by: Option<&str>) -> ApiResult<()> {
     let trigger = if via == "github" { "push" } else { "manual" };
     let c = confirmed(s, p).await?;
@@ -465,7 +465,7 @@ pub(crate) async fn deploy_verified(s: &AppState, p: &Project, commit: &str, via
     Ok(())
 }
 
-/// GitHub push 後：驗證；已部署且設定未變動時，通過後自動重新部署（ADR 0020）
+/// Info: (20261219 - Luphia) GitHub push 後：驗證；已部署且設定未變動時，通過後自動重新部署（ADR 0020）
 pub(crate) async fn verify_after_push(s: &AppState, project: &str) {
     let Ok(p) = sqlx::query_as::<_, Project>("SELECT * FROM projects WHERE id = ?")
         .bind(project)
@@ -477,7 +477,7 @@ pub(crate) async fn verify_after_push(s: &AppState, project: &str) {
     if p.confirmed_analysis.is_none() {
         return;
     }
-    // ADR 0026：暫停中只驗證，不自動部署
+    // Info: (20261219 - Luphia) ADR 0026：暫停中只驗證，不自動部署
     let deployed = matches!(production(s, project).await, Ok(Some(e)) if !paused(&e));
     let unchanged = matches!(target(s, &p).await, Ok(t) if !t.pending_changes);
     if let Err(e) = super::verify::start(s, &p, "push", deployed && unchanged, false, None, "via=github", None).await {
@@ -485,12 +485,12 @@ pub(crate) async fn verify_after_push(s: &AppState, project: &str) {
     }
 }
 
-/// 以指定的部署內容開始部署；`trigger`：`manual`、`forced`、`push` 等（ADR 0023 部署紀錄）
+/// Info: (20261219 - Luphia) 以指定的部署內容開始部署；`trigger`：`manual`、`forced`、`push` 等（ADR 0023 部署紀錄）
 pub(crate) async fn start_target(s: &AppState, p: &Project, t: Target, trigger: &str, by: Option<&str>) -> ApiResult<Environment> {
     start_target_kind(s, p, t, trigger, by, EnvKind::Production).await
 }
 
-/// 同 [`start_target`]，指定環境種類（staging，ADR 0032）
+/// Info: (20261219 - Luphia) 同 [`start_target`]，指定環境種類（staging，ADR 0032）
 pub(crate) async fn start_target_kind(
     s: &AppState,
     p: &Project,
@@ -500,21 +500,21 @@ pub(crate) async fn start_target_kind(
     kind: EnvKind,
 ) -> ApiResult<Environment> {
     let staging = kind == EnvKind::Staging;
-    // ADR 0021：建置分鐘上限與建置資源
+    // Info: (20261219 - Luphia) ADR 0021：建置分鐘上限與建置資源
     super::build::check_quota(s, &p.owner).await?;
     let build = super::build::limits(s).await?;
-    // ADR 0045：部署前先依主要網址改寫用戶變數（改寫算在這次部署的版本內）
+    // Info: (20261219 - Luphia) ADR 0045：部署前先依主要網址改寫用戶變數（改寫算在這次部署的版本內）
     if let Some(e) = env_of(s, &p.id, kind).await? {
         super::primary::sync(s, &e.subdomain).await?;
     }
-    // ADR 0019：秘密變數（先讀版本，產生資料庫密碼不算變更）
+    // Info: (20261219 - Luphia) ADR 0019：秘密變數（先讀版本，產生資料庫密碼不算變更）
     let vars_rev = super::vars::rev(s, &p.id).await?;
     let vars = super::vars::for_deploy(s, &p.id, kind.as_str(), &t.compose).await?;
     let need = t.need;
     let ts = now();
     let mut existing = env_of(s, &p.id, kind).await?;
     let mut moved: Option<String> = None;
-    // ADR 0035：原節點已離線或移除時，改在其他節點重建（子網域不變）
+    // Info: (20261219 - Luphia) ADR 0035：原節點已離線或移除時，改在其他節點重建（子網域不變）
     if let Some(e) = &existing {
         if !s.agents.is_connected(&e.node) && !in_progress(e) && e.status != "destroying" {
             let st: Option<String> = sqlx::query_scalar("SELECT status FROM nodes WHERE id = ?")
@@ -528,7 +528,7 @@ pub(crate) async fn start_target_kind(
             }
         }
     }
-    // ADR 0031：藍綠或先停後啟；staging 一律先停後啟（ADR 0032）
+    // Info: (20261219 - Luphia) ADR 0031：藍綠或先停後啟；staging 一律先停後啟（ADR 0032）
     let strat = if staging {
         super::strategy::Strategy {
             mode: caloud_core::agent::STRATEGY_RECREATE,
@@ -548,8 +548,8 @@ pub(crate) async fn start_target_kind(
             if !s.agents.is_connected(&e.node) {
                 return Err(conflict("環境所在的 Runner 節點離線，請稍後再試。"));
             }
-            // FR-ENV-24（ADR 0053）：原節點放不下新的需求時，遷移到放得下的節點再部署。
-            // 帶資料遷移自己的部署（trigger = migrate）沿用遷移時為目標節點算好的分卡（ADR 0048、0049）。
+            // Info: (20261219 - Luphia) FR-ENV-24（ADR 0053）：原節點放不下新的需求時，遷移到放得下的節點再部署。
+            // Info: (20261219 - Luphia) 帶資料遷移自己的部署（trigger = migrate）沿用遷移時為目標節點算好的分卡（ADR 0048、0049）。
             let gpus = if trigger == "migrate" {
                 e.gpus.clone()
             } else {
@@ -619,7 +619,7 @@ pub(crate) async fn start_target_kind(
         .bind(&env.subdomain)
         .execute(&s.db)
         .await?;
-    // ADR 0035：重建說明寫在這次部署 log 的開頭
+    // Info: (20261219 - Luphia) ADR 0035：重建說明寫在這次部署 log 的開頭
     if let Some(line) = moved {
         sqlx::query("INSERT INTO deploy_logs (env, stage, line, at) VALUES (?, 'fetch', ?, ?)")
             .bind(&env.subdomain)
@@ -629,7 +629,7 @@ pub(crate) async fn start_target_kind(
             .await?;
     }
 
-    // ADR 0023：部署紀錄；先前未結束的（agent 中斷等）標為失敗
+    // Info: (20261219 - Luphia) ADR 0023：部署紀錄；先前未結束的（agent 中斷等）標為失敗
     sqlx::query(
         "UPDATE deployments SET status = 'failure', error = '被新的部署取代', finished_at = ? WHERE env = ? AND status = 'in_progress'",
     )
@@ -663,7 +663,7 @@ pub(crate) async fn start_target_kind(
     let platform_vars = platform_vars(&t.commit, &branch, kind.as_str(), &public);
     let gpus = super::gpu::of_env(s, &env.subdomain).await?;
 
-    // ADR 0018 §3：installation token 只在 Deploy 訊息中
+    // Info: (20261219 - Luphia) ADR 0018 §3：installation token 只在 Deploy 訊息中
     let auth_header = match p.installation_id {
         Some(_) if t.migrate => None,
         Some(inst) => {
@@ -714,7 +714,7 @@ pub(crate) async fn start_target_kind(
     envs::get(s, &env.subdomain).await
 }
 
-/// 原節點放不下的資源種類（FR-ENV-24）
+/// Info: (20261219 - Luphia) 原節點放不下的資源種類（FR-ENV-24）
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Short {
     Gpu,
@@ -744,8 +744,8 @@ pub(crate) fn short_text(short: &[Short]) -> String {
     short.iter().map(|k| k.label()).collect::<Vec<_>>().join("、")
 }
 
-/// CPU 與記憶體：需求比環境目前的配置多時，才檢查原節點扣掉自己之後放不放得下（FR-ENV-24）。
-/// 需求沒有增加時不檢查：原本就超額配置的節點，照舊可以重新部署。
+/// Info: (20261219 - Luphia) CPU 與記憶體：需求比環境目前的配置多時，才檢查原節點扣掉自己之後放不放得下（FR-ENV-24）。
+/// Info: (20261219 - Luphia) 需求沒有增加時不檢查：原本就超額配置的節點，照舊可以重新部署。
 pub(crate) fn short_resources(
     allocatable: caloud_core::placement::Resources,
     allocated: caloud_core::placement::Resources,
@@ -763,8 +763,8 @@ pub(crate) fn short_resources(
     out
 }
 
-/// 原節點是否放得下新的需求（FR-ENV-24，ADR 0053）：放得下時回傳 GPU 分卡（ADR 0047，扣掉自己原本的配置），
-/// 放不下時回傳不足的資源種類
+/// Info: (20261219 - Luphia) 原節點是否放得下新的需求（FR-ENV-24，ADR 0053）：放得下時回傳 GPU 分卡（ADR 0047，扣掉自己原本的配置），
+/// Info: (20261219 - Luphia) 放不下時回傳不足的資源種類
 async fn fit_here(
     s: &AppState,
     p: &Project,
@@ -803,7 +803,7 @@ async fn fit_here(
     Ok(if short.is_empty() { Ok(gpus) } else { Err(short) })
 }
 
-/// 排程的 GPU 需求（ADR 0047）：同一個專案的驗證與 production／staging 互不計入（`verify`：為驗證排程）
+/// Info: (20261219 - Luphia) 排程的 GPU 需求（ADR 0047）：同一個專案的驗證與 production／staging 互不計入（`verify`：為驗證排程）
 pub(crate) fn envs_gpu<'a>(needs: &[caloud_core::placement::GpuNeed], project: &'a str, verify: bool) -> super::gpu::GpuReq<'a> {
     super::gpu::GpuReq {
         needs: needs.to_vec(),
@@ -815,7 +815,7 @@ pub(crate) fn envs_gpu<'a>(needs: &[caloud_core::placement::GpuNeed], project: &
     }
 }
 
-/// ADR 0035：把離線節點上的環境改排到其他節點；子網域不變，volume 資料不搬移
+/// Info: (20261219 - Luphia) ADR 0035：把離線節點上的環境改排到其他節點；子網域不變，volume 資料不搬移
 async fn relocate(
     s: &AppState,
     e: &Environment,
@@ -823,7 +823,7 @@ async fn relocate(
     gpu: &[caloud_core::placement::GpuNeed],
     by: Option<&str>,
 ) -> ApiResult<(Environment, String)> {
-    // FR-OPS-19：有直連 IP 的環境只能搬到同一個網段群組的節點
+    // Info: (20261219 - Luphia) FR-OPS-19：有直連 IP 的環境只能搬到同一個網段群組的節點
     let segment = super::ips::segment_for_env(s, &e.subdomain).await?;
     let envs::Placed { node, index, gpus } = envs::place_in(
         s,
@@ -865,10 +865,10 @@ async fn relocate(
     Ok((envs::get(s, &e.subdomain).await?, line))
 }
 
-/// 部署結束（ADR 0023）：更新部署紀錄並回寫 GitHub Deployments。
-/// `kept_old`：失敗時舊版仍在執行（取得原始碼、建置、發布前任務）
+/// Info: (20261219 - Luphia) 部署結束（ADR 0023）：更新部署紀錄並回寫 GitHub Deployments。
+/// Info: (20261219 - Luphia) `kept_old`：失敗時舊版仍在執行（取得原始碼、建置、發布前任務）
 pub(crate) async fn finish(s: &AppState, env_id: &str, ok: bool, stage: Option<&str>, error: Option<&str>, kept_old: bool) {
-    // ADR 0039：搬移結束（成功或失敗），不再回 503「服務搬移中」
+    // Info: (20261219 - Luphia) ADR 0039：搬移結束（成功或失敗），不再回 503「服務搬移中」
     if let Err(e) = sqlx::query("UPDATE environments SET moving = 0, moving_progress = NULL WHERE subdomain = ? AND moving = 1")
         .bind(env_id)
         .execute(&s.db)
@@ -925,7 +925,7 @@ pub(crate) async fn finish(s: &AppState, env_id: &str, ok: bool, stage: Option<&
     crate::github::deployments::spawn_finish(s.clone(), p, dep_id, ok, description, url);
 }
 
-/// 專案頁的部署資訊（`GET /api/projects/{id}` 的 `deployment`）
+/// Info: (20261219 - Luphia) 專案頁的部署資訊（`GET /api/projects/{id}` 的 `deployment`）
 pub(crate) async fn deployment(s: &AppState, p: &Project) -> ApiResult<Option<Value>> {
     let Some(e) = production(s, &p.id).await? else {
         return Ok(None);
@@ -947,7 +947,7 @@ pub(crate) async fn deployment(s: &AppState, p: &Project) -> ApiResult<Option<Va
         Ok(t) => (t.pending_changes, super::strategy::decide(s, p, Some(&e), &t).await.ok()),
         Err(_) => (false, None),
     };
-    // ADR 0023：實際映像、分支最新 commit 與它的驗證狀態
+    // Info: (20261219 - Luphia) ADR 0023：實際映像、分支最新 commit 與它的驗證狀態
     let services: Vec<Value> = e
         .services
         .iter()
@@ -993,7 +993,7 @@ pub(crate) async fn deployment(s: &AppState, p: &Project) -> ApiResult<Option<Va
     })))
 }
 
-/// 部署紀錄（ADR 0023）
+/// Info: (20261219 - Luphia) 部署紀錄（ADR 0023）
 #[derive(Debug, serde::Serialize, sqlx::FromRow)]
 pub struct DeploymentRecord {
     pub id: String,
@@ -1007,16 +1007,16 @@ pub struct DeploymentRecord {
     pub created_by: Option<String>,
     pub created_at: i64,
     pub finished_at: Option<i64>,
-    /// 可「回到這個版本」（ADR 0024）
+    /// Info: (20261219 - Luphia) 可「回到這個版本」（ADR 0024）
     pub rollback: bool,
-    /// 藍綠或先停後啟，與改用先停後啟的原因（ADR 0031）
+    /// Info: (20261219 - Luphia) 藍綠或先停後啟，與改用先停後啟的原因（ADR 0031）
     pub strategy: Option<String>,
     pub strategy_reason: Option<String>,
-    /// `production` 或 `staging`（ADR 0032）
+    /// Info: (20261219 - Luphia) `production` 或 `staging`（ADR 0032）
     pub kind: Option<String>,
 }
 
-/// `GET /api/projects/{id}/deployments`：最近 20 筆
+/// Info: (20261219 - Luphia) `GET /api/projects/{id}/deployments`：最近 20 筆
 pub async fn history(s: &AppState, me: &CurrentUser, id: &str) -> ApiResult<Vec<DeploymentRecord>> {
     owned(s, me, id).await?;
     let running: Option<String> = production(s, id).await?.and_then(|e| e.running_commit);
@@ -1033,7 +1033,7 @@ pub async fn history(s: &AppState, me: &CurrentUser, id: &str) -> ApiResult<Vec<
     .await?)
 }
 
-/// 經通道對 `target` 發一次 `GET /`；收到任何 HTTP 回應即通過
+/// Info: (20261219 - Luphia) 經通道對 `target` 發一次 `GET /`；收到任何 HTTP 回應即通過
 pub async fn probe(tunnels: &caloud_proxy::TunnelRegistry, node: Option<&str>, target: &str, host: &str) -> bool {
     let job = async {
         let mut c = tunnels.dial(node, target).await.ok()?;
@@ -1051,11 +1051,11 @@ pub async fn probe(tunnels: &caloud_proxy::TunnelRegistry, node: Option<&str>, t
         .unwrap_or(false)
 }
 
-/// 控制面重新啟動後等 agent 重新連線的上限（ADR 0036）；之後照常開始健康檢查
+/// Info: (20261219 - Luphia) 控制面重新啟動後等 agent 重新連線的上限（ADR 0036）；之後照常開始健康檢查
 const RESUME_WAIT_SECS: u64 = 180;
 
-/// ADR 0036：健康檢查由控制面的背景任務執行，重新啟動後沒有人接手。
-/// 啟動時對停在 `health` 的環境重新開始健康檢查（等待時間重新計算），回傳筆數。
+/// Info: (20261219 - Luphia) ADR 0036：健康檢查由控制面的背景任務執行，重新啟動後沒有人接手。
+/// Info: (20261219 - Luphia) 啟動時對停在 `health` 的環境重新開始健康檢查（等待時間重新計算），回傳筆數。
 pub async fn resume_health_checks(s: &AppState) -> ApiResult<usize> {
     let rows: Vec<(String, String)> = sqlx::query_as(
         "SELECT subdomain, public_ip FROM environments WHERE project IS NOT NULL AND stage = 'health' AND error IS NULL \
@@ -1068,7 +1068,7 @@ pub async fn resume_health_checks(s: &AppState) -> ApiResult<usize> {
         let s = s.clone();
         let target = format!("{ip}:{}", env.public_port);
         tokio::spawn(async move {
-            // agent 的通道要等它重新連線（退避最多 60 秒）；不檢查健康時不用等
+            // Info: (20261219 - Luphia) agent 的通道要等它重新連線（退避最多 60 秒）；不檢查健康時不用等
             let wait = if s.cfg.deploy_health_secs == 0 { 0 } else { RESUME_WAIT_SECS };
             let deadline = tokio::time::Instant::now() + Duration::from_secs(wait);
             while !s.agents.is_connected(&env.node) && tokio::time::Instant::now() < deadline {
@@ -1081,7 +1081,7 @@ pub async fn resume_health_checks(s: &AppState) -> ApiResult<usize> {
     Ok(rows.len())
 }
 
-/// 健康檢查（ADR 0018 §1.5）：通過後 running 並開放路由，逾時則 failed
+/// Info: (20261219 - Luphia) 健康檢查（ADR 0018 §1.5）：通過後 running 並開放路由，逾時則 failed
 pub(crate) fn spawn_health(s: AppState, env: Environment, target: String) {
     tokio::spawn(async move {
         let secs = s.cfg.deploy_health_secs;
@@ -1109,7 +1109,7 @@ pub(crate) fn spawn_health(s: AppState, env: Environment, target: String) {
         };
         let res = if ok {
             log("健康檢查通過，網址已開放".into()).await;
-            // ADR 0023：執行中的版本只在這裡更新
+            // Info: (20261219 - Luphia) ADR 0023：執行中的版本只在這裡更新
             sqlx::query(
                 "UPDATE environments SET status = 'running', stage = 'done', running_commit = commit_sha, deployed_at = ?1, updated_at = ?1, last_request_at = ?1 \
                  WHERE subdomain = ?2 AND stage = 'health' AND status IN ('deploying', 'running')",
@@ -1149,7 +1149,7 @@ pub(crate) fn spawn_health(s: AppState, env: Environment, target: String) {
 mod tests {
     use super::{image_commit, platform_vars, probe};
 
-    // ADR 0023
+    // Info: (20261219 - Luphia) ADR 0023
     #[test]
     fn reads_commit_from_platform_images_and_builds_platform_vars() {
         assert_eq!(image_commit("caloud-env/k2m9/web:98b705d01234").as_deref(), Some("98b705d01234"));
@@ -1164,8 +1164,8 @@ mod tests {
     }
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-    // ADR 0018：任何 HTTP 回應即通過；非 HTTP 或連不上則不通過
-    // FR-ENV-24：需求增加且原節點扣掉自己之後放不下才算不足；沒有增加時不檢查
+    // Info: (20261219 - Luphia) ADR 0018：任何 HTTP 回應即通過；非 HTTP 或連不上則不通過
+    // Info: (20261219 - Luphia) FR-ENV-24：需求增加且原節點扣掉自己之後放不下才算不足；沒有增加時不檢查
     #[test]
     fn short_resources_only_when_need_grows_beyond_node() {
         use super::{short_resources, short_text, Short};
@@ -1175,13 +1175,13 @@ mod tests {
             memory_bytes: m,
         };
         let gib = 1u64 << 30;
-        // 節點 4 核 8 GB，已配置 3 核 6 GB，其中自己 1 核 1 GB
+        // Info: (20261219 - Luphia) 節點 4 核 8 GB，已配置 3 核 6 GB，其中自己 1 核 1 GB
         let (cap, used, own) = (r(4000, 8 * gib), r(3000, 6 * gib), r(1000, gib));
         assert_eq!(short_resources(cap, used, own, r(2000, 3 * gib)), vec![]);
         assert_eq!(short_resources(cap, used, own, r(2001, 3 * gib)), vec![Short::Cpu]);
         assert_eq!(short_resources(cap, used, own, r(2000, 3 * gib + 1)), vec![Short::Memory]);
         assert_eq!(short_resources(cap, used, own, r(4000, 8 * gib)), vec![Short::Cpu, Short::Memory]);
-        // 原本就超額配置：需求沒有增加時照舊可以部署
+        // Info: (20261219 - Luphia) 原本就超額配置：需求沒有增加時照舊可以部署
         let over = r(9000, 20 * gib);
         assert_eq!(short_resources(cap, over, own, own), vec![]);
         assert_eq!(short_resources(cap, over, own, r(1001, gib)), vec![Short::Cpu]);

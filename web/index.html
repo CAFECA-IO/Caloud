@@ -14,7 +14,7 @@
 </head>
 <body>
 
-<!-- FR-AUTH-01 登入 -->
+<!-- Info: (20261219 - Luphia) FR-AUTH-01 登入 -->
 <main class="c-login u-hidden" id="login">
   <section class="c-login__panel">
     <img class="c-login__mark" src="/assets/ds/logo.svg" alt="" aria-hidden="true">
@@ -27,7 +27,7 @@
   </section>
 </main>
 
-<!-- FR-UI-11 AppShell -->
+<!-- Info: (20261219 - Luphia) FR-UI-11 AppShell -->
 <div class="c-shell u-hidden" id="shell">
   <aside class="c-sidebar">
     <div class="c-sidebar__brand"><img class="c-sidebar__mark" src="/assets/ds/logo-small.svg" alt="" aria-hidden="true">Caloud</div>
@@ -49,22 +49,22 @@
 "use strict";
 const { $, $$, esc, api, relTime, statusPill, tag, showMsg, toast, confirmDialog, drawer, busy, copyField, empty, skeletonRows, icon } = UI;
 
-// ─────────────── 狀態 ───────────────
+// Info: (20261219 - Luphia) ─────────────── 狀態 ───────────────
 const state = { me: null, apps: [], domains: [], users: [], ips: [], my: { domains: [], limits: null }, cafeca: null, appFilter: "all", appQuery: "", domainQuery: "" };
 const isAdmin = () => ["super_admin", "admin"].includes(state.me?.role);
 const appName = (id) => state.apps.find((a) => a.id === id)?.name ?? "（已刪除）";
-/** 帳戶的顯示名稱：代稱或縮短的地址 */
+/** Info: (20261219 - Luphia) 帳戶的顯示名稱：代稱或縮短的地址 */
 const userName = (account) => { const u = state.users.find((x) => x.account === account); return u?.handle || `${account.slice(0, 6)}…${account.slice(-4)}`; };
 const roleLabel = (r) => ({ super_admin: "Super Admin", admin: "Admin", member: "Member", pending: "待核准", disabled: "已停用" }[r] || r);
 const currentPage = () => (location.hash.slice(1) || "overview").split("/")[0];
 const pageArg = () => decodeURIComponent(location.hash.slice(1).split("/")[1] || "");
-/** `#projects/<id>/verifications/<vid>` 的 vid */
+/** Info: (20261219 - Luphia) `#projects/<id>/verifications/<vid>` 的 vid */
 const pageSub = () => (location.hash.slice(1).split("/")[2] === "verifications" ? decodeURIComponent(location.hash.slice(1).split("/")[3] || "") : "");
 
-// ─────────────── 登入 FR-AUTH-01 ───────────────
+// Info: (20261219 - Luphia) ─────────────── 登入 FR-AUTH-01 ───────────────
 async function loadSdk() {
   const cfg = await api("/api/auth/config");
-  // ADR 0024：只在還沒有任何使用者時說明 Super Admin
+  // Info: (20261219 - Luphia) ADR 0024：只在還沒有任何使用者時說明 Super Admin
   if (cfg.first_user) $("#login-desc").textContent = "使用 CAFECA 身分登入。系統還沒有使用者，第一位登入的人會成為 Super Admin。";
   showSwitchHelp(cfg.wallet);
   await new Promise((ok, fail) => {
@@ -81,7 +81,7 @@ $("#login-btn").addEventListener("click", async (e) => {
   showMsg($("#login-msg"), null);
   if (!state.cafeca) return showMsg($("#login-msg"), new Error("登入元件載入中，請稍候再按一次。"));
   try {
-    // signIn 必須在點擊事件中同步呼叫（之前不可 await），否則彈出視窗會被擋下
+    // Info: (20261219 - Luphia) signIn 必須在點擊事件中同步呼叫（之前不可 await），否則彈出視窗會被擋下
     const response = await state.cafeca.signIn({
       nonce: () => api("/api/auth/nonce", { method: "POST" }).then((j) => j.nonce),
       statement: "登入 Caloud 管理介面",
@@ -92,13 +92,13 @@ $("#login-btn").addEventListener("click", async (e) => {
   } catch (err) { showMsg($("#login-msg"), err); }
 });
 
-// ─────────────── 切換帳號與跨裝置 QR 登入 FR-AUTH-09（ADR 0030） ───────────────
-/** 登出後回登入頁並顯示切換說明 */
+// Info: (20261219 - Luphia) ─────────────── 切換帳號與跨裝置 QR 登入 FR-AUTH-09（ADR 0030） ───────────────
+/** Info: (20261219 - Luphia) 登出後回登入頁並顯示切換說明 */
 async function switchAccount() {
-  try { await api("/api/auth/logout", { method: "POST" }); } catch { /* 已登出 */ }
+  try { await api("/api/auth/logout", { method: "POST" }); } catch { /* Info: (20261219 - Luphia) 已登出 */ }
   location.replace("/?switch=1");
 }
-/** 登入頁的切換說明：這個瀏覽器的 CAFECA 只會用目前的身分 */
+/** Info: (20261219 - Luphia) 登入頁的切換說明：這個瀏覽器的 CAFECA 只會用目前的身分 */
 function showSwitchHelp(wallet) {
   if (!new URLSearchParams(location.search).has("switch")) return;
   history.replaceState(null, "", "/");
@@ -171,13 +171,13 @@ function openQrLogin() {
   start();
 }
 
-// ─────────────── AppShell FR-UI-11 ───────────────
+// Info: (20261219 - Luphia) ─────────────── AppShell FR-UI-11 ───────────────
 const PAGES = [
   { id: "overview", label: "總覽", icon: "home", render: renderOverview },
   { id: "projects", label: "專案", icon: "branch", render: renderProjects },
   { id: "mydomains", label: "我的網域", icon: "globe", render: renderMyDomains },
   { id: "tokens", label: "連接 AI 助理", icon: "link", render: renderTokens },
-  // ADR 0033：系統管理（Admin 以上）；Member 只在擁有既有 App／網域時看到「舊版」項目
+  // Info: (20261219 - Luphia) ADR 0033：系統管理（Admin 以上）；Member 只在擁有既有 App／網域時看到「舊版」項目
   { id: "apps", label: "系統服務", icon: "box", render: renderApps, admin: true, legacy: "Apps（舊版）" },
   { id: "domains", label: "網域", icon: "globe", render: renderDomains, admin: true, legacy: "網域（舊版）" },
   { id: "users", label: "使用者", icon: "users", render: renderUsers, admin: true },
@@ -186,10 +186,10 @@ const PAGES = [
   { id: "ips", label: "固定 IP", icon: "link", render: renderIps, admin: true },
   { id: "github", label: "GitHub App", icon: "key", render: renderGithubApp, admin: true },
 ];
-/** Member 擁有既有 App／網域時，可看到「舊版」頁面（ADR 0033 §1） */
+/** Info: (20261219 - Luphia) Member 擁有既有 App／網域時，可看到「舊版」頁面（ADR 0033 §1） */
 const legacyVisible = (p) => !isAdmin() && p.legacy && (p.id === "apps" ? state.apps.length : state.domains.length) > 0;
 const pageVisible = (p) => !p.admin || isAdmin() || legacyVisible(p);
-/** 目前頁面是 Admin 的系統管理頁 */
+/** Info: (20261219 - Luphia) 目前頁面是 Admin 的系統管理頁 */
 const onAdminPage = () => { const p = PAGES.find((x) => x.id === currentPage()); return !!p?.admin && isAdmin(); };
 function renderShell() {
   const pendingUsers = state.users.filter((u) => u.role === "pending").length;
@@ -200,7 +200,7 @@ function renderShell() {
   $("#nav").innerHTML = normal.join("") + admin;
   const m = state.me;
   $("#account").innerHTML = `<span class="c-account__avatar" aria-hidden="true"></span><span class="c-account__text"><span class="c-account__name" title="${esc(m.account)}">${esc(m.handle || m.account.slice(0, 6) + "…" + m.account.slice(-4))}</span><span class="c-account__role">${esc(roleLabel(m.role))}</span></span>`;
-  // 側欄寬度有限：只顯示圖示，文字在 title 與 aria-label
+  // Info: (20261219 - Luphia) 側欄寬度有限：只顯示圖示，文字在 title 與 aria-label
   $("#theme-btn").innerHTML = icon("moon");
   $("#switch-btn").innerHTML = icon("users");
   $("#logout-btn").innerHTML = icon("logout");
@@ -238,8 +238,8 @@ async function refresh(...what) {
   what.forEach((k, i) => (state[k] = res[i]));
 }
 
-// ─────────────── 總覽 FR-UI-09 ───────────────
-/** 總覽：專案摘要；Admin 另有「系統」區塊（ADR 0033） */
+// Info: (20261219 - Luphia) ─────────────── 總覽 FR-UI-09 ───────────────
+/** Info: (20261219 - Luphia) 總覽：專案摘要；Admin 另有「系統」區塊（ADR 0033） */
 async function renderOverview() {
   const page = $("#page");
   page.innerHTML = pageHeader("總覽", isAdmin() ? "你的專案，以及系統服務、網域與使用者的狀態。" : "你的專案與需要處理的事項。") +
@@ -261,14 +261,14 @@ async function renderOverview() {
   const items = [
     ...badVerify.map((p) => ({ tone: "danger", icon: "alert", title: `${p.name} 驗證未通過`, body: "查看驗證報告中的 Blocker 與 High 問題。", href: `#projects/${p.id}`, action: "查看" })),
     ...review.map((p) => ({ tone: "warning", icon: "alert", title: `${p.name} 需要確認設定`, body: "確認解析結果後才能驗證與部署。", href: `#projects/${p.id}/settings`, action: "前往設定" })),
-    // FR-DOM-13、FR-DOM-12：托管網域待驗證或驗證失效、主機名稱等待 DNS
+    // Info: (20261219 - Luphia) FR-DOM-13、FR-DOM-12：托管網域待驗證或驗證失效、主機名稱等待 DNS
     ...state.my.domains.filter((x) => x.state !== "verified").map((x) => ({ tone: x.state === "suspended" ? "danger" : "warning", icon: "globe", title: `${x.hostname} ${{ pending: "尚未驗證", failing: "驗證失效", suspended: "已停止轉發" }[x.state]}`, body: "設定 DNS TXT 紀錄後按「驗證」。", href: "#mydomains", action: "前往驗證" })),
     ...state.my.domains.flatMap((x) => x.hosts).filter((x) => x.state === "waiting_dns").map((x) => ({ tone: "warning", icon: "globe", title: `${x.hostname} 等待 DNS`, body: "把 DNS 紀錄指到 Caloud 後才會申請 HTTPS 憑證。", href: "#mydomains", action: "查看紀錄" })),
   ];
   $("#todo").innerHTML = `<section class="c-card"><div class="c-card__header"><h2 class="c-card__title">需要處理</h2></div><div class="c-card__body">${
     items.length ? items.map(row).join("") : empty({ iconName: "check", title: "目前沒有待處理事項", body: mine.length ? "你的專案都運作正常。" : "從 GitHub 匯入第一個專案開始。", action: mine.length ? "" : `<a class="c-btn c-btn--primary" href="#projects">前往專案</a>` })}</div></section>`;
   if (!isAdmin()) return;
-  // Admin：系統服務、網域、使用者與他人的專案
+  // Info: (20261219 - Luphia) Admin：系統服務、網域、使用者與他人的專案
   const running = state.apps.filter((a) => a.status === "running").length;
   const failed = state.apps.filter((a) => a.status === "failed");
   const live = state.domains.filter((d) => routeState(d) === "live").length;
@@ -287,8 +287,8 @@ async function renderOverview() {
     ${sysItems.length ? `<div class="l-stack">${sysItems.map(row).join("")}</div>` : ""}</section>`;
 }
 
-// ─────────────── Apps FR-APP-* / FR-UI-08 / FR-UI-10 ───────────────
-/** ADR 0033：Member 的既有 App／網域頁說明 */
+// Info: (20261219 - Luphia) ─────────────── Apps FR-APP-* / FR-UI-08 / FR-UI-10 ───────────────
+/** Info: (20261219 - Luphia) ADR 0033：Member 的既有 App／網域頁說明 */
 const legacyBanner = `<div class="c-banner c-banner--warning">${icon("alert")}<div class="c-banner__body"><strong>App 與網域已改為 Admin 管理的系統服務</strong><span class="u-small">你既有的 App 與網域會繼續運作，可以檢視、停止或刪除，但不能再建立、修改或重新部署。新的服務請改用專案部署；自訂網域之後由專案提供。</span><div class="l-row"><a class="c-btn c-btn--sm c-btn--primary" href="#projects">前往專案</a></div></div></div>`;
 let pollTimer = null;
 async function renderApps() {
@@ -316,7 +316,7 @@ async function loadApps() {
   try { await refresh("apps", "domains"); if ($("#apps-msg")) showMsg($("#apps-msg"), null); }
   catch (err) { return $("#apps-msg") ? showMsg($("#apps-msg"), err) : toast(err.message, "danger"); }
   drawApps();
-  clearTimeout(pollTimer); // FR-UI-02
+  clearTimeout(pollTimer); // Info: (20261219 - Luphia) FR-UI-02
   if (state.apps.some((a) => a.status === "deploying") && currentPage() === "apps") pollTimer = setTimeout(loadApps, 3000);
 }
 function drawApps() {
@@ -348,10 +348,10 @@ document.addEventListener("click", (e) => {
   if (!btn) return openApp(app.id);
   appAction(btn.dataset.act, app, btn);
 });
-// 可點擊的表格列：Enter 開啟
+// Info: (20261219 - Luphia) 可點擊的表格列：Enter 開啟
 document.addEventListener("keydown", (e) => { if (e.key === "Enter" && e.target.matches?.("tr.is-clickable")) e.target.click(); });
 
-// ─────────────── 版本（FR-OPS-15，ADR 0023） ───────────────
+// Info: (20261219 - Luphia) ─────────────── 版本（FR-OPS-15，ADR 0023） ───────────────
 const BUILD = document.querySelector('meta[name="caloud-build"]')?.content || "dev";
 $("#build-info").textContent = `版本 ${BUILD}`;
 window.addEventListener("caloud:stale", (e) => {
@@ -380,7 +380,7 @@ async function appAction(act, app, btn) {
 const parseList = (v) => v.split(/[\s,，]+/).map((x) => x.trim()).filter(Boolean);
 const envHint = (app) => app.env_keys?.length ? `目前變數：${app.env_keys.join("、")}。留空表示不變。` : "每行 KEY=value；存檔後只顯示變數名稱。";
 
-/** FR-APP-01、FR-APP-13～16：上傳 compose 或（Admin）從 Git 儲存庫建立 */
+/** Info: (20261219 - Luphia) FR-APP-01、FR-APP-13～16：上傳 compose 或（Admin）從 Git 儲存庫建立 */
 function openNewApp() {
   const dr = drawer({ title: "新增 App", subtitle: "上傳 compose 檔或從 Git 儲存庫建立，建立後立即部署。" });
   const sources = [["compose", "上傳 compose"], ...(isAdmin() ? [["git", "Git 儲存庫"]] : [])];
@@ -440,6 +440,7 @@ function openNewApp() {
 }
 
 /**
+ * Info: (20261219 - Luphia)
  * FR-OPS-30（ADR 0054）：把系統服務的 volume 交給專案。選專案 → 對應 volume → 預檢 → 開始；下方列出最近的搬遷與進度。
  * 只複製資料：系統服務要先停止、專案要先部署一次再暫停；成功後不會自動恢復專案，來源也不會刪除。
  */
@@ -574,7 +575,7 @@ async function openApp(id) {
         catch (err) { showMsg($("#ad-err", dr.el), err); }
       });
     } else {
-      // FR-APP-19：容器 log 檢視器（抽屜版）；部署中或失敗時預設看部署輸出（FR-APP-17）
+      // Info: (20261219 - Luphia) FR-APP-19：容器 log 檢視器（抽屜版）；部署中或失敗時預設看部署輸出（FR-APP-17）
       const enc = encodeURIComponent(id);
       panel.innerHTML = `<div id="ad-logs"></div>`;
       const view = mountLogView($("#ad-logs", dr.el), {
@@ -591,10 +592,10 @@ async function openApp(id) {
   show("info");
 }
 
-// ─────────────── 專案 FR-GH-04、FR-AN-03、FR-AN-04、FR-AN-06、FR-AN-10 ───────────────
+// Info: (20261219 - Luphia) ─────────────── 專案 FR-GH-04、FR-AN-03、FR-AN-04、FR-AN-06、FR-AN-10 ───────────────
 const ROLE_LABEL = { app: "App", database: "資料庫", cache: "快取", support: "附加服務" };
 const PROVIDER_LABEL = { platform: "平臺自動填入", generated: "平臺產生（秘密）", user: "需要你提供" };
-/** 分析訊息中的 `x` 顯示為行內程式碼 */
+/** Info: (20261219 - Luphia) 分析訊息中的 `x` 顯示為行內程式碼 */
 const fmtMsg = (m) => esc(m).replace(/`([^`]+)`/g, '<code class="c-code">$1</code>');
 const repoShort = (url) => url.replace(/^https:\/\/(www\.)?github\.com\//, "").replace(/\.git$/, "");
 
@@ -630,13 +631,13 @@ document.addEventListener("click", (e) => {
   if (tr) location.hash = `projects/${tr.dataset.id}`;
 });
 
-/** FR-GH-01、FR-GH-04、FR-AN-06：從 GitHub 安裝或公開網址匯入 */
-/** FR-GH-01：匯入專案。已連結的 GitHub 帳號一起搜尋（可搜尋清單，docs/05 RepoPicker） */
+/** Info: (20261219 - Luphia) FR-GH-01、FR-GH-04、FR-AN-06：從 GitHub 安裝或公開網址匯入 */
+/** Info: (20261219 - Luphia) FR-GH-01：匯入專案。已連結的 GitHub 帳號一起搜尋（可搜尋清單，docs/05 RepoPicker） */
 async function openImport() {
   const dr = drawer({ title: "匯入專案", subtitle: "搜尋已連結 GitHub 帳號的儲存庫（含私有），或貼上公開儲存庫網址。" });
   dr.body.innerHTML = `<span class="c-skeleton"></span>`;
   const [insts, mine] = await Promise.all([api("/api/github/installations").catch(() => []), api("/api/projects").catch(() => [])]);
-  // 已匯入：以 owner/name 對照自己的專案（monorepo 可能匯入多次）
+  // Info: (20261219 - Luphia) 已匯入：以 owner/name 對照自己的專案（monorepo 可能匯入多次）
   const imported = new Map();
   for (const p of mine) {
     const m = /github\.com\/([^/]+\/[^/]+?)(?:\.git)?\/?$/i.exec(p.repo_url || "");
@@ -762,7 +763,7 @@ async function openImport() {
   draw();
   if (insts.length) {
     el("#ip-q").focus();
-    // 所有已連結帳號的儲存庫一起載入；單一帳號失敗不影響其他帳號
+    // Info: (20261219 - Luphia) 所有已連結帳號的儲存庫一起載入；單一帳號失敗不影響其他帳號
     const lists = await Promise.all(insts.filter((i) => !i.suspended).map((i) =>
       api(`/api/github/installations/${i.id}/repositories`)
         .then((rs) => rs.map((r) => ({ ...r, inst: String(i.id), key: `${i.id}:${r.full_name}` })))
@@ -793,7 +794,7 @@ async function openImport() {
   });
 }
 
-/** FR-GH-01：GitHub 安裝完成後導回（跨站導回不帶 cookie，因此由同站頁面完成綁定） */
+/** Info: (20261219 - Luphia) FR-GH-01：GitHub 安裝完成後導回（跨站導回不帶 cookie，因此由同站頁面完成綁定） */
 async function completeGithub() {
   const q = new URLSearchParams(location.hash.split("/").slice(1).join("/"));
   history.replaceState(null, "", "#projects");
@@ -807,7 +808,7 @@ async function completeGithub() {
   route();
 }
 
-/** 依據：GitHub 儲存庫連到該 commit 的檔案與行號 */
+/** Info: (20261219 - Luphia) 依據：GitHub 儲存庫連到該 commit 的檔案與行號 */
 function evidenceLink(project, commit, ev) {
   const label = `${ev.file}${ev.line ? `:${ev.line}` : ""}`;
   const gh = /^https:\/\/github\.com\/[^/]+\/[^/]+/.exec(project.repo_url.replace(/\.git$/, ""));
@@ -815,9 +816,9 @@ function evidenceLink(project, commit, ev) {
   return `<a class="u-mono u-small" href="${esc(`${gh[0]}/blob/${commit}/${ev.file}${ev.line ? `#L${ev.line}` : ""}`)}" target="_blank" rel="noopener">${esc(label)}</a>`;
 }
 
-// ─────────────── 專案頁 FR-UI-14（ADR 0024） ───────────────
+// Info: (20261219 - Luphia) ─────────────── 專案頁 FR-UI-14（ADR 0024） ───────────────
 const PROJECT_TABS = [["", "概況"], ["logs", "Logs"], ["settings", "設定"], ["vars", "環境變數"], ["history", "紀錄"]];
-/** `#projects/<id>/<tab>` 的分頁；概況為空字串 */
+/** Info: (20261219 - Luphia) `#projects/<id>/<tab>` 的分頁；概況為空字串 */
 const projectTab = () => { const t = location.hash.slice(1).split("/")[2] || ""; return PROJECT_TABS.some(([k]) => k === t) ? t : ""; };
 const DEPLOY_STAGES = [["fetch", "取得原始碼"], ["build", "建置"], ["release", "發布前任務"], ["start", "啟動"], ["health", "健康檢查"]];
 const VERIFY_STAGES = [["fetch", "取得"], ["analyze", "解析"], ["build", "建置"], ["static", "靜態檢查"], ["start", "啟動"], ["test", "測試"], ["smoke", "煙霧測試"], ["logs", "日誌"], ["report", "彙整"], ["destroy", "銷毀"]];
@@ -826,7 +827,7 @@ const DEPLOY_TRIGGER = { manual: "手動", forced: "強制", push: "push", failo
 const triggerLabel = (v) => (v.trigger === "pr" && v.pr_number ? `PR #${v.pr_number}` : TRIGGER_LABEL[v.trigger] || v.trigger);
 const short = (c) => (c ? c.slice(0, 7) : "");
 const sameCommit = (a, b) => !!a && !!b && (a.startsWith(b) || b.startsWith(a));
-/** 秒數 → 「6:40」 */
+/** Info: (20261219 - Luphia) 秒數 → 「6:40」 */
 const dur = (s) => (s == null || s < 0 ? "" : `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`);
 let verifyTimer = null;
 
@@ -844,13 +845,13 @@ function countBadges(c) {
 const card = (title, body, extra = "") => `<section class="c-card"><div class="c-card__header"><h2 class="c-card__title">${title}</h2>${extra}</div><div class="c-card__body l-stack">${body}</div></section>`;
 const banner = (tone, ic, title, body = "", actions = "") => `<div class="c-banner ${tone ? `c-banner--${tone}` : ""}">${icon(ic)}<div class="c-banner__body"><strong>${title}</strong>${body ? `<span class="u-small">${body}</span>` : ""}${actions ? `<div class="l-row">${actions}</div>` : ""}</div></div>`;
 
-// Menu：點選單外關閉
+// Info: (20261219 - Luphia) Menu：點選單外關閉
 document.addEventListener("click", (e) => $$("details.c-menu[open]").forEach((m) => { if (!m.contains(e.target)) m.open = false; }));
 
-/** 目前的專案資料（分頁共用） */
+/** Info: (20261219 - Luphia) 目前的專案資料（分頁共用） */
 const pj = { id: null, data: null, vars: null, runs: [], deps: [], stagingDeps: [] };
 
-/** 需要用戶提供、未設定的必填變數 */
+/** Info: (20261219 - Luphia) 需要用戶提供、未設定的必填變數 */
 const missingVars = (vars) => (vars?.items || []).filter((i) => i.needed && !i.optional && !i.set && !i.ignored && i.source === "user");
 
 async function loadProject(id) {
@@ -860,13 +861,13 @@ async function loadProject(id) {
     api(`/api/projects/${encodeURIComponent(id)}/deployments`).catch(() => []),
   ]);
   const vars = data.confirmed ? await api(`/api/projects/${encodeURIComponent(id)}/vars?env=production`).catch(() => null) : null;
-  // ADR 0032：production 與 staging 的部署分開
+  // Info: (20261219 - Luphia) ADR 0032：production 與 staging 的部署分開
   const deps = allDeps.filter((x) => x.kind !== "staging"), stagingDeps = allDeps.filter((x) => x.kind === "staging");
   Object.assign(pj, { id, data, runs, deps, stagingDeps, vars });
 }
 const stillHere = (id, tab) => currentPage() === "projects" && pageArg() === id && !pageSub() && (tab === undefined || projectTab() === tab);
 
-/** 專案頁：頁首、分頁、各分頁內容 */
+/** Info: (20261219 - Luphia) 專案頁：頁首、分頁、各分頁內容 */
 async function renderProject(id) {
   clearTimeout(pollTimer);
   const tab = projectTab();
@@ -884,7 +885,7 @@ async function renderProject(id) {
   drawTab(id, tab);
 }
 
-/** 版本狀態：工具列與概況共用（ADR 0029） */
+/** Info: (20261219 - Luphia) 版本狀態：工具列與概況共用（ADR 0029） */
 function projectState() {
   const { project: p, analysis: a, confirmed: c, deployment: d } = pj.data;
   const runs = branchRuns();
@@ -905,7 +906,7 @@ function projectState() {
   };
 }
 
-/** 頁首：麵包屑、標題、圖示工具列、分頁（輪詢時重畫，ADR 0029） */
+/** Info: (20261219 - Luphia) 頁首：麵包屑、標題、圖示工具列、分頁（輪詢時重畫，ADR 0029） */
 function drawHead(id) {
   const head = $("#pj-head"); if (!head) return;
   const s = projectState();
@@ -935,7 +936,7 @@ function drawHead(id) {
       off: s.deploying ? "部署完成後可暫停" : d?.status !== "running" ? "尚未上線，沒有可暫停的服務" : "" }),
     btn({ act: "delete", ic: "trash", label: "刪除專案", tone: "risk", tip: "刪除專案與資料（需確認）" }),
   ];
-  // ADR 0033：Admin 專用操作放在紫色群組
+  // Info: (20261219 - Luphia) ADR 0033：Admin 專用操作放在紫色群組
   const adminTools = isAdmin() ? [btn({ act: "force", ic: "bolt", label: "強制部署（Admin）", tone: "admin",
       tip: s.failedNext ? `Admin：強制部署 ${short(s.next)}，略過驗證（需確認）` : "",
       off: noConfig || (s.deploying ? "部署中…" : s.paused ? "已暫停，請先恢復" : !s.failedNext ? "沒有未通過驗證的版本，不需要強制部署" : "") })] : [];
@@ -962,11 +963,11 @@ function drawHead(id) {
   $("#pj-tabs").innerHTML = PROJECT_TABS.map(([k, label]) => `<a class="c-tabs__item" href="#projects/${esc(id)}${k ? `/${k}` : ""}" ${k === tab ? 'aria-current="page"' : ""}>${label}${k === "vars" && missing ? `<span class="c-badge c-badge--warning c-tabs__count">${missing} 未設定</span>` : ""}</a>`).join("");
 }
 
-/** 解析中、解析失敗：每個分頁都顯示 */
+/** Info: (20261219 - Luphia) 解析中、解析失敗：每個分頁都顯示 */
 function drawGlobal() {
   const { project: p } = pj.data;
   const out = [];
-  // ADR 0033：Admin 檢視他人的專案
+  // Info: (20261219 - Luphia) ADR 0033：Admin 檢視他人的專案
   if (isAdmin() && p.owner !== state.me.account) out.push(`<div class="c-admin-zone"><div class="c-admin-zone__title">${icon("shield")}<span>你以 Admin 身分檢視 ${esc(userName(p.owner))} 的專案</span></div><span class="u-small u-muted">你的操作會以你的帳戶寫入稽核紀錄。</span></div>`);
   if (p.status === "analyzing") out.push(banner("", "loader", "正在取得並解析儲存庫", "通常在一分鐘內完成，這頁會自動更新。"));
   if (p.status === "error") out.push(banner("danger", "alert", "解析失敗", esc(p.error)));
@@ -974,9 +975,9 @@ function drawGlobal() {
   $("#pj-global").classList.toggle("u-hidden", !out.length);
 }
 
-// ───────────────────────── 容器 log 檢視器（FR-APP-19，docs/05 LogView） ─────────────────────────
+// Info: (20261219 - Luphia) ───────────────────────── 容器 log 檢視器（FR-APP-19，docs/05 LogView） ─────────────────────────
 
-/** 一行 log 的等級、內容、欄位（JSON log 拆欄位） */
+/** Info: (20261219 - Luphia) 一行 log 的等級、內容、欄位（JSON log 拆欄位） */
 function parseLogLine(raw) {
   const out = { level: "", msg: raw, fields: [] };
   const t = raw.trim();
@@ -992,29 +993,30 @@ function parseLogLine(raw) {
         out.fields = Object.entries(o).filter(([k]) => !skip.has(k)).slice(0, 12).map(([k, v]) => [k, typeof v === "string" ? v : JSON.stringify(v)]);
         if (!out.msg && !out.fields.length) out.msg = raw;
       }
-    } catch { /* 不是 JSON：照原樣 */ }
+    } catch { /* Info: (20261219 - Luphia) 不是 JSON：照原樣 */ }
   }
   const lv = (out.level || (/\b(FATAL|PANIC|CRITICAL|CRIT|ERROR|ERR|WARNING|WARN|DEBUG|TRACE)\b/i.exec(out.msg) || [])[1] || "").toUpperCase();
   out.level = /^(FATAL|PANIC|CRITICAL|CRIT|ERROR|ERR)/.test(lv) ? "error" : /^WARN/.test(lv) ? "warn" : /^(DEBUG|TRACE)/.test(lv) ? "debug" : "info";
   return out;
 }
-/** 堆疊追蹤的接續行：縮排的 `at …`／`File "…"`、`Caused by:`、Traceback 結尾的例外行 */
+/** Info: (20261219 - Luphia) 堆疊追蹤的接續行：縮排的 `at …`／`File "…"`、`Caused by:`、Traceback 結尾的例外行 */
 const STACK_CONT = /^(\s+\S|Caused by:|Traceback \(most recent call last\)|\s*\.\.\. \d+ more)/;
 const STACK_END = /^[A-Za-z_][\w.]*(Error|Exception|Timeout|Interrupt|Exit)\b.*/;
 
-/** 以 docker 記錄的時間顯示：同一天只顯示時:分:秒.毫秒 */
+/** Info: (20261219 - Luphia) 以 docker 記錄的時間顯示：同一天只顯示時:分:秒.毫秒 */
 function logTime(ms, multiDay) {
   const d = new Date(ms), p = (n, w = 2) => String(n).padStart(w, "0");
   const hms = `${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}.${p(d.getMilliseconds(), 3)}`;
   return multiDay ? `${p(d.getMonth() + 1)}-${p(d.getDate())} ${hms}` : hms;
 }
-/** 結束碼的白話說明 */
+/** Info: (20261219 - Luphia) 結束碼的白話說明 */
 function exitReason(c) {
   if (c.oom_killed || c.exit_code === 137 && c.oom_killed) return "記憶體用量超過上限，被系統終止";
   return ({ 137: "被強制終止（SIGKILL），常見原因是記憶體不足", 143: "收到停止訊號（SIGTERM）後結束", 139: "程式異常終止（Segmentation fault）", 1: "程式以錯誤結束", 127: "找不到要執行的指令", 126: "指令無法執行（權限或格式）" })[c.exit_code] || `結束碼 ${c.exit_code}`;
 }
 
 /**
+ * Info: (20261219 - Luphia)
  * 掛上 log 檢視器。
  * opts.load({ service, tail, since }) → ContainerLogs；opts.deployLog() → [{ stage, line }]（「最近一次部署輸出」）；
  * opts.drawer：抽屜版（容器改為分頁）；opts.alive()：離開頁面時回 false 以停止輪詢；opts.settingsHref：資源設定的連結
@@ -1030,7 +1032,7 @@ function mountLogView(root, opts) {
   const keyOf = (l) => `${l.at}|${l.service}|${l.stderr ? 1 : 0}|${l.line}`;
 
   const prepare = (lines) => {
-    // 接續行併到上一行的堆疊追蹤
+    // Info: (20261219 - Luphia) 接續行併到上一行的堆疊追蹤
     const out = [], last = {};
     for (const l of lines) {
       const prev = last[l.service];
@@ -1078,7 +1080,7 @@ function mountLogView(root, opts) {
 
   const visible = (l) => (st.cur === "all" || l.service === st.cur) && (st.level === "all" || (st.level === "error" ? l.p.level === "error" : l.p.level === "error" || l.p.level === "warn"));
 
-  /** 內容：字串中的搜尋字標示 */
+  /** Info: (20261219 - Luphia) 內容：字串中的搜尋字標示 */
   const mark = (text, q) => {
     if (!q) return esc(text);
     const lo = text.toLowerCase(); let i = 0, out = "", j;
@@ -1096,7 +1098,7 @@ function mountLogView(root, opts) {
     const lines = st.data.lines.filter(visible);
     if (!lines.length) return `<p class="c-logview__empty">${st.loading ? "載入中…" : st.error ? esc(st.error) : st.level !== "all" ? "沒有符合篩選的 log。" : "還沒有 log。"}</p>`;
     const multiDay = new Date(lines[0].at).toDateString() !== new Date(lines[lines.length - 1].at).toDateString();
-    // 容器重新啟動：在這次啟動後的第一行前插入分隔線
+    // Info: (20261219 - Luphia) 容器重新啟動：在這次啟動後的第一行前插入分隔線
     const restarts = {};
     for (const c of st.data.containers) if (c.restarts > 0 && c.started_at && (st.cur === "all" || st.cur === c.service)) restarts[c.service] = c;
     const merged = st.cur === "all";
@@ -1241,7 +1243,7 @@ function mountLogView(root, opts) {
   return { stop: () => clearTimeout(timer) };
 }
 
-/** 專案「Logs」分頁 */
+/** Info: (20261219 - Luphia) 專案「Logs」分頁 */
 let pjLogFocus = null;
 let pjLogView = null;
 function drawLogsTab(id, box) {
@@ -1269,7 +1271,7 @@ function drawTab(id, tab) {
   schedulePoll(id, tab);
 }
 
-/** 進行中時每 3 秒更新：頁首每次重畫（ADR 0029）；設定與環境變數分頁可能正在編輯，內容只在解析中時重畫 */
+/** Info: (20261219 - Luphia) 進行中時每 3 秒更新：頁首每次重畫（ADR 0029）；設定與環境變數分頁可能正在編輯，內容只在解析中時重畫 */
 function schedulePoll(id, tab) {
   clearTimeout(pollTimer);
   const { project: p, deployment: d, staging: sg } = pj.data;
@@ -1285,7 +1287,7 @@ function schedulePoll(id, tab) {
   }, 3000);
 }
 
-/** 工具列按鈕處理中：換成轉圈圖示，保留 tooltip */
+/** Info: (20261219 - Luphia) 工具列按鈕處理中：換成轉圈圖示，保留 tooltip */
 async function toolBusy(b, promise) {
   const svg = b.querySelector(".c-icon"), html = svg?.outerHTML;
   b.disabled = true; b.classList.add("is-loading");
@@ -1319,7 +1321,7 @@ function bindToolbar(id) {
   });
 }
 
-/** 刪除專案：需輸入專案名稱（ADR 0029） */
+/** Info: (20261219 - Luphia) 刪除專案：需輸入專案名稱（ADR 0029） */
 async function deleteProject(id) {
   const p = pj.data.project, d = pj.data.deployment;
   const ok = await confirmDialog({
@@ -1331,7 +1333,7 @@ async function deleteProject(id) {
   catch (err) { toast(err.message, "danger"); }
 }
 
-/** ADR 0026：暫停專案（停止容器，保留資料與網址） */
+/** Info: (20261219 - Luphia) ADR 0026：暫停專案（停止容器，保留資料與網址） */
 async function pauseProject(id) {
   const ok = await confirmDialog({
     title: `暫停 ${pj.data.project.name}？`, confirmText: "暫停專案",
@@ -1343,9 +1345,10 @@ async function pauseProject(id) {
   return true;
 }
 
-/** 使用者在「需要遷移」的確認對話框按了取消 */
+/** Info: (20261219 - Luphia) 使用者在「需要遷移」的確認對話框按了取消 */
 const MIGRATION_CANCELLED = Symbol("migration-cancelled");
 /**
+ * Info: (20261219 - Luphia)
  * FR-ENV-24（ADR 0053）：送出部署；原節點放不下、volume 合計 1 GB 以上時，伺服器回 409 與遷移計畫（needs_migration），
  * 顯示計畫，確認後帶 confirm_migration 重送。取消時回傳 MIGRATION_CANCELLED。
  */
@@ -1366,7 +1369,7 @@ async function postDeploy(path, body, btn) {
   }
 }
 
-/** 部署（未通過驗證時先驗證，ADR 0020）或部署指定版本（ADR 0024） */
+/** Info: (20261219 - Luphia) 部署（未通過驗證時先驗證，ADR 0020）或部署指定版本（ADR 0024） */
 async function deployProject(id, btn, body) {
   try {
     const r = await postDeploy(`/api/projects/${encodeURIComponent(id)}/deploy`, body || {}, btn);
@@ -1384,7 +1387,7 @@ async function deployCommit(id, btn, commit, rollback) {
   if (ok) deployProject(id, btn, { commit });
 }
 
-/** ADR 0024：加上 volume——先看 compose 的修改再確認 */
+/** Info: (20261219 - Luphia) ADR 0024：加上 volume——先看 compose 的修改再確認 */
 async function openVolumeFix(id, fix) {
   let pv;
   try { pv = await api(`/api/projects/${encodeURIComponent(id)}/volume-fix?service=${encodeURIComponent(fix.service)}&target=${encodeURIComponent(fix.target)}`); }
@@ -1410,26 +1413,26 @@ async function openVolumeFix(id, fix) {
   } catch (err) { toast(err.message, "danger"); }
 }
 
-/** 確認的有效 compose */
+/** Info: (20261219 - Luphia) 確認的有效 compose */
 const confirmedCompose = () => { const c = pj.data.confirmed; return c ? c.compose ?? c.result?.compose ?? "" : ""; };
-/** 確認的設定中仍未掛 volume 的持久化目錄 */
+/** Info: (20261219 - Luphia) 確認的設定中仍未掛 volume 的持久化目錄 */
 const volumeFixes = () => {
   const c = pj.data.confirmed; if (!c) return [];
   const compose = confirmedCompose();
   return (c.result?.findings || []).filter((f) => f.volume && !compose.includes(`:${f.volume.target}\n`) && !compose.includes(`:${f.volume.target}/`));
 };
-/** 非 PR 的驗證 */
+/** Info: (20261219 - Luphia) 非 PR 的驗證 */
 const branchRuns = () => pj.runs.filter((r) => r.trigger !== "pr");
 
-// ── 概況（ADR 0029） ──
+// Info: (20261219 - Luphia) ── 概況（ADR 0029） ──
 function drawOverview(id, box) {
   const s = projectState();
   const { p, c, d } = s;
   const out = [];
-  // ADR 0039：最近一週的自動搬移（或沒有搬移的原因）
+  // Info: (20261219 - Luphia) ADR 0039：最近一週的自動搬移（或沒有搬移的原因）
   if (d?.failover_note && d.failover_at && Date.now() / 1000 - d.failover_at < 7 * 86400)
     out.push(`<div class="c-banner c-banner--warning">${icon("alert")}<div class="c-banner__body"><strong>${d.moving ? "服務搬移中" : "節點離線"}</strong><span class="u-small">${esc(d.failover_note)}（${relTime(d.failover_at)}）</span></div><a class="c-btn c-btn--sm" href="#projects/${esc(id)}/settings">搬移設定</a></div>`);
-  // ADR 0049：Admin 遷移（進行中或最近 7 天）
+  // Info: (20261219 - Luphia) ADR 0049：Admin 遷移（進行中或最近 7 天）
   const mg = d?.migration;
   if (mg) {
     const mins = (a, b) => Math.max(1, Math.round((b - a) / 60));
@@ -1439,7 +1442,7 @@ function drawOverview(id, box) {
     else if (mg.status === "done") out.push(banner("success", "check", "服務已搬到新的主機", `資料完整保留，網址不變；停機 ${mins(mg.frozen_at || mg.finished_at, mg.finished_at)} 分鐘（${relTime(mg.finished_at)}）。`));
     else if (mg.frozen_at) out.push(banner("warning", "alert", "遷移沒有完成", `服務已回到原本的主機繼續運作（${relTime(mg.finished_at)}）。`));
   }
-  // 線上版本：左側版本，右側網址、資源、紀錄
+  // Info: (20261219 - Luphia) 線上版本：左側版本，右側網址、資源、紀錄
   const liveCommit = d?.running_commit;
   const liveRun = s.runs.find((r) => sameCommit(r.commit, liveCommit) && r.status === "passed");
   const liveDep = pj.deps.find((x) => sameCommit(x.commit, liveCommit) && x.status === "success");
@@ -1453,11 +1456,11 @@ function drawOverview(id, box) {
   const fmtGb = (mb) => `${+(mb / 1024).toFixed(1)} GB`;
   const res = lim ? `${lim.memory_mb ? `記憶體合計 ${fmtGb(lim.memory_mb)}` : "每個服務 1 GB"}、${lim.cpus ? `CPU 合計 ${+lim.cpus} 核` : "1 核"}${lim.memory_mb || lim.cpus ? "" : "（預設）"}` : "—";
   const kv = [
-    // ADR 0045：有可用的自訂網域時顯示主要網址，不顯示平臺子網域
+    // Info: (20261219 - Luphia) ADR 0045：有可用的自訂網域時顯示主要網址，不顯示平臺子網域
     ["網址", d?.url ? `<a class="u-mono" href="${esc(d.url)}" target="_blank" rel="noopener">${esc(d.public_host || d.hostname)}</a>${s.paused ? ' <span class="u-small u-muted">（暫停中，回 503）</span>' : ""}` : '<span class="u-muted">部署後產生</span>'],
     ["資源", `${esc(res)}${gpu ? ` ${tag("cpu", "accent", "使用 GPU")}` : ""}`],
     ...((pj.data.ips || []).length ? [["專屬 IP", pj.data.ips.map((x) => `<span class="u-mono">${esc(x)}</span>`).join("、")]] : []),
-    // FR-DOM-15：指向這個專案的主機名稱
+    // Info: (20261219 - Luphia) FR-DOM-15：指向這個專案的主機名稱
     ["自訂網域", `${(pj.data.hosts || []).map(hostRow).join("")}<a href="#mydomains">${(pj.data.hosts || []).length ? "管理" : "指到我的網域"}</a>`],
     ["紀錄", [liveRun ? `<a href="#projects/${esc(id)}/verifications/${esc(liveRun.id)}">驗證報告</a>` : "", `<a href="#projects/${esc(id)}/history">全部紀錄</a>`].filter(Boolean).join(" · ")],
   ];
@@ -1466,7 +1469,7 @@ function drawOverview(id, box) {
       <div class="c-version__meta"><span class="c-version__commit">${liveCommit ? esc(short(liveCommit)) : "—"}</span>${liveCommit && d.deployed_at ? `<span>${relTime(d.deployed_at)}上線${liveDep ? ` · ${esc(DEPLOY_TRIGGER[liveDep.trigger] || liveDep.trigger)} 觸發` : ""}</span>` : ""}</div>
       ${note}</div>
     <dl class="c-kv">${kv.map(([k, v]) => `<dt class="c-kv__key">${k}</dt><dd class="c-kv__value">${v}</dd>`).join("")}</dl></section>`);
-  // 下一個版本：只在分支有更新的版本或設定有變動時
+  // Info: (20261219 - Luphia) 下一個版本：只在分支有更新的版本或設定有變動時
   if (c && p.status !== "analyzing" && s.next && !s.upToDate && !(s.deploying && sameCommit(d.target_commit, s.next))) {
     const v = s.nextRun;
     const msg = d?.pending_changes ? `設定有變動，<a href="#projects/${esc(id)}/settings">確認後</a>才會使用新設定`
@@ -1489,7 +1492,7 @@ function drawOverview(id, box) {
   $("#pj-staging-delete")?.addEventListener("click", () => deleteStaging(id));
 }
 
-/** ADR 0032：Staging 卡——版本、狀態、網址、部署與刪除 */
+/** Info: (20261219 - Luphia) ADR 0032：Staging 卡——版本、狀態、網址、部署與刪除 */
 function stagingSection(id) {
   const st = pj.data.staging;
   const passed = branchRuns().some((r) => r.status === "passed");
@@ -1517,7 +1520,7 @@ function stagingSection(id) {
     <dl class="c-kv">${kv.map(([k, v]) => `<dt class="c-kv__key">${k}</dt><dd class="c-kv__value">${v}</dd>`).join("")}</dl></section>`;
 }
 
-/** ADR 0032：選一個通過驗證的版本部署到 staging */
+/** Info: (20261219 - Luphia) ADR 0032：選一個通過驗證的版本部署到 staging */
 async function deployStaging(id, btn, commit) {
   const seen = new Set();
   const opts = branchRuns().filter((r) => r.status === "passed" && !seen.has(r.commit) && seen.add(r.commit)).slice(0, 20);
@@ -1548,7 +1551,7 @@ async function deleteStaging(id) {
   catch (err) { toast(err.message, "danger"); }
 }
 
-/** 進行中的驗證或部署：階段、耗時、預估 */
+/** Info: (20261219 - Luphia) 進行中的驗證或部署：階段、耗時、預估 */
 function drawFlow(id, run) {
   const box = $("#pj-flow"); if (!box) return;
   const d = pj.data.deployment;
@@ -1580,7 +1583,7 @@ function drawFlow(id, run) {
     });
     const logs = (d.logs || []).map((l) => `[${l.stage}] ${l.line}`);
     const title = d.error ? (d.running_commit && d.status === "running" ? `部署 <span class="u-mono">${esc(short(d.target_commit))}</span> 失敗，仍在執行 <span class="u-mono">${esc(short(d.running_commit))}</span>` : `部署 <span class="u-mono">${esc(short(d.target_commit))}</span> 失敗`) : `正在部署 <span class="u-mono">${esc(short(d.target_commit))}</span>`;
-    // ADR 0031：這次部署的策略
+    // Info: (20261219 - Luphia) ADR 0031：這次部署的策略
     const dep = pj.deps.find((x) => x.status === "in_progress" && sameCommit(x.commit, d.target_commit));
     const how = dep?.strategy === "blue_green" ? "藍綠：舊版持續服務，新版就緒後切換" : dep?.strategy === "recreate" ? `先停後啟${dep.strategy_reason ? `：${dep.strategy_reason}` : ""}` : "";
     out.push(card(title, `${how && !d.error ? `<p class="u-small u-muted">${esc(how)}</p>` : ""}<ol class="c-flow" aria-label="部署階段">${steps.join("")}</ol>
@@ -1599,7 +1602,7 @@ function drawFlow(id, run) {
   });
 }
 
-/** 需要處理：沒有事項時收合為一行；有事項時一項一列（ADR 0029） */
+/** Info: (20261219 - Luphia) 需要處理：沒有事項時收合為一行；有事項時一項一列（ADR 0029） */
 function drawTodo(id) {
   const box = $("#pj-todo"); if (!box) return;
   const { project: p, analysis: a, confirmed: c, deployment: d } = pj.data;
@@ -1614,7 +1617,7 @@ function drawTodo(id) {
   const miss = missingVars(pj.vars);
   if (miss.length) item("warning", "變數", `${miss.length} 個必填的環境變數未設定`, `<span class="u-mono">${miss.slice(0, 6).map((x) => esc(x.name)).join("、")}${miss.length > 6 ? "…" : ""}</span>；確定不需要的可以標為「不需要」。`, `<a class="c-btn" href="#projects/${esc(id)}/vars">前往環境變數</a>`);
   if (d?.vars_pending && !d.in_progress) item("", "變數", "環境變數已變更", "重新部署後生效。", `<button class="c-btn" data-redeploy>${icon("upload")}<span>重新部署</span></button>`);
-  // ADR 0023：容器實際的映像與執行中版本不一致
+  // Info: (20261219 - Luphia) ADR 0023：容器實際的映像與執行中版本不一致
   const odd = (d?.services || []).filter((x) => x.commit && d.running_commit && !d.running_commit.startsWith(x.commit) && !d.in_progress && !d.error);
   if (odd.length) item("warning", "版本", "容器版本與執行中版本不同", `<span class="u-mono">${odd.map((x) => `${esc(x.name)}：${esc(short(x.commit))}`).join("、")}</span>`, `<button class="c-btn" data-redeploy>${icon("upload")}<span>重新部署</span></button>`);
   box.innerHTML = items.length
@@ -1630,7 +1633,7 @@ function drawTodo(id) {
   }));
 }
 
-/** 最近版本：以 commit 為單位合併驗證與部署（ADR 0029） */
+/** Info: (20261219 - Luphia) 最近版本：以 commit 為單位合併驗證與部署（ADR 0029） */
 function drawActivity(id) {
   const box = $("#pj-activity"); if (!box) return;
   const live = pj.data.deployment?.running_commit;
@@ -1661,23 +1664,23 @@ function drawActivity(id) {
   box.outerHTML = rows.length ? `<ol class="c-commits" id="pj-activity">${rows.join("")}</ol>` : `<div class="c-card__body"><p class="u-muted u-small" id="pj-activity">還沒有驗證或部署。</p></div>`;
 }
 
-// ── 設定 ──
+// Info: (20261219 - Luphia) ── 設定 ──
 function drawSettings(id, box) {
   const { project: p, analysis: a, confirmed: c, confirmed_diff: diff } = pj.data;
   const r = a?.result;
   const analyzing = p.status === "analyzing";
   const isConfirmedLatest = c && a && c.id === a.id;
   const lows = r ? r.findings.map((f, i) => [f, i]).filter(([f]) => f.confidence === "low") : [];
-  // 新的解析：上次確認時勾選過的同一則判斷預先勾選
+  // Info: (20261219 - Luphia) 新的解析：上次確認時勾選過的同一則判斷預先勾選
   const ackedMsgs = new Set((c?.acknowledged || []).map((i) => c.result?.findings?.[i]?.message).filter(Boolean));
   const acked = new Set(isConfirmedLatest ? c.acknowledged : lows.filter(([f]) => ackedMsgs.has(f.message)).map(([, i]) => i));
-  let compose = isConfirmedLatest ? c.compose : null; // 用戶編輯版（null 表示使用產生的）
+  let compose = isConfirmedLatest ? c.compose : null; // Info: (20261219 - Luphia) 用戶編輯版（null 表示使用產生的）
   const publicDefault = (isConfirmedLatest && c.public_service) || (c?.public_service && r?.services.some((s) => s.name === c.public_service) ? c.public_service : "") || r?.services.find((s) => s.public)?.name || "";
   const suggest = r?.findings.find((f) => f.key === "suggest_root");
   const out = [];
   let actionBar = "";
 
-  // 確認狀態
+  // Info: (20261219 - Luphia) 確認狀態
   if (isConfirmedLatest) out.push(banner("", "check", "設定已確認",
     `${c.confirmed_via === "auto" ? "最新解析的設定與上次相同，已自動沿用確認" : `${relTime(c.confirmed_at)}確認`}${c.compose ? "（使用編輯過的 compose）" : ""}；對外服務 <code class="c-code">${esc(c.public_service)}</code>。push 後以這份設定驗證，通過即自動部署。`));
   else if (c && a && !analyzing) out.push(banner("warning", "info", "最新解析的設定有變動",
@@ -1712,12 +1715,12 @@ function drawSettings(id, box) {
     out.push(`<section class="c-card"><div class="c-card__header"><h2 class="c-card__title" id="pj-compose-title"></h2><span class="l-spacer"></span><button class="c-btn c-btn--sm" id="pj-edit">編輯</button></div>
         <div class="c-card__body l-stack"><details id="pj-compose-box"><summary class="u-small">顯示 compose</summary><div id="pj-compose"></div></details>
         <p class="u-small u-muted">已通過平臺 compose 政策。要固定這份設定，可放到儲存庫的 <code class="c-code">.caloud/compose.yml</code>。</p></div></section>`);
-    // ADR 0029 §4：解析結果的確認在底部固定的操作列，只在有待確認或未儲存的修改時出現
+    // Info: (20261219 - Luphia) ADR 0029 §4：解析結果的確認在底部固定的操作列，只在有待確認或未儲存的修改時出現
     actionBar = `<div class="c-actionbar u-hidden" id="pj-bar" role="region" aria-label="解析結果的確認"><div class="c-actionbar__text"><strong id="pj-bar-title"></strong><span class="u-small u-muted" id="pj-hint"></span><span class="c-field__error" id="pj-err" role="alert"></span></div>
       <button class="c-btn c-btn--primary" id="pj-confirm">${icon("check")}<span>${isConfirmedLatest ? "儲存變更" : c ? "確認新設定" : "確認設定"}</span></button></div>`;
   }
 
-  // ADR 0025：資源
+  // Info: (20261219 - Luphia) ADR 0025：資源
   const lim = pj.data.limits;
   if (lim) {
     const fmtGb = (mb) => `${+(mb / 1024).toFixed(1)} GB`;
@@ -1734,7 +1737,7 @@ function drawSettings(id, box) {
         <div class="l-row"><span class="c-field__error" id="pl-err" role="alert"></span><span class="l-spacer"></span><span class="u-small u-muted">只有 Admin 能調整；留空恢復預設。</span><button class="c-btn" id="pl-save" disabled>儲存資源上限</button></div></div>` : ""}`));
   }
 
-  // ADR 0047：GPU 顯示記憶體（只有 GPU 服務的專案）
+  // Info: (20261219 - Luphia) ADR 0047：GPU 顯示記憶體（只有 GPU 服務的專案）
   const gpu = pj.data.gpu;
   if (gpu?.services.length) {
     const gbText = (mb) => `${+(mb / 1024).toFixed(1)} GB`;
@@ -1749,7 +1752,7 @@ function drawSettings(id, box) {
       <div class="l-row"><span class="c-field__error" id="pg-err" role="alert"></span><span class="l-spacer"></span><button class="c-btn" id="pg-save" disabled>儲存 GPU 顯示記憶體</button></div>`));
   }
 
-  // ADR 0031：部署策略
+  // Info: (20261219 - Luphia) ADR 0031：部署策略
   const strat = pj.data.deployment?.strategy;
   const auto = (p.deploy_strategy || "auto") === "auto";
   out.push(card("部署策略", `<p class="u-small u-muted">藍綠：新版在另一組容器啟動、確認能連線後才切換網址，部署期間網站不中斷。資料庫等非建置的服務不重啟。</p>
@@ -1757,7 +1760,7 @@ function drawSettings(id, box) {
     <label class="c-check"><input type="radio" name="ps-strategy" value="recreate" ${auto ? "" : "checked"}><span>一律先停後啟（部署時網站會中斷到新版啟動）</span></label>
     ${strat ? `<p class="u-small">下次部署：<strong>${strat.mode === "blue_green" ? "藍綠" : "先停後啟"}</strong>${strat.reasons.length ? `。原因：${strat.reasons.map(fmtMsg).join("；")}` : ""}</p>` : ""}`));
 
-  // ADR 0039：節點離線時的搬移方式
+  // Info: (20261219 - Luphia) ADR 0039：節點離線時的搬移方式
   const fo = pj.data.failover || { mode: null, effective: "auto", has_volumes: false };
   const foOpt = (value, label) => `<label class="c-check"><input type="radio" name="ps-failover" value="${value}" ${fo.effective === value ? "checked" : ""}><span>${label}</span></label>`;
   out.push(card("節點離線時", `<p class="u-small u-muted">服務所在的 Runner 節點離線超過門檻（預設 5 分鐘）時怎麼處理。網址不會改變。${fo.has_volumes ? "這個專案有資料 volume，資料留在原節點上，不會跟著搬移。" : "這個專案沒有資料 volume，可以直接在其他節點重建。"}</p>
@@ -1766,13 +1769,13 @@ function drawSettings(id, box) {
     ${foOpt("manual", "不自動搬移，只在專案頁提示")}
     ${fo.mode ? `<div><button class="c-btn c-btn--sm" id="ps-failover-reset">回到預設</button></div>` : ""}`));
 
-  // 專案設定
+  // Info: (20261219 - Luphia) 專案設定
   out.push(card("專案設定", `<div class="l-grid">
       <label class="c-field"><span class="c-field__label">分支／標籤</span><input class="c-input u-mono" id="ps-ref" value="${esc(p.git_ref || "")}" placeholder="預設分支（${esc(p.branch || "—")}）"></label>
       <label class="c-field"><span class="c-field__label">根目錄</span><input class="c-input u-mono" id="ps-root" value="${esc(p.root || "")}" placeholder="儲存庫根目錄"><span class="c-field__hint">改變分支或根目錄會重新解析。</span></label></div>
     <div class="l-row"><span class="c-field__error" id="ps-err" role="alert"></span><span class="l-spacer"></span><button class="c-btn" id="ps-save" disabled>儲存分支與根目錄</button></div>
     ${UI.switchHtml({ id: "ps-header", label: "網站回應帶 X-Caloud-Commit", hint: "值為執行中版本的前 7 碼，方便確認線上版本；變更立即生效。", checked: p.commit_header !== false })}`));
-  // ADR 0028：AI Agent 存取
+  // Info: (20261219 - Luphia) ADR 0028：AI Agent 存取
   out.push(card("AI Agent 存取", `<p class="u-small u-muted">讓 Claude Code 等 AI Agent 經 MCP 讀取這個專案的驗證結果（問題、程式碼片段、log），在自己的工作目錄修正後 push，Caloud 會自動重新驗證。唯讀金鑰只能讀取這個專案，不能修改、部署或觸發任何動作。</p>
     <div class="c-table-wrap"><table class="c-table c-table--stack"><thead><tr><th>名稱</th><th>建立</th><th>最後使用</th><th>到期</th><th><span class="u-sr-only">操作</span></th></tr></thead>
       <tbody id="pk-list">${skeletonRows(5)}</tbody></table></div>`,
@@ -1780,7 +1783,7 @@ function drawSettings(id, box) {
   out.push(card("刪除專案", `<div class="l-row"><span class="u-small u-muted l-spacer">解析紀錄、取得的原始碼與部署的環境會一併刪除，無法復原。</span><button class="c-btn c-btn--danger" id="ps-delete">${icon("trash")}<span>刪除專案</span></button></div>`));
   box.innerHTML = out.join("") + actionBar;
 
-  // compose 顯示與編輯
+  // Info: (20261219 - Luphia) compose 顯示與編輯
   const drawCompose = () => {
     const t = $("#pj-compose-title"); if (!t) return;
     t.textContent = compose ? "compose（已編輯）" : "產生的 compose";
@@ -1832,7 +1835,7 @@ function drawSettings(id, box) {
     try { await busy(b, api(`/api/projects/${id}`, { method: "PATCH", body: { root: b.dataset.root } })); renderProject(id); }
     catch (err) { toast(err.message, "danger"); }
   }));
-  // 沒有修改時停用（ADR 0029 §4）
+  // Info: (20261219 - Luphia) 沒有修改時停用（ADR 0029 §4）
   const watchDirty = (inputs, btn) => {
     if (!btn) return;
     const els = inputs.map((s) => $(s)).filter(Boolean);
@@ -1841,7 +1844,7 @@ function drawSettings(id, box) {
     els.forEach((x) => x.addEventListener("input", () => { btn.disabled = snap() === start; }));
   };
   watchDirty(["#pl-mem", "#pl-cpu"], $("#pl-save"));
-  // ADR 0047：GPU 顯示記憶體
+  // Info: (20261219 - Luphia) ADR 0047：GPU 顯示記憶體
   const gpuInputs = [...document.querySelectorAll("[data-gpu-svc]")];
   const gpuSnap = () => gpuInputs.map((x) => x.value.trim()).join("\u0000");
   const gpuStart = gpuSnap();
@@ -1893,8 +1896,8 @@ function drawSettings(id, box) {
   $("#ps-delete").addEventListener("click", () => deleteProject(id));
 }
 
-// ── 環境變數 FR-ENV-05（ADR 0019）、FR-AN-12（ADR 0024） ──
-/** ADR 0032：環境變數分頁顯示的環境 */
+// Info: (20261219 - Luphia) ── 環境變數 FR-ENV-05（ADR 0019）、FR-AN-12（ADR 0024） ──
+/** Info: (20261219 - Luphia) ADR 0032：環境變數分頁顯示的環境 */
 let varsEnv = "production";
 async function drawVarsTab(id, box) {
   const c = pj.data.confirmed;
@@ -1926,7 +1929,7 @@ async function drawVarsTab(id, box) {
       : it.set ? `${tag("key", "success", "秘密變數")}${it.hint ? ` <span class="u-mono u-small">${esc(it.hint)}</span>` : ""}`
       : it.source === "image" ? `${tag("box", "", "映像的值（Dockerfile ENV）")} <span class="u-mono u-small">${esc(it.value || "")}</span>`
       : `${tag("tag", "", "compose 的值")} <span class="u-mono u-small">${esc(it.value || "")}</span>`;
-    // ADR 0044：CALOUD_GEN_* 可重新產生；資料庫密碼不可修改
+    // Info: (20261219 - Luphia) ADR 0044：CALOUD_GEN_* 可重新產生；資料庫密碼不可修改
     const actions = it.source === "generated" ? (it.name.startsWith("CALOUD_GEN_") && it.set ? `<button class="c-btn c-btn--sm" data-var-regen="${esc(it.name)}">${icon("refresh")}<span>重新產生</span></button>` : '<span class="u-muted u-small">不可修改</span>')
       : `${setBtn(it)}${it.set && !it.inherited ? `<button class="c-btn c-btn--ghost c-btn--sm" data-var-unset="${esc(it.name)}">${icon("trash")}<span>${staging ? "清除覆寫" : "清除"}</span></button>` : ""}`;
     return `<tr><td><span class="c-table__primary u-mono">${esc(it.name)}</span>${badges(meta[it.name] || it)}</td><td>${state}</td><td><div class="c-table__actions">${actions}</div></td></tr>`;
@@ -1941,7 +1944,7 @@ async function drawVarsTab(id, box) {
     ${sec("已提供", "", providedRows, ["名稱", "來源", '<span class="u-sr-only">操作</span>'])}
     ${sec("已標為不需要", "不再提醒；不影響部署時注入的變數。", ignoredRows, ["名稱", "依據", '<span class="u-sr-only">操作</span>'])}`;
   const save = async (body, msg) => { const r = await api(`/api/projects/${encodeURIComponent(id)}/vars`, { method: "PUT", body: { env, ...body } }); if (!staging) pj.vars = r; toast(msg); renderProject(id); };
-  // FR-ENV-20（ADR 0044）：產生隨機值，值不回傳
+  // Info: (20261219 - Luphia) FR-ENV-20（ADR 0044）：產生隨機值，值不回傳
   const generate = async (name, length, msg) => { const r = await api(`/api/projects/${encodeURIComponent(id)}/vars/generate`, { method: "POST", body: { env, name, length } }); if (!staging) pj.vars = r; toast(msg); renderProject(id); };
   $("#pv-env", box).addEventListener("click", (e) => { const b = e.target.closest("[data-v]"); if (!b || b.dataset.v === varsEnv) return; varsEnv = b.dataset.v; drawVarsTab(id, box); });
   const open = (name) => {
@@ -1989,7 +1992,7 @@ async function drawVarsTab(id, box) {
   }));
 }
 
-// ── 紀錄：每個 commit 一列，驗證與部署並列 ──
+// Info: (20261219 - Luphia) ── 紀錄：每個 commit 一列，驗證與部署並列 ──
 let historyFilter = "all";
 function drawHistoryTab(id, box) {
   const d = pj.data.deployment;
@@ -2005,7 +2008,7 @@ function drawHistoryTab(id, box) {
   pj.runs.forEach((r) => { const x = row(r.commit, r.trigger === "pr" ? r.pr_number || "?" : null); x.runs.push(r); x.at = Math.max(x.at, r.created_at); });
   pj.deps.forEach((dp) => { const x = row(dp.commit, null); x.deps.push(dp); x.at = Math.max(x.at, dp.created_at); });
   let list = [...rows.values()].sort((a, b) => b.at - a.at);
-  // 曾成功上線的舊版本：回到這個版本；只通過驗證的：部署這個版本
+  // Info: (20261219 - Luphia) 曾成功上線的舊版本：回到這個版本；只通過驗證的：部署這個版本
   const wasLive = (x) => x.deps.some((dp) => dp.status === "success");
   const canRollback = (x) => !x.pr && !sameCommit(x.commit, live) && wasLive(x) && (x.deps.some((dp) => dp.rollback) || x.runs.some((r) => r.status === "passed"));
   const canDeploy = (x) => !x.pr && !canRollback(x) && x.runs.some((r) => r.status === "passed") && !sameCommit(x.commit, live);
@@ -2024,7 +2027,7 @@ function drawHistoryTab(id, box) {
       : r && ["queued", "running"].includes(r.status) && r.deploy_after ? tag("clock", "", "通過後自動部署") : '<span class="u-muted">—</span>';
     const prodAction = canDeploy(x) ? `<button class="c-btn c-btn--sm c-btn--primary" data-deploy="${esc(x.commit)}" ${busyNow ? "disabled" : ""}>部署這個版本</button>`
       : canRollback(x) ? `<button class="c-btn c-btn--sm" data-rollback="${esc(x.commit)}" ${busyNow ? "disabled" : ""}>回到這個版本</button>` : "";
-    // ADR 0032：通過驗證的版本可以部署到 staging
+    // Info: (20261219 - Luphia) ADR 0032：通過驗證的版本可以部署到 staging
     const stagingAction = !x.pr && x.runs.some((r) => r.status === "passed") && !onStaging
       ? `<button class="c-btn c-btn--sm c-btn--icon" data-staging="${esc(x.commit)}" aria-label="部署到 staging" title="部署到 staging" ${stagingBusy ? "disabled" : ""}>${icon("box")}</button>` : "";
     const action = prodAction + stagingAction;
@@ -2043,7 +2046,7 @@ function drawHistoryTab(id, box) {
 }
 const STATUS_TEXT = { queued: "排隊中", running: "驗證中", passed: "通過", failed: "未通過", canceled: "已取消", error: "錯誤" };
 
-/** 驗證報告頁（FR-RPT-01～03） */
+/** Info: (20261219 - Luphia) 驗證報告頁（FR-RPT-01～03） */
 async function renderReport(pid, vid) {
   clearTimeout(verifyTimer);
   $("#page").innerHTML = `<span class="c-skeleton"></span><span class="c-skeleton"></span>`;
@@ -2084,7 +2087,7 @@ async function renderReport(pid, vid) {
   if (["queued", "running"].includes(v.status)) verifyTimer = setTimeout(() => pageSub() === vid && renderReport(pid, vid), 3000);
 }
 
-// ─────────────── 網域 FR-DOM-* / FR-UI-06 / FR-UI-07 ───────────────
+// Info: (20261219 - Luphia) ─────────────── 網域 FR-DOM-* / FR-UI-06 / FR-UI-07 ───────────────
 function routeState(d) {
   if (!d.verified || !d.app_id) return "none";
   return state.apps.find((a) => a.id === d.app_id)?.status === "running" ? "live" : "idle";
@@ -2122,7 +2125,9 @@ document.addEventListener("click", (e) => {
   const tr = e.target.closest("tr[data-host]"); if (tr) openDomain(tr.dataset.host);
 });
 
-/** Admin：用戶網域的設定（FR-DOM-13、FR-DOM-16、FR-DOM-17，ADR 0038、ADR 0043）。
+/**
+ * Info: (20261219 - Luphia)
+ * Admin：用戶網域的設定（FR-DOM-13、FR-DOM-16、FR-DOM-17，ADR 0038、ADR 0043）。
  *  每張卡片各自儲存：儲存按鈕固定在卡片底部右側、寫出範圍、沒有修改時停用；Switch 立即生效（ADR 0029 §4） */
 async function drawUserDomainAdmin() {
   const box = $("#ud-admin"); if (!box) return;
@@ -2132,10 +2137,10 @@ async function drawUserDomainAdmin() {
   box.innerHTML = [udLimitsCard(set), udPoolsCard(), udTiersCard(set), udUserCard(set), udListCard(set, all)].join("");
   wireUdLimits(box, set); wireUdPools(box, set); wireUdTiers(box, set); wireUdUser(box, set);
 }
-/** 卡片底部：左側錯誤訊息，右側唯一的儲存按鈕 */
+/** Info: (20261219 - Luphia) 卡片底部：左側錯誤訊息，右側唯一的儲存按鈕 */
 const saveRow = (id, label) => `<div class="l-row"><span class="c-field__error" id="${id}-err" role="alert"></span><span class="l-spacer"></span><button class="c-btn c-btn--primary" id="${id}-save" disabled>${icon("check")}<span>${esc(label)}</span></button></div>`;
 const cardHead = (title, extra = "") => `<div class="c-card__header"><h2 class="c-card__title">${esc(title)}</h2>${extra ? `<span class="l-spacer"></span>${extra}` : ""}</div>`;
-/** 卡片內任何輸入變動就啟用該卡片的儲存按鈕 */
+/** Info: (20261219 - Luphia) 卡片內任何輸入變動就啟用該卡片的儲存按鈕 */
 const trackDirty = (card, btn) => card.addEventListener("input", () => { btn.disabled = false; });
 
 function udLimitsCard(set) {
@@ -2163,7 +2168,7 @@ function udPoolsCard() {
     <div class="l-stack" id="cl-list"></div>
     <span class="c-field__error" id="cl-err" role="alert"></span></div></section>`;
 }
-/** 開放申請子網域（FR-DOM-16）：開放中的網域與摘要；萬用字元 DNS 在背景檢查，不擋頁面 */
+/** Info: (20261219 - Luphia) 開放申請子網域（FR-DOM-16）：開放中的網域與摘要；萬用字元 DNS 在背景檢查，不擋頁面 */
 const CLAIM_POLL_MS = 30000;
 const claimSrc = (d) => d.source === "pool" ? '<span class="c-badge c-badge--accent">平臺網域池</span>' : '<span class="c-badge">系統服務網域</span>';
 const claimCert = (d) => d.source === "pool" ? "萬用字元憑證 · Cloudflare DNS-01 自動續簽" : "每個名稱個別申請憑證 · HTTP-01";
@@ -2198,7 +2203,7 @@ function drawClaims(box, set) {
     + `<p class="c-claimlist__auto u-small u-muted" id="cl-auto"></p>`
     + (skipped.length ? `<details class="c-claimlist__skipped"><summary>另外 ${skipped.length} 個系統服務網域不能開放</summary><p>只有主網域（例如 example.com）可以開放，避免出現多層名稱或和服務網址混在一起。</p><ul>${skipped.map((d) => `<li><span class="c-claimlist__name">${esc(d.hostname)}</span>：${esc(d.blocked)}</li>`).join("")}</ul></details>` : "");
 }
-/** 背景檢查開放中系統服務網域的萬用字元 DNS（每 30 秒，離開頁面即停止） */
+/** Info: (20261219 - Luphia) 背景檢查開放中系統服務網域的萬用字元 DNS（每 30 秒，離開頁面即停止） */
 async function checkClaimDns(box, set) {
   const hosts = set.claim.domains.filter((d) => d.claimable && d.source === "system").map((d) => d.hostname);
   if (!hosts.length) { $("#cl-auto", box).textContent = ""; return; }
@@ -2225,7 +2230,7 @@ function wireUdPools(box, set) {
   checkClaimDns(card, set);
   const timer = setInterval(() => { if (!card.isConnected) return clearInterval(timer); if (!document.hidden) checkClaimDns(card, set); }, CLAIM_POLL_MS);
   $("#cl-new", card).addEventListener("click", () => openClaimWizard(set, () => { drawClaims(card, set); checkClaimDns(card, set); }));
-  // 關閉：已有申請時先確認影響
+  // Info: (20261219 - Luphia) 關閉：已有申請時先確認影響
   $("#cl-list", card).addEventListener("change", async (e) => {
     const sw = e.target.closest("input[role=switch]"); if (!sw) return;
     const item = sw.closest(".c-claimlist__item"), d = set.claim.domains.find((x) => x.hostname === item.dataset.host); if (!d) return;
@@ -2235,7 +2240,7 @@ function wireUdPools(box, set) {
     catch (err) { sw.checked = true; sw.disabled = false; showMsg($(".c-field__error", item), err); }
   });
 }
-/** 開放新網域：選網域 → 設定 DNS → 確認開放（FR-DOM-16，設計稿方案 B） */
+/** Info: (20261219 - Luphia) 開放新網域：選網域 → 設定 DNS → 確認開放（FR-DOM-16，設計稿方案 B） */
 function openClaimWizard(set, onDone) {
   const cands = set.claim.domains.filter((d) => !d.claimable && !d.blocked);
   let step = 1, pick = cands.find((d) => d.verified)?.hostname || null, detail = null, checking = false, timer = null;
@@ -2340,7 +2345,7 @@ function wireUdTiers(box, set) {
   });
 }
 
-/** 個別用戶：托管網域數與各等級配額一起編輯，留空＝全站預設 */
+/** Info: (20261219 - Luphia) 個別用戶：托管網域數與各等級配額一起編輯，留空＝全站預設 */
 function udUserCard(set) {
   const members = state.users.filter((u) => u.role === "member");
   const domainOwn = Object.fromEntries(set.users.map((u) => [u.account, u.max_domains]));
@@ -2397,7 +2402,7 @@ function wireUdUser(box, set) {
   });
 }
 
-/** 唯讀：所有用戶的網域 */
+/** Info: (20261219 - Luphia) 唯讀：所有用戶的網域 */
 function udListCard(set, all) {
   return `<section class="c-card">${cardHead("所有用戶網域")}<div class="c-card__body c-card__body--flush"><div class="c-table-wrap"><table class="c-table">
     <thead><tr><th>網域</th><th>擁有者</th><th>狀態</th><th>主機名稱</th></tr></thead><tbody>${all.domains.map((d) => `<tr>
@@ -2406,7 +2411,7 @@ function udListCard(set, all) {
       || `<tr><td colspan="4">${empty({ iconName: "globe", title: "還沒有用戶網域" })}</td></tr>`}</tbody></table></div></div></section>`;
 }
 
-/** 網域設定精靈：1 輸入 → 2 DNS → 3 驗證 → 4 綁定（FR-UI-07） */
+/** Info: (20261219 - Luphia) 網域設定精靈：1 輸入 → 2 DNS → 3 驗證 → 4 綁定（FR-UI-07） */
 function openDomain(hostname) {
   let d = hostname ? state.domains.find((x) => x.hostname === hostname) : null;
   const dr = drawer({ title: hostname || "新增網域", subtitle: "依序完成以下步驟，網域就會開始轉發。", onClose: () => currentPage() === "domains" && renderDomains() });
@@ -2490,7 +2495,7 @@ function openDomain(hostname) {
   draw();
 }
 
-// ─────────────── 我的網域 FR-DOM-11～15（ADR 0038） ───────────────
+// Info: (20261219 - Luphia) ─────────────── 我的網域 FR-DOM-11～15（ADR 0038） ───────────────
 async function renderMyDomains() {
   $("#page").innerHTML = pageHeader("我的網域", "托管自己的網域，或申請平臺子網域，再把網域或子網域指到專案的環境。驗證一次，底下的子網域都不必再驗證。",
     `<button class="c-btn u-hidden" id="md-claim">${icon("plus")}<span id="md-claim-label">申請子網域</span></button><button class="c-btn c-btn--primary" id="md-new">${icon("plus")}<span>托管網域</span></button>`) +
@@ -2512,7 +2517,7 @@ async function loadMyDomains() {
 const hostTarget = (h) => h.project
   ? `${esc(h.project_name || h.project)} · ${esc(h.env || "")}<div class="c-table__secondary u-mono">${esc(h.service || "對外服務")}${h.port ? ":" + esc(h.port) : ""}</div>`
   : '<span class="u-muted">—</span>';
-/** 專案概況的自訂網域列：主要網址標示、設為主要、恢復自動（FR-DOM-18，ADR 0045） */
+/** Info: (20261219 - Luphia) 專案概況的自訂網域列：主要網址標示、設為主要、恢復自動（FR-DOM-18，ADR 0045） */
 const hostRow = (x) => {
   const env = x.env || "production";
   const mark = x.primary ? `<span class="c-badge c-badge--accent">主要網址${x.preferred ? "" : "（自動）"}</span>`
@@ -2537,9 +2542,9 @@ const HOSTED_NOTICE = {
   failing: "找不到驗證用的 TXT 紀錄，請補回這筆紀錄。連續 7 天找不到會停止轉發。",
   suspended: "TXT 紀錄已失效超過 7 天，底下的主機名稱都已停止轉發。補回紀錄後按「驗證」即可恢復；再 30 天沒有恢復，這個網域會釋出。",
 };
-/** 「我的網域」的篩選與搜尋（設計稿方案 B） */
+/** Info: (20261219 - Luphia) 「我的網域」的篩選與搜尋（設計稿方案 B） */
 const mdView = { filter: "all", q: "" };
-/** 主機名稱的狀態文字、色調與下一步 */
+/** Info: (20261219 - Luphia) 主機名稱的狀態文字、色調與下一步 */
 function hostSummary(d, h) {
   const rec = h.dns_records?.[0];
   const st = h.state === "idle" && h.env_status === "paused" ? ["專案暫停中", "warning", "到專案頁恢復"]
@@ -2587,7 +2592,7 @@ function domainCard(d, hosts) {
     <div class="c-hostlist">${rows}</div>
     ${d.verified ? `<button class="c-hostlist__add" type="button" data-md-add>${icon("plus")} 新增主機名稱</button>` : ""}</article>`;
 }
-/** 主機名稱的 HTTPS 狀態：申請的平臺子網域本身由平臺的萬用字元憑證涵蓋（ADR 0043） */
+/** Info: (20261219 - Luphia) 主機名稱的 HTTPS 狀態：申請的平臺子網域本身由平臺的萬用字元憑證涵蓋（ADR 0043） */
 const hostTls = (d, h) => h.tls_mode === "passthrough" ? "passthrough" : d.pool && d.platform_cert && h.hostname === d.hostname ? "platform" : h.tls_status;
 function drawMyDomains() {
   const box = $("#md-list"); if (!box) return;
@@ -2649,7 +2654,7 @@ document.addEventListener("click", async (e) => {
   const row = e.target.closest("[data-host]"); if (row) return openHost(d, row.dataset.host);
 });
 
-/** 托管網域：輸入 → 建立後回到列表設定 TXT（FR-DOM-11） */
+/** Info: (20261219 - Luphia) 托管網域：輸入 → 建立後回到列表設定 TXT（FR-DOM-11） */
 function openHostDomain() {
   const dr = drawer({ title: "托管網域", subtitle: "輸入你註冊的網域。之後設定一筆 TXT 紀錄驗證擁有權。", onClose: () => currentPage() === "mydomains" && loadMyDomains() });
   dr.body.innerHTML = `<div class="l-stack"><label class="c-field"><span class="c-field__label">網域</span><input class="c-input u-mono" id="hd-host" placeholder="example.com" autocomplete="off" autocapitalize="off" spellcheck="false"><span class="c-field__hint">輸入網域本身即可，底下的子網域（www、api…）驗證後都能使用。</span><span class="c-field__error" id="hd-err" role="alert"></span></label>
@@ -2664,7 +2669,7 @@ function openHostDomain() {
   });
 }
 
-/** 申請平臺子網域：輸入名稱即時檢查，顯示等級與配額（FR-DOM-16、FR-DOM-17，ADR 0043） */
+/** Info: (20261219 - Luphia) 申請平臺子網域：輸入名稱即時檢查，顯示等級與配額（FR-DOM-16、FR-DOM-17，ADR 0043） */
 function openClaim() {
   const claim = state.my.claim, first = claim.pools[0];
   const dr = drawer({ title: `申請 ${first} 子網域`, subtitle: "不需要驗證，也不需要設定 DNS 與憑證，申請後就能指到專案。", onClose: () => currentPage() === "mydomains" && loadMyDomains() });
@@ -2714,7 +2719,7 @@ const HOST_STATE_HELP = {
   idle: "DNS 已指向，但環境目前沒有在運作。",
   live: "轉發中。",
 };
-/** 主機名稱：指到自己專案的環境、服務與 port（FR-DOM-14、FR-DOM-12） */
+/** Info: (20261219 - Luphia) 主機名稱：指到自己專案的環境、服務與 port（FR-DOM-14、FR-DOM-12） */
 async function openHost(d, hostname) {
   let h = hostname ? d.hosts.find((x) => x.hostname === hostname) : null;
   const dr = drawer({ title: h ? h.hostname : "新增主機名稱", subtitle: "選擇要指到的專案環境。改指不需要重新驗證，也不需要重新部署。", onClose: () => currentPage() === "mydomains" && loadMyDomains() });
@@ -2724,7 +2729,7 @@ async function openHost(d, hostname) {
   catch (err) { dr.body.innerHTML = `<p class="c-msg c-msg--danger" role="alert">${esc(err.message)}</p>`; return; }
   const dnsBox = () => {
     if (!h?.project) return "";
-    // ADR 0043：申請的平臺子網域由平臺設定 DNS；名稱本身由萬用字元憑證涵蓋
+    // Info: (20261219 - Luphia) ADR 0043：申請的平臺子網域由平臺設定 DNS；名稱本身由萬用字元憑證涵蓋
     if (d.pool && h.hostname === d.hostname) return `<div class="l-stack"><div class="c-field"><span class="c-label">狀態</span><div class="l-row">${statusPill("host", h.state)}<span class="u-small u-muted">${esc(HOST_STATE_HELP[h.state] || "")}</span></div></div>
       <div class="c-field"><span class="c-label">HTTPS 憑證</span><div class="l-row">${statusPill("tls", hostTls(d, h))}<span class="u-small u-muted">DNS 與 HTTPS 由平臺設定，不需要任何操作。</span></div></div></div>`;
     const recs = h.dns_records.map((r) => `<div class="c-field"><span class="c-label">${esc(r.type)} 紀錄 · ${esc(r.name)}</span>${copyField(r.value, "紀錄值")}</div>`).join("");
@@ -2809,7 +2814,7 @@ async function openHost(d, hostname) {
   draw();
 }
 
-// ─────────────── 固定 IP FR-OPS-16、FR-OPS-17（ADR 0037、ADR 0040） ───────────────
+// Info: (20261219 - Luphia) ─────────────── 固定 IP FR-OPS-16、FR-OPS-17（ADR 0037、ADR 0040） ───────────────
 const IP_KIND = { app: "系統服務", environment: "專案環境", domain: "單一網域" };
 async function renderIps() {
   $("#page").innerHTML = pageHeader("固定 IP", "登記主機上的固定 IP。共用 IP 給所有網域使用；專屬 IP 分配給一個系統服務、一個專案的 production 環境或一個網域，在該 IP 上只服務分配對象。",
@@ -2860,7 +2865,7 @@ document.addEventListener("click", async (e) => {
   } catch (err) { toast(err.message, "danger"); }
   drawIps();
 });
-/** 分配的附註：系統服務是否已套用、Cloudflare 記錄的狀態（ADR 0037 §5） */
+/** Info: (20261219 - Luphia) 分配的附註：系統服務是否已套用、Cloudflare 記錄的狀態（ADR 0037 §5） */
 function ipNotes(i) {
   const notes = [];
   if (i.forwards) notes.push(`port 轉發 ${i.forwards} 筆`);
@@ -2872,13 +2877,13 @@ function ipNotes(i) {
   else if (i.dns_status === "error") notes.push(`DNS 記錄建立失敗：${i.dns_error || "原因不明"}。按「檢查」重試`);
   return notes.map((n) => `<div class="c-table__secondary">${esc(n)}</div>`).join("");
 }
-/** 登記或編輯固定 IP */
+/** Info: (20261219 - Luphia) 登記或編輯固定 IP */
 async function openIp(ip) {
   const dr = drawer({ title: ip ? ip.address : "登記固定 IP", subtitle: "Edge：主控台所在主機網卡上的 IP。Runner 直連：節點網段群組裡的 IP，分配後由節點自己綁定，不要先手動加到網卡上。", onClose: () => currentPage() === "ips" && drawIps() });
   const usage = ip?.usage || "shared";
-  // Runner 直連的位置：有節點的網段群組（ADR 0042）
+  // Info: (20261219 - Luphia) Runner 直連的位置：有節點的網段群組（ADR 0042）
   let segments = [];
-  if (!ip) { try { segments = [...new Set((await api("/api/admin/nodes")).map((n) => n.segment).filter(Boolean))].sort(); } catch { /* 沒有群組時只顯示 Edge */ } }
+  if (!ip) { try { segments = [...new Set((await api("/api/admin/nodes")).map((n) => n.segment).filter(Boolean))].sort(); } catch { /* Info: (20261219 - Luphia) 沒有群組時只顯示 Edge */ } }
   dr.body.innerHTML = `<div class="l-stack">
     ${ip ? "" : `<label class="c-field"><span class="c-field__label">IP 位址</span><input class="c-input u-mono" id="ip-addr" placeholder="203.0.113.10" autocomplete="off" spellcheck="false"></label>
     <label class="c-field"><span class="c-field__label">位置</span><select class="c-select" id="ip-loc"><option value="edge">Edge（經平臺轉發）</option>${segments.map((g) => `<option value="${esc(g)}">Runner 直連 · ${esc(g)}</option>`).join("")}</select><span class="c-field__hint">Runner 直連只能是專屬 IP、只支援 IPv4；群組在「Runner 節點」頁設定。</span></label>`}
@@ -2899,7 +2904,7 @@ async function openIp(ip) {
     } catch (err) { showMsg($("#ip-err", dr.el), err); }
   });
 }
-/** 分配或改派專屬 IP（FR-OPS-17） */
+/** Info: (20261219 - Luphia) 分配或改派專屬 IP（FR-OPS-17） */
 async function openIpAssign(ip) {
   const direct = ip.location !== "edge";
   const dr = drawer({ title: `分配 ${ip.address}`, subtitle: direct ? "這個 IP 會掛在環境所在的節點上。要開哪些 port 由「轉發」決定，其餘 port 一律不通；網域與 HTTPS 仍經 Edge，不受影響。" : "這個 IP 的 80／443 只會服務分配對象的網域，其他網域回 404。", onClose: () => currentPage() === "ips" && drawIps() });
@@ -2936,7 +2941,7 @@ async function openIpAssign(ip) {
     catch (err) { showMsg($("#ia-err", dr.el), err); }
   });
 }
-/** 專屬 IP 的 TCP port 轉發（FR-OPS-18，ADR 0041） */
+/** Info: (20261219 - Luphia) 專屬 IP 的 TCP port 轉發（FR-OPS-18，ADR 0041） */
 async function openIpForwards(ip) {
   const base = `/api/admin/ips/${encodeURIComponent(ip.address)}/forwards`;
   const direct = ip.location !== "edge";
@@ -2975,7 +2980,7 @@ async function openIpForwards(ip) {
   try { draw(await api(base)); } catch (err) { dr.body.innerHTML = `<p class="c-msg c-msg--danger" role="alert">${esc(err.message)}</p>`; }
 }
 
-// ─────────────── 使用者 FR-USER-01～02 ───────────────
+// Info: (20261219 - Luphia) ─────────────── 使用者 FR-USER-01～02 ───────────────
 async function renderUsers() {
   $("#page").innerHTML = pageHeader("使用者", "以 CAFECA 身分登入的所有人。新使用者預設待核准，核准為 Member 後才能部署。") +
     `<div id="users-banner"></div><section class="c-card"><div class="c-card__body c-card__body--flush"><div class="c-table-wrap"><table class="c-table">
@@ -2985,7 +2990,7 @@ async function renderUsers() {
   const pending = state.users.filter((u) => u.role === "pending").length;
   $("#users-banner").innerHTML = pending ? `<div class="c-banner c-banner--warning">${icon("users")}<div class="c-banner__body"><strong>${pending} 位使用者等待核准</strong><span class="u-small">將角色改為 Member 即可讓對方部署 App。</span></div></div>` : "";
   const order = { pending: 0, super_admin: 1, admin: 2, member: 3, disabled: 4 };
-  // 權限規則同 docs/07-security.md §2
+  // Info: (20261219 - Luphia) 權限規則同 docs/07-security.md §2
   const canEdit = (u) => u.role !== "super_admin" && u.account !== state.me.account && (state.me.role === "super_admin" || u.role !== "admin");
   const roles = state.me.role === "super_admin" ? ["admin", "member", "pending", "disabled"] : ["member", "pending", "disabled"];
   $("#users").innerHTML = [...state.users].sort((a, b) => order[a.role] - order[b.role]).map((u) => `<tr data-account="${esc(u.account)}">
@@ -3002,17 +3007,17 @@ document.addEventListener("change", async (e) => {
   renderUsers();
 });
 
-// ─────────────── HTTPS 憑證 FR-OPS-03、FR-OPS-10、FR-DOM-05（ADR 0016） ───────────────
+// Info: (20261219 - Luphia) ─────────────── HTTPS 憑證 FR-OPS-03、FR-OPS-10、FR-DOM-05（ADR 0016） ───────────────
 const PURPOSE_LABEL = { production: "Production", staging: "Staging", verify: "驗證", system: "系統", claim: "開放申請子網域" };
-// ─────────────── Runner 節點 FR-OPS-04 / FR-OPS-06 / FR-OPS-12（M4-11） ───────────────
+// Info: (20261219 - Luphia) ─────────────── Runner 節點 FR-OPS-04 / FR-OPS-06 / FR-OPS-12（M4-11） ───────────────
 const GB = 1024 * 1024 * 1024;
-// M7-63：主從版面（設計稿方案 C2）。左側摘要列表（需要處理的排前、三欄等寬量表），右側選取節點的詳情
+// Info: (20261219 - Luphia) M7-63：主從版面（設計稿方案 C2）。左側摘要列表（需要處理的排前、三欄等寬量表），右側選取節點的詳情
 const nodeView = { sel: null, filter: "all", nodes: [], envs: [] };
 const pct = (a, b) => (b > 0 ? Math.min(999, Math.round((a / b) * 100)) : 0);
 const gbText = (bytes) => `${+(bytes / GB).toFixed(1)} GB`;
 const vramText = (mb) => `${+(mb / 1024).toFixed(1)} GB`;
 const coresText = (m) => `${+(m / 1000).toFixed(2)} 核`;
-/** 節點需要處理的事項（嚴重的在前） */
+/** Info: (20261219 - Luphia) 節點需要處理的事項（嚴重的在前） */
 function nodeIssues(n) {
   const sp = n.specs, out = [];
   if (n.status === "offline") out.push({ tone: "danger", short: `離線（最後回報 ${relTimeText(n.last_seen)}）`, title: "節點離線", body: n.env_count ? `節點上的 ${n.env_count} 個環境依各專案的搬移方式處理：沒有 volume 的 production 會在其他節點重建，其他的可在下方手動遷移。` : "沒有環境受影響。" });
@@ -3031,7 +3036,7 @@ function nodeIssues(n) {
   }
   return out.sort((a, b) => (a.tone === "info") - (b.tone === "info"));
 }
-/** Runner 遠端更新（FR-OPS-28，ADR 0051） */
+/** Info: (20261219 - Luphia) Runner 遠端更新（FR-OPS-28，ADR 0051） */
 const UPGRADE_SHORT = { queued: "排隊更新", waiting: "排定更新，等待工作完成", running: "更新中" };
 const UPGRADE_TEXT = { queued: "排隊中", waiting: "等待工作完成", running: "更新中", done: "完成", failed: "失敗", rolled_back: "已換回舊版", canceled: "已取消" };
 const UPGRADE_TONE = { done: "success", failed: "danger", rolled_back: "danger", canceled: "", queued: "accent", waiting: "accent", running: "accent" };
@@ -3042,7 +3047,7 @@ const upgradable = (n) => !n.owner && n.status !== "offline" && agentOutdated(n)
 const relTimeText = (t) => { const d = document.createElement("div"); d.innerHTML = relTime(t); return d.textContent; };
 const realIssues = (n) => nodeIssues(n).filter((i) => i.tone !== "info");
 const nodeRank = (n) => { const i = realIssues(n); return i.some((x) => x.tone === "danger") ? 0 : i.length ? 1 : 2; };
-/** 量表 HTML；長度以 data 屬性帶入，由 applyMeters 設定（不寫 style 屬性，docs/05 Meter） */
+/** Info: (20261219 - Luphia) 量表 HTML；長度以 data 屬性帶入，由 applyMeters 設定（不寫 style 屬性，docs/05 Meter） */
 const meterHtml = (p, text, { none = false, stacked = false, used = 0, warn } = {}) =>
   `<span class="c-meter${none ? " c-meter--none" : ""}${stacked ? " c-meter--stacked" : ""}${(warn ?? p >= 90) && !none ? " c-meter--warning" : ""}"><span class="c-meter__bar"><span class="c-meter__fill" data-meter="${none ? 0 : Math.min(p, 100)}"></span>${stacked ? `<span class="c-meter__used" data-meter-used="${Math.min(used, 100)}"></span>` : ""}</span>${text === null ? "" : `<span class="c-meter__value">${none ? "—" : esc(text)}</span>`}</span>`;
 function applyMeters(root) {
@@ -3080,7 +3085,7 @@ async function renderNodes() {
   const n = nodeView.nodes.filter(upgradable).length;
   $("#upgrade-all").hidden = n === 0;
   $("#upgrade-all span").textContent = `全部更新（${n}）`;
-  // 更新進行中：每 5 秒重新整理
+  // Info: (20261219 - Luphia) 更新進行中：每 5 秒重新整理
   clearTimeout(nodeView.upgradeTimer);
   if (nodeView.nodes.some(upgradeActive)) nodeView.upgradeTimer = setTimeout(() => currentPage() === "nodes" && !document.querySelector(".c-drawer") && renderNodes(), 5000);
 }
@@ -3105,7 +3110,7 @@ function drawNodeList() {
   const test = NODE_FILTERS.find((f) => f[0] === nodeView.filter)[2];
   const list = nodeView.nodes.filter(test);
   const STATUS_TEXT = { active: "運作中", draining: "排空中", offline: "離線" };
-  // 設計稿方案 B（M7-86）：大字百分比＋10 格量表；≥ 90% 為警告色
+  // Info: (20261219 - Luphia) 設計稿方案 B（M7-86）：大字百分比＋10 格量表；≥ 90% 為警告色
   const res = (p, none = false) => {
     const on = none ? 0 : Math.min(10, Math.round(p / 10));
     return `<span class="c-nodelist__res${none ? " c-nodelist__res--none" : p >= 90 ? " c-nodelist__res--warning" : ""}"><span class="c-nodelist__value">${none ? "—" : `${p}<span class="c-nodelist__unit">%</span>`}</span><span class="c-nodelist__cells" aria-hidden="true">${Array.from({ length: 10 }, (_, i) => `<span class="c-nodelist__cell${i < on ? " is-on" : ""}"></span>`).join("")}</span></span>`;
@@ -3182,7 +3187,7 @@ function drawNodeDetail() {
   applyMeters(box);
   drawEnvMigrations(n, envs);
 }
-/** 環境表：進行中的遷移與 7 天內「回到原節點」（ADR 0049） */
+/** Info: (20261219 - Luphia) 環境表：進行中的遷移與 7 天內「回到原節點」（ADR 0049） */
 async function drawEnvMigrations(n, envs) {
   const PHASE = Object.fromEntries(MIGRATION_PHASES);
   for (const e of envs.filter((x) => x.project && (x.kind === "production" || x.kind === "staging"))) {
@@ -3239,7 +3244,7 @@ document.addEventListener("click", async (e) => {
     renderNodes();
   } catch (err) { toast(err.message, "danger"); }
 });
-/** 節點的更新狀態（ADR 0051）：進行中、等待原因，或 24 小時內沒有完成的結果 */
+/** Info: (20261219 - Luphia) 節點的更新狀態（ADR 0051）：進行中、等待原因，或 24 小時內沒有完成的結果 */
 function upgradeBanner(n) {
   const u = n.upgrade;
   if (!u) return "";
@@ -3275,7 +3280,7 @@ async function upgradeAll() {
   try { const r = await busy($("#upgrade-all"), api("/api/admin/nodes/upgrade", { method: "POST" })); toast(`已排定 ${r.length} 台依序更新`); renderNodes(); }
   catch (err) { toast(err.message, "danger"); }
 }
-/** 自動更新設定與更新紀錄（FR-OPS-28、FR-OPS-29，ADR 0051） */
+/** Info: (20261219 - Luphia) 自動更新設定與更新紀錄（FR-OPS-28、FR-OPS-29，ADR 0051） */
 async function drawUpgradeSettings(data) {
   const box = $("#upgrade-settings"); if (!box) return;
   let st = data, list;
@@ -3305,7 +3310,7 @@ async function drawUpgradeSettings(data) {
     catch (err) { showMsg($("#up-err"), err); }
   });
 }
-/** 遷移抽屜：選目標節點 → 預檢（阻擋／警示、要搬的資料、估計停機）→ 確認後帶資料遷移並顯示進度（FR-OPS-22、FR-OPS-23，ADR 0048、0049） */
+/** Info: (20261219 - Luphia) 遷移抽屜：選目標節點 → 預檢（阻擋／警示、要搬的資料、估計停機）→ 確認後帶資料遷移並顯示進度（FR-OPS-22、FR-OPS-23，ADR 0048、0049） */
 async function openMigrate(sub, host, from, preset) {
   const dr = drawer({ title: `遷移 ${host}`, subtitle: "連同 volume 與建置映像搬到目標節點，以目前上線的版本啟動；子網域、用戶網域與專屬 IP 不變。", onClose: () => currentPage() === "nodes" && renderNodes() });
   dr.body.innerHTML = `<span class="c-skeleton"></span>`;
@@ -3362,7 +3367,7 @@ async function openMigrate(sub, host, from, preset) {
   });
 }
 const MIGRATION_PHASES = [["prepare", "傳送映像"], ["presync", "預同步"], ["freeze", "停止原節點"], ["sync", "同步資料"], ["verify", "比對"], ["start", "在新節點啟動"]];
-/** 在抽屜中顯示遷移進度，每 2 秒更新，凍結前可取消（ADR 0049） */
+/** Info: (20261219 - Luphia) 在抽屜中顯示遷移進度，每 2 秒更新，凍結前可取消（ADR 0049） */
 function showMigration(dr, sub, m, toName) {
   dr.body.innerHTML = `<div class="l-stack" id="mg-progress"></div>`;
   const box = $("#mg-progress", dr.el);
@@ -3399,10 +3404,10 @@ function showMigration(dr, sub, m, toName) {
       if (!cur || !document.body.contains(box)) return;
       draw(cur);
       if (cur.status !== "running") clearInterval(timer);
-    } catch { /* 下一次再試 */ }
+    } catch { /* Info: (20261219 - Luphia) 下一次再試 */ }
   }, 2000);
 }
-/** 節點的網段群組（FR-OPS-19，ADR 0042） */
+/** Info: (20261219 - Luphia) 節點的網段群組（FR-OPS-19，ADR 0042） */
 function openNodeSegment(id, name, segment) {
   const dr = drawer({ title: `${name} 的網段群組`, subtitle: "同一個群組的節點必須在同一個網段。群組內的專屬 IP 會掛在環境所在的節點上，流量不經 Edge。", onClose: () => currentPage() === "nodes" && renderNodes() });
   dr.body.innerHTML = `<div class="l-stack">
@@ -3476,7 +3481,7 @@ function openPool(p) {
     showMsg($("#pl-err", dr.el), null);
     const purposes = $$("[data-purpose]", dr.el).filter((c) => c.checked).map((c) => c.dataset.purpose);
     if ($("#pl-claim", dr.el).checked) purposes.push("claim");
-    // id_lengths 省略時後端會改回預設，編輯時帶回原值
+    // Info: (20261219 - Luphia) id_lengths 省略時後端會改回預設，編輯時帶回原值
     const body = { purposes, cloudflare_zone: $("#pl-zone", dr.el).value.trim() || null, ...(p ? { id_lengths: p.id_lengths } : {}) };
     const token = $("#pl-token", dr.el).value.trim();
     if ($("#pl-clear", dr.el)?.checked) body.cloudflare_token = "";
@@ -3489,7 +3494,7 @@ function openPool(p) {
   });
 }
 
-/** 自動搬移設定、各節點開關與殘留環境（FR-OPS-20、FR-OPS-21，ADR 0039） */
+/** Info: (20261219 - Luphia) 自動搬移設定、各節點開關與殘留環境（FR-OPS-20、FR-OPS-21，ADR 0039） */
 async function drawFailoverSettings(data) {
   const box = $("#failover-settings"); if (!box) return;
   let f = data;
@@ -3508,7 +3513,7 @@ async function drawFailoverSettings(data) {
     <div class="c-table-wrap"><table class="c-table"><thead><tr><th>環境</th><th>節點</th><th>停止時間</th><th><span class="u-sr-only">操作</span></th></tr></thead><tbody>${f.orphans.map((o) => `<tr>
       <td class="c-table__primary u-mono">${esc(o.env)}</td><td>${esc(o.node_name)}</td><td>${relTime(o.stopped_at)}</td>
       <td><div class="c-table__actions"><button class="c-btn c-btn--sm c-btn--danger" data-fo-orphan="${esc(o.node)}" data-env="${esc(o.env)}">${icon("trash")}<span>立即刪除</span></button></div></td></tr>`).join("")}</tbody></table></div>` : ""}`;
-  // ADR 0029 §4：儲存動作分範圍。開關立即生效；門檻有自己的按鈕，沒有修改時停用
+  // Info: (20261219 - Luphia) ADR 0029 §4：儲存動作分範圍。開關立即生效；門檻有自己的按鈕，沒有修改時停用
   $("#fo-enabled").addEventListener("change", async (e) => {
     try { drawFailoverSettings(await api("/api/admin/failover", { method: "PUT", body: { enabled: e.currentTarget.checked, threshold_minutes: f.threshold_minutes } })); toast(e.currentTarget.checked ? "已啟用自動搬移" : "已關閉自動搬移"); }
     catch (err) { toast(err.message, "danger"); drawFailoverSettings(); }
@@ -3531,7 +3536,7 @@ async function drawFailoverSettings(data) {
   }));
 }
 
-/** 建置資源與本月建置分鐘（FR-CI-06，ADR 0021） */
+/** Info: (20261219 - Luphia) 建置資源與本月建置分鐘（FR-CI-06，ADR 0021） */
 async function drawBuildSettings() {
   const box = $("#build-settings"); if (!box) return;
   let b;
@@ -3552,7 +3557,7 @@ async function drawBuildSettings() {
     catch (err) { showMsg($("#bs-err"), err); }
   });
 }
-// ─────────────── GitHub App FR-GH-05（ADR 0017） ───────────────
+// Info: (20261219 - Luphia) ─────────────── GitHub App FR-GH-05（ADR 0017） ───────────────
 async function renderGithubApp() {
   $("#page").innerHTML = pageHeader("GitHub App", "Caloud 以 GitHub App 讀取用戶授權的儲存庫並接收 push 事件。機密以主金鑰加密保存，只顯示末 4 碼。") +
     `<section class="c-card"><div class="c-card__body" id="gh-body"><span class="c-skeleton"></span></div></section>`;
@@ -3585,10 +3590,10 @@ async function renderGithubApp() {
   });
 }
 
-// ─────────────── 連接 AI 助理 FR-MCP-02／08／09／12／15（ADR 0046） ───────────────
+// Info: (20261219 - Luphia) ─────────────── 連接 AI 助理 FR-MCP-02／08／09／12／15（ADR 0046） ───────────────
 const mcpUrl = () => `${location.origin}/mcp`;
 const scopeCodes = (list) => list.map((x) => `<code class="c-code">${esc(x)}</code>`).join(" ");
-let mcpScopes = null; // GET /api/oauth/scopes：角色用得到的範圍與工具
+let mcpScopes = null; // Info: (20261219 - Luphia) GET /api/oauth/scopes：角色用得到的範圍與工具
 const loadScopes = async () => (mcpScopes ??= (await api("/api/oauth/scopes")).scopes);
 const step = (n, label, body = "") => `<li class="c-stepper__step is-current"><span class="c-stepper__index">${n}</span><div class="c-stepper__content"><span class="c-stepper__label">${label}</span>${body}</div></li>`;
 const CONNECT_TABS = {
@@ -3697,7 +3702,7 @@ async function openNewToken() {
   });
 }
 
-// ─────────────── 專案唯讀金鑰 FR-MCP-13（ADR 0028） ───────────────
+// Info: (20261219 - Luphia) ─────────────── 專案唯讀金鑰 FR-MCP-13（ADR 0028） ───────────────
 async function drawProjectKeys(id) {
   const box = $("#pk-list"); if (!box) return;
   let list;
@@ -3743,8 +3748,10 @@ function openNewProjectKey(id) {
   });
 }
 
-// ─────────────── 啟動 ───────────────
-/** ADR 0046：MCP 授權頁導回。session cookie 為 SameSite=Strict，從其他網站跳轉到授權頁時不會帶上，
+// Info: (20261219 - Luphia) ─────────────── 啟動 ───────────────
+/**
+ * Info: (20261219 - Luphia)
+ * ADR 0046：MCP 授權頁導回。session cookie 為 SameSite=Strict，從其他網站跳轉到授權頁時不會帶上，
  *  所以授權頁先導到這裡；確認登入後再以同站導覽回去。只接受站內的 /oauth/authorize。 */
 function oauthNext() {
   const n = new URLSearchParams(location.search).get("next") || "";
@@ -3754,11 +3761,11 @@ async function boot() {
   try { state.me ??= await api("/api/me"); } catch {
     if (oauthNext()) $("#login-desc").textContent = "使用 CAFECA 身分登入，登入後會回到應用程式的授權頁。";
     $("#login").classList.remove("u-hidden");
-    loadSdk().then((c) => (state.cafeca = c), (err) => showMsg($("#login-msg"), err)); // 預先載入，點擊時才能同步開窗
+    loadSdk().then((c) => (state.cafeca = c), (err) => showMsg($("#login-msg"), err)); // Info: (20261219 - Luphia) 預先載入，點擊時才能同步開窗
     return;
   }
   if (oauthNext()) return location.replace(oauthNext());
-  if (state.me.role === "pending") { // FR-USER-04
+  if (state.me.role === "pending") { // Info: (20261219 - Luphia) FR-USER-04
     $("#login").classList.remove("u-hidden");
     $("#login").innerHTML = `<section class="c-login__panel"><img class="c-login__mark" src="/assets/ds/logo.svg" alt="" aria-hidden="true"><h1 class="c-login__title">等待核准</h1><p class="c-login__desc">你的帳戶已建立。管理員核准後，就能部署 App 與托管網域。</p><button class="c-btn" id="pending-switch">${icon("users")}<span>切換帳號</span></button><button class="c-btn" id="pending-logout">${icon("logout")}<span>登出</span></button></section>`;
     $("#pending-switch").addEventListener("click", switchAccount);
@@ -3768,7 +3775,7 @@ async function boot() {
   $("#login").classList.add("u-hidden");
   $("#shell").classList.remove("u-hidden");
   if (isAdmin()) state.users = await api("/api/users").catch(() => []);
-  // ADR 0033：Member 只在擁有既有 App／網域時顯示「舊版」頁面
+  // Info: (20261219 - Luphia) ADR 0033：Member 只在擁有既有 App／網域時顯示「舊版」頁面
   else [state.apps, state.domains] = await Promise.all([api("/api/apps").catch(() => []), api("/api/domains").catch(() => [])]);
   renderShell();
   route();

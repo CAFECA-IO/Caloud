@@ -1,5 +1,5 @@
-//! 專案資源上限（FR-ENV-16，[ADR 0025](../../../../docs/adr/0025-project-limits.md)）：
-//! Admin 設定專案的記憶體與 CPU 合計上限，服務在 compose 宣告用量，不超過上限即採用。
+//! Info: (20261219 - Luphia) 專案資源上限（FR-ENV-16，[ADR 0025](../../../../docs/adr/0025-project-limits.md)）：
+//! Info: (20261219 - Luphia) Admin 設定專案的記憶體與 CPU 合計上限，服務在 compose 宣告用量，不超過上限即採用。
 use super::environments::PER_SERVICE;
 use super::projects::owned;
 use crate::error::{ApiError, ApiResult};
@@ -14,13 +14,13 @@ use caloud_orchestrator::ValidatedCompose;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-/// 未宣告的服務、未設定專案上限時每個服務的上限
+/// Info: (20261219 - Luphia) 未宣告的服務、未設定專案上限時每個服務的上限
 pub const DEFAULT_MEMORY_MB: u64 = 1024;
 pub const DEFAULT_CPU_MILLIS: u64 = 1000;
 const MIN_MEMORY_MB: u64 = 64;
 const MIN_CPU_MILLIS: u64 = 100;
 
-/// 一個服務的上限與是否由 compose 宣告
+/// Info: (20261219 - Luphia) 一個服務的上限與是否由 compose 宣告
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Resolved {
     pub limit: ServiceLimit,
@@ -46,7 +46,7 @@ fn cores(m: u64) -> String {
     }
 }
 
-/// 依專案上限檢查 compose 宣告，回傳每個服務的上限；超過時回傳說明
+/// Info: (20261219 - Luphia) 依專案上限檢查 compose 宣告，回傳每個服務的上限；超過時回傳說明
 pub fn resolve(compose: &ValidatedCompose, memory_cap: Option<i64>, cpu_cap: Option<f64>) -> Result<Vec<Resolved>, String> {
     let out: Vec<Resolved> = declared_limits(compose)
         .into_iter()
@@ -117,7 +117,7 @@ pub fn resolve(compose: &ValidatedCompose, memory_cap: Option<i64>, cpu_cap: Opt
     Ok(out)
 }
 
-/// 排程預留量：宣告的服務以宣告值，其餘維持每個服務 512 MB／0.25 核
+/// Info: (20261219 - Luphia) 排程預留量：宣告的服務以宣告值，其餘維持每個服務 512 MB／0.25 核
 pub fn need(limits: &[Resolved]) -> Resources {
     limits.iter().fold(
         Resources {
@@ -141,13 +141,13 @@ pub fn need(limits: &[Resolved]) -> Resources {
     )
 }
 
-/// 專案頁的 `limits`
+/// Info: (20261219 - Luphia) 專案頁的 `limits`
 pub fn view(p: &Project, compose: Option<&ValidatedCompose>) -> Value {
     let (services, error) = match compose {
         None => (vec![], None),
         Some(c) => {
             let error = resolve(c, p.memory_limit_mb, p.cpu_limit).err();
-            // 超過上限時仍列出宣告值，方便對照
+            // Info: (20261219 - Luphia) 超過上限時仍列出宣告值，方便對照
             let list = resolve(c, Some(i64::MAX), Some(f64::MAX)).unwrap_or_default();
             (list, error)
         }
@@ -173,7 +173,7 @@ pub struct LimitsInput {
     pub cpus: Option<f64>,
 }
 
-/// `PUT /api/projects/{id}/limits`（admin+）
+/// Info: (20261219 - Luphia) `PUT /api/projects/{id}/limits`（admin+）
 pub async fn set(s: &AppState, me: &CurrentUser, id: &str, input: LimitsInput) -> ApiResult<Value> {
     me.require_admin()?;
     owned(s, me, id).await?;

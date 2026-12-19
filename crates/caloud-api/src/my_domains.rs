@@ -1,5 +1,5 @@
-//! 用戶托管網域 REST handler：只做 HTTP 轉換，邏輯在 `service::user_domains`（FR-DOM-11～15，ADR 0038）
-//! 與 `service::claims`（FR-DOM-16、FR-DOM-17，ADR 0043）。
+//! Info: (20261219 - Luphia) 用戶托管網域 REST handler：只做 HTTP 轉換，邏輯在 `service::user_domains`（FR-DOM-11～15，ADR 0038）
+//! Info: (20261219 - Luphia) 與 `service::claims`（FR-DOM-16、FR-DOM-17，ADR 0043）。
 use crate::error::ApiResult;
 use crate::service::claims;
 use crate::service::user_domains::{self as ud, Host, HostTarget, HostedDomain};
@@ -108,7 +108,7 @@ pub async fn set_user_limit(
     Ok(Json(ud::set_user_limit(&s, &me, &account, b.max_domains).await?))
 }
 
-// ───────────────────────── 申請平臺子網域（FR-DOM-16、FR-DOM-17，ADR 0043） ─────────────────────────
+// Info: (20261219 - Luphia) ───────────────────────── 申請平臺子網域（FR-DOM-16、FR-DOM-17，ADR 0043） ─────────────────────────
 
 #[derive(Deserialize)]
 pub struct ClaimQuery {

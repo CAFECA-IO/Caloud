@@ -1,7 +1,7 @@
-//! 用戶托管網域（FR-DOM-11～15，[ADR 0038](../../../../docs/adr/0038-user-domains.md)）。
+//! Info: (20261219 - Luphia) 用戶托管網域（FR-DOM-11～15，[ADR 0038](../../../../docs/adr/0038-user-domains.md)）。
 //!
-//! 網域屬於用戶：TXT 驗證一次涵蓋所有子網域；主機名稱可隨時指到自己專案的環境、服務與 port。
-//! `domains` 表中 `scope = 'user'` 的列：`parent` 為 NULL 的是托管網域，其餘是它底下的主機名稱。
+//! Info: (20261219 - Luphia) 網域屬於用戶：TXT 驗證一次涵蓋所有子網域；主機名稱可隨時指到自己專案的環境、服務與 port。
+//! Info: (20261219 - Luphia) `domains` 表中 `scope = 'user'` 的列：`parent` 為 NULL 的是托管網域，其餘是它底下的主機名稱。
 use super::normalize_hostname;
 use crate::error::{ApiError, ApiResult};
 use crate::{AppState, CurrentUser};
@@ -13,15 +13,15 @@ use std::collections::{BTreeSet, HashMap};
 use std::time::Duration;
 
 const DAY: i64 = 86_400;
-/// FR-DOM-13：TXT 連續失效這麼久就停止路由
+/// Info: (20261219 - Luphia) FR-DOM-13：TXT 連續失效這麼久就停止路由
 pub const SUSPEND_AFTER: i64 = 7 * DAY;
-/// FR-DOM-13：停止路由後再過這麼久釋出
+/// Info: (20261219 - Luphia) FR-DOM-13：停止路由後再過這麼久釋出
 pub const RELEASE_AFTER: i64 = 30 * DAY;
-/// 新增後一直沒有通過驗證的托管網域，這麼久後釋出
+/// Info: (20261219 - Luphia) 新增後一直沒有通過驗證的托管網域，這麼久後釋出
 pub const PENDING_TTL: i64 = 7 * DAY;
-/// 背景任務重新檢查「尚未指向」主機名稱的間隔
+/// Info: (20261219 - Luphia) 背景任務重新檢查「尚未指向」主機名稱的間隔
 const DNS_RETRY: i64 = 300;
-/// 手動檢查 DNS 的最短間隔
+/// Info: (20261219 - Luphia) 手動檢查 DNS 的最短間隔
 const DNS_MANUAL_EVERY: i64 = 10;
 const SWEEP_EVERY: Duration = Duration::from_secs(300);
 
@@ -43,10 +43,10 @@ pub(super) struct Row {
     verify_failed_since: Option<i64>,
     dns_ok: bool,
     dns_checked_at: Option<i64>,
-    /// 申請的平臺子網域：來源網域池（ADR 0043）
+    /// Info: (20261219 - Luphia) 申請的平臺子網域：來源網域池（ADR 0043）
     pool: Option<String>,
-    // 以下來自 JOIN
-    /// 所屬托管網域（或本身）的來源網域池
+    // Info: (20261219 - Luphia) 以下來自 JOIN
+    /// Info: (20261219 - Luphia) 所屬托管網域（或本身）的來源網域池
     root_pool: Option<String>,
     project_name: Option<String>,
     env_kind: Option<String>,
@@ -69,12 +69,12 @@ pub struct DnsRecord {
     pub value: String,
 }
 
-/// 主機名稱（托管網域本身或其下的子網域）
+/// Info: (20261219 - Luphia) 主機名稱（托管網域本身或其下的子網域）
 #[derive(Debug, Clone, Serialize)]
 pub struct Host {
     pub hostname: String,
     pub parent: String,
-    /// 可註冊網域本身：只能用 A／AAAA 記錄
+    /// Info: (20261219 - Luphia) 可註冊網域本身：只能用 A／AAAA 記錄
     pub apex: bool,
     pub project: Option<String>,
     pub project_name: Option<String>,
@@ -92,7 +92,7 @@ pub struct Host {
     pub dns_records: Vec<DnsRecord>,
 }
 
-/// 托管網域
+/// Info: (20261219 - Luphia) 托管網域
 #[derive(Debug, Clone, Serialize)]
 pub struct HostedDomain {
     pub hostname: String,
@@ -103,28 +103,28 @@ pub struct HostedDomain {
     pub created_at: i64,
     pub dns_records: Vec<DnsRecord>,
     pub hosts: Vec<Host>,
-    /// 申請的平臺子網域：來源網域池；自己的網域為 None（ADR 0043）
+    /// Info: (20261219 - Luphia) 申請的平臺子網域：來源網域池；自己的網域為 None（ADR 0043）
     pub pool: Option<String>,
-    /// 申請的平臺子網域依目前定義的等級
+    /// Info: (20261219 - Luphia) 申請的平臺子網域依目前定義的等級
     pub tier: Option<Value>,
-    /// 申請的名稱本身由平臺的萬用字元憑證涵蓋（網域池以 DNS-01 簽發）；系統服務網域底下的名稱為 false，以 HTTP-01 個別申請
+    /// Info: (20261219 - Luphia) 申請的名稱本身由平臺的萬用字元憑證涵蓋（網域池以 DNS-01 簽發）；系統服務網域底下的名稱為 false，以 HTTP-01 個別申請
     pub platform_cert: bool,
 }
 
-/// 主機名稱的指向（REST 與 MCP 共用）
+/// Info: (20261219 - Luphia) 主機名稱的指向（REST 與 MCP 共用）
 #[derive(Debug, Default, Clone, Deserialize)]
 pub struct HostTarget {
-    /// None 表示解除指向
+    /// Info: (20261219 - Luphia) None 表示解除指向
     #[serde(default)]
     pub project_id: Option<String>,
-    /// `production`（預設）或 `staging`
+    /// Info: (20261219 - Luphia) `production`（預設）或 `staging`
     #[serde(default)]
     pub env: Option<String>,
     #[serde(default)]
     pub service: Option<String>,
     #[serde(default)]
     pub port: Option<u16>,
-    /// `none`（預設）或 `passthrough`
+    /// Info: (20261219 - Luphia) `none`（預設）或 `passthrough`
     #[serde(default)]
     pub tls_mode: Option<String>,
     #[serde(default)]
@@ -139,12 +139,12 @@ fn conflict(msg: impl Into<String>) -> ApiError {
     ApiError::Conflict(msg.into())
 }
 
-/// `sub` 是否為 `root` 的子網域（不含相等）
+/// Info: (20261219 - Luphia) `sub` 是否為 `root` 的子網域（不含相等）
 pub(super) fn is_under(sub: &str, root: &str) -> bool {
     sub.len() > root.len() + 1 && sub.ends_with(root) && sub.as_bytes()[sub.len() - root.len() - 1] == b'.'
 }
 
-/// 可註冊網域本身（例：example.com、example.com.tw）
+/// Info: (20261219 - Luphia) 可註冊網域本身（例：example.com、example.com.tw）
 pub(super) fn is_apex(host: &str) -> bool {
     psl::domain_str(host) == Some(host)
 }
@@ -180,9 +180,9 @@ fn txt_record(r: &Row) -> DnsRecord {
     }
 }
 
-// ───────────────────────── DNS（DoH） ─────────────────────────
+// Info: (20261219 - Luphia) ───────────────────────── DNS（DoH） ─────────────────────────
 
-/// DoH JSON 查詢：回傳 `(type, data)`；HTTP 或解析失敗回 Err（不可當成「查無紀錄」）
+/// Info: (20261219 - Luphia) DoH JSON 查詢：回傳 `(type, data)`；HTTP 或解析失敗回 Err（不可當成「查無紀錄」）
 async fn doh(s: &AppState, name: &str, kind: &str) -> anyhow::Result<Vec<(u64, String)>> {
     let v: Value = s
         .http
@@ -205,13 +205,13 @@ async fn doh(s: &AppState, name: &str, kind: &str) -> anyhow::Result<Vec<(u64, S
         .unwrap_or_default())
 }
 
-/// FR-DOM-11：`_caloud-challenge.<網域>` 的 TXT 是否含驗證值
+/// Info: (20261219 - Luphia) FR-DOM-11：`_caloud-challenge.<網域>` 的 TXT 是否含驗證值
 async fn txt_present(s: &AppState, hostname: &str, token: &str) -> anyhow::Result<bool> {
     let name = format!("_caloud-challenge.{hostname}");
     Ok(doh(s, &name, "TXT").await?.iter().any(|(_, data)| data.trim_matches('"') == token))
 }
 
-/// 主機名稱解析到的 A／AAAA 位址
+/// Info: (20261219 - Luphia) 主機名稱解析到的 A／AAAA 位址
 pub(super) async fn addresses(s: &AppState, hostname: &str) -> anyhow::Result<BTreeSet<String>> {
     let mut out = BTreeSet::new();
     for (kind, code) in [("A", 1), ("AAAA", 28)] {
@@ -224,8 +224,8 @@ pub(super) async fn addresses(s: &AppState, hostname: &str) -> anyhow::Result<BT
     Ok(out)
 }
 
-/// 這個環境的網域應該指到的位址：IP 池有登記時用環境的專屬 IP 或共用 IP（ADR 0037），
-/// 還沒登記任何 IP 時退回環境平臺子網域目前解析到的位址
+/// Info: (20261219 - Luphia) 這個環境的網域應該指到的位址：IP 池有登記時用環境的專屬 IP 或共用 IP（ADR 0037），
+/// Info: (20261219 - Luphia) 還沒登記任何 IP 時退回環境平臺子網域目前解析到的位址
 async fn edge_addresses(s: &AppState, env_subdomain: &str, env_hostname: &str) -> BTreeSet<String> {
     match super::ips::addresses_for_env(s, env_subdomain).await {
         Ok(list) if !list.is_empty() => list.into_iter().collect(),
@@ -233,7 +233,7 @@ async fn edge_addresses(s: &AppState, env_subdomain: &str, env_hostname: &str) -
     }
 }
 
-/// FR-DOM-12：主機名稱的位址全部落在環境應指向的位址之內才算已指向
+/// Info: (20261219 - Luphia) FR-DOM-12：主機名稱的位址全部落在環境應指向的位址之內才算已指向
 async fn points_to(s: &AppState, hostname: &str, env_subdomain: &str, env_hostname: &str) -> bool {
     let Ok(mine) = addresses(s, hostname).await else {
         return false;
@@ -241,7 +241,7 @@ async fn points_to(s: &AppState, hostname: &str, env_subdomain: &str, env_hostna
     !mine.is_empty() && mine.is_subset(&edge_addresses(s, env_subdomain, env_hostname).await)
 }
 
-/// 申請的平臺子網域底下的主機名稱，是否解析到與名稱本身相同的位址
+/// Info: (20261219 - Luphia) 申請的平臺子網域底下的主機名稱，是否解析到與名稱本身相同的位址
 async fn same_as_root(s: &AppState, r: &Row) -> bool {
     let Some(root) = r.parent.as_deref() else {
         return false;
@@ -252,13 +252,13 @@ async fn same_as_root(s: &AppState, r: &Row) -> bool {
     }
 }
 
-/// 重新檢查一個主機名稱的 DNS 並寫回；回傳是否已指向
+/// Info: (20261219 - Luphia) 重新檢查一個主機名稱的 DNS 並寫回；回傳是否已指向
 async fn refresh_dns(s: &AppState, r: &Row) -> ApiResult<bool> {
     let ok = match (r.env_subdomain.as_deref(), r.env_hostname.as_deref()) {
-        // FR-DOM-16：申請的平臺子網域由萬用字元 DNS 指到 Edge（ADR 0043）
+        // Info: (20261219 - Luphia) FR-DOM-16：申請的平臺子網域由萬用字元 DNS 指到 Edge（ADR 0043）
         (Some(_), Some(_)) if r.pool.is_some() => true,
         (Some(sub), Some(env_host)) if r.root_pool.is_some() => {
-            // 底下的主機名稱：也接受與名稱本身相同的位址（同一筆萬用字元記錄）
+            // Info: (20261219 - Luphia) 底下的主機名稱：也接受與名稱本身相同的位址（同一筆萬用字元記錄）
             points_to(s, &r.hostname, sub, env_host).await || same_as_root(s, r).await
         }
         (Some(sub), Some(env_host)) => points_to(s, &r.hostname, sub, env_host).await,
@@ -271,17 +271,17 @@ async fn refresh_dns(s: &AppState, r: &Row) -> ApiResult<bool> {
         .execute(&s.db)
         .await?;
     if ok && !r.dns_ok {
-        // 已指向：請憑證管理立即檢查（FR-DOM-12）
+        // Info: (20261219 - Luphia) 已指向：請憑證管理立即檢查（FR-DOM-12）
         crate::certs::kick(s);
     }
     if ok != r.dns_ok {
-        // ADR 0045：可用的主機名稱改變，主要網址可能跟著改變
+        // Info: (20261219 - Luphia) ADR 0045：可用的主機名稱改變，主要網址可能跟著改變
         super::primary::sync_all(s, r.env_subdomain.clone()).await;
     }
     Ok(ok)
 }
 
-// ───────────────────────── 查詢 ─────────────────────────
+// Info: (20261219 - Luphia) ───────────────────────── 查詢 ─────────────────────────
 
 pub(super) async fn row(s: &AppState, hostname: &str) -> ApiResult<Option<Row>> {
     Ok(sqlx::query_as(&format!("{SELECT} WHERE d.scope = 'user' AND d.hostname = ?"))
@@ -294,14 +294,14 @@ pub(super) fn clean(hostname: &str) -> String {
     hostname.trim().trim_end_matches('.').to_ascii_lowercase()
 }
 
-/// 取得用戶網域的一列並確認為擁有者或 admin+
+/// Info: (20261219 - Luphia) 取得用戶網域的一列並確認為擁有者或 admin+
 async fn owned(s: &AppState, me: &CurrentUser, hostname: &str) -> ApiResult<Row> {
     me.require_deploy()?;
     let r = row(s, &clean(hostname)).await?.ok_or(ApiError::NotFound)?;
     me.can_manage(&r.owner).then_some(r).ok_or(ApiError::Forbidden)
 }
 
-/// 取得托管網域（`parent` 為 NULL）
+/// Info: (20261219 - Luphia) 取得托管網域（`parent` 為 NULL）
 async fn owned_root(s: &AppState, me: &CurrentUser, domain: &str) -> ApiResult<Row> {
     let r = owned(s, me, domain).await?;
     if r.parent.is_some() {
@@ -317,11 +317,11 @@ async fn root_of(s: &AppState, r: &Row) -> ApiResult<Row> {
     }
 }
 
-/// 組出 Host；`edge` 快取各環境平臺子網域解析到的位址（根網域的 A／AAAA 記錄用）
+/// Info: (20261219 - Luphia) 組出 Host；`edge` 快取各環境平臺子網域解析到的位址（根網域的 A／AAAA 記錄用）
 async fn host_view(s: &AppState, r: &Row, root: &Row, edge: &mut HashMap<String, Vec<String>>) -> Host {
     let apex = is_apex(&r.hostname);
     let mut dns_records = Vec::new();
-    // FR-DOM-16：申請的平臺子網域由平臺的萬用字元 DNS 指向，不需要用戶設定
+    // Info: (20261219 - Luphia) FR-DOM-16：申請的平臺子網域由平臺的萬用字元 DNS 指向，不需要用戶設定
     let platform_dns = root.pool.is_some();
     if let Some(env_host) = r.env_hostname.as_deref().filter(|_| !platform_dns) {
         if apex {
@@ -403,9 +403,9 @@ async fn one_host(s: &AppState, hostname: &str) -> ApiResult<Host> {
     Ok(host_view(s, &r, &root, &mut HashMap::new()).await)
 }
 
-// ───────────────────────── 上限（FR-DOM-13） ─────────────────────────
+// Info: (20261219 - Luphia) ───────────────────────── 上限（FR-DOM-13） ─────────────────────────
 
-/// `(每位用戶的托管網域數, 每個托管網域的主機名稱數)`
+/// Info: (20261219 - Luphia) `(每位用戶的托管網域數, 每個托管網域的主機名稱數)`
 async fn limits_of(s: &AppState, account: &str) -> ApiResult<(i64, i64)> {
     let (max_domains, max_hosts): (i64, i64) = sqlx::query_as("SELECT max_domains, max_hosts FROM domain_settings WHERE id = 1")
         .fetch_one(&s.db)
@@ -417,7 +417,7 @@ async fn limits_of(s: &AppState, account: &str) -> ApiResult<(i64, i64)> {
     Ok((own.unwrap_or(max_domains), max_hosts))
 }
 
-/// `GET /api/admin/domain-settings`
+/// Info: (20261219 - Luphia) `GET /api/admin/domain-settings`
 pub async fn settings(s: &AppState, me: &CurrentUser) -> ApiResult<Value> {
     me.require_admin()?;
     let (max_domains, max_hosts): (i64, i64) = sqlx::query_as("SELECT max_domains, max_hosts FROM domain_settings WHERE id = 1")
@@ -430,7 +430,7 @@ pub async fn settings(s: &AppState, me: &CurrentUser) -> ApiResult<Value> {
         "max_domains": max_domains,
         "max_hosts": max_hosts,
         "users": users.into_iter().map(|(account, n)| json!({ "account": account, "max_domains": n })).collect::<Vec<_>>(),
-        // FR-DOM-17（ADR 0043）
+        // Info: (20261219 - Luphia) FR-DOM-17（ADR 0043）
         "tiers": super::claims::tiers(s).await?,
         "claim_users": super::claims::user_quotas(s).await?,
     }))
@@ -443,7 +443,7 @@ fn check_limit(n: i64, what: &str) -> ApiResult<i64> {
         .ok_or_else(|| bad(format!("{what}必須是 1 到 1000 的整數。")))
 }
 
-/// `PUT /api/admin/domain-settings`
+/// Info: (20261219 - Luphia) `PUT /api/admin/domain-settings`
 pub async fn set_settings(s: &AppState, me: &CurrentUser, max_domains: i64, max_hosts: i64) -> ApiResult<Value> {
     me.require_admin()?;
     let d = check_limit(max_domains, "托管網域數上限")?;
@@ -465,7 +465,7 @@ pub async fn set_settings(s: &AppState, me: &CurrentUser, max_domains: i64, max_
     settings(s, me).await
 }
 
-/// `PUT /api/admin/domain-settings/users/{account}`：None 表示回到全站預設
+/// Info: (20261219 - Luphia) `PUT /api/admin/domain-settings/users/{account}`：None 表示回到全站預設
 pub async fn set_user_limit(s: &AppState, me: &CurrentUser, account: &str, max_domains: Option<i64>) -> ApiResult<Value> {
     me.require_admin()?;
     let account = account.trim().to_ascii_lowercase();
@@ -507,9 +507,9 @@ pub async fn set_user_limit(s: &AppState, me: &CurrentUser, account: &str, max_d
     settings(s, me).await
 }
 
-// ───────────────────────── 托管網域（FR-DOM-11） ─────────────────────────
+// Info: (20261219 - Luphia) ───────────────────────── 托管網域（FR-DOM-11） ─────────────────────────
 
-/// `GET /api/my/domains`：自己的托管網域；admin+ 帶 `all` 看全部
+/// Info: (20261219 - Luphia) `GET /api/my/domains`：自己的托管網域；admin+ 帶 `all` 看全部
 pub async fn list(s: &AppState, me: &CurrentUser, all: bool) -> ApiResult<Value> {
     me.require_deploy()?;
     let admin = me.role().is_admin();
@@ -539,13 +539,13 @@ pub async fn list(s: &AppState, me: &CurrentUser, all: bool) -> ApiResult<Value>
     Ok(json!({ "limits": limits, "claim": claim, "domains": domains }))
 }
 
-/// 這個主機名稱能不能由 `owner` 登記；`as_root` 為托管網域（另檢查上下層）；
-/// `claimed` 為申請的平臺子網域底下的主機名稱（ADR 0043），不受「平臺網域」限制
+/// Info: (20261219 - Luphia) 這個主機名稱能不能由 `owner` 登記；`as_root` 為托管網域（另檢查上下層）；
+/// Info: (20261219 - Luphia) `claimed` 為申請的平臺子網域底下的主機名稱（ADR 0043），不受「平臺網域」限制
 async fn check_available(s: &AppState, hostname: &str, as_root: bool, claimed: bool) -> ApiResult<()> {
-    // 平臺網域池與主控台網域（含上下層）
+    // Info: (20261219 - Luphia) 平臺網域池與主控台網域（含上下層）
     let mut platform: Vec<String> = sqlx::query_scalar("SELECT root FROM domain_pools").fetch_all(&s.db).await?;
     platform.extend(s.cfg.public_host());
-    // 開放申請的系統服務網域：底下的名稱只能申請，不能另外托管
+    // Info: (20261219 - Luphia) 開放申請的系統服務網域：底下的名稱只能申請，不能另外托管
     platform.extend(super::claims::system_pools(s).await?);
     if !claimed
         && platform
@@ -554,7 +554,7 @@ async fn check_available(s: &AppState, hostname: &str, as_root: bool, claimed: b
     {
         return Err(bad("這是平臺使用的網域，不能托管。"));
     }
-    // 封鎖清單：本身或上層被封鎖
+    // Info: (20261219 - Luphia) 封鎖清單：本身或上層被封鎖
     let blocked: Vec<String> = sqlx::query_scalar("SELECT hostname FROM blocked_hosts").fetch_all(&s.db).await?;
     if blocked.iter().any(|b| b == hostname || is_under(hostname, b)) {
         return Err(bad("這個網域已被平臺封鎖，如有疑問請聯絡管理者。"));
@@ -566,7 +566,7 @@ async fn check_available(s: &AppState, hostname: &str, as_root: bool, claimed: b
         return Err(conflict("這個網域已經有人使用，請改用其他主機名稱。"));
     }
     if as_root {
-        // 上層已是托管網域：應在該托管網域下新增主機名稱
+        // Info: (20261219 - Luphia) 上層已是托管網域：應在該托管網域下新增主機名稱
         if let Some((up, _, _)) = rows
             .iter()
             .find(|(h, scope, parent)| scope == "user" && parent.is_none() && is_under(hostname, h))
@@ -575,7 +575,7 @@ async fn check_available(s: &AppState, hostname: &str, as_root: bool, claimed: b
                 "上層網域 {up} 已被托管。如果那是你的網域，請直接在它底下新增主機名稱。"
             )));
         }
-        // 下層已有登記：避免接管別人正在使用的主機名稱
+        // Info: (20261219 - Luphia) 下層已有登記：避免接管別人正在使用的主機名稱
         if let Some((down, _, _)) = rows.iter().find(|(h, _, _)| is_under(h, hostname)) {
             return Err(conflict(format!(
                 "{down} 已經登記在平臺上，請先移除它，或改為托管 {down} 以外的網域。"
@@ -585,7 +585,7 @@ async fn check_available(s: &AppState, hostname: &str, as_root: bool, claimed: b
     Ok(())
 }
 
-/// `POST /api/my/domains`（FR-DOM-11、FR-DOM-13）
+/// Info: (20261219 - Luphia) `POST /api/my/domains`（FR-DOM-11、FR-DOM-13）
 pub async fn host_domain(s: &AppState, me: &CurrentUser, hostname: &str) -> ApiResult<HostedDomain> {
     me.require_deploy()?;
     let hostname = normalize_hostname(hostname)?;
@@ -595,7 +595,7 @@ pub async fn host_domain(s: &AppState, me: &CurrentUser, hostname: &str) -> ApiR
     check_available(s, &hostname, true, false).await?;
     if !me.role().is_admin() {
         let (max, _) = limits_of(s, &me.0.account).await?;
-        // 申請的平臺子網域另有等級配額，不計入（ADR 0043）
+        // Info: (20261219 - Luphia) 申請的平臺子網域另有等級配額，不計入（ADR 0043）
         let n: i64 =
             sqlx::query_scalar("SELECT COUNT(*) FROM domains WHERE scope = 'user' AND parent IS NULL AND pool IS NULL AND owner = ?")
                 .bind(&me.0.account)
@@ -628,11 +628,11 @@ pub async fn host_domain(s: &AppState, me: &CurrentUser, hostname: &str) -> ApiR
     domain_view(s, &r).await
 }
 
-/// `POST /api/my/domains/{domain}/verify`（FR-DOM-11）
+/// Info: (20261219 - Luphia) `POST /api/my/domains/{domain}/verify`（FR-DOM-11）
 pub async fn verify(s: &AppState, me: &CurrentUser, domain: &str) -> ApiResult<HostedDomain> {
     let r = owned_root(s, me, domain).await?;
     if r.pool.is_some() {
-        // FR-DOM-16：申請的平臺子網域不需要驗證
+        // Info: (20261219 - Luphia) FR-DOM-16：申請的平臺子網域不需要驗證
         return domain_view(s, &r).await;
     }
     let found = txt_present(s, &r.hostname, &r.verify_token)
@@ -664,7 +664,7 @@ pub async fn verify(s: &AppState, me: &CurrentUser, domain: &str) -> ApiResult<H
     domain_view(s, &r).await
 }
 
-/// `DELETE /api/my/domains/{domain}`：其下主機名稱一併刪除
+/// Info: (20261219 - Luphia) `DELETE /api/my/domains/{domain}`：其下主機名稱一併刪除
 pub async fn release(s: &AppState, me: &CurrentUser, domain: &str) -> ApiResult<()> {
     let r = owned_root(s, me, domain).await?;
     let envs = envs_under(s, &r.hostname).await?;
@@ -682,7 +682,7 @@ pub async fn release(s: &AppState, me: &CurrentUser, domain: &str) -> ApiResult<
     Ok(())
 }
 
-/// 托管網域本身與其下主機名稱指向的環境（ADR 0045）
+/// Info: (20261219 - Luphia) 托管網域本身與其下主機名稱指向的環境（ADR 0045）
 async fn envs_under(s: &AppState, root: &str) -> ApiResult<Vec<String>> {
     Ok(sqlx::query_scalar(
         "SELECT DISTINCT env_subdomain FROM domains WHERE scope = 'user' AND env_subdomain IS NOT NULL AND (hostname = ?1 OR parent = ?1)",
@@ -693,7 +693,7 @@ async fn envs_under(s: &AppState, root: &str) -> ApiResult<Vec<String>> {
 }
 
 async fn delete_root(s: &AppState, hostname: &str) -> ApiResult<()> {
-    // 外鍵 ON DELETE CASCADE 會刪除主機名稱；明確先刪，不依賴連線的外鍵設定
+    // Info: (20261219 - Luphia) 外鍵 ON DELETE CASCADE 會刪除主機名稱；明確先刪，不依賴連線的外鍵設定
     sqlx::query("DELETE FROM domains WHERE scope = 'user' AND parent = ?")
         .bind(hostname)
         .execute(&s.db)
@@ -705,7 +705,7 @@ async fn delete_root(s: &AppState, hostname: &str) -> ApiResult<()> {
     Ok(())
 }
 
-// ───────────────────────── 主機名稱（FR-DOM-14） ─────────────────────────
+// Info: (20261219 - Luphia) ───────────────────────── 主機名稱（FR-DOM-14） ─────────────────────────
 
 #[derive(sqlx::FromRow)]
 struct EnvRow {
@@ -719,7 +719,7 @@ struct EnvRow {
     services: String,
 }
 
-/// 環境 compose 中各服務宣告的 port（`expose` 與 `ports` 的容器端）
+/// Info: (20261219 - Luphia) 環境 compose 中各服務宣告的 port（`expose` 與 `ports` 的容器端）
 fn declared_ports(compose: &str) -> Vec<(String, Vec<u16>)> {
     let Ok(v) = serde_yaml::from_str::<serde_yaml::Value>(compose) else {
         return Vec::new();
@@ -734,7 +734,7 @@ fn declared_ports(compose: &str) -> Vec<(String, Vec<u16>)> {
         if let Some(t) = x.get("target").and_then(|t| t.as_u64()) {
             return u16::try_from(t).ok();
         }
-        // "8080"、"80:8080"、"127.0.0.1:80:8080/tcp"：取容器端
+        // Info: (20261219 - Luphia) "8080"、"80:8080"、"127.0.0.1:80:8080/tcp"：取容器端
         let s = x.as_str()?;
         s.split('/').next()?.rsplit(':').next()?.parse().ok()
     };
@@ -755,7 +755,7 @@ fn declared_ports(compose: &str) -> Vec<(String, Vec<u16>)> {
 
 fn env_services(e: &EnvRow) -> Vec<(String, Vec<u16>)> {
     let mut out = declared_ports(&e.compose);
-    // 部署後回報的服務（`[{name, ip}]`）也算，避免 compose 轉換後名稱對不上
+    // Info: (20261219 - Luphia) 部署後回報的服務（`[{name, ip}]`）也算，避免 compose 轉換後名稱對不上
     if let Ok(list) = serde_json::from_str::<Vec<Value>>(&e.services) {
         for name in list.iter().filter_map(|x| x["name"].as_str()) {
             if !out.iter().any(|(n, _)| n == name) {
@@ -788,7 +788,7 @@ async fn project_envs(s: &AppState, project: &str) -> ApiResult<Vec<EnvRow>> {
     .await?)
 }
 
-/// `owner` 可以指向的專案、環境與服務
+/// Info: (20261219 - Luphia) `owner` 可以指向的專案、環境與服務
 pub async fn targets_for(s: &AppState, owner: &str) -> ApiResult<Value> {
     let projects: Vec<(String, String)> = sqlx::query_as("SELECT id, name FROM projects WHERE owner = ? ORDER BY name")
         .bind(owner)
@@ -815,13 +815,13 @@ pub async fn targets_for(s: &AppState, owner: &str) -> ApiResult<Value> {
     Ok(json!({ "projects": out }))
 }
 
-/// `GET /api/my/hosts/{hostname}/targets`
+/// Info: (20261219 - Luphia) `GET /api/my/hosts/{hostname}/targets`
 pub async fn targets(s: &AppState, me: &CurrentUser, hostname: &str) -> ApiResult<Value> {
     let r = owned(s, me, hostname).await?;
     targets_for(s, &r.owner).await
 }
 
-/// 檢查指向並寫入；回傳稽核用的說明
+/// Info: (20261219 - Luphia) 檢查指向並寫入；回傳稽核用的說明
 async fn apply_target(s: &AppState, r: &Row, t: &HostTarget) -> ApiResult<String> {
     let Some(pid) = t.project_id.as_deref() else {
         sqlx::query(
@@ -833,7 +833,7 @@ async fn apply_target(s: &AppState, r: &Row, t: &HostTarget) -> ApiResult<String
         .await?;
         return Ok("unbind".into());
     };
-    // 只能指到網域擁有者自己的專案
+    // Info: (20261219 - Luphia) 只能指到網域擁有者自己的專案
     let owner: Option<String> = sqlx::query_scalar("SELECT owner FROM projects WHERE id = ?")
         .bind(pid)
         .fetch_optional(&s.db)
@@ -871,7 +871,7 @@ async fn apply_target(s: &AppState, r: &Row, t: &HostTarget) -> ApiResult<String
         return Err(bad("port 必須是 1 到 65535。"));
     }
     let passthrough = tls_mode == "passthrough";
-    // 換了環境或改成直通：DNS 與憑證狀態重新開始
+    // Info: (20261219 - Luphia) 換了環境或改成直通：DNS 與憑證狀態重新開始
     let same_env = r.env_subdomain.as_deref() == Some(env.subdomain.as_str());
     sqlx::query(
         "UPDATE domains SET project = ?, env_subdomain = ?, service = ?, port = ?, tls_mode = ?, tls_port = ?, \
@@ -914,7 +914,7 @@ async fn finish_target(s: &AppState, me: &CurrentUser, hostname: &str, detail: &
         me.audit_detail((detail != "unbind").then_some(detail)).as_deref(),
     )
     .await;
-    // 指向後立即檢查一次 DNS（FR-DOM-12）
+    // Info: (20261219 - Luphia) 指向後立即檢查一次 DNS（FR-DOM-12）
     let mut envs: Vec<String> = old_env.into_iter().collect();
     if let Some(r) = row(s, hostname).await? {
         if r.env_subdomain.is_some() {
@@ -922,17 +922,17 @@ async fn finish_target(s: &AppState, me: &CurrentUser, hostname: &str, detail: &
         }
         envs.extend(r.env_subdomain);
     }
-    // ADR 0045：原本與現在指向的環境，主要網址可能改變
+    // Info: (20261219 - Luphia) ADR 0045：原本與現在指向的環境，主要網址可能改變
     envs.dedup();
     super::primary::sync_all(s, envs).await;
     one_host(s, hostname).await
 }
 
-/// `POST /api/my/domains/{domain}/hosts`（FR-DOM-14、FR-DOM-13）
+/// Info: (20261219 - Luphia) `POST /api/my/domains/{domain}/hosts`（FR-DOM-14、FR-DOM-13）
 pub async fn create_host(s: &AppState, me: &CurrentUser, domain: &str, hostname: &str, target: HostTarget) -> ApiResult<Host> {
     let root = owned_root(s, me, domain).await?;
     let hostname = normalize_hostname(hostname)?;
-    // 根網域（托管網域本身）一直在主機名稱列表中，「新增」它就是設定它的指向
+    // Info: (20261219 - Luphia) 根網域（托管網域本身）一直在主機名稱列表中，「新增」它就是設定它的指向
     if hostname == root.hostname {
         if root.project.is_some() {
             return Err(conflict(format!(
@@ -978,7 +978,7 @@ pub async fn create_host(s: &AppState, me: &CurrentUser, domain: &str, hostname:
         match apply_target(s, &r, &target).await {
             Ok(d) => d,
             Err(e) => {
-                // 指向不合法：不留下半成品
+                // Info: (20261219 - Luphia) 指向不合法：不留下半成品
                 sqlx::query("DELETE FROM domains WHERE hostname = ?")
                     .bind(&hostname)
                     .execute(&s.db)
@@ -992,14 +992,14 @@ pub async fn create_host(s: &AppState, me: &CurrentUser, domain: &str, hostname:
     finish_target(s, me, &hostname, &detail, None).await
 }
 
-/// `PUT /api/my/hosts/{hostname}`（FR-DOM-14、FR-DOM-12）
+/// Info: (20261219 - Luphia) `PUT /api/my/hosts/{hostname}`（FR-DOM-14、FR-DOM-12）
 pub async fn set_host(s: &AppState, me: &CurrentUser, hostname: &str, target: HostTarget) -> ApiResult<Host> {
     let r = owned(s, me, hostname).await?;
     let detail = apply_target(s, &r, &target).await?;
     finish_target(s, me, &r.hostname, &detail, r.env_subdomain.clone()).await
 }
 
-/// MCP `set_domain_host`：主機名稱不存在時，在所屬的托管網域下建立
+/// Info: (20261219 - Luphia) MCP `set_domain_host`：主機名稱不存在時，在所屬的托管網域下建立
 pub async fn upsert_host(s: &AppState, me: &CurrentUser, hostname: &str, target: HostTarget) -> ApiResult<Host> {
     me.require_deploy()?;
     let hostname = normalize_hostname(hostname)?;
@@ -1016,7 +1016,7 @@ pub async fn upsert_host(s: &AppState, me: &CurrentUser, hostname: &str, target:
     create_host(s, me, &root.0, &hostname, target).await
 }
 
-/// `POST /api/my/hosts/{hostname}/check`：立即重新檢查 DNS（每個主機名稱 10 秒一次）
+/// Info: (20261219 - Luphia) `POST /api/my/hosts/{hostname}/check`：立即重新檢查 DNS（每個主機名稱 10 秒一次）
 pub async fn check_host(s: &AppState, me: &CurrentUser, hostname: &str) -> ApiResult<Host> {
     let r = owned(s, me, hostname).await?;
     let recent = r.dns_checked_at.is_some_and(|t| now() - t < DNS_MANUAL_EVERY);
@@ -1026,7 +1026,7 @@ pub async fn check_host(s: &AppState, me: &CurrentUser, hostname: &str) -> ApiRe
     one_host(s, &r.hostname).await
 }
 
-/// `DELETE /api/my/hosts/{hostname}`
+/// Info: (20261219 - Luphia) `DELETE /api/my/hosts/{hostname}`
 pub async fn delete_host(s: &AppState, me: &CurrentUser, hostname: &str) -> ApiResult<()> {
     let r = owned(s, me, hostname).await?;
     if r.parent.is_none() {
@@ -1051,10 +1051,10 @@ pub async fn delete_host(s: &AppState, me: &CurrentUser, hostname: &str) -> ApiR
     Ok(())
 }
 
-/// （生效中的自訂主要主機名稱, 可用的主機名稱, 用戶指定的主機名稱）（ADR 0045）
+/// Info: (20261219 - Luphia) （生效中的自訂主要主機名稱, 可用的主機名稱, 用戶指定的主機名稱）（ADR 0045）
 type PrimaryInfo = (Option<String>, Vec<String>, Option<String>);
 
-/// 指向某個專案的主機名稱（專案頁顯示，FR-DOM-15）
+/// Info: (20261219 - Luphia) 指向某個專案的主機名稱（專案頁顯示，FR-DOM-15）
 pub async fn hosts_of_project(s: &AppState, project: &str) -> ApiResult<Vec<Value>> {
     let rows: Vec<Row> = sqlx::query_as(&format!("{SELECT} WHERE d.scope = 'user' AND d.project = ? ORDER BY d.hostname"))
         .bind(project)
@@ -1099,12 +1099,12 @@ pub async fn hosts_of_project(s: &AppState, project: &str) -> ApiResult<Vec<Valu
     Ok(out)
 }
 
-// ───────────────────────── 背景任務（FR-DOM-13、FR-DOM-12） ─────────────────────────
+// Info: (20261219 - Luphia) ───────────────────────── 背景任務（FR-DOM-13、FR-DOM-12） ─────────────────────────
 
-/// 每日重驗、釋出，以及重新檢查尚未指向的主機名稱。`t` 為目前時間（測試可指定）
+/// Info: (20261219 - Luphia) 每日重驗、釋出，以及重新檢查尚未指向的主機名稱。`t` 為目前時間（測試可指定）
 pub async fn sweep(s: &AppState, t: i64) -> ApiResult<()> {
     let mut changed = false;
-    // 新增後一直沒有通過驗證的托管網域：釋出，避免占住名稱
+    // Info: (20261219 - Luphia) 新增後一直沒有通過驗證的托管網域：釋出，避免占住名稱
     let stale: Vec<String> = sqlx::query_scalar(
         "SELECT hostname FROM domains WHERE scope = 'user' AND parent IS NULL AND pool IS NULL AND verified = 0 AND verify_failed_since IS NULL \
          AND created_at < ?",
@@ -1117,7 +1117,7 @@ pub async fn sweep(s: &AppState, t: i64) -> ApiResult<()> {
         audit(&s.db, None, "domain_release", Some(&host), Some("via=system; unverified")).await;
         changed = true;
     }
-    // 每個托管網域每 24 小時重新檢查一次 TXT
+    // Info: (20261219 - Luphia) 每個托管網域每 24 小時重新檢查一次 TXT
     let due: Vec<(String, String, bool, Option<i64>)> = sqlx::query_as(
         "SELECT hostname, verify_token, verified, verify_failed_since FROM domains \
          WHERE scope = 'user' AND parent IS NULL AND pool IS NULL AND (verified = 1 OR verify_failed_since IS NOT NULL) \
@@ -1130,7 +1130,7 @@ pub async fn sweep(s: &AppState, t: i64) -> ApiResult<()> {
         let found = match txt_present(s, &host, &token).await {
             Ok(v) => v,
             Err(e) => {
-                // 查詢本身失敗不算失效
+                // Info: (20261219 - Luphia) 查詢本身失敗不算失效
                 tracing::warn!(%host, error = %e, "domain re-verify lookup failed");
                 continue;
             }
@@ -1170,7 +1170,7 @@ pub async fn sweep(s: &AppState, t: i64) -> ApiResult<()> {
     if changed {
         s.routes.reload(&s.db).await?;
     }
-    // 尚未指向的主機名稱：每 5 分鐘再查一次
+    // Info: (20261219 - Luphia) 尚未指向的主機名稱：每 5 分鐘再查一次
     let pending: Vec<Row> = sqlx::query_as(&format!(
         "{SELECT} WHERE d.scope = 'user' AND d.env_subdomain IS NOT NULL AND d.dns_ok = 0 AND COALESCE(d.dns_checked_at, 0) <= ? \
          ORDER BY COALESCE(d.dns_checked_at, 0) LIMIT 50"
@@ -1181,12 +1181,12 @@ pub async fn sweep(s: &AppState, t: i64) -> ApiResult<()> {
     for r in &pending {
         refresh_dns(s, r).await?;
     }
-    // ADR 0045：失效、停用、封鎖後主要網址可能改變
+    // Info: (20261219 - Luphia) ADR 0045：失效、停用、封鎖後主要網址可能改變
     super::primary::sweep(s).await?;
     Ok(())
 }
 
-/// 背景工作：每 5 分鐘執行一次 `sweep`
+/// Info: (20261219 - Luphia) 背景工作：每 5 分鐘執行一次 `sweep`
 pub fn spawn(s: AppState) {
     tokio::spawn(async move {
         let mut tick = tokio::time::interval(SWEEP_EVERY);
@@ -1203,7 +1203,7 @@ pub fn spawn(s: AppState) {
 mod tests {
     use super::*;
 
-    // FR-DOM-11：上下層判斷不會把字尾相同的其他網域當成子網域
+    // Info: (20261219 - Luphia) FR-DOM-11：上下層判斷不會把字尾相同的其他網域當成子網域
     #[test]
     fn subdomain_check_requires_label_boundary() {
         assert!(is_under("api.example.com", "example.com"));
@@ -1213,7 +1213,7 @@ mod tests {
         assert!(!is_under("example.com", "api.example.com"));
     }
 
-    // FR-DOM-14：根網域用 A 記錄，子網域用 CNAME
+    // Info: (20261219 - Luphia) FR-DOM-14：根網域用 A 記錄，子網域用 CNAME
     #[test]
     fn apex_is_the_registrable_domain() {
         assert!(is_apex("example.com"));
@@ -1222,7 +1222,7 @@ mod tests {
         assert!(!is_apex("com.tw"));
     }
 
-    // FR-DOM-14：可指向的 port 取自 compose 的 expose 與 ports（容器端）
+    // Info: (20261219 - Luphia) FR-DOM-14：可指向的 port 取自 compose 的 expose 與 ports（容器端）
     #[test]
     fn declared_ports_read_expose_and_ports() {
         let c = "services:\n  web:\n    expose: [3000]\n  api:\n    ports: [\"8080\", \"127.0.0.1:9000:9001/tcp\", { target: 7000 }]\n  db:\n    image: postgres\n";

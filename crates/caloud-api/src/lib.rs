@@ -1,4 +1,4 @@
-//! 管理介面 HTTP API（axum）與內嵌的 Web UI。
+//! Info: (20261219 - Luphia) 管理介面 HTTP API（axum）與內嵌的 Web UI。
 #![forbid(unsafe_code)]
 mod admin;
 mod agent;
@@ -40,19 +40,19 @@ pub struct AppState {
     pub runner: ComposeRunner,
     pub routes: RouteTable,
     pub http: reqwest::Client,
-    /// 已連線的 Runner agent（ADR 0011）
+    /// Info: (20261219 - Luphia) 已連線的 Runner agent（ADR 0011）
     pub agents: AgentHub,
-    /// Runner 通道（docs/06 §6.1）；與 Edge 共用同一個
+    /// Info: (20261219 - Luphia) Runner 通道（docs/06 §6.1）；與 Edge 共用同一個
     pub tunnels: caloud_proxy::TunnelRegistry,
-    /// Edge 憑證（ADR 0016）；與 `:443` 共用同一個
+    /// Info: (20261219 - Luphia) Edge 憑證（ADR 0016）；與 `:443` 共用同一個
     pub certs: caloud_proxy::CertStore,
-    /// 祕密加密主金鑰（FR-OPS-14）；未設定時拒絕設定祕密
+    /// Info: (20261219 - Luphia) 祕密加密主金鑰（FR-OPS-14）；未設定時拒絕設定祕密
     pub master_key: Option<Arc<caloud_core::secret::MasterKey>>,
-    /// GitHub App 的記憶體狀態：安裝 state、installation token（ADR 0017）
+    /// Info: (20261219 - Luphia) GitHub App 的記憶體狀態：安裝 state、installation token（ADR 0017）
     pub github: Arc<github::Runtime>,
-    /// 速率限制（M2-07）
+    /// Info: (20261219 - Luphia) 速率限制（M2-07）
     pub limiter: Arc<guard::Limiter>,
-    /// 執行中的系統服務部署任務，停止、刪除時中止（ADR 0036）
+    /// Info: (20261219 - Luphia) 執行中的系統服務部署任務，停止、刪除時中止（ADR 0036）
     pub app_deploys: service::AppDeploys,
 }
 
@@ -64,7 +64,7 @@ pub fn router(state: AppState) -> Router {
         .route("/favicon.ico", get(assets::favicon))
         .route("/runner-setup.sh", get(assets::runner_setup))
         .route("/runner/caloud-agent", get(assets::runner_agent))
-        // 登入
+        // Info: (20261219 - Luphia) 登入
         .route("/api/auth/config", get(auth::config))
         .route("/api/auth/nonce", post(auth::nonce))
         .route("/api/auth/login", post(auth::login))
@@ -75,10 +75,10 @@ pub fn router(state: AppState) -> Router {
         .route("/api/auth/relay/{id}/go", get(auth::relay_go))
         .route("/api/auth/relay/{id}/poll", post(auth::relay_poll))
         .route("/api/me", get(auth::me))
-        // 使用者管理（admin）
+        // Info: (20261219 - Luphia) 使用者管理（admin）
         .route("/api/users", get(users::list))
         .route("/api/users/{account}", put(users::set_role))
-        // 網域
+        // Info: (20261219 - Luphia) 網域
         .route("/api/domains", get(domains::list).post(domains::create))
         .route("/api/domains/{hostname}", delete(domains::remove))
         .route("/api/domains/{hostname}/verify", post(domains::verify))
@@ -86,7 +86,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/domains/{hostname}/claimable", put(domains::set_claimable))
         .route("/api/admin/claimable-domains", get(domains::claimable_list))
         .route("/api/admin/claimable-domains/{hostname}", get(domains::claimable_get))
-        // 用戶托管網域（ADR 0038）
+        // Info: (20261219 - Luphia) 用戶托管網域（ADR 0038）
         .route("/api/my/domains", get(my_domains::list).post(my_domains::create))
         .route("/api/my/domains/{domain}", delete(my_domains::remove))
         .route("/api/my/domains/{domain}/verify", post(my_domains::verify))
@@ -97,18 +97,18 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/api/my/hosts/{hostname}/targets", get(my_domains::targets))
         .route("/api/my/hosts/{hostname}/check", post(my_domains::check_host))
-        // 申請平臺子網域（ADR 0043）
+        // Info: (20261219 - Luphia) 申請平臺子網域（ADR 0043）
         .route("/api/my/claims", post(my_domains::claim))
         .route("/api/my/claims/check", get(my_domains::check_claim))
-        // App（docker compose）
+        // Info: (20261219 - Luphia) App（docker compose）
         .route("/api/apps", get(apps::list).post(apps::create))
         .route("/api/apps/{id}", get(apps::get).put(apps::update).delete(apps::remove))
         .route("/api/apps/{id}/deploy", post(apps::deploy))
         .route("/api/apps/{id}/stop", post(apps::stop))
         .route("/api/apps/{id}/logs", get(apps::logs))
         .route("/api/apps/{id}/container-logs", get(apps::container_logs))
-        // API 權杖與 MCP（ADR 0008）
-        // 平臺專案（docs/06 §3.7）
+        // Info: (20261219 - Luphia) API 權杖與 MCP（ADR 0008）
+        // Info: (20261219 - Luphia) 平臺專案（docs/06 §3.7）
         .route("/api/projects", get(projects::list).post(projects::create))
         .route(
             "/api/projects/{id}",
@@ -144,7 +144,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/tokens", get(tokens::list).post(tokens::create))
         .route("/api/tokens/{id}", delete(tokens::remove))
         .route("/mcp", post(mcp::post).get(mcp::method_not_allowed).delete(mcp::method_not_allowed))
-        // MCP OAuth 2.1 授權伺服器（ADR 0046，docs/06 §3.9）
+        // Info: (20261219 - Luphia) MCP OAuth 2.1 授權伺服器（ADR 0046，docs/06 §3.9）
         .route("/.well-known/oauth-protected-resource", get(oauth::protected_resource))
         .route("/.well-known/oauth-protected-resource/mcp", get(oauth::protected_resource))
         .route("/.well-known/oauth-authorization-server", get(oauth::authorization_server))
@@ -154,7 +154,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/oauth/scopes", get(mcp::scopes))
         .route("/api/oauth/grants", get(oauth::list_grants))
         .route("/api/oauth/grants/{id}", delete(oauth::delete_grant))
-        // 後台（ADR 0010）
+        // Info: (20261219 - Luphia) 後台（ADR 0010）
         .route("/api/admin/domain-pools", get(admin::list_pools).post(admin::create_pool))
         .route("/api/admin/domain-pools/{root}", put(admin::update_pool).delete(admin::delete_pool))
         .route("/api/admin/reserved-names", get(admin::list_reserved).post(admin::add_reserved))
@@ -180,7 +180,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/admin/nodes/join-tokens", post(admin::join_token))
         .route("/api/admin/nodes/{id}", delete(admin::delete_node))
         .route("/api/admin/nodes/{id}/drain", post(admin::drain_node))
-        // 固定 IP 池（ADR 0037、ADR 0040）
+        // Info: (20261219 - Luphia) 固定 IP 池（ADR 0037、ADR 0040）
         .route("/api/admin/ips", get(admin::list_ips).post(admin::create_ip))
         .route("/api/admin/ips/{address}", put(admin::update_ip).delete(admin::delete_ip))
         .route(
@@ -193,13 +193,13 @@ pub fn router(state: AppState) -> Router {
             "/api/admin/ips/{address}/forwards/{port}",
             put(admin::set_ip_forward).delete(admin::delete_ip_forward),
         )
-        // 自動搬移（ADR 0039）
+        // Info: (20261219 - Luphia) 自動搬移（ADR 0039）
         .route("/api/admin/failover", get(admin::failover).put(admin::set_failover))
         .route("/api/admin/nodes/{id}/failover", put(admin::set_node_failover))
         .route("/api/admin/nodes/{id}/segment", put(admin::set_node_segment))
         .route("/api/admin/nodes/{id}/orphans/{env}", delete(admin::delete_orphan))
         .route("/api/admin/nodes/{id}/activate", post(admin::activate_node))
-        // ADR 0051：從管理介面更新 Runner
+        // Info: (20261219 - Luphia) ADR 0051：從管理介面更新 Runner
         .route("/api/admin/nodes/upgrade", post(admin::upgrade_all))
         .route(
             "/api/admin/nodes/{id}/upgrade",
@@ -227,7 +227,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/admin/handovers/{id}/clear", post(admin::handover_clear))
         .route("/api/admin/certificates", get(admin::list_certs))
         .route("/api/admin/github-app", get(github::admin_get).put(github::admin_put))
-        // GitHub App（docs/06 §3.8，ADR 0017）
+        // Info: (20261219 - Luphia) GitHub App（docs/06 §3.8，ADR 0017）
         .route("/api/github/install", get(github::install_url))
         .route("/api/github/callback", get(github::callback))
         .route("/api/github/complete", post(github::complete))
@@ -239,10 +239,10 @@ pub fn router(state: AppState) -> Router {
             "/api/github/webhook",
             post(github::webhook).layer(axum::extract::DefaultBodyLimit::max(github::webhook::MAX_BODY)),
         )
-        // Runner agent（ADR 0011）
+        // Info: (20261219 - Luphia) Runner agent（ADR 0011）
         .route(caloud_core::agent::CONNECT_PATH, get(agent::connect))
         .route(caloud_core::tunnel::TUNNEL_PATH, get(agent::tunnel))
-        // M2-07：Origin、速率限制、安全標頭
+        // Info: (20261219 - Luphia) M2-07：Origin、速率限制、安全標頭
         .layer(axum::middleware::from_fn_with_state(state.clone(), guard::guard))
         .layer(tower_http::trace::TraceLayer::new_for_http())
         .with_state(state)

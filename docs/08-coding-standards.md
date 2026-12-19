@@ -18,9 +18,24 @@
 | Lint | `cargo clippy --all-targets -- -D warnings` 零警告 |
 | 模組 | 一個檔案一個主題；crate 相依方向依 [02 §2](02-architecture.md#相依規則不可違反) |
 | 命名 | 型別 `PascalCase`、函式 `snake_case`、常數 `SCREAMING_SNAKE_CASE`；稽核 action 為 `<資源>_<動詞>` |
-| 註解 | 公開項目寫 `///` 文件註解（繁體中文）；實作需求時註明編號，例：`// FR-AUTH-02：不論成功與否都作廢` |
+| 註解 | 公開項目寫 `///` 文件註解（繁體中文）；實作需求時註明編號，例：`// Info: (20261219 - Luphia) FR-AUTH-02：不論成功與否都作廢` |
 | `unsafe` | 禁止（`#![forbid(unsafe_code)]`） |
 | `unwrap` / `expect` | 僅限測試與「程式啟動時、失敗即應中止」的情況，並附理由 |
+
+#### 註解格式（NFR-QA-03）
+
+- 依 iSunFA Annotation，使用「類型: (YYYYMMDD - 作者) 訊息」。日期與作者記錄本次撰寫或整理註解的人員與時間，保留原有需求編號。
+- 只用 `Info:` 說明設計或修改原因、`ToDo:` 標記待辦、`Deprecated:` 標記待移除程式。發布前完成待辦並移除棄用內容。多行棄用區段以具日期作者的 `Deprecated:` 加 `[start]` 開始，以 `Deprecated: [end]` 結束。
+- 保留各語言的註解符號。Rust 使用 `//`、`///`、`//!`，腳本與設定使用 `#`。空白分隔行不需標籤。JS／CSS 多行區塊只在首個內容行標示一次，例如
+
+```js
+/**
+ * Info: (20261219 - Luphia)
+ * FR-UI-02 停止輪詢，避免離開頁面後持續發送請求。
+ */
+```
+
+- 保留工具指令（如 shebang、ShellCheck）、可直接取消註解的設定、產生檔、第三方原始碼與既有 SQL migration（§1.4）。字串資料與測試樣本維持原文。
 
 ### 1.3 錯誤處理
 
@@ -57,7 +72,7 @@
 | 端到端 | 手動驗收清單 | 里程碑出場前於測試主機執行 |
 
 - 測試名稱描述行為：`first_login_becomes_super_admin`
-- 測試註解引用需求：`// FR-AUTH-03`
+- 測試註解引用需求：`// Info: (20261219 - Luphia) FR-AUTH-03`
 - 密碼學相關需有外部參考實作的測試向量（例：EIP-712 與 viem 交叉比對）
 - 測試不可依賴網路或真實 Docker（整合測試以介面替身）
 
@@ -95,7 +110,7 @@ docs: 新增 ADR 0006
 
 ### 4.3 PR
 
-- 使用 `.github/pull_request_template.md`，勾選文件遵循檢查表
+- 使用 `.github/pull_request_template.md`（NFR-QA-03），依序填寫 DEVELOP、Related Issues、Checklist、UML Diagrams、Additional Notes。列出工作與需求編號、新增項目數量、高風險變更與驗證結果，逐項確認文件遵循檢查表
 - 一個 PR 一個工作項目；文件變更與程式碼變更同一個 PR
 - CI 全綠才能合併；安全相關變更依 [07 §5](07-security.md#5-安全相關變更的審查要求) 需兩位審查
 

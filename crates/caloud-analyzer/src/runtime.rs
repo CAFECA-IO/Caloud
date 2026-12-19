@@ -1,65 +1,65 @@
-//! 執行環境需求（M5-08，[ADR 0014](../../docs/adr/0014-analyzer-crate.md) 增補）：
+//! Info: (20261219 - Luphia) 執行環境需求（M5-08，[ADR 0014](../../docs/adr/0014-analyzer-crate.md) 增補）：
 //!
-//! - FR-AN-07 持久化目錄：程式碼寫入工作目錄下的路徑、`*_DIR`／`*_PATH` 變數預設值、SQLite、保留的空目錄
-//! - FR-AN-08 系統套件與原生模組：依依賴決定範本要加裝的 apt 套件、編譯工具或框架指令
-//! - FR-AN-09 建置時變數：`NEXT_PUBLIC_*`、`VITE_*` 等，以及值是否隨環境不同
+//! Info: (20261219 - Luphia) - FR-AN-07 持久化目錄：程式碼寫入工作目錄下的路徑、`*_DIR`／`*_PATH` 變數預設值、SQLite、保留的空目錄
+//! Info: (20261219 - Luphia) - FR-AN-08 系統套件與原生模組：依依賴決定範本要加裝的 apt 套件、編譯工具或框架指令
+//! Info: (20261219 - Luphia) - FR-AN-09 建置時變數：`NEXT_PUBLIC_*`、`VITE_*` 等，以及值是否隨環境不同
 //!
-//! 程式碼只掃一次（[`CodeScan`]），環境變數與持久化共用，避免重複消耗讀檔額度。
+//! Info: (20261219 - Luphia) 程式碼只掃一次（[`CodeScan`]），環境變數與持久化共用，避免重複消耗讀檔額度。
 use crate::fs::{line_of, RepoFs};
 use crate::{Confidence, Ctx, Evidence, Finding};
 use std::collections::BTreeMap;
 
-// ───────────────────────── 程式碼掃描 ─────────────────────────
+// Info: (20261219 - Luphia) ───────────────────────── 程式碼掃描 ─────────────────────────
 
-/// 一次掃描的結果
+/// Info: (20261219 - Luphia) 一次掃描的結果
 #[derive(Default)]
 pub(crate) struct CodeScan {
-    /// 環境變數名稱 → 依據（最多 3 筆）
+    /// Info: (20261219 - Luphia) 環境變數名稱 → 依據（最多 3 筆）
     pub env: BTreeMap<String, Vec<Evidence>>,
-    /// 程式中至少有一處沒有預設值的變數（其餘出現在程式中的為選填，FR-AN-12）
+    /// Info: (20261219 - Luphia) 程式中至少有一處沒有預設值的變數（其餘出現在程式中的為選填，FR-AN-12）
     pub required: std::collections::BTreeSet<String>,
-    /// 程式中有讀取的變數（只出現在 `.env` 範例檔的不算）
+    /// Info: (20261219 - Luphia) 程式中有讀取的變數（只出現在 `.env` 範例檔的不算）
     pub in_code: std::collections::BTreeSet<String>,
-    /// 寫入工作目錄下路徑的訊號
+    /// Info: (20261219 - Luphia) 寫入工作目錄下路徑的訊號
     pub writes: Vec<Signal>,
-    /// 程式中以 localhost／127.0.0.1 連線的位址（FR-AN-11）
+    /// Info: (20261219 - Luphia) 程式中以 localhost／127.0.0.1 連線的位址（FR-AN-11）
     pub loopback: Vec<Loopback>,
 }
 
-/// `http://127.0.0.1:5001` 這類連到自己主機的位址
+/// Info: (20261219 - Luphia) `http://127.0.0.1:5001` 這類連到自己主機的位址
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Loopback {
-    /// 原始字面量
+    /// Info: (20261219 - Luphia) 原始字面量
     pub url: String,
     pub port: u16,
     pub evidence: Evidence,
-    /// 位址是這個環境變數的預設值（可由變數設定）；None 表示寫死
+    /// Info: (20261219 - Luphia) 位址是這個環境變數的預設值（可由變數設定）；None 表示寫死
     pub var: Option<String>,
 }
 
 #[derive(Debug, Clone)]
 pub(crate) struct Signal {
-    /// 程式中的路徑字面量（未正規化）
+    /// Info: (20261219 - Luphia) 程式中的路徑字面量（未正規化）
     pub path: String,
     pub evidence: Evidence,
     pub confidence: Confidence,
-    /// 例：`寫入`、`SQLite`、`UPLOAD_DIR 預設值`
+    /// Info: (20261219 - Luphia) 例：`寫入`、`SQLite`、`UPLOAD_DIR 預設值`
     pub why: String,
-    /// 只知道是工作目錄下的路徑、不確定會寫入：目錄已有內容時略過，且允許 `.` 開頭的目錄（FR-AN-07 補強）
+    /// Info: (20261219 - Luphia) 只知道是工作目錄下的路徑、不確定會寫入：目錄已有內容時略過，且允許 `.` 開頭的目錄（FR-AN-07 補強）
     pub weak: bool,
 }
 
-/// 連到本機的主機名稱
+/// Info: (20261219 - Luphia) 連到本機的主機名稱
 const LOOPBACK_HOSTS: &[&str] = &["localhost", "127.0.0.1", "0.0.0.0"];
 
-/// 解析 `scheme://localhost:5001/path` 或 `localhost:5001`；回傳 port
+/// Info: (20261219 - Luphia) 解析 `scheme://localhost:5001/path` 或 `localhost:5001`；回傳 port
 pub(crate) fn loopback_port(lit: &str) -> Option<u16> {
     let rest = match lit.split_once("://") {
         Some((scheme, r)) if !scheme.is_empty() && scheme.chars().all(|c| c.is_ascii_alphanumeric() || c == '+') => r,
         Some(_) => return None,
         None => lit,
     };
-    // 帳密（`postgres://u:p@localhost:5432`）
+    // Info: (20261219 - Luphia) 帳密（`postgres://u:p@localhost:5432`）
     let rest = rest.rsplit_once('@').map(|(_, h)| h).unwrap_or(rest);
     let hostport = rest.split(['/', '?', '#']).next()?;
     let (host, port) = hostport.rsplit_once(':')?;
@@ -69,7 +69,7 @@ pub(crate) fn loopback_port(lit: &str) -> Option<u16> {
     port.parse().ok().filter(|p| *p > 0)
 }
 
-/// 一行中 `path.join(process.cwd(), 'x')` 這類工作目錄下的路徑
+/// Info: (20261219 - Luphia) 一行中 `path.join(process.cwd(), 'x')` 這類工作目錄下的路徑
 fn cwd_paths(l: &str) -> Vec<String> {
     const JOINS: &[&str] = &["path.join(", "path.resolve(", "os.path.join(", "filepath.Join("];
     let mut out = Vec::new();
@@ -79,7 +79,7 @@ fn cwd_paths(l: &str) -> Vec<String> {
             let call = &rest[i..];
             rest = &rest[i + j.len()..];
             let args = &call[j.len()..];
-            // 找到這個呼叫的結尾
+            // Info: (20261219 - Luphia) 找到這個呼叫的結尾
             let mut depth = 1i32;
             let mut end = None;
             let mut quote: Option<char> = None;
@@ -124,7 +124,7 @@ const ENV_PATTERNS: &[&str] = &[
     "os.LookupEnv(",
 ];
 
-/// 寫入檔案或建立目錄的呼叫（第一個字串字面量為路徑）
+/// Info: (20261219 - Luphia) 寫入檔案或建立目錄的呼叫（第一個字串字面量為路徑）
 const WRITE_CALLS: &[&str] = &[
     "writeFile",
     "appendFile",
@@ -146,7 +146,7 @@ const WRITE_CALLS: &[&str] = &[
     "create_dir_all(",
 ];
 
-/// 開啟 SQLite 檔案的呼叫
+/// Info: (20261219 - Luphia) 開啟 SQLite 檔案的呼叫
 const SQLITE_CALLS: &[&str] = &["new Database(", "sqlite3.Database(", "sqlite3.connect(", "sql.Open(\"sqlite3\","];
 
 const CODE_EXTS: &[&str] = &[".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx", ".rs", ".py", ".go"];
@@ -157,18 +157,18 @@ pub(crate) fn is_name(s: &str) -> bool {
     c.next().is_some_and(|f| f.is_ascii_alphabetic() || f == '_') && c.all(|x| x.is_ascii_alphanumeric() || x == '_')
 }
 
-/// 從一行取出 `prefix` 之後的變數名稱（可能被引號包住）
+/// Info: (20261219 - Luphia) 從一行取出 `prefix` 之後的變數名稱（可能被引號包住）
 fn names_after<'a>(line: &'a str, prefix: &str) -> Vec<&'a str> {
     env_refs(line, prefix).into_iter().map(|(n, _)| n).collect()
 }
 
-/// 一行中 `prefix` 之後讀取的環境變數名稱，與這一處是否有預設值（FR-AN-12，ADR 0024）。
-/// 呼叫與索引形式（`os.getenv(`、`process.env[`…）只接受字串字面量，`os.environ.get(name)` 這類參數不算。
+/// Info: (20261219 - Luphia) 一行中 `prefix` 之後讀取的環境變數名稱，與這一處是否有預設值（FR-AN-12，ADR 0024）。
+/// Info: (20261219 - Luphia) 呼叫與索引形式（`os.getenv(`、`process.env[`…）只接受字串字面量，`os.environ.get(name)` 這類參數不算。
 pub(crate) fn env_refs<'a>(line: &'a str, prefix: &str) -> Vec<(&'a str, bool)> {
     env_refs_with(line, prefix, "")
 }
 
-/// 同 [`env_refs`]；`cont` 為接在這一行後面的續行（方法鏈、`||` 等，ADR 0024 補充）
+/// Info: (20261219 - Luphia) 同 [`env_refs`]；`cont` 為接在這一行後面的續行（方法鏈、`||` 等，ADR 0024 補充）
 fn env_refs_with<'a>(line: &'a str, prefix: &str, cont: &str) -> Vec<(&'a str, bool)> {
     let call = prefix.ends_with('(') || prefix.ends_with('[');
     let mut out = Vec::new();
@@ -196,7 +196,7 @@ fn env_refs_with<'a>(line: &'a str, prefix: &str, cont: &str) -> Vec<(&'a str, b
     out
 }
 
-/// Rust：`env::var` 回傳 `Result`，方法鏈中先出現必填的處理（`?`、`.unwrap()`、`.expect(`、`.context(`）才是必填（ADR 0024 補充）
+/// Info: (20261219 - Luphia) Rust：`env::var` 回傳 `Result`，方法鏈中先出現必填的處理（`?`、`.unwrap()`、`.expect(`、`.context(`）才是必填（ADR 0024 補充）
 fn rust_required(after: &str) -> bool {
     const REQ: &[&str] = &["?", ".unwrap()", ".expect(", ".context(", ".with_context(", ".ok_or"];
     const DEF: &[&str] = &[
@@ -222,7 +222,7 @@ fn rust_required(after: &str) -> bool {
     }
 }
 
-/// 接在第 `i` 行後面的續行（以 `.`、`?`、`||`、`??`、`or ` 開頭，最多 6 行）
+/// Info: (20261219 - Luphia) 接在第 `i` 行後面的續行（以 `.`、`?`、`||`、`??`、`or ` 開頭，最多 6 行）
 fn continuation(lines: &[&str], i: usize) -> String {
     let mut out = String::new();
     for l in lines.iter().skip(i + 1).take(6) {
@@ -236,7 +236,7 @@ fn continuation(lines: &[&str], i: usize) -> String {
     out
 }
 
-/// Rust 包裝函式：`fn var(name: &str) …` 且函式內以 `env::var` 讀取（ADR 0024 補充）
+/// Info: (20261219 - Luphia) Rust 包裝函式：`fn var(name: &str) …` 且函式內以 `env::var` 讀取（ADR 0024 補充）
 fn rust_env_wrappers(lines: &[&str]) -> Vec<String> {
     let mut out = Vec::new();
     for (i, l) in lines.iter().enumerate() {
@@ -263,7 +263,7 @@ fn is_ident(s: &str) -> bool {
     !s.is_empty() && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') && !s.starts_with(|c: char| c.is_ascii_digit())
 }
 
-/// Rust：讀取位於 `match` 分支、`if`／`else` 區塊或另一個變數的 `.or_else(||` 備援中，只在某些條件下需要，視為選填（ADR 0024 補充）
+/// Info: (20261219 - Luphia) Rust：讀取位於 `match` 分支、`if`／`else` 區塊或另一個變數的 `.or_else(||` 備援中，只在某些條件下需要，視為選填（ADR 0024 補充）
 fn rust_conditional(lines: &[&str], i: usize, before: &str) -> bool {
     let b = before.trim_end();
     if (b.ends_with("||") && b.contains(".or_else(")) || b.ends_with(".or(") {
@@ -293,7 +293,7 @@ fn rust_conditional(lines: &[&str], i: usize, before: &str) -> bool {
     false
 }
 
-/// 包裝函式的呼叫 `var("X")`（前面不是識別字、`.` 或 `:`）
+/// Info: (20261219 - Luphia) 包裝函式的呼叫 `var("X")`（前面不是識別字、`.` 或 `:`）
 fn wrapper_calls<'a>(line: &'a str, func: &str) -> Vec<(&'a str, &'a str, &'a str)> {
     let pat = format!("{func}(\"");
     let mut out = Vec::new();
@@ -314,7 +314,7 @@ fn wrapper_calls<'a>(line: &'a str, func: &str) -> Vec<(&'a str, &'a str, &'a st
     out
 }
 
-/// clap 參數 `#[arg(long, env = "X")]`：欄位為 `Option`、`bool`、`Vec` 或有預設值時為選填
+/// Info: (20261219 - Luphia) clap 參數 `#[arg(long, env = "X")]`：欄位為 `Option`、`bool`、`Vec` 或有預設值時為選填
 fn clap_env<'a>(lines: &[&'a str], i: usize) -> Option<(&'a str, bool)> {
     let l = lines[i];
     if !["#[arg(", "#[clap(", "#[structopt("].iter().any(|a| l.contains(a)) {
@@ -335,8 +335,8 @@ fn clap_env<'a>(lines: &[&'a str], i: usize) -> Option<(&'a str, bool)> {
     Some((name, optional))
 }
 
-/// Dockerfile 以 `cargo build --bin X`／`-p X` 建置時，只掃描這些 crate 與其路徑依賴的目錄（ADR 0024 補充）。
-/// 回傳（所有 crate 目錄、要掃描的 crate 目錄）；找不到建置目標時 None
+/// Info: (20261219 - Luphia) Dockerfile 以 `cargo build --bin X`／`-p X` 建置時，只掃描這些 crate 與其路徑依賴的目錄（ADR 0024 補充）。
+/// Info: (20261219 - Luphia) 回傳（所有 crate 目錄、要掃描的 crate 目錄）；找不到建置目標時 None
 fn rust_scope(fs: &RepoFs) -> Option<(Vec<String>, Vec<String>)> {
     let mut targets: Vec<String> = Vec::new();
     for d in fs.walk("", 3, &["Dockerfile"]) {
@@ -358,7 +358,7 @@ fn rust_scope(fs: &RepoFs) -> Option<(Vec<String>, Vec<String>)> {
     if targets.is_empty() {
         return None;
     }
-    // crate：目錄、名稱（package 與 [[bin]]）、路徑依賴
+    // Info: (20261219 - Luphia) crate：目錄、名稱（package 與 [[bin]]）、路徑依賴
     struct Krate {
         dir: String,
         names: Vec<String>,
@@ -437,7 +437,7 @@ fn rust_scope(fs: &RepoFs) -> Option<(Vec<String>, Vec<String>)> {
     Some((krates.into_iter().map(|k| k.dir).collect(), keep))
 }
 
-/// 檔案所屬的 crate（最長的目錄前綴）是否在掃描範圍內
+/// Info: (20261219 - Luphia) 檔案所屬的 crate（最長的目錄前綴）是否在掃描範圍內
 fn in_rust_scope(f: &str, scope: &Option<(Vec<String>, Vec<String>)>) -> bool {
     let Some((all, keep)) = scope else { return true };
     let under = |d: &str| d.is_empty() || f.starts_with(&format!("{d}/"));
@@ -447,7 +447,7 @@ fn in_rust_scope(f: &str, scope: &Option<(Vec<String>, Vec<String>)>) -> bool {
     }
 }
 
-/// 變數名稱之後的內容是否給了預設值
+/// Info: (20261219 - Luphia) 變數名稱之後的內容是否給了預設值
 fn has_default(prefix: &str, after: &str) -> bool {
     if prefix == "os.LookupEnv(" {
         return true;
@@ -470,7 +470,7 @@ fn has_default(prefix: &str, after: &str) -> bool {
     false
 }
 
-/// 一行中的字串字面量（依出現順序）；含 `${` 的樣板字串以 None 佔位
+/// Info: (20261219 - Luphia) 一行中的字串字面量（依出現順序）；含 `${` 的樣板字串以 None 佔位
 fn literals(s: &str) -> Vec<Option<String>> {
     let mut out = Vec::new();
     let mut chars = s.chars().peekable();
@@ -501,17 +501,17 @@ fn literals(s: &str) -> Vec<Option<String>> {
     out
 }
 
-/// 呼叫的第一個參數若是路徑字面量（或 `path.join(process.cwd(), 'x')` 這類以工作目錄為基準的組合）則回傳
+/// Info: (20261219 - Luphia) 呼叫的第一個參數若是路徑字面量（或 `path.join(process.cwd(), 'x')` 這類以工作目錄為基準的組合）則回傳
 fn first_arg_path(after_call: &str) -> Option<String> {
     let open = after_call.find('(')?;
-    // 呼叫名稱與 `(` 之間只能是 Sync／Promise 之類的字尾
+    // Info: (20261219 - Luphia) 呼叫名稱與 `(` 之間只能是 Sync／Promise 之類的字尾
     if !after_call[..open].chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
         return None;
     }
     arg_path(top_arg(&after_call[open + 1..])?)
 }
 
-/// 第一個頂層參數（到 `,` 或 `)` 為止）
+/// Info: (20261219 - Luphia) 第一個頂層參數（到 `,` 或 `)` 為止）
 fn top_arg(s: &str) -> Option<&str> {
     let mut depth = 0i32;
     let mut quote: Option<char> = None;
@@ -530,7 +530,7 @@ fn top_arg(s: &str) -> Option<&str> {
     None
 }
 
-/// 參數是字面量，或以工作目錄為基準組合的路徑
+/// Info: (20261219 - Luphia) 參數是字面量，或以工作目錄為基準組合的路徑
 fn arg_path(arg: &str) -> Option<String> {
     let lits = literals(arg);
     if arg.starts_with(['\'', '"', '`']) {
@@ -552,18 +552,18 @@ fn arg_path(arg: &str) -> Option<String> {
     (!out.is_empty()).then(|| out.join("/"))
 }
 
-/// 匯入語句（`import … from 'fs/promises'`）不是寫入
+/// Info: (20261219 - Luphia) 匯入語句（`import … from 'fs/promises'`）不是寫入
 fn is_import(l: &str) -> bool {
     let t = l.trim_start();
     t.starts_with("import ") || t.starts_with("from ") || t.starts_with("export ") && t.contains(" from ") || t.contains("require(")
 }
 
-/// 目錄變數的預設值是否像路徑：`*_PATH` 的裸名稱多半是執行檔（例：`ffmpeg`）
+/// Info: (20261219 - Luphia) 目錄變數的預設值是否像路徑：`*_PATH` 的裸名稱多半是執行檔（例：`ffmpeg`）
 fn dir_default(name: &str, v: &str) -> bool {
     !v.is_empty() && !v.starts_with('/') && (v.starts_with("./") || v.contains('/') || !name.ends_with("_PATH"))
 }
 
-/// 去掉 `/* … */` 註解
+/// Info: (20261219 - Luphia) 去掉 `/* … */` 註解
 fn strip_block_comments(s: &str) -> String {
     let mut out = String::new();
     let mut rest = s;
@@ -578,7 +578,7 @@ fn strip_block_comments(s: &str) -> String {
     out
 }
 
-/// 變數名稱看起來是目錄或路徑設定
+/// Info: (20261219 - Luphia) 變數名稱看起來是目錄或路徑設定
 fn dirish(name: &str) -> bool {
     ["_DIR", "_PATH", "_FOLDER", "_ROOT"].iter().any(|s| name.ends_with(s)) || name.starts_with("UPLOAD") || name.starts_with("STORAGE")
 }
@@ -589,7 +589,7 @@ fn is_test(f: &str) -> bool {
         || [".test.", ".spec.", "_test."].iter().any(|t| f.contains(t))
 }
 
-/// 部署、維運腳本不在執行環境中執行（只用於持久化判斷）
+/// Info: (20261219 - Luphia) 部署、維運腳本不在執行環境中執行（只用於持久化判斷）
 fn is_script(f: &str) -> bool {
     f.split('/').any(|c| ["scripts", "script", "tools", "seed", "seeds"].contains(&c))
 }
@@ -599,7 +599,7 @@ fn is_comment(l: &str) -> bool {
     t.starts_with("//") || t.starts_with('#') || t.starts_with('*') || t.starts_with("/*")
 }
 
-/// 掃描 `.env` 範例檔與程式碼一次
+/// Info: (20261219 - Luphia) 掃描 `.env` 範例檔與程式碼一次
 pub(crate) fn scan_code(fs: &RepoFs) -> CodeScan {
     let mut scan = CodeScan::default();
     let ev = |f: &str, i: usize| Evidence {
@@ -660,7 +660,7 @@ pub(crate) fn scan_code(fs: &RepoFs) -> CodeScan {
             if is_comment(l) && !l.trim_start().starts_with("#[") {
                 continue;
             }
-            // Rust 包裝函式與 clap 參數（ADR 0024 補充）
+            // Info: (20261219 - Luphia) Rust 包裝函式與 clap 參數（ADR 0024 補充）
             if f.ends_with(".rs") {
                 let mut extra: Vec<(&str, bool)> = Vec::new();
                 for w in &wrappers {
@@ -682,7 +682,7 @@ pub(crate) fn scan_code(fs: &RepoFs) -> CodeScan {
             if is_comment(l) {
                 continue;
             }
-            // 環境變數
+            // Info: (20261219 - Luphia) 環境變數
             if ENV_PATTERNS.iter().any(|p| l.contains(p)) {
                 let cont = continuation(&lines, i);
                 for p in ENV_PATTERNS {
@@ -695,7 +695,7 @@ pub(crate) fn scan_code(fs: &RepoFs) -> CodeScan {
                         if !defaulted {
                             scan.required.insert(n.to_string());
                         }
-                        // `process.env.UPLOAD_DIR || './uploads'`、`os.getenv("DATA_DIR", "./data")`
+                        // Info: (20261219 - Luphia) `process.env.UPLOAD_DIR || './uploads'`、`os.getenv("DATA_DIR", "./data")`
                         if dirish(n) {
                             let fallback = ["||", "??", ","].iter().find_map(|op| {
                                 let after = l.rsplit(n).next()?;
@@ -720,7 +720,7 @@ pub(crate) fn scan_code(fs: &RepoFs) -> CodeScan {
             if is_script(f) || is_import(l) {
                 continue;
             }
-            // FR-AN-11：連到本機的位址；同一行有環境變數時視為該變數的預設值
+            // Info: (20261219 - Luphia) FR-AN-11：連到本機的位址；同一行有環境變數時視為該變數的預設值
             for lit in literals(l).into_iter().flatten() {
                 let Some(port) = loopback_port(&lit) else { continue };
                 let var = ENV_PATTERNS
@@ -735,7 +735,7 @@ pub(crate) fn scan_code(fs: &RepoFs) -> CodeScan {
                     var,
                 });
             }
-            // FR-AN-07 補強：`path.join(process.cwd(), 'room')` 這類工作目錄下的路徑
+            // Info: (20261219 - Luphia) FR-AN-07 補強：`path.join(process.cwd(), 'room')` 這類工作目錄下的路徑
             if !WRITE_CALLS.iter().any(|c| l.contains(c)) {
                 for path in cwd_paths(l) {
                     scan.writes.push(Signal {
@@ -756,7 +756,7 @@ pub(crate) fn scan_code(fs: &RepoFs) -> CodeScan {
                     weak: false,
                 })
             };
-            // SQLite
+            // Info: (20261219 - Luphia) SQLite
             if let Some(call) = SQLITE_CALLS.iter().find(|c| l.contains(*c)) {
                 let after = l.split(call).nth(1).unwrap_or_default();
                 if let Some(p) = top_arg(after).and_then(arg_path) {
@@ -764,7 +764,7 @@ pub(crate) fn scan_code(fs: &RepoFs) -> CodeScan {
                 }
                 continue;
             }
-            // Python open()：只算寫入模式
+            // Info: (20261219 - Luphia) Python open()：只算寫入模式
             if f.ends_with(".py") && l.contains("open(") {
                 let after = l.split("open(").nth(1).unwrap_or_default();
                 let lits = literals(after);
@@ -779,7 +779,7 @@ pub(crate) fn scan_code(fs: &RepoFs) -> CodeScan {
             }
             for call in WRITE_CALLS {
                 let Some(after) = l.split(call).nth(1) else { continue };
-                // `dest: 'uploads/'`、`MEDIA_ROOT = BASE_DIR / 'media'` 這類設定：字面量緊接在後
+                // Info: (20261219 - Luphia) `dest: 'uploads/'`、`MEDIA_ROOT = BASE_DIR / 'media'` 這類設定：字面量緊接在後
                 let p = if call.ends_with(':') || call.chars().all(|c| c.is_ascii_uppercase() || c == '_') {
                     let rest = after.trim_start().trim_start_matches(['=', ' ']);
                     let rest = rest
@@ -804,9 +804,9 @@ pub(crate) fn scan_code(fs: &RepoFs) -> CodeScan {
     scan
 }
 
-// ───────────────────────── FR-AN-07 持久化目錄 ─────────────────────────
+// Info: (20261219 - Luphia) ───────────────────────── FR-AN-07 持久化目錄 ─────────────────────────
 
-/// 建置產物、暫存與相依套件目錄：不掛 volume
+/// Info: (20261219 - Luphia) 建置產物、暫存與相依套件目錄：不掛 volume
 const NOT_DATA: &[&str] = &[
     "node_modules",
     "dist",
@@ -825,15 +825,15 @@ const NOT_DATA: &[&str] = &[
     ".git",
 ];
 
-/// 儲存庫保留的空目錄（含 `.gitkeep`）視為資料目錄
+/// Info: (20261219 - Luphia) 儲存庫保留的空目錄（含 `.gitkeep`）視為資料目錄
 const DATA_DIR_NAMES: &[&str] = &["uploads", "storage", "media", "data", "var"];
 
-/// 路徑字面量對應到的位置
+/// Info: (20261219 - Luphia) 路徑字面量對應到的位置
 #[derive(Debug, PartialEq, Eq)]
 enum Target {
-    /// 工作目錄下的子目錄（儲存庫相對）
+    /// Info: (20261219 - Luphia) 工作目錄下的子目錄（儲存庫相對）
     Dir(String),
-    /// 直接寫在工作目錄的檔案
+    /// Info: (20261219 - Luphia) 直接寫在工作目錄的檔案
     CwdFile(String),
 }
 
@@ -846,13 +846,13 @@ fn looks_like_file(seg: &str) -> bool {
         .is_some_and(|(a, ext)| !a.is_empty() && (1..=8).contains(&ext.len()) && ext.chars().all(|c| c.is_ascii_alphanumeric()))
 }
 
-/// 相對路徑字面量 → 目錄；絕對路徑、`..`、URL、樣板一律不算
+/// Info: (20261219 - Luphia) 相對路徑字面量 → 目錄；絕對路徑、`..`、URL、樣板一律不算
 #[cfg(test)]
 fn target(lit: &str) -> Option<Target> {
     target_with(lit, false)
 }
 
-/// 不掛 volume 的隱藏目錄（設定、工具快取）
+/// Info: (20261219 - Luphia) 不掛 volume 的隱藏目錄（設定、工具快取）
 const HIDDEN_NOT_DATA: &[&str] = &[
     ".env",
     ".git",
@@ -866,7 +866,7 @@ const HIDDEN_NOT_DATA: &[&str] = &[
     ".pnpm-store",
 ];
 
-/// `hidden`：允許 `.` 開頭的目錄（例：`.drophere`）
+/// Info: (20261219 - Luphia) `hidden`：允許 `.` 開頭的目錄（例：`.drophere`）
 fn target_with(lit: &str, hidden: bool) -> Option<Target> {
     let p = lit.trim().strip_prefix("file:").unwrap_or(lit.trim());
     if p.is_empty() || p.starts_with(['/', '~', '$']) || p.contains("://") || p.contains('\\') || p.contains(':') {
@@ -888,14 +888,14 @@ fn target_with(lit: &str, hidden: bool) -> Option<Target> {
     {
         return None;
     }
-    // public/uploads 這類放在靜態目錄下的資料，掛第二層
+    // Info: (20261219 - Luphia) public/uploads 這類放在靜態目錄下的資料，掛第二層
     if matches!(*first, "public" | "static") {
         return dirs.get(1).map(|s| Target::Dir(format!("{first}/{s}")));
     }
     Some(Target::Dir(first.to_string()))
 }
 
-/// 目錄可以整個掛 volume：儲存庫中不存在，或只有佔位檔
+/// Info: (20261219 - Luphia) 目錄可以整個掛 volume：儲存庫中不存在，或只有佔位檔
 fn mountable(fs: &RepoFs, dir: &str) -> bool {
     if !fs.is_dir(dir) {
         return true;
@@ -905,18 +905,18 @@ fn mountable(fs: &RepoFs, dir: &str) -> bool {
         .all(|(n, d)| !d && [".gitkeep", ".keep", ".gitignore", "README.md"].contains(&n.as_str()))
 }
 
-/// 需要持久化的目錄
+/// Info: (20261219 - Luphia) 需要持久化的目錄
 #[derive(Debug, Clone)]
 pub(crate) struct Persist {
     pub dir: String,
     pub confidence: Confidence,
     pub evidence: Vec<Evidence>,
     pub why: Vec<String>,
-    /// 只有弱訊號（見 [`Signal::weak`]）
+    /// Info: (20261219 - Luphia) 只有弱訊號（見 [`Signal::weak`]）
     pub weak: bool,
 }
 
-/// FR-AN-07：彙整成目錄。無法整個掛載（目錄內有原始碼，或檔案直接寫在工作目錄）者回傳在 `blocked`
+/// Info: (20261219 - Luphia) FR-AN-07：彙整成目錄。無法整個掛載（目錄內有原始碼，或檔案直接寫在工作目錄）者回傳在 `blocked`
 pub(crate) fn persistent(cx: &Ctx) -> (Vec<Persist>, Vec<Finding>) {
     let mut dirs: BTreeMap<String, Persist> = BTreeMap::new();
     let mut blocked = Vec::new();
@@ -967,7 +967,7 @@ pub(crate) fn persistent(cx: &Ctx) -> (Vec<Persist>, Vec<Finding>) {
         if mountable(cx.fs, &p.dir) {
             ok.push(p);
         } else if p.weak {
-            // 只知道是工作目錄下的路徑：已有內容的目錄多半是讀取（例：content/、templates/）
+            // Info: (20261219 - Luphia) 只知道是工作目錄下的路徑：已有內容的目錄多半是讀取（例：content/、templates/）
         } else {
             blocked.push(Finding {
                 volume: None,
@@ -985,7 +985,7 @@ pub(crate) fn persistent(cx: &Ctx) -> (Vec<Persist>, Vec<Finding>) {
     (ok, blocked)
 }
 
-/// 具名 volume 名稱：`<服務>-<目錄>`（`/` 改為 `-`）
+/// Info: (20261219 - Luphia) 具名 volume 名稱：`<服務>-<目錄>`（`/` 改為 `-`）
 pub(crate) fn volume_name(service: &str, dir: &str) -> String {
     let slug: String = dir
         .chars()
@@ -1000,7 +1000,7 @@ pub(crate) fn volume_name(service: &str, dir: &str) -> String {
     format!("{service}-{}", slug.trim_matches('-'))
 }
 
-// ───────────────────────── FR-AN-08 系統套件與原生模組 ─────────────────────────
+// Info: (20261219 - Luphia) ───────────────────────── FR-AN-08 系統套件與原生模組 ─────────────────────────
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Lang {
@@ -1012,17 +1012,17 @@ pub(crate) enum Lang {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Fix {
-    /// apt 套件
+    /// Info: (20261219 - Luphia) apt 套件
     Apt(Vec<String>),
-    /// 原生模組需要編譯工具
+    /// Info: (20261219 - Luphia) 原生模組需要編譯工具
     BuildTools,
-    /// 框架提供的安裝指令（Playwright 瀏覽器）
+    /// Info: (20261219 - Luphia) 框架提供的安裝指令（Playwright 瀏覽器）
     Playwright,
-    /// Go cgo（go-sqlite3）：CGO_ENABLED=1、debian runtime
+    /// Info: (20261219 - Luphia) Go cgo（go-sqlite3）：CGO_ENABLED=1、debian runtime
     Cgo,
-    /// 有 glibc 預編譯檔，不需處理
+    /// Info: (20261219 - Luphia) 有 glibc 預編譯檔，不需處理
     Prebuilt,
-    /// 範本無法處理，建議自備 Dockerfile
+    /// Info: (20261219 - Luphia) 範本無法處理，建議自備 Dockerfile
     Manual,
 }
 
@@ -1056,7 +1056,7 @@ fn apt(p: &[&str]) -> Fix {
     Fix::Apt(p.iter().map(|s| s.to_string()).collect())
 }
 
-/// Debian 套件名稱（寫進 Dockerfile 前檢查，避免 Aptfile 夾帶指令）
+/// Info: (20261219 - Luphia) Debian 套件名稱（寫進 Dockerfile 前檢查，避免 Aptfile 夾帶指令）
 fn valid_apt(name: &str) -> bool {
     let mut c = name.chars();
     c.next().is_some_and(|f| f.is_ascii_lowercase() || f.is_ascii_digit())
@@ -1064,7 +1064,7 @@ fn valid_apt(name: &str) -> bool {
         && c.all(|x| x.is_ascii_lowercase() || x.is_ascii_digit() || matches!(x, '.' | '+' | '-'))
 }
 
-/// 依語言的依賴清單判斷需要的系統套件（`deps`：名稱與依據）
+/// Info: (20261219 - Luphia) 依語言的依賴清單判斷需要的系統套件（`deps`：名稱與依據）
 pub(crate) fn system_needs(cx: &Ctx, lang: Lang, deps: &[(String, Evidence)]) -> Vec<SysNeed> {
     let has = |d: &str| deps.iter().any(|(n, _)| n == d);
     let mut out = Vec::new();
@@ -1129,7 +1129,7 @@ pub(crate) fn system_needs(cx: &Ctx, lang: Lang, deps: &[(String, Evidence)]) ->
         Lang::Go => need("github.com/mattn/go-sqlite3", "cgo 與 SQLite", Fix::Cgo),
         Lang::Rust => need("openssl-sys", "libssl", apt(&["libssl3"])),
     }
-    // Heroku 慣例的 Aptfile
+    // Info: (20261219 - Luphia) Heroku 慣例的 Aptfile
     if let Some(t) = cx.fs.read("Aptfile") {
         let pkgs: Vec<String> = t
             .lines()
@@ -1163,7 +1163,7 @@ pub(crate) fn system_needs(cx: &Ctx, lang: Lang, deps: &[(String, Evidence)]) ->
     out
 }
 
-/// 範本加裝的結果
+/// Info: (20261219 - Luphia) 範本加裝的結果
 #[derive(Debug, Default)]
 pub(crate) struct Install {
     pub apt: Vec<String>,
@@ -1172,7 +1172,7 @@ pub(crate) struct Install {
     pub cgo: bool,
 }
 
-/// 把需求套用到範本：回傳要加裝的內容，並記錄判斷
+/// Info: (20261219 - Luphia) 把需求套用到範本：回傳要加裝的內容，並記錄判斷
 pub(crate) fn plan_install(needs: &[SysNeed], findings: &mut Vec<Finding>) -> Install {
     let mut inst = Install::default();
     for n in needs {
@@ -1239,7 +1239,7 @@ pub(crate) fn plan_install(needs: &[SysNeed], findings: &mut Vec<Finding>) -> In
     inst
 }
 
-/// `RUN apt-get …` 一行（沒有套件時為空字串）
+/// Info: (20261219 - Luphia) `RUN apt-get …` 一行（沒有套件時為空字串）
 pub(crate) fn apt_run(pkgs: &[String]) -> String {
     if pkgs.is_empty() {
         return String::new();
@@ -1250,7 +1250,7 @@ pub(crate) fn apt_run(pkgs: &[String]) -> String {
     )
 }
 
-/// 用戶 Dockerfile 是否已處理此需求（只看原文）
+/// Info: (20261219 - Luphia) 用戶 Dockerfile 是否已處理此需求（只看原文）
 fn satisfied(dockerfile: &str, need: &SysNeed) -> bool {
     let lower = dockerfile.to_ascii_lowercase();
     match &need.fix {
@@ -1262,7 +1262,7 @@ fn satisfied(dockerfile: &str, need: &SysNeed) -> bool {
     }
 }
 
-/// compose／Dockerfile 來源：用戶 Dockerfile 沒有處理的需求列為中信心（不修改用戶檔案）
+/// Info: (20261219 - Luphia) compose／Dockerfile 來源：用戶 Dockerfile 沒有處理的需求列為中信心（不修改用戶檔案）
 pub(crate) fn check_dockerfile(findings: &mut Vec<Finding>, service: &str, file: &str, text: &str, needs: &[SysNeed]) {
     for n in needs.iter().filter(|n| !satisfied(text, n)) {
         let what = match &n.fix {
@@ -1290,7 +1290,7 @@ pub(crate) fn check_dockerfile(findings: &mut Vec<Finding>, service: &str, file:
     }
 }
 
-/// 儲存庫的語言與依賴清單（名稱、依據），供 compose／Dockerfile 來源檢查
+/// Info: (20261219 - Luphia) 儲存庫的語言與依賴清單（名稱、依據），供 compose／Dockerfile 來源檢查
 pub(crate) fn repo_deps(cx: &Ctx) -> Option<(Lang, Vec<(String, Evidence)>)> {
     let fs = cx.fs;
     if let Some(t) = fs.read("package.json") {
@@ -1333,7 +1333,7 @@ pub(crate) fn go_deps(cx: &Ctx, gomod: &str) -> Vec<(String, Evidence)> {
         .collect()
 }
 
-/// Rust：Cargo.lock 中的 `openssl-sys`（直接或間接依賴）
+/// Info: (20261219 - Luphia) Rust：Cargo.lock 中的 `openssl-sys`（直接或間接依賴）
 pub(crate) fn rust_deps(cx: &Ctx, cargo_toml: &str) -> Vec<(String, Evidence)> {
     if let Some(lock) = cx.fs.read("Cargo.lock") {
         if let Some(l) = line_of(&lock, "name = \"openssl-sys\"") {
@@ -1359,17 +1359,17 @@ pub(crate) fn python_dep_evidence(cx: &Ctx) -> Vec<(String, Evidence)> {
         .collect()
 }
 
-// ───────────────────────── FR-AN-09 建置時變數 ─────────────────────────
+// Info: (20261219 - Luphia) ───────────────────────── FR-AN-09 建置時變數 ─────────────────────────
 
 const BUILD_PREFIXES: &[&str] = &["NEXT_PUBLIC_", "VITE_", "REACT_APP_", "NUXT_PUBLIC_", "EXPO_PUBLIC_", "GATSBY_"];
 
-/// 建置時寫入前端的變數；`PUBLIC_` 只在 SvelteKit／Astro 專案才算
+/// Info: (20261219 - Luphia) 建置時寫入前端的變數；`PUBLIC_` 只在 SvelteKit／Astro 專案才算
 pub(crate) fn is_build_time(name: &str, public_prefix: bool) -> bool {
     BUILD_PREFIXES.iter().any(|p| name.starts_with(p) && name.len() > p.len())
         || (public_prefix && name.starts_with("PUBLIC_") && name.len() > 7)
 }
 
-/// 值是否隨環境不同（網址、origin 類）
+/// Info: (20261219 - Luphia) 值是否隨環境不同（網址、origin 類）
 pub(crate) fn varies_by_env(name: &str) -> bool {
     let tokens: Vec<&str> = name.split('_').filter(|t| !t.is_empty()).collect();
     const URLISH: &[&str] = &[
@@ -1378,13 +1378,13 @@ pub(crate) fn varies_by_env(name: &str) -> bool {
     tokens.iter().any(|t| URLISH.contains(t)) || tokens.last() == Some(&"API")
 }
 
-/// 專案是否為 SvelteKit／Astro（`PUBLIC_` 前綴為建置時變數）
+/// Info: (20261219 - Luphia) 專案是否為 SvelteKit／Astro（`PUBLIC_` 前綴為建置時變數）
 pub(crate) fn uses_public_prefix(fs: &RepoFs) -> bool {
     fs.read("package.json")
         .is_some_and(|t| t.contains("\"@sveltejs/kit\"") || t.contains("\"astro\""))
 }
 
-/// 程式碼中出現的建置時變數名稱（排序）
+/// Info: (20261219 - Luphia) 程式碼中出現的建置時變數名稱（排序）
 pub(crate) fn build_env_names(cx: &Ctx) -> Vec<String> {
     let public = uses_public_prefix(cx.fs);
     cx.code().env.keys().filter(|n| is_build_time(n, public)).cloned().collect()
@@ -1416,7 +1416,7 @@ mod unit {
         assert_eq!(target_with(".git/x", true), None);
     }
 
-    // FR-AN-11、FR-AN-07
+    // Info: (20261219 - Luphia) FR-AN-11、FR-AN-07
     #[test]
     fn loopback_and_cwd_paths() {
         assert_eq!(loopback_port("http://127.0.0.1:5001"), Some(5001));
@@ -1442,7 +1442,7 @@ mod unit {
         assert!(cwd_paths("path.join(__dirname, 'x')").is_empty());
     }
 
-    // FR-AN-09
+    // Info: (20261219 - Luphia) FR-AN-09
     #[test]
     fn build_time_and_varies() {
         assert!(is_build_time("NEXT_PUBLIC_API_URL", false));

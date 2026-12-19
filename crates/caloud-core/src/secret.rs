@@ -1,8 +1,8 @@
-//! 祕密加密保存（FR-OPS-14，ADR 0016）。
+//! Info: (20261219 - Luphia) 祕密加密保存（FR-OPS-14，ADR 0016）。
 //!
-//! - 主金鑰 `CALOUD_MASTER_KEY`：32 bytes 的 base64，只從環境變數讀取
-//! - ChaCha20-Poly1305，nonce 每次隨機；格式 `v1:<base64(nonce‖密文)>`
-//! - AAD 為「用途:主鍵」，密文搬到別的列無法解開
+//! Info: (20261219 - Luphia) - 主金鑰 `CALOUD_MASTER_KEY`：32 bytes 的 base64，只從環境變數讀取
+//! Info: (20261219 - Luphia) - ChaCha20-Poly1305，nonce 每次隨機；格式 `v1:<base64(nonce‖密文)>`
+//! Info: (20261219 - Luphia) - AAD 為「用途:主鍵」，密文搬到別的列無法解開
 use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine;
 use ring::aead::{Aad, LessSafeKey, Nonce, UnboundKey, CHACHA20_POLY1305, NONCE_LEN};
@@ -10,7 +10,7 @@ use ring::rand::{SecureRandom, SystemRandom};
 
 const PREFIX: &str = "v1:";
 
-/// 主金鑰；Debug 不輸出內容
+/// Info: (20261219 - Luphia) 主金鑰；Debug 不輸出內容
 pub struct MasterKey(LessSafeKey);
 
 impl std::fmt::Debug for MasterKey {
@@ -20,7 +20,7 @@ impl std::fmt::Debug for MasterKey {
 }
 
 impl MasterKey {
-    /// 讀取 `CALOUD_MASTER_KEY`；未設定回 `Ok(None)`，格式錯誤回錯誤
+    /// Info: (20261219 - Luphia) 讀取 `CALOUD_MASTER_KEY`；未設定回 `Ok(None)`，格式錯誤回錯誤
     pub fn from_env() -> anyhow::Result<Option<Self>> {
         match std::env::var("CALOUD_MASTER_KEY") {
             Ok(v) if !v.trim().is_empty() => Self::from_base64(&v).map(Some),
@@ -43,7 +43,7 @@ impl MasterKey {
         Ok(Self(LessSafeKey::new(key)))
     }
 
-    /// 加密；`purpose` 與 `id` 組成 AAD
+    /// Info: (20261219 - Luphia) 加密；`purpose` 與 `id` 組成 AAD
     pub fn seal(&self, purpose: &str, id: &str, plain: &[u8]) -> anyhow::Result<String> {
         let mut nonce = [0u8; NONCE_LEN];
         SystemRandom::new().fill(&mut nonce).map_err(|_| anyhow::anyhow!("無法產生亂數"))?;
@@ -56,7 +56,7 @@ impl MasterKey {
         Ok(format!("{PREFIX}{}", B64.encode(out)))
     }
 
-    /// 解密；金鑰、用途或主鍵不符時失敗
+    /// Info: (20261219 - Luphia) 解密；金鑰、用途或主鍵不符時失敗
     pub fn open(&self, purpose: &str, id: &str, sealed: &str) -> anyhow::Result<Vec<u8>> {
         let body = sealed.strip_prefix(PREFIX).ok_or_else(|| anyhow::anyhow!("不支援的密文格式"))?;
         let raw = B64.decode(body).map_err(|_| anyhow::anyhow!("密文不是有效的 base64"))?;
@@ -78,7 +78,7 @@ fn aad(purpose: &str, id: &str) -> Aad<Vec<u8>> {
     Aad::from(format!("{purpose}:{id}").into_bytes())
 }
 
-/// 祕密的辨識提示：末 4 碼
+/// Info: (20261219 - Luphia) 祕密的辨識提示：末 4 碼
 pub fn hint(secret: &str) -> String {
     let tail: String = secret.chars().rev().take(4).collect::<Vec<_>>().into_iter().rev().collect();
     format!("…{tail}")
@@ -92,7 +92,7 @@ mod tests {
         MasterKey::from_bytes(&[7u8; 32]).unwrap()
     }
 
-    // FR-OPS-14
+    // Info: (20261219 - Luphia) FR-OPS-14
     #[test]
     fn seals_and_opens() {
         let k = key();
@@ -100,11 +100,11 @@ mod tests {
         assert!(s.starts_with("v1:"));
         assert!(!s.contains("secret-token"));
         assert_eq!(k.open("cloudflare_token", "caloud.tw", &s).unwrap(), b"secret-token");
-        // nonce 隨機：同一明文兩次結果不同
+        // Info: (20261219 - Luphia) nonce 隨機：同一明文兩次結果不同
         assert_ne!(s, k.seal("cloudflare_token", "caloud.tw", b"secret-token").unwrap());
     }
 
-    // FR-OPS-14：AAD 綁定用途與主鍵；換金鑰無法解開
+    // Info: (20261219 - Luphia) FR-OPS-14：AAD 綁定用途與主鍵；換金鑰無法解開
     #[test]
     fn rejects_wrong_context_or_key() {
         let s = key().seal("cloudflare_token", "caloud.tw", b"x").unwrap();

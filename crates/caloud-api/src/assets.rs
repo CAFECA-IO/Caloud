@@ -1,4 +1,4 @@
-//! Design System 靜態檔（ADR 0006）：編譯時內嵌，經 `/assets/{*path}` 提供。
+//! Info: (20261219 - Luphia) Design System 靜態檔（ADR 0006）：編譯時內嵌，經 `/assets/{*path}` 提供。
 use axum::extract::{Path, RawQuery};
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{Html, IntoResponse, Response};
@@ -6,7 +6,7 @@ use axum::Json;
 use caloud_core::build;
 use std::sync::LazyLock;
 
-/// 允許提供的檔案清單；新增檔案需同步更新 docs/06-api-spec.md §4
+/// Info: (20261219 - Luphia) 允許提供的檔案清單；新增檔案需同步更新 docs/06-api-spec.md §4
 const FILES: &[(&str, &str, &[u8])] = &[
     (
         "ds/tokens.css",
@@ -28,26 +28,26 @@ const FILES: &[(&str, &str, &[u8])] = &[
         "text/javascript; charset=utf-8",
         include_bytes!("../../../web/ds/ui.js"),
     ),
-    // ADR 0030：跨裝置 QR 登入（qrcode-generator 1.4.4，MIT）
+    // Info: (20261219 - Luphia) ADR 0030：跨裝置 QR 登入（qrcode-generator 1.4.4，MIT）
     (
         "ds/qrcode.js",
         "text/javascript; charset=utf-8",
         include_bytes!("../../../web/ds/qrcode.js"),
     ),
-    // 品牌標誌（docs/04 §4.1）
+    // Info: (20261219 - Luphia) 品牌標誌（docs/04 §4.1）
     ("ds/logo.svg", "image/svg+xml", include_bytes!("../../../web/ds/logo.svg")),
-    // 小尺寸（≤ 32px）用的簡化標誌：側欄
+    // Info: (20261219 - Luphia) 小尺寸（≤ 32px）用的簡化標誌：側欄
     (
         "ds/logo-small.svg",
         "image/svg+xml",
         include_bytes!("../../../web/ds/logo-small.svg"),
     ),
-    // MCP 用戶端與瀏覽器分頁的標誌（由 logo.svg 產生）
+    // Info: (20261219 - Luphia) MCP 用戶端與瀏覽器分頁的標誌（由 logo.svg 產生）
     ("ds/logo-512.png", "image/png", include_bytes!("../../../web/ds/logo-512.png")),
     ("ds/favicon.ico", "image/x-icon", include_bytes!("../../../web/ds/favicon.ico")),
 ];
 
-/// ADR 0023：網址帶目前的 `v=<commit>` 時長期快取；其他（含 `dev`）每次重新確認
+/// Info: (20261219 - Luphia) ADR 0023：網址帶目前的 `v=<commit>` 時長期快取；其他（含 `dev`）每次重新確認
 pub async fn serve(Path(path): Path<String>, RawQuery(q): RawQuery) -> Response {
     let versioned = build::released() && q.as_deref() == Some(&format!("v={}", build::COMMIT));
     let cache = if versioned {
@@ -61,7 +61,7 @@ pub async fn serve(Path(path): Path<String>, RawQuery(q): RawQuery) -> Response 
     }
 }
 
-/// 管理介面：資源網址加上 `?v=<commit>`，並以 meta 標示載入的版本（ADR 0023）
+/// Info: (20261219 - Luphia) 管理介面：資源網址加上 `?v=<commit>`，並以 meta 標示載入的版本（ADR 0023）
 static INDEX: LazyLock<String> = LazyLock::new(|| {
     let mut html = include_str!("../../../web/index.html").replace(
         "<head>",
@@ -73,7 +73,7 @@ static INDEX: LazyLock<String> = LazyLock::new(|| {
     html
 });
 
-/// `index.html` 每次重新確認；ETag 為 commit，相符時回 304
+/// Info: (20261219 - Luphia) `index.html` 每次重新確認；ETag 為 commit，相符時回 304
 pub async fn index(headers: HeaderMap) -> Response {
     let etag = format!("\"{}\"", build::COMMIT);
     let fresh = build::released()
@@ -88,15 +88,15 @@ pub async fn index(headers: HeaderMap) -> Response {
     (h, Html(INDEX.as_str())).into_response()
 }
 
-/// `GET /api/version`（不需登入，FR-OPS-15）
+/// Info: (20261219 - Luphia) `GET /api/version`（不需登入，FR-OPS-15）
 pub async fn version() -> Json<serde_json::Value> {
     Json(serde_json::json!({ "version": build::VERSION, "commit": build::COMMIT, "built_at": build::BUILT_AT }))
 }
 
-/// Runner 安裝腳本（ADR 0018 補充、ADR 0051），與控制面同一版本
+/// Info: (20261219 - Luphia) Runner 安裝腳本（ADR 0018 補充、ADR 0051），與控制面同一版本
 pub const RUNNER_SETUP: &str = include_str!("../../../scripts/runner-setup.sh");
 
-/// `GET /runner-setup.sh`（不需登入，ADR 0018 補充）
+/// Info: (20261219 - Luphia) `GET /runner-setup.sh`（不需登入，ADR 0018 補充）
 pub async fn runner_setup() -> Response {
     (
         [
@@ -108,8 +108,8 @@ pub async fn runner_setup() -> Response {
         .into_response()
 }
 
-/// `GET /runner/caloud-agent`（不需登入，ADR 0018 補充）：與控制面同一版本的 agent 執行檔；
-/// `X-Caloud-Agent-Sha256` 供安裝腳本核對
+/// Info: (20261219 - Luphia) `GET /runner/caloud-agent`（不需登入，ADR 0018 補充）：與控制面同一版本的 agent 執行檔；
+/// Info: (20261219 - Luphia) `X-Caloud-Agent-Sha256` 供安裝腳本核對
 pub async fn runner_agent(axum::extract::State(s): axum::extract::State<crate::AppState>) -> Response {
     let Some(path) = crate::service::upgrade::agent_binary(&s) else {
         return StatusCode::NOT_FOUND.into_response();
@@ -131,12 +131,12 @@ pub async fn runner_agent(axum::extract::State(s): axum::extract::State<crate::A
     }
 }
 
-/// 元件總覽頁（Design System 參考，FR-UI-12）
+/// Info: (20261219 - Luphia) 元件總覽頁（Design System 參考，FR-UI-12）
 pub async fn styleguide() -> Html<&'static str> {
     Html(include_str!("../../../web/styleguide.html"))
 }
 
-/// `GET /favicon.ico`：網域圖示（瀏覽器、MCP 用戶端）
+/// Info: (20261219 - Luphia) `GET /favicon.ico`：網域圖示（瀏覽器、MCP 用戶端）
 pub async fn favicon() -> Response {
     let body: &'static [u8] = include_bytes!("../../../web/ds/favicon.ico");
     (
@@ -153,7 +153,7 @@ pub async fn favicon() -> Response {
 mod tests {
     use super::*;
 
-    // ADR 0023：index 的資源都帶版本，並標示載入的版本
+    // Info: (20261219 - Luphia) ADR 0023：index 的資源都帶版本，並標示載入的版本
     #[test]
     fn index_references_are_versioned() {
         let v = format!("?v={}", build::COMMIT);
@@ -164,7 +164,7 @@ mod tests {
         }
     }
 
-    // FR-UI-04：每個 Design System 檔案都有內容，且 index.html 引用的資源都在清單中
+    // Info: (20261219 - Luphia) FR-UI-04：每個 Design System 檔案都有內容，且 index.html 引用的資源都在清單中
     #[test]
     fn index_assets_are_embedded() {
         let html = include_str!("../../../web/index.html");

@@ -1,12 +1,12 @@
-//! 安全讀取不受信任的儲存庫（docs/07 §1「服務解析」）：不跟隨 symlink、只讀根目錄內、限制大小與數量。
+//! Info: (20261219 - Luphia) 安全讀取不受信任的儲存庫（docs/07 §1「服務解析」）：不跟隨 symlink、只讀根目錄內、限制大小與數量。
 use std::cell::Cell;
 use std::path::{Component, Path, PathBuf};
 
-/// 單檔上限
+/// Info: (20261219 - Luphia) 單檔上限
 pub const MAX_FILE: u64 = 1024 * 1024;
-/// 一次解析最多讀取或列出的檔案數
+/// Info: (20261219 - Luphia) 一次解析最多讀取或列出的檔案數
 pub const MAX_FILES: usize = 5000;
-/// 走訪時略過的目錄
+/// Info: (20261219 - Luphia) 走訪時略過的目錄
 pub const SKIP_DIRS: &[&str] = &[
     "node_modules",
     ".git",
@@ -22,12 +22,12 @@ pub const SKIP_DIRS: &[&str] = &[
 
 pub struct RepoFs {
     repo: PathBuf,
-    /// 分析根目錄（儲存庫相對路徑，"" 為儲存庫根目錄）
+    /// Info: (20261219 - Luphia) 分析根目錄（儲存庫相對路徑，"" 為儲存庫根目錄）
     root: String,
     budget: Cell<usize>,
 }
 
-/// 正規化相對路徑；絕對路徑、`..`、反斜線一律拒絕
+/// Info: (20261219 - Luphia) 正規化相對路徑；絕對路徑、`..`、反斜線一律拒絕
 pub fn clean_rel(rel: &str) -> Option<String> {
     if rel.contains('\\') || rel.contains('\0') {
         return None;
@@ -44,7 +44,7 @@ pub fn clean_rel(rel: &str) -> Option<String> {
 }
 
 impl RepoFs {
-    /// `root` 不存在、不是目錄或經過 symlink 時回傳 None
+    /// Info: (20261219 - Luphia) `root` 不存在、不是目錄或經過 symlink 時回傳 None
     pub fn new(repo: &Path, root: &str) -> Option<Self> {
         let root = clean_rel(root)?;
         let fs = Self {
@@ -62,7 +62,7 @@ impl RepoFs {
         &self.root
     }
 
-    /// 根目錄相對路徑 → 儲存庫相對路徑（作為依據顯示）
+    /// Info: (20261219 - Luphia) 根目錄相對路徑 → 儲存庫相對路徑（作為依據顯示）
     pub fn display(&self, rel: &str) -> String {
         match (self.root.is_empty(), rel.is_empty()) {
             (true, _) => rel.to_string(),
@@ -71,7 +71,7 @@ impl RepoFs {
         }
     }
 
-    /// 根目錄相對路徑轉實際路徑；每一層都不可為 symlink
+    /// Info: (20261219 - Luphia) 根目錄相對路徑轉實際路徑；每一層都不可為 symlink
     fn resolve(&self, rel: &str) -> Option<PathBuf> {
         let rel = clean_rel(rel)?;
         let mut p = self.repo.clone();
@@ -106,7 +106,7 @@ impl RepoFs {
             .is_some_and(|m| m.is_dir())
     }
 
-    /// 讀文字檔；超過大小、非檔案或 symlink 回傳 None
+    /// Info: (20261219 - Luphia) 讀文字檔；超過大小、非檔案或 symlink 回傳 None
     pub fn read(&self, rel: &str) -> Option<String> {
         let p = self.resolve(rel)?;
         let m = std::fs::symlink_metadata(&p).ok()?;
@@ -117,7 +117,7 @@ impl RepoFs {
         Some(String::from_utf8_lossy(&bytes).into_owned())
     }
 
-    /// 列出目錄（略過 symlink）：(名稱, 是否為目錄)，依名稱排序
+    /// Info: (20261219 - Luphia) 列出目錄（略過 symlink）：(名稱, 是否為目錄)，依名稱排序
     pub fn list(&self, rel: &str) -> Vec<(String, bool)> {
         let Some(p) = self.resolve(rel) else { return vec![] };
         let Ok(rd) = std::fs::read_dir(p) else { return vec![] };
@@ -138,7 +138,7 @@ impl RepoFs {
         out
     }
 
-    /// 走訪 `dir` 以下（深度上限 `depth`），回傳副檔名符合的檔案
+    /// Info: (20261219 - Luphia) 走訪 `dir` 以下（深度上限 `depth`），回傳副檔名符合的檔案
     pub fn walk(&self, dir: &str, depth: usize, exts: &[&str]) -> Vec<String> {
         let mut out = Vec::new();
         let mut stack = vec![(dir.to_string(), 0usize)];
@@ -159,7 +159,7 @@ impl RepoFs {
     }
 }
 
-/// 第一個包含 `needle` 的行號（從 1 起算）
+/// Info: (20261219 - Luphia) 第一個包含 `needle` 的行號（從 1 起算）
 pub fn line_of(content: &str, needle: &str) -> Option<u32> {
     content.lines().position(|l| l.contains(needle)).map(|i| i as u32 + 1)
 }

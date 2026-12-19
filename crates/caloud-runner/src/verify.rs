@@ -1,8 +1,8 @@
-//! 驗證（M6，[ADR 0020](../../../docs/adr/0020-verification.md)）：agent 負責的八個階段，逐步回報。
+//! Info: (20261219 - Luphia) 驗證（M6，[ADR 0020](../../../docs/adr/0020-verification.md)）：agent 負責的八個階段，逐步回報。
 //!
-//! `fetch` → `build` → `static`（秘密外洩、漏洞、lint）→ `start` → `test` → `smoke` → `logs` → `destroy`；
-//! `analyze` 與 `report` 由控制面處理。前面的階段失敗時，需要執行環境的階段標為 skipped；
-//! `destroy` 一定執行（失敗且要求保留時除外）。取消時終止子程序、清除建置與測試容器並銷毀環境。
+//! Info: (20261219 - Luphia) `fetch` → `build` → `static`（秘密外洩、漏洞、lint）→ `start` → `test` → `smoke` → `logs` → `destroy`；
+//! Info: (20261219 - Luphia) `analyze` 與 `report` 由控制面處理。前面的階段失敗時，需要執行環境的階段標為 skipped；
+//! Info: (20261219 - Luphia) `destroy` 一定執行（失敗且要求保留時除外）。取消時終止子程序、清除建置與測試容器並銷毀環境。
 use crate::build::{self, mask, Log};
 use crate::envs::{short, EnvRunner};
 use caloud_core::agent::{valid_env_id, AgentMsg, EnvService, Issue, VerifyCmd, VerifySpec};
@@ -14,13 +14,13 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
 use tokio::sync::mpsc::UnboundedSender;
 
-/// osv-scanner v2.3.0（以 digest 固定）
+/// Info: (20261219 - Luphia) osv-scanner v2.3.0（以 digest 固定）
 pub const OSV_IMAGE: &str = "ghcr.io/google/osv-scanner@sha256:6421cdd773a54fad5fd991895b4f3840beba55a2f30a8182185919e13979a2c8";
-/// 測試、lint 的逾時
+/// Info: (20261219 - Luphia) 測試、lint 的逾時
 pub const TEST_TIMEOUT: Duration = Duration::from_secs(15 * 60);
-/// 漏洞掃描的逾時
+/// Info: (20261219 - Luphia) 漏洞掃描的逾時
 const SCAN_TIMEOUT: Duration = Duration::from_secs(10 * 60);
-/// log 關鍵字（區分大小寫的子字串）
+/// Info: (20261219 - Luphia) log 關鍵字（區分大小寫的子字串）
 const LOG_PATTERNS: &[&str] = &[
     "panic",
     "FATAL",
@@ -34,24 +34,24 @@ const LOG_PATTERNS: &[&str] = &[
 ];
 const MAX_LOG_ISSUES: usize = 20;
 
-/// 回報工具
+/// Info: (20261219 - Luphia) 回報工具
 struct Report<'a> {
     tx: &'a UnboundedSender<AgentMsg>,
     id: &'a str,
     secrets: Vec<String>,
-    /// 目前為止是否有 Blocker／High
+    /// Info: (20261219 - Luphia) 目前為止是否有 Blocker／High
     bad: bool,
-    /// 有 Blocker／High 的階段
+    /// Info: (20261219 - Luphia) 有 Blocker／High 的階段
     bad_stages: std::collections::HashSet<String>,
-    /// 這次的 checkout：問題附上程式碼片段（ADR 0028）
+    /// Info: (20261219 - Luphia) 這次的 checkout：問題附上程式碼片段（ADR 0028）
     repo: Option<std::path::PathBuf>,
 }
 
-/// 片段前後行數與上限
+/// Info: (20261219 - Luphia) 片段前後行數與上限
 const SNIPPET_CONTEXT: u32 = 5;
 const SNIPPET_MAX: usize = 2048;
 
-/// 問題所在行前後的程式碼（附行號、遮蔽秘密）；路徑超出儲存庫、符號連結或超過 1 MB 時為 None
+/// Info: (20261219 - Luphia) 問題所在行前後的程式碼（附行號、遮蔽秘密）；路徑超出儲存庫、符號連結或超過 1 MB 時為 None
 pub(crate) fn snippet(repo: &Path, file: &str, line: u32, secrets: &[String]) -> Option<String> {
     let rel = Path::new(file);
     if file.is_empty() || line == 0 || rel.is_absolute() || rel.components().any(|c| !matches!(c, std::path::Component::Normal(_))) {
@@ -102,7 +102,7 @@ impl Report<'_> {
             self.bad = true;
             self.bad_stages.insert(i.stage.clone());
         }
-        // 秘密外洩的問題不附片段（ADR 0028）
+        // Info: (20261219 - Luphia) 秘密外洩的問題不附片段（ADR 0028）
         i.snippet = match (&self.repo, &i.file, i.line) {
             (Some(repo), Some(f), Some(l)) if !i.rule.starts_with("secret/") => snippet(repo, f, l, &self.secrets),
             _ => None,
@@ -115,7 +115,7 @@ impl Report<'_> {
         });
     }
 
-    /// 依這個階段是否有 Blocker／High 回報結果
+    /// Info: (20261219 - Luphia) 依這個階段是否有 Blocker／High 回報結果
     fn finish(&self, stage: &str) {
         self.stage(stage, if self.bad_stages.contains(stage) { "failed" } else { "passed" });
     }
@@ -134,7 +134,7 @@ impl Report<'_> {
     }
 }
 
-/// CVSS 分數 → 等級（ADR 0020）
+/// Info: (20261219 - Luphia) CVSS 分數 → 等級（ADR 0020）
 pub fn cvss_severity(score: &str) -> &'static str {
     match score.trim().parse::<f32>() {
         Ok(s) if s >= 9.0 => "high",
@@ -143,7 +143,7 @@ pub fn cvss_severity(score: &str) -> &'static str {
     }
 }
 
-/// osv-scanner `--format json` → 問題
+/// Info: (20261219 - Luphia) osv-scanner `--format json` → 問題
 pub fn parse_osv(json: &str) -> Vec<Issue> {
     let Ok(v) = serde_json::from_str::<serde_json::Value>(json) else {
         return vec![];
@@ -195,7 +195,7 @@ pub fn parse_osv(json: &str) -> Vec<Issue> {
     out
 }
 
-/// 把 log 行正規化（去掉時間、數字），相同的行只算一次
+/// Info: (20261219 - Luphia) 把 log 行正規化（去掉時間、數字），相同的行只算一次
 fn normalize(line: &str) -> String {
     line.chars()
         .map(|c| if c.is_ascii_digit() { '0' } else { c })
@@ -205,7 +205,7 @@ fn normalize(line: &str) -> String {
         .join(" ")
 }
 
-/// `compose logs` 的輸出 → 問題（ADR 0020 `logs` 階段）
+/// Info: (20261219 - Luphia) `compose logs` 的輸出 → 問題（ADR 0020 `logs` 階段）
 pub fn scan_logs(text: &str) -> Vec<Issue> {
     let mut seen = std::collections::HashSet::new();
     let mut out = Vec::new();
@@ -241,7 +241,7 @@ pub fn scan_logs(text: &str) -> Vec<Issue> {
     out
 }
 
-/// HTTP/1.1 GET，回傳狀態碼
+/// Info: (20261219 - Luphia) HTTP/1.1 GET，回傳狀態碼
 async fn http_status(target: &str, path: &str) -> Option<u16> {
     let job = async {
         let mut c = tokio::net::TcpStream::connect(target).await.ok()?;
@@ -264,20 +264,20 @@ async fn http_status(target: &str, path: &str) -> Option<u16> {
 }
 
 impl EnvRunner {
-    /// 取消進行中的驗證
+    /// Info: (20261219 - Luphia) 取消進行中的驗證
     pub fn cancel_verify(&self, id: &str) {
         if let Some(tx) = self.runs.lock().unwrap_or_else(|e| e.into_inner()).get(id) {
             let _ = tx.send(true);
         }
     }
 
-    /// 執行驗證並逐步回報；一定以 `VerifyDone` 結束
+    /// Info: (20261219 - Luphia) 執行驗證並逐步回報；一定以 `VerifyDone` 結束
     pub async fn verify(&self, spec: &VerifySpec, tx: &UnboundedSender<AgentMsg>) {
         let env_id = spec.env.id.clone();
         let marker = self.verify_marker(&env_id);
         let done = |error: Option<String>, kept: bool| {
             let _ = std::fs::remove_file(&marker);
-            // ADR 0021：建置與沙箱的用量在結束前回報
+            // Info: (20261219 - Luphia) ADR 0021：建置與沙箱的用量在結束前回報
             self.send_usage(Some(tx), "verify", &env_id, &spec.id);
             let _ = tx.send(AgentMsg::VerifyDone {
                 id: spec.id.clone(),
@@ -288,7 +288,7 @@ impl EnvRunner {
         if !valid_env_id(&env_id) || spec.env.subnet_index > sandbox::MAX_ALLOC_INDEX || spec.env.source.is_none() {
             return done(Some("驗證規格錯誤。".into()), false);
         }
-        // ADR 0018 補充：agent 中途重新啟動時，啟動後據此清除這個驗證環境
+        // Info: (20261219 - Luphia) ADR 0018 補充：agent 中途重新啟動時，啟動後據此清除這個驗證環境
         if let Some(d) = marker.parent() {
             let _ = std::fs::create_dir_all(d);
         }
@@ -313,7 +313,7 @@ impl EnvRunner {
         self.runs.lock().unwrap_or_else(|e| e.into_inner()).remove(&spec.id);
         match result {
             None => {
-                // 取消：子程序已隨 future 結束；清除以名稱標記的容器後銷毀
+                // Info: (20261219 - Luphia) 取消：子程序已隨 future 結束；清除以名稱標記的容器後銷毀
                 self.remove_named(&env_id).await;
                 let _ = self.destroy(&env_id).await;
                 rep.stage("destroy", "passed");
@@ -340,7 +340,7 @@ impl EnvRunner {
         }
     }
 
-    /// 建置與測試容器（逾時或取消時 CLI 已終止，容器要另外移除）
+    /// Info: (20261219 - Luphia) 建置與測試容器（逾時或取消時 CLI 已終止，容器要另外移除）
     async fn remove_named(&self, env_id: &str) {
         for prefix in [
             format!("caloud-build-{env_id}-"),
@@ -360,7 +360,7 @@ impl EnvRunner {
         }
     }
 
-    /// 回傳 Err 表示流程本身出錯（不是問題）
+    /// Info: (20261219 - Luphia) 回傳 Err 表示流程本身出錯（不是問題）
     async fn pipeline(&self, spec: &VerifySpec, rep: &mut Report<'_>) -> Option<String> {
         let env = &spec.env;
         let src = env.source.as_ref()?;
@@ -417,7 +417,7 @@ impl EnvRunner {
             }
         };
 
-        // static：秘密外洩、漏洞、lint（只需要原始碼）
+        // Info: (20261219 - Luphia) static：秘密外洩、漏洞、lint（只需要原始碼）
         if have_src {
             rep.stage("static", "running");
             let r = repo.clone();
@@ -441,7 +441,7 @@ impl EnvRunner {
             rep.stage("static", "skipped");
         }
 
-        // start
+        // Info: (20261219 - Luphia) start
         let mut services: Vec<EnvService> = vec![];
         let started = match &compose {
             Some((yaml, built)) => {
@@ -451,7 +451,7 @@ impl EnvRunner {
                 match self.try_deploy(env, yaml, &inject).await {
                     Ok(s) => {
                         services = s;
-                        // ADR 0021：發布前任務（migration、seed），失敗為 Blocker
+                        // Info: (20261219 - Luphia) ADR 0021：發布前任務（migration、seed），失敗為 Blocker
                         let mut log = Log::new(Some(tx), id, "start").for_verify(Some(id)).masking(&rep.secrets);
                         match self.run_release(env, false, &mut log).await {
                             Ok(()) => {
@@ -478,7 +478,7 @@ impl EnvRunner {
             }
         };
 
-        // test（只需要原始碼；測試失敗不略過 smoke 與 logs）
+        // Info: (20261219 - Luphia) test（只需要原始碼；測試失敗不略過 smoke 與 logs）
         match (&spec.test, have_src) {
             (Some(t), true) => {
                 rep.stage("test", "running");
@@ -509,7 +509,7 @@ impl EnvRunner {
             return None;
         }
 
-        // smoke
+        // Info: (20261219 - Luphia) smoke
         rep.stage("smoke", "running");
         let ip = services.iter().find(|s| s.name == env.public_service).map(|s| s.ip.clone());
         let target = self
@@ -526,7 +526,7 @@ impl EnvRunner {
                     spec.smoke.clone()
                 };
                 for (i, p) in paths.iter().enumerate() {
-                    // 第一個路徑最多等 30 秒（服務可能仍在初始化）
+                    // Info: (20261219 - Luphia) 第一個路徑最多等 30 秒（服務可能仍在初始化）
                     let mut code = http_status(&target, p).await;
                     if i == 0 {
                         for _ in 0..5 {
@@ -553,7 +553,7 @@ impl EnvRunner {
         }
         rep.finish("smoke");
 
-        // logs
+        // Info: (20261219 - Luphia) logs
         rep.stage("logs", "running");
         self.check_containers(env, rep).await;
         if let Ok(out) = self
@@ -568,7 +568,7 @@ impl EnvRunner {
         None
     }
 
-    /// 容器重啟或以非 0 結束
+    /// Info: (20261219 - Luphia) 容器重啟或以非 0 結束
     async fn check_containers(&self, env: &caloud_core::agent::EnvSpec, rep: &mut Report<'_>) {
         let Ok(ids) = self.compose(&env.id, &["ps", "-aq"], Duration::from_secs(30)).await else {
             return;
@@ -606,7 +606,7 @@ impl EnvRunner {
         }
     }
 
-    /// 漏洞掃描（osv-scanner，gVisor）
+    /// Info: (20261219 - Luphia) 漏洞掃描（osv-scanner，gVisor）
     async fn osv(&self, spec: &VerifySpec, repo: &Path, rep: &mut Report<'_>, log: &mut Log<'_>) {
         let work = self.builds_dir(&spec.env.id);
         let resolv = work.join("resolv.conf");
@@ -645,7 +645,7 @@ impl EnvRunner {
         self.add_usage(&spec.env.id, started.elapsed());
         match out {
             Ok(Ok(out)) => {
-                // 0：沒有漏洞；1：有漏洞；128：沒有可掃描的套件
+                // Info: (20261219 - Luphia) 0：沒有漏洞；1：有漏洞；128：沒有可掃描的套件
                 let code = out.status.code().unwrap_or(-1);
                 let found = parse_osv(&String::from_utf8_lossy(&out.stdout));
                 if code == 0 || code == 1 || code == 128 {
@@ -671,7 +671,7 @@ impl EnvRunner {
         }
     }
 
-    /// 在 gVisor 測試沙箱中執行指令；失敗時回傳最後幾行輸出
+    /// Info: (20261219 - Luphia) 在 gVisor 測試沙箱中執行指令；失敗時回傳最後幾行輸出
     async fn sandbox(
         &self,
         spec: &VerifySpec,
@@ -683,7 +683,7 @@ impl EnvRunner {
     ) -> Result<(), String> {
         let env_id = &spec.env.id;
         let work = self.builds_dir(env_id);
-        // 可寫的原始碼副本，避免影響下一個沙箱
+        // Info: (20261219 - Luphia) 可寫的原始碼副本，避免影響下一個沙箱
         let copy = work.join(format!("{kind}-src"));
         let _ = tokio::fs::remove_dir_all(&copy).await;
         let cp = Command::new("cp")
@@ -707,7 +707,7 @@ impl EnvRunner {
         } else {
             format!("{} && {}", cmd.setup, cmd.command)
         };
-        // ADR 0022：專案有 GPU 服務時，測試與 lint 沙箱也可用 GPU
+        // Info: (20261219 - Luphia) ADR 0022：專案有 GPU 服務時，測試與 lint 沙箱也可用 GPU
         let gpu = sandbox::declares_gpu(&spec.env.compose);
         let runtime = if gpu { sandbox::RUNTIME_GPU } else { sandbox::RUNTIME };
         let mut c = Command::new(&self.docker_bin);
@@ -762,7 +762,7 @@ mod tests {
 
     const OSV_JSON: &str = r#"{"results":[{"source":{"path":"/src/package-lock.json","type":"lockfile"},"packages":[{"package":{"name":"lodash","version":"4.17.20","ecosystem":"npm"},"vulnerabilities":[{"id":"GHSA-35jh-r3h4-6jhm","summary":"Command Injection in lodash"}],"groups":[{"ids":["GHSA-35jh-r3h4-6jhm"],"aliases":["CVE-2021-23337"],"max_severity":"7.2"}]},{"package":{"name":"x","version":"1"},"vulnerabilities":[],"groups":[{"ids":["GHSA-crit"],"aliases":[],"max_severity":"9.8"},{"ids":["GHSA-low"],"aliases":[],"max_severity":""}]}]}]}"#;
 
-    // ADR 0028：片段範圍、行號標記、長行截斷、遮蔽、路徑跳脫與符號連結
+    // Info: (20261219 - Luphia) ADR 0028：片段範圍、行號標記、長行截斷、遮蔽、路徑跳脫與符號連結
     #[test]
     fn snippet_extracts_context_safely() {
         let dir = std::env::temp_dir().join(format!("caloud-snip-{}", std::process::id()));
@@ -818,7 +818,7 @@ mod tests {
         assert_eq!(i[1].rule, "logs/panic");
     }
 
-    /// 替身 docker：依參數決定行為；`TEST_FAIL` 檔存在時測試失敗，`BUILD_FAIL` 時建置失敗
+    /// Info: (20261219 - Luphia) 替身 docker：依參數決定行為；`TEST_FAIL` 檔存在時測試失敗，`BUILD_FAIL` 時建置失敗
     #[cfg(unix)]
     fn fake(base: &Path) -> (EnvRunner, std::path::PathBuf) {
         use std::os::unix::fs::PermissionsExt;
@@ -953,7 +953,7 @@ mod tests {
             .unwrap_or_default()
     }
 
-    // ADR 0020：完整流程；測試失敗仍跑 smoke、logs、destroy；建置失敗略過需要環境的階段；保留環境
+    // Info: (20261219 - Luphia) ADR 0020：完整流程；測試失敗仍跑 smoke、logs、destroy；建置失敗略過需要環境的階段；保留環境
     #[cfg(unix)]
     #[tokio::test]
     async fn runs_all_stages_and_reports() {
@@ -983,7 +983,7 @@ mod tests {
         for want in ["secret/aws-access-key", "vuln/GHSA-crit", "smoke/5xx", "logs/restart", "logs/fatal"] {
             assert!(rules.contains(&want), "{want}: {rules:?}");
         }
-        // 秘密變數的值在 log 與問題中遮蔽
+        // Info: (20261219 - Luphia) 秘密變數的值在 log 與問題中遮蔽
         assert!(issues.iter().all(|i| !i.detail.contains("FATAL boom")), "{issues:?}");
         assert!(logs.iter().any(|l| l.contains("ok 3 tests")), "{logs:?}");
         let d = std::fs::read_to_string(&log).unwrap();
@@ -993,7 +993,7 @@ mod tests {
         );
         assert!(d.contains("down -v"), "銷毀環境");
 
-        // 測試失敗：High，但 smoke 與 logs 仍執行
+        // Info: (20261219 - Luphia) 測試失敗：High，但 smoke 與 logs 仍執行
         std::fs::write(base.join("TEST_FAIL"), "").unwrap();
         r.verify(&spec("run2"), &tx).await;
         let (stages, issues, _, _) = collect(&mut rx);
@@ -1004,7 +1004,7 @@ mod tests {
             .any(|i| i.rule == "test/failed" && i.severity == "high" && i.detail.contains("1 failing")));
         std::fs::remove_file(base.join("TEST_FAIL")).unwrap();
 
-        // 建置失敗：Blocker；static 與 test 仍執行；start、smoke、logs 略過；保留環境
+        // Info: (20261219 - Luphia) 建置失敗：Blocker；static 與 test 仍執行；start、smoke、logs 略過；保留環境
         std::fs::write(base.join("BUILD_FAIL"), "").unwrap();
         let mut keep = spec("run3");
         keep.keep_on_failure = true;
@@ -1026,7 +1026,7 @@ mod tests {
         assert!(!std::fs::read_to_string(&log).unwrap().contains("down -v"), "保留時不銷毀");
         std::fs::remove_file(base.join("BUILD_FAIL")).unwrap();
 
-        // ADR 0022：GPU 服務 → 環境用 runsc-gpu，測試沙箱掛入 CDI 裝置
+        // Info: (20261219 - Luphia) ADR 0022：GPU 服務 → 環境用 runsc-gpu，測試沙箱掛入 CDI 裝置
         let mut g = spec("run4");
         g.env.compose =
             "services:\n  web:\n    build: ./app\n    deploy: {resources: {reservations: {devices: [{capabilities: [gpu]}]}}}\n".into();
@@ -1043,7 +1043,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&base);
     }
 
-    // FR-CI-04：取消時終止並銷毀
+    // Info: (20261219 - Luphia) FR-CI-04：取消時終止並銷毀
     #[cfg(unix)]
     #[tokio::test]
     async fn cancel_destroys() {

@@ -1,7 +1,7 @@
-//! GitHub Deployments（FR-GH-06，[ADR 0023](../../../../docs/adr/0023-versions.md)）。
+//! Info: (20261219 - Luphia) GitHub Deployments（FR-GH-06，[ADR 0023](../../../../docs/adr/0023-versions.md)）。
 //!
-//! 只限以 GitHub 安裝匯入的專案；API 失敗只記錄 log，不影響部署。
-//! 建立 deployment 與之後的狀態都在背景執行；結束時 deployment 尚未建立就最多等 30 秒。
+//! Info: (20261219 - Luphia) 只限以 GitHub 安裝匯入的專案；API 失敗只記錄 log，不影響部署。
+//! Info: (20261219 - Luphia) 建立 deployment 與之後的狀態都在背景執行；結束時 deployment 尚未建立就最多等 30 秒。
 use super::app::gh_post;
 use super::checks::auth;
 use crate::AppState;
@@ -9,20 +9,20 @@ use caloud_core::model::Project;
 use serde_json::json;
 use std::time::Duration;
 
-/// GitHub 的 environment 名稱
+/// Info: (20261219 - Luphia) GitHub 的 environment 名稱
 pub const ENVIRONMENT: &str = "production";
 
-/// 專案頁網址（log_url）
+/// Info: (20261219 - Luphia) 專案頁網址（log_url）
 fn project_url(s: &AppState, project: &str) -> String {
     format!("{}/#projects/{project}", s.cfg.public_origin.trim_end_matches('/'))
 }
 
-/// `description` 上限 140 字
+/// Info: (20261219 - Luphia) `description` 上限 140 字
 fn short(s: &str) -> String {
     s.chars().take(140).collect()
 }
 
-/// 部署開始：建立 deployment，接著送出 `in_progress`
+/// Info: (20261219 - Luphia) 部署開始：建立 deployment，接著送出 `in_progress`
 pub(crate) fn spawn_create(s: AppState, p: Project, dep_id: String, commit: String, env_url: String) {
     if p.installation_id.is_none() {
         return;
@@ -66,7 +66,7 @@ pub(crate) fn spawn_create(s: AppState, p: Project, dep_id: String, commit: Stri
     });
 }
 
-/// 部署結束：`success` 或 `failure`
+/// Info: (20261219 - Luphia) 部署結束：`success` 或 `failure`
 pub(crate) fn spawn_finish(s: AppState, p: Project, dep_id: String, ok: bool, description: String, env_url: String) {
     if p.installation_id.is_none() {
         return;

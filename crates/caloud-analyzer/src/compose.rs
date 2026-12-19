@@ -1,4 +1,4 @@
-//! 依序找出解析來源並組出 compose（設計稿 §6、ADR 0014）。
+//! Info: (20261219 - Luphia) 依序找出解析來源並組出 compose（設計稿 §6、ADR 0014）。
 use crate::deps;
 use crate::runtime;
 use crate::templates::{self, Detected};
@@ -9,7 +9,7 @@ pub(crate) struct Plan {
     pub source: Source,
     pub compose_dir: String,
     pub doc: Option<Value>,
-    /// 由平臺提供值的環境變數名稱
+    /// Info: (20261219 - Luphia) 由平臺提供值的環境變數名稱
     pub app_env: Vec<String>,
 }
 
@@ -39,7 +39,7 @@ fn parse(cx: &mut Ctx, rel: &str) -> Option<Value> {
 pub(crate) fn plan(cx: &mut Ctx) -> Plan {
     let root = cx.fs.root().to_string();
 
-    // 1. 用戶明確指定（FR-AN-03）
+    // Info: (20261219 - Luphia) 1. 用戶明確指定（FR-AN-03）
     for f in OVERRIDES {
         if cx.fs.is_file(f) {
             let ev = cx.ev(f, None);
@@ -59,7 +59,7 @@ pub(crate) fn plan(cx: &mut Ctx) -> Plan {
         }
     }
 
-    // 2. compose 檔
+    // Info: (20261219 - Luphia) 2. compose 檔
     let candidates = COMPOSE_NAMES.iter().map(|n| (n.to_string(), Confidence::High)).chain(
         COMPOSE_DIRS
             .iter()
@@ -86,7 +86,7 @@ pub(crate) fn plan(cx: &mut Ctx) -> Plan {
         let mut app_env = vec![];
         if !has_build(&doc) {
             if let Some(det) = templates::detect(cx) {
-                // 合併規則（ADR 0014）：compose 只有附加服務，App 以範本產生
+                // Info: (20261219 - Luphia) 合併規則（ADR 0014）：compose 只有附加服務，App 以範本產生
                 let up = "../".repeat(dir.split('/').filter(|s| !s.is_empty()).count());
                 let context = if up.is_empty() {
                     ".".to_string()
@@ -110,7 +110,7 @@ pub(crate) fn plan(cx: &mut Ctx) -> Plan {
         };
     }
 
-    // 3. Dockerfile：每個一個服務
+    // Info: (20261219 - Luphia) 3. Dockerfile：每個一個服務
     let dockerfiles: Vec<String> = cx
         .fs
         .list("")
@@ -153,7 +153,7 @@ pub(crate) fn plan(cx: &mut Ctx) -> Plan {
             format!("以儲存庫中的 {} 個 Dockerfile 建置。", dockerfiles.len()),
             vec![ev],
         );
-        // 依賴的資料庫仍依語言標記檔判斷（不使用範本的 Dockerfile）
+        // Info: (20261219 - Luphia) 依賴的資料庫仍依語言標記檔判斷（不使用範本的 Dockerfile）
         let needs = templates::detect(cx).map(|d| d.databases).unwrap_or_default();
         let app_env = deps::add_databases(cx, &mut doc, &first, &needs);
         return Plan {
@@ -166,7 +166,7 @@ pub(crate) fn plan(cx: &mut Ctx) -> Plan {
         };
     }
 
-    // 4、5. 語言範本與靜態網站
+    // Info: (20261219 - Luphia) 4、5. 語言範本與靜態網站
     if let Some(det) = templates::detect(cx) {
         let source = if det.kind == "static" {
             Source::Static
@@ -185,7 +185,7 @@ pub(crate) fn plan(cx: &mut Ctx) -> Plan {
         };
     }
 
-    // 找不到：建議子目錄（FR-AN-06）
+    // Info: (20261219 - Luphia) 找不到：建議子目錄（FR-AN-06）
     suggest_root(cx);
     Plan {
         source: Source::None,
@@ -224,7 +224,7 @@ fn has_build(doc: &Value) -> bool {
         .is_some_and(|m| m.values().any(|s| s.get("build").is_some()))
 }
 
-/// 加入範本產生的 App 服務與其依賴的資料庫；回傳平臺提供的變數名稱
+/// Info: (20261219 - Luphia) 加入範本產生的 App 服務與其依賴的資料庫；回傳平臺提供的變數名稱
 fn add_app(cx: &mut Ctx, doc: &mut Value, det: Detected, context: &str) -> Vec<String> {
     cx.findings.extend(det.findings.iter().cloned());
     let Some(services) = doc.get_mut("services").and_then(Value::as_mapping_mut) else {
@@ -238,7 +238,7 @@ fn add_app(cx: &mut Ctx, doc: &mut Value, det: Detected, context: &str) -> Vec<S
     let mut build = Mapping::new();
     build.insert("context".into(), context.into());
     build.insert("dockerfile_inline".into(), det.dockerfile.as_str().into());
-    // FR-AN-09：建置時變數由平臺在建置前提供
+    // Info: (20261219 - Luphia) FR-AN-09：建置時變數由平臺在建置前提供
     if !det.build_args.is_empty() {
         let args: Mapping = det
             .build_args
@@ -249,7 +249,7 @@ fn add_app(cx: &mut Ctx, doc: &mut Value, det: Detected, context: &str) -> Vec<S
     }
     let mut svc = Mapping::new();
     svc.insert("build".into(), Value::Mapping(build));
-    // FR-AN-07：持久化目錄掛具名 volume
+    // Info: (20261219 - Luphia) FR-AN-07：持久化目錄掛具名 volume
     let mut new_vols = Vec::new();
     if !det.persist.is_empty() {
         let mut mounts = Vec::new();
@@ -289,7 +289,7 @@ fn add_app(cx: &mut Ctx, doc: &mut Value, det: Detected, context: &str) -> Vec<S
     provided
 }
 
-/// 儲存庫 compose 的平臺化前處理：移除 `version`、`container_name`，相對路徑掛載改具名 volume
+/// Info: (20261219 - Luphia) 儲存庫 compose 的平臺化前處理：移除 `version`、`container_name`，相對路徑掛載改具名 volume
 fn normalize(cx: &mut Ctx, doc: &mut Value, file: &str, text: &str) {
     let Some(top) = doc.as_mapping_mut() else { return };
     top.remove("version");
@@ -361,7 +361,7 @@ fn normalize(cx: &mut Ctx, doc: &mut Value, file: &str, text: &str) {
     }
 }
 
-/// 服務 `service:` 區塊之後第一個包含 `needle` 的行號
+/// Info: (20261219 - Luphia) 服務 `service:` 區塊之後第一個包含 `needle` 的行號
 pub(crate) fn line_after(text: &str, service: &str, needle: &str) -> Option<u32> {
     let key = format!("{service}:");
     let start = text
@@ -389,7 +389,7 @@ fn volume_name(service: &str, source: &str) -> String {
     }
 }
 
-/// 根目錄沒有可解析的檔案時，找第一層子目錄並建議（FR-AN-06）
+/// Info: (20261219 - Luphia) 根目錄沒有可解析的檔案時，找第一層子目錄並建議（FR-AN-06）
 fn suggest_root(cx: &mut Ctx) {
     const MARKERS: &[&str] = &[
         ".caloud/compose.yml",

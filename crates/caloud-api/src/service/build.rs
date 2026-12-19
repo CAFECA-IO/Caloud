@@ -1,6 +1,6 @@
-//! 建置資源與建置分鐘（FR-CI-06，[ADR 0021](../../../../docs/adr/0021-checks-quota-release.md)）。
+//! Info: (20261219 - Luphia) 建置資源與建置分鐘（FR-CI-06，[ADR 0021](../../../../docs/adr/0021-checks-quota-release.md)）。
 //!
-//! 方案（M8）上線前由後台設定：建置與沙箱的 CPU、記憶體，以及每位用戶每月的建置分鐘（0＝不限）。
+//! Info: (20261219 - Luphia) 方案（M8）上線前由後台設定：建置與沙箱的 CPU、記憶體，以及每位用戶每月的建置分鐘（0＝不限）。
 use crate::error::{ApiError, ApiResult};
 use crate::{AppState, CurrentUser};
 use caloud_core::agent::BuildLimits;
@@ -37,10 +37,10 @@ pub(crate) async fn limits(s: &AppState) -> ApiResult<BuildLimits> {
     })
 }
 
-/// UTC 月初（Unix 秒）
+/// Info: (20261219 - Luphia) UTC 月初（Unix 秒）
 pub fn month_start(t: i64) -> i64 {
     let days = t.div_euclid(86400);
-    // 公民曆：由天數求年月（Howard Hinnant 的演算法）
+    // Info: (20261219 - Luphia) 公民曆：由天數求年月（Howard Hinnant 的演算法）
     let z = days + 719_468;
     let era = z.div_euclid(146_097);
     let doe = z - era * 146_097;
@@ -51,7 +51,7 @@ pub fn month_start(t: i64) -> i64 {
     (days - (d - 1)) * 86400
 }
 
-/// 帳號本月用量（分鐘，無條件進位）
+/// Info: (20261219 - Luphia) 帳號本月用量（分鐘，無條件進位）
 pub async fn minutes(s: &AppState, account: &str) -> ApiResult<i64> {
     let secs: i64 = sqlx::query_scalar("SELECT COALESCE(SUM(secs), 0) FROM build_usage WHERE account = ? AND at >= ?")
         .bind(account)
@@ -61,7 +61,7 @@ pub async fn minutes(s: &AppState, account: &str) -> ApiResult<i64> {
     Ok((secs + 59) / 60)
 }
 
-/// 本月用量已達上限時拒絕（驗證與部署）
+/// Info: (20261219 - Luphia) 本月用量已達上限時拒絕（驗證與部署）
 pub(crate) async fn check_quota(s: &AppState, account: &str) -> ApiResult<()> {
     let limit = settings(s).await?.minutes_monthly;
     if limit > 0 && minutes(s, account).await? >= limit {
@@ -72,7 +72,7 @@ pub(crate) async fn check_quota(s: &AppState, account: &str) -> ApiResult<()> {
     Ok(())
 }
 
-/// agent 回報的用量；`kind` 為 deploy（`id` 為環境）或 verify（`id` 為驗證）。只接受該節點上的對象
+/// Info: (20261219 - Luphia) agent 回報的用量；`kind` 為 deploy（`id` 為環境）或 verify（`id` 為驗證）。只接受該節點上的對象
 pub(crate) async fn record(s: &AppState, node: &str, kind: &str, id: &str, secs: u64) -> ApiResult<()> {
     let secs = secs.min(24 * 3600) as i64;
     let owner: Option<(String, Option<String>)> = match kind {
@@ -117,7 +117,7 @@ pub(crate) async fn record(s: &AppState, node: &str, kind: &str, id: &str, secs:
     Ok(())
 }
 
-/// `GET /api/admin/build-settings`：設定與各用戶本月用量
+/// Info: (20261219 - Luphia) `GET /api/admin/build-settings`：設定與各用戶本月用量
 pub async fn get(s: &AppState, me: &CurrentUser) -> ApiResult<Value> {
     me.require_admin()?;
     let c = settings(s).await?;
@@ -134,7 +134,7 @@ pub async fn get(s: &AppState, me: &CurrentUser) -> ApiResult<Value> {
     }))
 }
 
-/// `PUT /api/admin/build-settings`
+/// Info: (20261219 - Luphia) `PUT /api/admin/build-settings`
 pub async fn set(s: &AppState, me: &CurrentUser, input: Settings) -> ApiResult<Value> {
     me.require_admin()?;
     if !(1..=16).contains(&input.cpus) || !(1024..=32768).contains(&input.memory_mb) || input.minutes_monthly < 0 {
@@ -168,9 +168,9 @@ pub async fn set(s: &AppState, me: &CurrentUser, input: Settings) -> ApiResult<V
 mod tests {
     #[test]
     fn month_start_utc() {
-        // 2026-11-26 03:00:00 UTC → 2026-11-01
+        // Info: (20261219 - Luphia) 2026-11-26 03:00:00 UTC → 2026-11-01
         assert_eq!(super::month_start(1_795_662_000), 1_793_491_200);
-        // 2024-02-29 → 2024-02-01；月初當天不變
+        // Info: (20261219 - Luphia) 2024-02-29 → 2024-02-01；月初當天不變
         assert_eq!(super::month_start(1_709_164_800), 1_706_745_600);
         assert_eq!(super::month_start(1_706_745_600), 1_706_745_600);
     }
