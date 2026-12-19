@@ -906,12 +906,21 @@ function projectState() {
   };
 }
 
-/** Info: (20261219 - Luphia) 頁首：麵包屑、標題、圖示工具列、分頁（輪詢時重畫，ADR 0029） */
+// Info: (20261219 - Luphia) FR-APP-19：比較產生的原始標記，避免瀏覽器序列化差異導致輪詢時重建節點。
+const renderedHtml = new WeakMap();
+function setChangedHtml(el, html) {
+  if (renderedHtml.get(el) === html) return;
+  el.innerHTML = html;
+  renderedHtml.set(el, html);
+}
+
+/** Info: (20261219 - Luphia) FR-APP-19：頁首和分頁僅在顯示內容改變時更新（ADR 0029）。 */
 function drawHead(id) {
   const head = $("#pj-head"); if (!head) return;
   const s = projectState();
   const { p, c, d } = s;
-  document.title = `${p.name} · 專案 · Caloud`;
+  const pageTitle = `${p.name} · 專案 · Caloud`;
+  if (document.title !== pageTitle) document.title = pageTitle;
   const statusText = s.resuming ? "恢復中" : s.paused ? "已暫停" : s.deploying ? "部署中" : s.live ? "運作中" : d?.error ? "部署失敗" : "尚未上線";
   const btn = ({ act, ic, label, tip, off, href, tone = "" }) => {
     const cls = `c-toolbar__btn${tone ? ` c-toolbar__btn--${tone}` : ""}`;
@@ -949,7 +958,7 @@ function drawHead(id) {
     : s.waiting ? `${short(s.waiting.commit)} 已通過驗證、尚未部署。`
     : s.failedNext ? `${short(s.next)} 驗證未通過，沒有部署${isAdmin() ? "；Admin 可強制部署" : ""}。`
     : s.live && s.upToDate ? "線上已是分支最新版本。" : "";
-  head.innerHTML = `<div class="c-page-header__text">
+  setChangedHtml(head, `<div class="c-page-header__text">
       <nav class="c-breadcrumb" aria-label="位置"><a href="#projects">專案</a> / ${esc(p.name)}</nav>
       <h1 class="c-page-header__title">${esc(p.name)}</h1>
       <p class="c-page-header__desc">${esc(`${repoShort(p.repo_url)} · ${p.git_ref || p.branch || "預設分支"}${p.root ? ` · 根目錄 ${p.root}/` : ""}${p.installation_id ? " · GitHub App" : ""} · ${statusText}`)}</p></div>
@@ -957,10 +966,10 @@ function drawHead(id) {
       <span class="c-toolbar__divider" aria-hidden="true"></span>
       <div class="c-toolbar__risk" role="group" aria-label="高風險操作（需確認）">${risk.join("")}</div>
       ${adminTools.length ? `<div class="c-toolbar__admin" role="group" aria-label="Admin 專用操作">${adminTools.join("")}</div>` : ""}</div>
-      <p class="c-toolbar__reason" role="status">${esc(reason)}</p></div>`;
+      <p class="c-toolbar__reason" role="status">${esc(reason)}</p></div>`);
   const missing = missingVars(pj.vars).length;
   const tab = projectTab();
-  $("#pj-tabs").innerHTML = PROJECT_TABS.map(([k, label]) => `<a class="c-tabs__item" href="#projects/${esc(id)}${k ? `/${k}` : ""}" ${k === tab ? 'aria-current="page"' : ""}>${label}${k === "vars" && missing ? `<span class="c-badge c-badge--warning c-tabs__count">${missing} 未設定</span>` : ""}</a>`).join("");
+  setChangedHtml($("#pj-tabs"), PROJECT_TABS.map(([k, label]) => `<a class="c-tabs__item" href="#projects/${esc(id)}${k ? `/${k}` : ""}" ${k === tab ? 'aria-current="page"' : ""}>${label}${k === "vars" && missing ? `<span class="c-badge c-badge--warning c-tabs__count">${missing} 未設定</span>` : ""}</a>`).join(""));
 }
 
 /** Info: (20261219 - Luphia) 解析中、解析失敗：每個分頁都顯示 */
@@ -971,7 +980,7 @@ function drawGlobal() {
   if (isAdmin() && p.owner !== state.me.account) out.push(`<div class="c-admin-zone"><div class="c-admin-zone__title">${icon("shield")}<span>你以 Admin 身分檢視 ${esc(userName(p.owner))} 的專案</span></div><span class="u-small u-muted">你的操作會以你的帳戶寫入稽核紀錄。</span></div>`);
   if (p.status === "analyzing") out.push(banner("", "loader", "正在取得並解析儲存庫", "通常在一分鐘內完成，這頁會自動更新。"));
   if (p.status === "error") out.push(banner("danger", "alert", "解析失敗", esc(p.error)));
-  $("#pj-global").innerHTML = out.join("");
+  setChangedHtml($("#pj-global"), out.join(""));
   $("#pj-global").classList.toggle("u-hidden", !out.length);
 }
 
@@ -1024,7 +1033,8 @@ function exitReason(c) {
 function mountLogView(root, opts) {
   const st = { cur: opts.focus || "all", q: "", level: "all", range: "tail", live: true, wrap: true, time: true, tail: 1000,
     data: { containers: [], lines: [] }, deploy: null, open: new Set(), hit: 0, stick: true, fresh: 0, loading: true, error: "", at: null };
-  let timer = null;
+  let timer = null, request = 0, stopped = false;
+  const alive = () => !stopped && root.isConnected && (!opts.alive || opts.alive());
   const services = () => st.data.containers.map((c) => c.service).filter((s, i, a) => a.indexOf(s) === i);
   const svcClass = (s) => `c-logview__svc--${(services().indexOf(s) % 6) + 1}`;
   const errorsOf = (s) => st.data.lines.filter((l) => l.service === s && l.p.level === "error").length;
@@ -1046,37 +1056,95 @@ function mountLogView(root, opts) {
   };
   const sinceParam = () => (st.range === "tail" ? null : Math.floor(Date.now() / 1000) - Number(st.range));
 
+  // Info: (20261219 - Luphia) FR-APP-19：閱讀時保留目前的行，另外緩存新資料，避免 5,000 行上限擠掉閱讀位置。
+  let pending = [];
+  // Info: (20261219 - Luphia) FR-APP-19：since 只精確到秒。以原始行計算重疊，避免收合的堆疊追蹤再次出現。
+  let lastAt = null, overlap = new Map();
+  function recordBatch(lines) {
+    const at = lines.at(-1)?.at;
+    if (at == null) return;
+    if (lastAt == null || Math.floor(at / 1000) > Math.floor(lastAt / 1000)) overlap.clear();
+    lastAt = Math.max(lastAt ?? at, at);
+    for (const line of lines) {
+      if (line.at < Math.floor(lastAt / 1000) * 1000) continue;
+      const key = keyOf(line);
+      overlap.set(key, (overlap.get(key) || 0) + 1);
+    }
+  }
+
+  function follow() {
+    st.stick = true;
+    st.fresh = 0;
+    if (pending.length) {
+      st.data.lines = st.data.lines.concat(pending).slice(-5000);
+      pending = [];
+    }
+  }
+
   async function fetchAll() {
-    st.loading = true; draw();
+    const ticket = ++request;
+    clearTimeout(timer);
+    st.loading = true;
+    if (!root.firstChild) draw();
+    else updateStatus();
     try {
       const r = await opts.load({ service: null, tail: st.tail, since: sinceParam() });
+      if (!alive() || ticket !== request) return;
+      pending = []; lastAt = null; overlap.clear(); recordBatch(r.lines);
       st.data = { containers: r.containers, lines: prepare(r.lines), truncated: r.truncated };
-      st.error = ""; st.at = new Date(); st.stick = true; st.fresh = 0;
-    } catch (err) { st.error = err.message; }
-    st.loading = false; draw(); schedule();
-  }
-  async function poll() {
-    if (opts.alive && !opts.alive()) return;
-    if (!st.live || st.cur === "__deploy") return schedule();
-    const lastAt = st.data.lines.length ? st.data.lines[st.data.lines.length - 1].at : null;
-    try {
-      const r = await opts.load({ service: null, tail: st.tail, since: lastAt ? Math.floor(lastAt / 1000) : sinceParam() });
-      if (opts.alive && !opts.alive()) return;
-      const seen = new Set(st.data.lines.slice(-2000).map((l) => l.key));
-      const add = r.lines.filter((l) => !seen.has(keyOf(l)) && (!lastAt || l.at >= lastAt - 1000));
-      st.data.containers = r.containers;
-      if (add.length) {
-        const rows = prepare(add);
-        st.data.lines = st.data.lines.concat(rows).slice(-5000);
-        const shown = rows.filter((l) => visible(l)).length;
-        if (!st.stick) st.fresh += shown;
-      }
-      st.error = ""; st.at = new Date();
-      draw(true);
-    } catch (err) { st.error = err.message; draw(true); }
+      st.error = ""; st.at = new Date(); st.stick = !st.q.trim(); st.fresh = 0;
+    } catch (err) {
+      if (!alive() || ticket !== request) return;
+      st.error = err.message;
+    }
+    st.loading = false; draw();
+    if (st.q.trim()) updateHits(true);
     schedule();
   }
-  function schedule() { clearTimeout(timer); if (st.live && (!opts.alive || opts.alive())) timer = setTimeout(poll, 3000); }
+
+  async function poll() {
+    if (!alive() || !st.live || st.cur === "__deploy" || st.loading) return;
+    const ticket = ++request;
+    try {
+      const r = await opts.load({ service: null, tail: st.tail, since: lastAt ? Math.floor(lastAt / 1000) : sinceParam() });
+      if (!alive() || ticket !== request) return;
+      const seen = new Map(overlap);
+      const add = r.lines.filter((l) => {
+        if (lastAt != null && l.at < Math.floor(lastAt / 1000) * 1000) return false;
+        const key = keyOf(l), count = seen.get(key);
+        if (!count) return true;
+        seen.set(key, count - 1);
+        return false;
+      });
+      recordBatch(add);
+      const rows = prepare(add);
+      const selection = window.getSelection();
+      if (selection && !selection.isCollapsed && selection.containsNode(scroller(), true)) st.stick = false;
+      const changed = JSON.stringify(r.containers) !== JSON.stringify(st.data.containers);
+      st.data.containers = r.containers;
+      if (rows.length) {
+        if (st.stick) st.data.lines = st.data.lines.concat(rows).slice(-5000);
+        else {
+          pending = pending.concat(rows).slice(-5000);
+          st.fresh += rows.filter(visible).length;
+        }
+      }
+      const now = new Date();
+      const refresh = changed || (rows.length && st.stick) || st.error || st.at?.getMinutes() !== now.getMinutes();
+      st.error = ""; st.at = now;
+      if (refresh) draw(true);
+      else updateStatus();
+    } catch (err) {
+      if (!alive() || ticket !== request) return;
+      st.error = err.message;
+      updateStatus();
+    }
+    schedule();
+  }
+  function schedule() {
+    clearTimeout(timer);
+    if (alive() && st.live && st.cur !== "__deploy") timer = setTimeout(poll, 3000);
+  }
 
   const visible = (l) => (st.cur === "all" || l.service === st.cur) && (st.level === "all" || (st.level === "error" ? l.p.level === "error" : l.p.level === "error" || l.p.level === "warn"));
 
@@ -1088,42 +1156,69 @@ function mountLogView(root, opts) {
     return out + esc(text.slice(i));
   };
 
-  function rowsHtml() {
+  const timestamp = new Intl.DateTimeFormat("zh-TW", { dateStyle: "short", timeStyle: "medium", hour12: false });
+  const scroller = () => $(".c-logview__scroll", root);
+  let rendered = [], multiDay = false;
+  function rowsHtml(lines, start = 0) {
     const q = st.q.trim().toLowerCase();
     if (st.cur === "__deploy") {
       if (!st.deploy) return `<p class="c-logview__empty">載入中…</p>`;
       if (!st.deploy.length) return `<p class="c-logview__empty">還沒有部署輸出。</p>`;
       return st.deploy.map((l) => { const p = parseLogLine(l.line); return `<div class="c-logview__line${p.level === "error" ? " c-logview__line--error" : ""}"><span class="c-logview__svc">${esc(l.stage)}</span><span class="c-logview__msg">${mark(l.line, q)}</span></div>`; }).join("");
     }
-    const lines = st.data.lines.filter(visible);
     if (!lines.length) return `<p class="c-logview__empty">${st.loading ? "載入中…" : st.error ? esc(st.error) : st.level !== "all" ? "沒有符合篩選的 log。" : "還沒有 log。"}</p>`;
-    const multiDay = new Date(lines[0].at).toDateString() !== new Date(lines[lines.length - 1].at).toDateString();
-    // Info: (20261219 - Luphia) 容器重新啟動：在這次啟動後的第一行前插入分隔線
+    // Info: (20261219 - Luphia) FR-APP-19：同一次重啟只在第一筆對應的 log 前標記。
     const restarts = {};
     for (const c of st.data.containers) if (c.restarts > 0 && c.started_at && (st.cur === "all" || st.cur === c.service)) restarts[c.service] = c;
     const merged = st.cur === "all";
     const out = [];
-    if (st.data.truncated && st.tail < 5000) out.push(`<button class="c-logview__more" type="button" data-lv="more">載入更早的 log</button>`);
-    for (const l of lines) {
+    if (!start && st.data.truncated && st.tail < 5000) out.push(`<button class="c-logview__more" type="button" data-lv="more">載入更早的 log</button>`);
+    for (let i = 0; i < lines.length; i++) {
+      const l = lines[i];
       const rc = restarts[l.service];
       if (rc && l.at >= rc.started_at) {
-        out.push(`<div class="c-logview__restart" role="separator">${esc(logTime(rc.started_at, multiDay))} · ${merged ? `${esc(rc.service)} ` : ""}容器重新啟動（第 ${rc.restarts} 次）</div>`);
+        if (i >= start) out.push(`<div class="c-logview__restart" role="separator">${esc(logTime(rc.started_at, multiDay))} · ${merged ? `${esc(rc.service)} ` : ""}容器重新啟動（第 ${rc.restarts} 次）</div>`);
         delete restarts[l.service];
       }
+      if (i < start) continue;
       const lv = l.p.level;
       const fields = l.p.fields.map(([k, v]) => `<span class="c-logview__key">${esc(k)}=</span><span class="c-logview__val">${mark(v, q)}</span>`).join("");
       const open = st.open.has(l.key);
       const stack = l.stack.length ? `<button class="c-logview__stack-toggle" type="button" data-lv="stack" data-key="${esc(l.key)}" aria-expanded="${open}">${open ? "▾ 收合堆疊追蹤" : `▸ 展開堆疊追蹤（${l.stack.length} 行）`}</button>${open ? `<span class="c-logview__stack">${mark(l.stack.join("\n"), q)}</span>` : ""}` : "";
-      out.push(`<div class="c-logview__line${lv === "error" ? " c-logview__line--error" : ""}"><span class="c-logview__time" title="${esc(new Date(l.at).toLocaleString("zh-TW", { hour12: false }))}">${esc(logTime(l.at, multiDay))}</span>${merged ? `<span class="c-logview__svc ${svcClass(l.service)}">${esc(l.service)}</span>` : ""}<span class="c-logview__level${lv === "error" ? " c-logview__level--error" : lv === "warn" ? " c-logview__level--warn" : ""}">${lv === "error" ? "ERROR" : lv === "warn" ? "WARN" : lv}</span><span class="c-logview__msg">${mark(l.p.msg, q)}${fields}${stack}</span></div>`);
+      out.push(`<div class="c-logview__line${lv === "error" ? " c-logview__line--error" : ""}"><span class="c-logview__time" title="${esc(timestamp.format(l.at))}">${esc(logTime(l.at, multiDay))}</span>${merged ? `<span class="c-logview__svc ${svcClass(l.service)}">${esc(l.service)}</span>` : ""}<span class="c-logview__level${lv === "error" ? " c-logview__level--error" : lv === "warn" ? " c-logview__level--warn" : ""}">${lv === "error" ? "ERROR" : lv === "warn" ? "WARN" : lv}</span><span class="c-logview__msg">${mark(l.p.msg, q)}${fields}${stack}</span></div>`);
     }
     return out.join("");
+  }
+
+  // Info: (20261219 - Luphia) FR-APP-19：輪詢重用重疊區間的 DOM，只有移出視窗的行才移除。
+  function renderLines(lines, incremental, jump = false) {
+    const sc = scroller();
+    const dates = st.cur !== "__deploy" && lines.length > 0 && new Date(lines[0].at).toDateString() !== new Date(lines.at(-1).at).toDateString();
+    if (incremental && (!st.stick || st.cur === "__deploy")) return;
+    if (incremental && lines.length && lines.length === rendered.length && lines[0] === rendered[0] && lines.at(-1) === rendered.at(-1)) return;
+    const drop = incremental && dates === multiDay && lines.length ? rendered.indexOf(lines[0]) : -1;
+    multiDay = dates;
+    if (drop < 0) {
+      const html = rowsHtml(lines);
+      if (!incremental || lines.length || sc.innerHTML !== html) sc.innerHTML = html;
+    } else {
+      for (let i = 0; i < drop; i++) {
+        const first = $(".c-logview__line", sc);
+        if (first.previousElementSibling?.classList.contains("c-logview__restart")) first.previousElementSibling.remove();
+        first.remove();
+      }
+      sc.insertAdjacentHTML("beforeend", rowsHtml(lines, rendered.length - drop));
+    }
+    rendered = lines;
+    if (st.stick) sc.scrollTop = sc.scrollHeight;
+    updateHits(jump);
   }
 
   function itemsHtml() {
     const all = st.data.lines.filter((l) => l.p.level === "error").length;
     const bad = st.data.containers.filter((c) => c.state !== "running").length;
     const item = (id, name, sub, dot, count, warn) => `<button class="c-logview__item${st.cur === id ? " is-active" : ""}" type="button" data-lv="pick" data-svc="${esc(id)}" ${st.cur === id ? 'aria-current="true"' : ""}><span class="c-logview__dot${dot ? ` c-logview__dot--${dot}` : ""}" aria-hidden="true"></span><span class="c-logview__text"><span class="c-logview__name">${esc(name)}</span><span class="c-logview__sub${warn ? " c-logview__sub--warning" : ""}">${esc(sub)}</span></span>${count ? `<span class="c-logview__count" title="已載入的 log 中有 ${count} 個錯誤">${count}</span>` : ""}</button>`;
-    const rows = [item("all", "全部容器", "依時間合併，依容器上色", "muted", all)];
+    const rows = [item("all", "全部容器", "依時間排序", bad ? "warning" : "", all)];
     for (const s of services()) {
       const cs = contOf(s), c = cs[0];
       const restarting = cs.some((x) => x.state === "restarting"), down = cs.every((x) => x.state !== "running");
@@ -1142,50 +1237,105 @@ function mountLogView(root, opts) {
     return `<div class="c-logview__alert" role="status">${icon("alert")}<span class="l-spacer"><strong>${what}</strong>${why}</span>${opts.settingsHref && (c.oom_killed || c.exit_code === 137) ? `<a class="c-btn c-btn--sm" href="${opts.settingsHref}">調整資源上限</a>` : ""}</div>`;
   }
 
-  function draw(keepScroll) {
-    const scroller = $(".c-logview__scroll", root);
-    const prevTop = scroller ? scroller.scrollTop : 0;
-    const items = itemsHtml();
+  function updateStatus() {
+    const deploy = st.cur === "__deploy";
+    const status = deploy ? "" : st.loading ? "載入中…" : !st.live ? "已暫停" : st.error ? "同步失敗，將自動重試" : st.stick ? "跟隨最新" : "閱讀中";
+    const at = !deploy && st.at && st.stick && st.live ? st.at.toLocaleTimeString("zh-TW", { hour12: false }) : "";
+    const foot = $(".c-logview__foot", root);
+    const count = deploy ? (st.deploy || []).length : rendered.length;
+    setChangedHtml(foot.firstElementChild, `${count.toLocaleString()} 行${!deploy && st.level !== "all" ? "（已篩選）" : ""}`);
+    const detail = st.error && !deploy ? st.error : at;
+    setChangedHtml(foot.lastElementChild, esc([status, detail].filter(Boolean).join(" · ")));
+    const bottom = $("[data-lv=bottom]", root);
+    if (bottom.hidden !== (deploy || st.stick)) bottom.hidden = deploy || st.stick;
+    setChangedHtml(bottom, `↓ ${st.fresh ? `${st.fresh.toLocaleString()} 行新紀錄 · ` : ""}回到最新`);
+  }
+
+  function draw(incremental = false) {
+    const items = opts.drawer ? null : itemsHtml();
     const cur = st.cur, c = contOf(cur)[0];
     const title = cur === "all" ? "全部容器" : cur === "__deploy" ? "最近一次部署輸出" : cur;
     const bad = st.data.containers.filter((x) => x.state !== "running").length;
     const pill = cur === "all" ? (!st.data.containers.length ? "" : bad ? tag("alert", "warning", `${bad} 個異常`) : statusPill("app", "running"))
       : cur === "__deploy" || !c ? "" : c.state === "running" ? statusPill("app", "running") : c.state === "restarting" ? tag("refresh", "warning", "重啟中") : tag("stop", "", "已停止");
-    const meta = cur === "all" ? `${st.data.containers.length} 個容器` : c ? `${c.name}${c.started_at ? ` · 啟動於 ${relTimeText(Math.floor(c.started_at / 1000))}` : ""}` : "";
+    const meta = cur === "all" ? (bad ? `${bad} 個異常` : `${st.data.containers.length} 個運作中`) : c ? `${c.name}${c.started_at ? ` · 啟動於 ${relTimeText(Math.floor(c.started_at / 1000))}` : ""}` : "";
     const lines = cur === "__deploy" ? (st.deploy || []) : st.data.lines.filter(visible);
     const lvCount = (f) => (cur === "__deploy" ? 0 : st.data.lines.filter((l) => (cur === "all" || l.service === cur) && f(l.p.level)).length);
     const nWarn = lvCount((v) => v === "warn" || v === "error"), nErr = lvCount((v) => v === "error");
-    const tabs = opts.drawer ? `<div class="c-logview__tabs" role="group" aria-label="容器">${["all", ...services(), ...(opts.deployLog ? ["__deploy"] : [])].map((s) => { if (s === "__deploy") return `<button class="c-logview__tab${st.cur === s ? " is-active" : ""}" type="button" data-lv="pick" data-svc="__deploy" aria-pressed="${st.cur === s}"><span class="c-logview__name">部署輸出</span></button>`; const n = s === "all" ? st.data.lines.filter((l) => l.p.level === "error").length : errorsOf(s); const cc = contOf(s)[0]; const dot = s === "all" ? "muted" : cc?.state === "restarting" || cc?.restarts ? "warning" : cc?.state !== "running" ? "danger" : ""; return `<button class="c-logview__tab${st.cur === s ? " is-active" : ""}" type="button" data-lv="pick" data-svc="${esc(s)}" aria-pressed="${st.cur === s}"><span class="c-logview__dot${dot ? ` c-logview__dot--${dot}` : ""}" aria-hidden="true"></span><span class="c-logview__name">${s === "all" ? "全部" : esc(s)}</span>${n ? `<span class="c-logview__count">${n}</span>` : ""}</button>`; }).join("")}</div>` : "";
-    root.className = `c-logview${opts.drawer ? " c-logview--drawer" : ""}${st.wrap ? "" : " is-nowrap"}${st.time ? "" : " is-notime"}`;
-    root.innerHTML = `${opts.drawer ? "" : `<aside class="c-logview__list" aria-label="容器"><div class="c-logview__list-head">${items.head}</div><div class="c-logview__items">${items.rows}</div>
+    const tabs = opts.drawer ? ["all", ...services(), ...(opts.deployLog ? ["__deploy"] : [])].map((s) => { if (s === "__deploy") return `<button class="c-logview__tab${st.cur === s ? " is-active" : ""}" type="button" data-lv="pick" data-svc="__deploy" aria-pressed="${st.cur === s}"><span class="c-logview__name">部署輸出</span></button>`; const n = s === "all" ? st.data.lines.filter((l) => l.p.level === "error").length : errorsOf(s); const cc = contOf(s)[0]; const dot = s === "all" ? "muted" : cc?.state === "restarting" || cc?.restarts ? "warning" : cc?.state !== "running" ? "danger" : ""; return `<button class="c-logview__tab${st.cur === s ? " is-active" : ""}" type="button" data-lv="pick" data-svc="${esc(s)}" aria-pressed="${st.cur === s}"><span class="c-logview__dot${dot ? ` c-logview__dot--${dot}` : ""}" aria-hidden="true"></span><span class="c-logview__name">${s === "all" ? "全部" : esc(s)}</span>${n ? `<span class="c-logview__count">${n}</span>` : ""}</button>`; }).join("") : "";
+    const options = ["all", ...services(), ...(opts.deployLog ? ["__deploy"] : [])].map((s) => `<option value="${esc(s)}" ${s === cur ? "selected" : ""}>${s === "all" ? "全部容器" : s === "__deploy" ? "最近一次部署輸出" : `${esc(s)}${errorsOf(s) ? ` · ${errorsOf(s)} 個錯誤` : ""}`}</option>`).join("");
+    if (!root.firstChild || root.dataset.mode !== (cur === "__deploy" ? "deploy" : "logs")) {
+      root.dataset.mode = cur === "__deploy" ? "deploy" : "logs";
+      root.className = `c-logview${opts.drawer ? " c-logview--drawer" : ""}`;
+      root.innerHTML = `${opts.drawer ? "" : `<aside class="c-logview__list" aria-label="容器"><div class="c-logview__list-head"></div><div class="c-logview__items"></div>
         ${opts.deployLog ? `<div class="c-logview__items"><button class="c-logview__item${cur === "__deploy" ? " is-active" : ""}" type="button" data-lv="pick" data-svc="__deploy">${icon("inbox")}<span class="c-logview__text"><span class="c-logview__sub">最近一次部署輸出</span></span></button></div>` : ""}</aside>`}
       <section class="c-logview__main" aria-label="log">
         <div class="c-logview__head">
-          ${tabs}
-          <label class="c-field c-logview__select"><span class="c-field__label">容器</span><select class="c-select u-mono" data-lv="select">${["all", ...services(), ...(opts.deployLog ? ["__deploy"] : [])].map((s) => `<option value="${esc(s)}" ${s === cur ? "selected" : ""}>${s === "all" ? "全部容器" : s === "__deploy" ? "最近一次部署輸出" : `${esc(s)}${errorsOf(s) ? ` · ${errorsOf(s)} 個錯誤` : ""}`}</option>`).join("")}</select></label>
-          <div class="c-logview__row"><h2 class="c-logview__title">${esc(title)}</h2>${pill}<span class="c-logview__meta">${esc(meta)}</span><span class="l-spacer"></span>
-            ${cur === "__deploy" ? "" : `<button class="c-btn c-btn--sm c-logview__live${st.live ? " is-active" : ""}" type="button" data-lv="live" aria-pressed="${st.live}">${st.live ? "即時" : "已暫停"}</button>`}
-            <button class="c-btn c-btn--sm" type="button" data-lv="copy">${icon("copy")}<span>複製</span></button>
-            <button class="c-btn c-btn--sm" type="button" data-lv="download">${icon("download")}<span>下載</span></button></div>
+          ${opts.drawer ? `<div class="c-logview__tabs" role="group" aria-label="容器"></div>` : ""}
+          <label class="c-field c-logview__select"><span class="c-field__label">容器</span><select class="c-select u-mono" data-lv="select"></select></label>
+          <div class="c-logview__row"><h2 class="c-logview__title"></h2><span data-lv="pill"></span><span class="c-logview__meta"></span><span class="l-spacer"></span>
+            ${cur === "__deploy" ? "" : `<button class="c-btn c-btn--sm c-logview__live" type="button" data-lv="live"></button>`}
+            <button class="c-btn c-btn--sm" type="button" aria-label="複製" title="複製" data-lv="copy">${icon("copy")}<span>複製</span></button>
+            <button class="c-btn c-btn--sm" type="button" aria-label="下載" title="下載" data-lv="download">${icon("download")}<span>下載</span></button></div>
           <div class="c-logview__row">
             <label class="c-logview__search">${icon("search")}<input class="c-input" type="search" data-lv="q" placeholder="搜尋 log" aria-label="搜尋 log" value="${esc(st.q)}" autocomplete="off" spellcheck="false"><span class="c-logview__hits"><span data-lv="hits"></span><button class="c-btn c-btn--ghost" type="button" data-lv="prev" aria-label="上一筆">▲</button><button class="c-btn c-btn--ghost" type="button" data-lv="next" aria-label="下一筆">▼</button></span></label>
             ${cur === "__deploy" ? "" : `<div class="c-segmented" role="group" aria-label="等級">${[["all", "全部", ""], ["warn", "警告以上", nWarn], ["error", "錯誤", nErr]].map(([k, l, n]) => `<button class="c-segmented__item${st.level === k ? " is-active" : ""}" type="button" data-lv="level" data-v="${k}" aria-pressed="${st.level === k}">${l}${n !== "" ? ` <span class="u-small">${n}</span>` : ""}</button>`).join("")}</div>
-            <select class="c-select" data-lv="range" aria-label="時間範圍">${[["tail", "最近 1,000 行"], ["900", "最近 15 分鐘"], ["3600", "最近 1 小時"], ["86400", "最近 24 小時"]].map(([v, l]) => `<option value="${v}" ${st.range === v ? "selected" : ""}>${l}</option>`).join("")}</select>`}
+            <select class="c-select" data-lv="range" aria-label="時間範圍">${[["tail", `最近 ${st.tail.toLocaleString()} 行`], ["900", "最近 15 分鐘"], ["3600", "最近 1 小時"], ["86400", "最近 24 小時"]].map(([v, l]) => `<option value="${v}" ${st.range === v ? "selected" : ""}>${l}</option>`).join("")}</select>`}
             <span class="l-spacer"></span>
             <button class="c-btn c-btn--sm c-logview__toggle${st.wrap ? " is-active" : ""}" type="button" data-lv="wrap" aria-pressed="${st.wrap}">換行</button>
             <button class="c-btn c-btn--sm c-logview__toggle${st.time ? " is-active" : ""}" type="button" data-lv="time" aria-pressed="${st.time}">時間</button>
           </div>
         </div>
-        ${alertHtml()}
-        <div class="c-logview__body"><div class="c-logview__scroll" role="log" aria-label="log 內容" tabindex="0">${rowsHtml()}</div>
-          ${st.fresh && !st.stick ? `<button class="c-btn c-btn--primary c-logview__new" type="button" data-lv="bottom">↓ ${st.fresh} 行新 log，回到最新</button>` : ""}</div>
-        <div class="c-logview__foot"><span>${st.error && st.data.lines.length ? `${esc(st.error)} · ` : ""}顯示 ${lines.length} 行${st.level !== "all" ? "（已篩選）" : ""}${cur === "__deploy" ? "" : ` · ${({ tail: `最近 ${st.tail.toLocaleString()} 行`, 900: "最近 15 分鐘", 3600: "最近 1 小時", 86400: "最近 24 小時" })[st.range]}`}</span>
-          <span>${cur === "__deploy" ? "" : st.live ? `即時更新中${st.at ? ` · ${st.at.toLocaleTimeString("zh-TW", { hour12: false })}` : ""}` : "已暫停"}</span></div>
+        <div data-lv="alert"></div>
+        <div class="c-logview__body"><div class="c-logview__scroll" role="log" aria-label="log 內容" tabindex="0" aria-live="off"></div></div>
+        <div class="c-logview__foot"><span></span>
+          <button class="c-btn c-btn--sm c-btn--primary c-logview__new" type="button" data-lv="bottom" hidden></button>
+          <span></span></div>
       </section>`;
-    const sc = $(".c-logview__scroll", root);
-    sc.addEventListener("scroll", () => { const atBottom = sc.scrollHeight - sc.scrollTop - sc.clientHeight < 24; if (atBottom !== st.stick) { st.stick = atBottom; if (atBottom && st.fresh) { st.fresh = 0; draw(true); } } });
-    if (st.stick) sc.scrollTop = sc.scrollHeight; else if (keepScroll) sc.scrollTop = prevTop;
-    updateHits(false);
+      scroller().addEventListener("scroll", () => {
+        const sc = scroller();
+        const atBottom = sc.scrollHeight - sc.scrollTop - sc.clientHeight < 4;
+        if (!atBottom && st.stick) { st.stick = false; updateStatus(); }
+        else if (atBottom && !st.stick && !st.q.trim() && window.getSelection()?.isCollapsed) {
+          follow(); draw(true);
+        }
+      });
+    }
+    root.classList.toggle("is-nowrap", !st.wrap);
+    root.classList.toggle("is-notime", !st.time);
+    const set = (selector, html) => setChangedHtml($(selector, root), html);
+    const focused = root.contains(document.activeElement) ? document.activeElement : null;
+    if (opts.drawer) set(".c-logview__tabs", tabs);
+    else {
+      set(".c-logview__list-head", items.head);
+      set(".c-logview__items", items.rows);
+    }
+    if (focused?.dataset.lv === "pick" && !focused.isConnected) {
+      $$("[data-lv=pick]", root).find((b) => b.dataset.svc === focused.dataset.svc)?.focus({ preventScroll: true });
+    }
+    set("[data-lv=select]", options);
+    const range = $("[data-lv=range]", root);
+    if (range) setChangedHtml(range.options[0], `最近 ${st.tail.toLocaleString()} 行`);
+    set(".c-logview__title", esc(title));
+    set("[data-lv=pill]", pill);
+    set(".c-logview__meta", esc(meta));
+    set("[data-lv=alert]", alertHtml());
+    for (const b of $$("[data-lv=pick][data-svc=__deploy]", root)) b.classList.toggle("is-active", cur === "__deploy");
+    for (const b of $$("[data-lv=level]", root)) {
+      const active = b.dataset.v === st.level;
+      b.classList.toggle("is-active", active);
+      if (b.ariaPressed !== String(active)) b.setAttribute("aria-pressed", String(active));
+      if (b.dataset.v !== "all") setChangedHtml($("span", b), String(b.dataset.v === "warn" ? nWarn : nErr));
+    }
+    for (const key of ["live", "wrap", "time"]) {
+      const b = $(`[data-lv=${key}]`, root);
+      if (!b) continue;
+      b.classList.toggle("is-active", st[key]);
+      if (key !== "live" && b.ariaPressed !== String(st[key])) b.setAttribute("aria-pressed", String(st[key]));
+      if (key === "live") setChangedHtml(b, st.live ? "暫停更新" : "繼續更新");
+    }
+    renderLines(lines, incremental);
+    updateStatus();
   }
 
   function updateHits(jump) {
@@ -1193,7 +1343,13 @@ function mountLogView(root, opts) {
     const hits = $("[data-lv=hits]", root);
     if (hits) hits.textContent = st.q.trim() ? `${marks.length ? Math.min(st.hit + 1, marks.length) : 0} / ${marks.length}` : "";
     marks.forEach((m, i) => m.classList.toggle("is-current", i === st.hit));
-    if (jump && marks[st.hit]) { st.stick = false; marks[st.hit].scrollIntoView({ block: "center" }); }
+    if (jump && marks[st.hit]) {
+      st.stick = false;
+      const sc = scroller(), box = sc.getBoundingClientRect(), hit = marks[st.hit].getBoundingClientRect();
+      sc.scrollTop += hit.top - box.top - (box.height - hit.height) / 2;
+      if (hit.left < box.left || hit.right > box.right) sc.scrollLeft += hit.left - box.left - box.width / 2;
+      updateStatus();
+    }
   }
 
   function text() {
@@ -1202,15 +1358,34 @@ function mountLogView(root, opts) {
   }
 
   root.addEventListener("click", async (e) => {
-    const b = e.target.closest("[data-lv]"); if (!b || b.tagName === "INPUT" || b.tagName === "SELECT") return;
+    const b = e.target.closest("button[data-lv]"); if (!b) return;
     const a = b.dataset.lv;
     if (a === "pick") return pick(b.dataset.svc);
-    if (a === "level") { st.level = b.dataset.v; st.stick = true; }
+    if (a === "level") { st.level = b.dataset.v; follow(); st.hit = 0; }
     else if (a === "wrap") st.wrap = !st.wrap;
     else if (a === "time") st.time = !st.time;
-    else if (a === "live") { st.live = !st.live; if (st.live) { st.stick = true; st.fresh = 0; poll(); } else clearTimeout(timer); }
-    else if (a === "bottom") { st.stick = true; st.fresh = 0; }
-    else if (a === "stack") { const k = b.dataset.key; st.open.has(k) ? st.open.delete(k) : st.open.add(k); return draw(true); }
+    else if (a === "live") {
+      st.live = !st.live;
+      clearTimeout(timer);
+      if (st.live) poll();
+      else if (!st.loading) request++;
+      return draw(true);
+    }
+    else if (a === "bottom") {
+      follow(); draw(true);
+      scroller().scrollTop = scroller().scrollHeight;
+      scroller().focus({ preventScroll: true });
+      return;
+    }
+    else if (a === "stack") {
+      const k = b.dataset.key;
+      st.open.has(k) ? st.open.delete(k) : st.open.add(k);
+      const index = $$("[data-lv=stack]", root).indexOf(b);
+      st.stick = false;
+      draw();
+      $$("[data-lv=stack]", root)[index]?.focus({ preventScroll: true });
+      return;
+    }
     else if (a === "more") { st.tail = Math.min(5000, st.tail * 2); return fetchAll(); }
     else if (a === "prev" || a === "next") { const n = $$(".c-logview__scroll mark", root).length; if (!n) return; st.hit = (st.hit + (a === "next" ? 1 : n - 1)) % n; return updateHits(true); }
     else if (a === "copy") { try { await navigator.clipboard.writeText(text()); toast("已複製"); } catch { toast("無法存取剪貼簿", "danger"); } return; }
@@ -1219,28 +1394,36 @@ function mountLogView(root, opts) {
       const link = document.createElement("a"); link.href = url; link.download = `${opts.name || "logs"}-${st.cur === "all" ? "all" : st.cur === "__deploy" ? "deploy" : st.cur}.log`; link.click();
       setTimeout(() => URL.revokeObjectURL(url), 1000); return;
     }
-    draw();
+    if (a === "wrap" || a === "time") {
+      draw(true);
+      if (st.stick) scroller().scrollTop = scroller().scrollHeight;
+    } else draw();
   });
   root.addEventListener("input", (e) => {
     if (e.target.dataset.lv !== "q") return;
     st.q = e.target.value; st.hit = 0;
-    const pos = e.target.selectionStart;
-    $(".c-logview__scroll", root).innerHTML = rowsHtml();
-    updateHits(true);
-    e.target.setSelectionRange(pos, pos);
+    if (st.q.trim()) st.stick = false;
+    renderLines(st.cur === "__deploy" ? (st.deploy || []) : st.data.lines.filter(visible), false, true);
+    updateStatus();
   });
   root.addEventListener("change", (e) => {
     const a = e.target.dataset.lv;
-    if (a === "range") { st.range = e.target.value; fetchAll(); }
+    if (a === "range") { st.range = e.target.value; st.hit = 0; fetchAll(); }
     else if (a === "select") pick(e.target.value);
   });
   async function pick(s) {
-    st.cur = s; st.stick = true; st.fresh = 0; st.hit = 0; draw();
-    if (s === "__deploy" && !st.deploy) { try { st.deploy = await opts.deployLog(); } catch (err) { st.deploy = [{ stage: "error", line: err.message }]; } draw(); }
+    clearTimeout(timer);
+    if (!st.loading) request++;
+    st.cur = s; follow(); st.hit = 0; draw(); schedule();
+    if (s === "__deploy" && !st.deploy) {
+      try { st.deploy = await opts.deployLog(); }
+      catch (err) { st.deploy = [{ stage: "error", line: err.message }]; }
+      if (alive() && st.cur === s) draw();
+    }
   }
   fetchAll();
   if (st.cur === "__deploy") pick("__deploy");
-  return { stop: () => clearTimeout(timer) };
+  return { stop: () => { stopped = true; clearTimeout(timer); } };
 }
 
 /** Info: (20261219 - Luphia) 專案「Logs」分頁 */
@@ -1271,7 +1454,7 @@ function drawTab(id, tab) {
   schedulePoll(id, tab);
 }
 
-/** Info: (20261219 - Luphia) 進行中時每 3 秒更新：頁首每次重畫（ADR 0029）；設定與環境變數分頁可能正在編輯，內容只在解析中時重畫 */
+/** Info: (20261219 - Luphia) 進行中時每 3 秒更新：頁首有變動才重畫（ADR 0029）；設定與環境變數分頁可能正在編輯，內容只在解析中時重畫 */
 function schedulePoll(id, tab) {
   clearTimeout(pollTimer);
   const { project: p, deployment: d, staging: sg } = pj.data;
@@ -1279,10 +1462,11 @@ function schedulePoll(id, tab) {
   if (!active) return;
   pollTimer = setTimeout(async () => {
     if (!stillHere(id, tab)) return;
-    if (pj.data.project.status === "analyzing") return renderProject(id);
+    if (tab !== "logs" && pj.data.project.status === "analyzing") return renderProject(id);
     try { await loadProject(id); } catch { return schedulePoll(id, tab); }
     if (!stillHere(id, tab)) return;
     drawHead(id); drawGlobal();
+    if (tab === "logs" && !$("#lg-root") && pj.data.deployment?.subdomain) drawLogsTab(id, $("#pj-tab"));
     if (tab === "" || tab === "history") drawTab(id, tab); else schedulePoll(id, tab);
   }, 3000);
 }

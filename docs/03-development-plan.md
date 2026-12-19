@@ -253,6 +253,7 @@
 | M9-14 | 控制面主機改用 agent 執行系統服務，控制面容器移除 docker.sock；先寫 ADR（階段 5） | FR-OPS-37、NFR-SEC-07 | ⬜ |
 | M9-15 | 依 iSunFA 規範統一註解與 PR 範本，保留文件遵循與驗證清單，修正 macOS 文件檢查相容性與 Clippy 警告 | NFR-QA-01、NFR-QA-03 | ✅ |
 | M9-16 | 修正 macOS relay 測試依賴額外回環位址的問題，驗證專屬 IP 網域隔離與未分配狀態 | FR-OPS-18、NFR-QA-01 | ✅ |
+| M9-17 | Logs 增量更新、穩定閱讀位置與搜尋焦點、調整容器清單及窄螢幕排版 | FR-APP-19、NFR-A11Y-01、NFR-COMPAT-01 | ✅ |
 
 ## 3. 完成定義（Definition of Done）
 

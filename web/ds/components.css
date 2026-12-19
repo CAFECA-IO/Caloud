@@ -534,13 +534,14 @@ a.c-stat:hover, button.c-stat:hover { border-color: var(--color-border-strong); 
 .c-repopicker__empty strong { font-size: var(--text-lg); color: var(--color-text); }
 
 /* Info: (20261219 - Luphia) LogView：容器 log 檢視器（左側容器清單＋右側深色內容區，FR-APP-19） */
-.c-logview { display: flex; min-height: 560px; height: calc(100vh - 260px); background: var(--color-surface); border: var(--border); border-radius: var(--radius-card); box-shadow: var(--shadow-card); overflow: clip; }
+.c-logview { container-type: inline-size; display: flex; min-height: 560px; height: calc(100vh - 260px); background: var(--color-surface); border: var(--border); border-radius: var(--radius-card); box-shadow: var(--shadow-card); overflow: clip; }
 .c-logview--drawer { height: calc(100vh - 230px); min-height: 420px; border: 0; border-radius: 0; box-shadow: none; flex-direction: column; }
-.c-logview__list { flex: none; width: 272px; display: flex; flex-direction: column; border-right: var(--border); }
+.c-logview__list { flex: none; width: clamp(192px, 20%, 244px); display: flex; flex-direction: column; border-right: var(--border); }
 .c-logview__list-head { display: flex; align-items: baseline; justify-content: space-between; gap: var(--space-2); padding: var(--space-4) var(--space-4) var(--space-2); font-size: var(--text-xs); color: var(--color-text-subtle); }
 .c-logview__list-head strong { font-size: var(--text-sm); color: var(--color-text-muted); }
 .c-logview__items { flex: 1; overflow-y: auto; display: grid; align-content: start; gap: 2px; padding: 0 var(--space-2) var(--space-2); }
-.c-logview__item { display: flex; align-items: center; gap: var(--space-3); width: 100%; padding: var(--space-2) var(--space-3); border: 0; border-radius: var(--radius-control); background: none; font: inherit; color: var(--color-text); text-align: left; cursor: pointer; }
+.c-logview__items + .c-logview__items { flex: none; padding-top: var(--space-2); border-top: var(--border); }
+.c-logview__item { min-width: 0; display: flex; align-items: center; gap: var(--space-3); width: 100%; padding: var(--space-2) var(--space-3); border: 0; border-radius: var(--radius-control); background: none; font: inherit; color: var(--color-text); text-align: left; cursor: pointer; }
 .c-logview__item:hover { background: var(--color-surface-hover); }
 .c-logview__item.is-active { background: var(--color-accent-subtle); }
 .c-logview__item.is-active .c-logview__name { color: var(--color-accent); }
@@ -559,13 +560,13 @@ a.c-stat:hover, button.c-stat:hover { border-color: var(--color-border-strong); 
 .c-logview__tab.is-active { border-color: var(--color-accent); background: var(--color-accent-subtle); }
 .c-logview__tab.is-active .c-logview__name { color: var(--color-accent); font-weight: var(--weight-semibold); }
 .c-logview__main { flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
-.c-logview__head { display: grid; gap: var(--space-3); padding: var(--space-3) var(--space-4); border-bottom: var(--border); }
+.c-logview__head { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-3); padding: var(--space-3) var(--space-4); border-bottom: var(--border); }
 .c-logview__row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-3); }
-.c-logview__title { margin: 0; font-family: var(--font-mono); font-size: var(--text-lg); font-weight: var(--weight-semibold); }
-.c-logview__meta { font-size: var(--text-xs); color: var(--color-text-subtle); }
+.c-logview__title { margin: 0; overflow-wrap: anywhere; font-family: var(--font-mono); font-size: var(--text-lg); font-weight: var(--weight-semibold); }
+.c-logview__meta { overflow-wrap: anywhere; font-size: var(--text-xs); color: var(--color-text-subtle); }
 .c-logview__select { display: none; }
 .c-logview__row > .c-select { width: auto; min-height: 30px; font-size: var(--text-xs); }
-.c-logview__search { position: relative; flex: 1 1 240px; max-width: 380px; }
+.c-logview__search { min-width: 0; position: relative; flex: 1 1 240px; max-width: 380px; }
 .c-logview__search > .c-icon { position: absolute; left: var(--space-3); top: 50%; transform: translateY(-50%); color: var(--color-text-subtle); pointer-events: none; }
 .c-logview__search .c-input { width: 100%; padding-left: calc(var(--space-3) * 2 + 16px); padding-right: 104px; }
 .c-logview__hits { position: absolute; right: var(--space-1); top: 50%; transform: translateY(-50%); display: flex; align-items: center; gap: 2px; font-size: var(--text-xs); color: var(--color-text-subtle); font-variant-numeric: tabular-nums; }
@@ -578,7 +579,7 @@ a.c-stat:hover, button.c-stat:hover { border-color: var(--color-border-strong); 
 .c-logview__alert { display: flex; align-items: flex-start; gap: var(--space-3); padding: var(--space-3) var(--space-4); background: var(--color-danger-subtle); border-bottom: var(--border); font-size: var(--text-sm); }
 .c-logview__alert > .c-icon { flex: none; margin-top: 2px; color: var(--color-danger); }
 .c-logview__body { position: relative; flex: 1; min-height: 0; background: var(--color-term-bg); color: var(--color-term-text); }
-.c-logview__scroll { position: absolute; inset: 0; overflow: auto; padding: var(--space-2) 0 var(--space-3); font-family: var(--font-mono); font-size: var(--text-xs); line-height: 1.6; }
+.c-logview__scroll { scrollbar-gutter: stable; overscroll-behavior: contain; position: absolute; inset: 0; overflow: auto; padding: var(--space-2) 0 var(--space-3); font-family: var(--font-mono); font-size: var(--text-xs); line-height: 1.6; }
 .c-logview__more { display: block; margin: var(--space-1) auto var(--space-2); padding: 0; border: 0; background: none; font: inherit; font-family: var(--font-ui); color: var(--color-term-accent); cursor: pointer; }
 .c-logview__line { display: flex; gap: var(--space-3); padding: 1px var(--space-4); }
 .c-logview__line:hover { background: rgb(255 255 255 / 0.04); }
@@ -601,8 +602,9 @@ a.c-stat:hover, button.c-stat:hover { border-color: var(--color-border-strong); 
 .c-logview__restart { display: flex; align-items: center; gap: var(--space-3); margin: var(--space-2) var(--space-4); font-family: var(--font-ui); color: var(--color-term-restart); }
 .c-logview__restart::before, .c-logview__restart::after { content: ""; flex: 1; height: 1px; background: var(--color-term-restart); opacity: 0.4; }
 .c-logview__empty { margin: var(--space-10) var(--space-4); font-family: var(--font-ui); text-align: center; color: var(--color-term-muted); }
-.c-logview__new { position: absolute; left: 50%; bottom: var(--space-4); transform: translateX(-50%); }
-.c-logview__foot { display: flex; flex-wrap: wrap; gap: var(--space-3); justify-content: space-between; padding: var(--space-2) var(--space-4); border-top: var(--border); font-size: var(--text-xs); color: var(--color-text-subtle); }
+.c-logview__new[hidden] { display: none; }
+.c-logview__new { font-variant-numeric: tabular-nums; }
+.c-logview__foot { min-height: 46px; align-items: center; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; display: flex; flex-wrap: wrap; gap: var(--space-3); justify-content: space-between; padding: var(--space-2) var(--space-4); border-top: var(--border); font-size: var(--text-xs); color: var(--color-text-subtle); }
 .c-logview__svc--1 { color: var(--color-term-svc-1); }
 .c-logview__svc--2 { color: var(--color-term-svc-2); }
 .c-logview__svc--3 { color: var(--color-term-svc-3); }
@@ -611,9 +613,24 @@ a.c-stat:hover, button.c-stat:hover { border-color: var(--color-border-strong); 
 .c-logview__svc--6 { color: var(--color-term-svc-6); }
 @media (max-width: 720px) {
   .c-logview { height: calc(100vh - 200px); flex-direction: column; }
+}
+@container (max-width: 720px) {
   .c-logview__list { display: none; }
-  .c-logview__select { display: block; }
-  .c-logview__line { flex-direction: column; gap: 0; padding: var(--space-1) var(--space-3); }
+  .c-logview:not(.c-logview--drawer) .c-logview__select { display: block; }
+  .c-logview__line { flex-wrap: wrap; gap: 0 var(--space-2); padding: var(--space-1) var(--space-3); }
+  .c-logview__msg { flex-basis: 100%; }
+  .c-logview__head { padding: var(--space-2); gap: var(--space-2); }
+  .c-logview__row { gap: var(--space-2); }
+  .c-logview__row .c-segmented { max-width: 100%; }
+  .c-logview__row .c-segmented__item { padding: 0 var(--space-2); font-size: var(--text-xs); }
+  .c-logview__foot { padding: var(--space-2); gap: var(--space-1); }
+  .c-logview__foot:has(.c-logview__new:not([hidden])) > :first-child { display: none; }
+  .c-logview__new { font-size: var(--text-xs); }
+  .c-logview__row .c-logview__meta { display: none; }
+  .c-logview__row .c-btn--sm { font-size: var(--text-xs); }
+  .c-logview__row .c-btn--sm:has(.c-icon) > span { display: none; }
+  .c-logview__select { min-width: 0; }
+  .c-logview__title { font-size: var(--text-sm); }
   .c-logview__search { max-width: none; }
 }
 
