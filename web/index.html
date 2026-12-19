@@ -218,6 +218,9 @@ $("#logout-btn").addEventListener("click", async () => { await api("/api/auth/lo
 $("#switch-btn").addEventListener("click", switchAccount);
 
 function route() {
+  $("#pj-nav")?.remove();
+  clearTimeout(pollTimer);
+  pjLogView?.stop();
   if (currentPage() === "github-complete") return completeGithub();
   const page = PAGES.find((p) => p.id === currentPage() && pageVisible(p)) || PAGES[0];
   markNav();
@@ -599,31 +602,97 @@ const PROVIDER_LABEL = { platform: "平臺自動填入", generated: "平臺產�
 const fmtMsg = (m) => esc(m).replace(/`([^`]+)`/g, '<code class="c-code">$1</code>');
 const repoShort = (url) => url.replace(/^https:\/\/(www\.)?github\.com\//, "").replace(/\.git$/, "");
 
+// Info: (20261220 - Luphia) FR-UI-17、FR-OPS-39 服務健康與發布結果分開呈現。
+const healthNames = { healthy:"正常", degraded:"降級", down:"中斷", paused:"已暫停", none:"未上線", unknown:"未知" };
+const opsBadge = (tone, label) => `<span class="c-badge${tone?" c-badge--"+tone:""}"><span class="c-badge__dot"></span>${esc(label)}</span>`;
+function healthKey(m) {
+  if (!m || m.failed) return "unknown";
+  if (m.at && Date.now()/1000-m.at>90 && !["none","paused"].includes(m.health)) return "unknown";
+  return m.health || "unknown";
+}
+function healthBadge(m) {
+  const key=healthKey(m);
+  return opsBadge(({healthy:"success", degraded:"warning", down:"danger"})[key]||"",healthNames[key]);
+}
+const activeRun = r => ["running","queued","in_progress"].includes(r?.status);
+const runLabel = r => r?.eta?.delayed ? "進度延遲" : ({in_progress:"部署中",failure:"部署失敗",success:"已上線",passed:"驗證通過",failed:"驗證失敗",running:"驗證中",error:"驗證異常",canceled:"已取消",queued:"排隊中"})[r?.status]||"尚無發布";
+const clockAt = t => t ? new Date(t*1000).toLocaleTimeString("zh-TW",{hour12:false}) : "—";
+const opsPct = v => Number.isFinite(v) ? +(v.toFixed(2))+"%" : "—";
+const opsLink = (tab,text) => `<a href="#projects/${esc(pj.id)}${tab?"/"+tab:""}">${esc(text)}</a>`;
+function remaining(r) {
+  if (!activeRun(r)) return "—";
+  if (r.status==="queued") return "待分配";
+  if (!r.eta?.high) return "樣本不足";
+  const now=Date.now()/1000, minutes=t=>Math.max(0,Math.ceil((t-now)/60));
+  if (r.eta.high<now) return "超出預估";
+  return `${minutes(r.eta.low)}–${minutes(r.eta.high)} 分鐘`;
+}
+const opsPrefs = (id,key) => "ops."+state.me.account+"."+id+"."+key;
+function notifyOps(id,name,m) {
+  if (!m || m.failed) return;
+  const health=healthKey(m), run=m.release;
+  const key=opsPrefs(id,"last"), issue=["down","degraded"].includes(health)?health:run?.eta?.delayed?"延遲":["failed","error","failure"].includes(run?.status)?run.status:"";
+  const old=sessionStorage.getItem(key);
+  if (!issue && (!old || health==="unknown" || activeRun(run))) return;
+  const next=issue?issue+":"+((issue===health?m.live:run?.id)||""):"";
+  if (old===next) return;
+  sessionStorage.setItem(key,next);
+  if(localStorage.getItem(opsPrefs(id,issue?"alert":"recover"))!=="off") toast(name+" · "+(issue?(issue===health?"服務"+healthNames[health]:runLabel(run)):"異常已恢復"),issue?"warning":"success");
+}
 async function renderProjects() {
   clearTimeout(pollTimer);
-  if (pageArg() && pageSub()) return renderReport(pageArg(), pageSub());
-  if (pageArg()) return renderProject(pageArg());
-  $("#page").innerHTML = pageHeader("專案", "從 GitHub 匯入儲存庫（含私有），Caloud 會自動解析服務、port 與需要的環境變數；確認後才開始驗證。",
-    `<button class="c-btn c-btn--primary" id="new-project">${icon("plus")}<span>匯入專案</span></button>`) +
-    `<section class="c-card"><div class="c-card__body c-card__body--flush"><div class="c-table-wrap"><table class="c-table">
-      <thead><tr><th>名稱</th><th>儲存庫</th><th>狀態</th><th>更新</th></tr></thead>
-      <tbody id="projects">${skeletonRows(4)}</tbody></table></div></div></section>
-    <p class="c-msg c-msg--danger" id="projects-msg" role="alert"></p>`;
-  $("#new-project").addEventListener("click", openImport);
-  await loadProjects();
+  if(pageArg() && pageSub()) return renderReport(pageArg(),pageSub());
+  if(pageArg()) return renderProject(pageArg());
+  $("#page").innerHTML=pageHeader("全部專案","依服務影響排序，健康與發布狀態分開統計。",`<button class="c-btn c-btn--primary" id="new-project">${icon("plus")}匯入專案</button>`)+
+    `<div id="ops-counts" class="c-ops-metrics"></div><div class="l-row"><div class="c-segmented" id="ops-filter"></div><span class="l-spacer"></span><input id="ops-query" type="search" class="c-input" placeholder="搜尋專案或儲存庫" aria-label="搜尋專案"></div>
+    <div id="projects-msg" class="u-muted u-small" role="status"></div><section class="c-card c-table-wrap"><table class="c-table c-table--stack"><thead><tr><th>專案 / 分支</th><th>線上健康</th><th>24h 可用率</th><th>最新發布</th><th>目前階段</th><th>預估剩餘</th><th>更新</th></tr></thead><tbody id="projects">${skeletonRows(7)}</tbody></table></section>`;
+  $("#new-project").addEventListener("click",openImport);
+  const root=$("#projects"), input=$("#ops-query");
+  let rows=[], filter=0, unavailable=false;
+  const names=["全部","正常","發布中","需處理","中斷","降級","未知","已暫停","未上線"];
+  const flags=p=>{
+    const h=healthKey(p.operations), r=p.operations?.release;
+    return [true,h==="healthy",activeRun(r),["down","degraded","unknown"].includes(h)||r?.issue||r?.eta?.delayed||["failed","error","failure"].includes(r?.status)||["error","needs_review"].includes(p.status),h==="down",h==="degraded",h==="unknown",h==="paused",h==="none"];
+  };
+  function draw(){
+    if ($("#projects")!==root) return;
+    const counts=names.map((_,i)=>rows.filter(p=>flags(p)[i]).length);
+    setChangedHtml($("#ops-counts"),names.slice(0,4).map((n,i)=>`<button class="c-card" data-filter="${i}" aria-pressed="${filter===i}"><span>${n}</span><strong>${counts[i]}</strong></button>`).join(""));
+    setChangedHtml($("#ops-filter"),names.map((n,i)=>`<button class="c-segmented__item ${i===filter?"is-active":""}" aria-pressed="${i===filter}" data-filter="${i}">${n}</button>`).join(""));
+    const rank=p=>flags(p)[4]?0:flags(p)[5]?1:flags(p)[3]?2:flags(p)[2]?3:flags(p)[7]?5:4;
+    const visible=rows.filter(p=>flags(p)[filter]&&[p.name,p.repo_url,p.git_ref].join(" ").toLowerCase().includes(input.value.trim().toLowerCase())).sort((a,b)=>rank(a)-rank(b));
+    const focused=root.contains(document.activeElement)?document.activeElement.dataset.id:null;
+    const changed=setChangedHtml(root,visible.map(p=>{
+      const m=p.operations, r=m?.release, stage=(r?.deploy?DEPLOY_STAGES:VERIFY_STAGES).find(([k])=>k===r?.stage)?.[1];
+      return `<tr class="is-clickable" data-id="${esc(p.id)}" tabindex="0"><td data-label="專案"><b>${esc(p.name)}</b> ${isAdmin()&&p.owner!==state.me.account?tag("user","admin",userName(p.owner)):""}<div class="c-table__secondary">${esc(repoShort(p.repo_url))} · ${esc(p.git_ref||p.branch||"預設分支")} ${esc(p.root||"")}</div>${p.error?esc(p.error):""}</td><td data-label="線上健康">${healthBadge(m)} <code>${esc(short(m?.live))}</code></td><td data-label="可用率">${opsPct(m?.availability)}</td><td data-label="最新發布">${p.status!=="confirmed"||!r?statusPill("project",p.status):opsBadge(r.eta?.delayed?"warning":activeRun(r)?"accent":["failed","error","failure"].includes(r.status)?"danger":"",runLabel(r))}</td><td data-label="階段">${esc(stage||"—")}</td><td data-label="預估剩餘">${unavailable?"—":remaining(r)}</td><td data-label="更新">${m?.at?relTime(m.at):"—"}</td></tr>`;
+    }).join("")||`<tr><td colspan="7">${rows.length?"沒有符合的專案，請調整篩選。":"尚無專案，請從 GitHub 匯入。"}</td></tr>`);
+    if(changed&&focused)$$("tr",root).find(x=>x.dataset.id===focused)?.focus({preventScroll:true});
+  }
+  const pick=e=>{const b=e.target.closest("[data-filter]");if(b){const parent=e.currentTarget;filter=Number(b.dataset.filter);draw();parent.children[filter]?.focus({preventScroll:true});}};
+  $("#ops-counts").addEventListener("click",pick);$("#ops-filter").addEventListener("click",pick);
+  input.addEventListener("input",draw);
+  async function refreshList(){
+    try{
+      const list=await api("/api/projects");
+      if($("#projects")!==root)return;
+      rows=list;unavailable=false;
+      rows.forEach(p=>notifyOps(p.id,p.name,p.operations));
+      $("#projects-msg").textContent="最後更新 "+clockAt(Date.now()/1000);
+    }catch(err){
+      if($("#projects")!==root)return;
+      unavailable=true;rows.forEach(p=>{if(p.operations)p.operations.failed=true;});
+      $("#projects-msg").textContent="更新失敗，以下為上次資料 · "+err.message;
+    }
+    draw();
+    pollTimer=setTimeout(refreshList,rows.some(p=>activeRun(p.operations?.release)||p.status==="analyzing")?5000:30000);
+  }
+  await refreshList();
 }
-async function loadProjects() {
-  let list;
-  try { list = await api("/api/projects"); } catch (err) { return showMsg($("#projects-msg"), err); }
-  const tbody = $("#projects"); if (!tbody) return;
-  tbody.innerHTML = list.length ? list.map((p) => `<tr class="is-clickable" data-id="${esc(p.id)}" tabindex="0">
-      <td><div class="c-table__primary">${esc(p.name)}${isAdmin() && p.owner !== state.me.account ? ` ${tag("user", "admin", `Admin 檢視：${userName(p.owner)} 的專案`)}` : ""}</div>${p.root ? `<div class="c-table__secondary u-mono">${esc(p.root)}/</div>` : ""}</td>
-      <td><span class="u-mono u-small">${esc(repoShort(p.repo_url))}</span><div class="c-table__secondary u-mono">${esc(p.git_ref || p.branch || "預設分支")}</div></td>
-      <td>${statusPill("project", p.status)}${p.verify_status ? ` ${statusPill("verify", p.verify_status)}` : ""}${p.error ? `<div class="c-table__secondary u-truncate" title="${esc(p.error)}">${esc(p.error)}</div>` : ""}</td>
-      <td class="u-muted u-small u-nowrap">${relTime(p.updated_at)}</td></tr>`).join("")
-    : `<tr><td colspan="4">${empty({ iconName: "branch", title: "還沒有專案", body: "從 GitHub 匯入一個儲存庫，Caloud 會解析它需要的服務。", action: `<button class="c-btn c-btn--primary" data-act="import">${icon("plus")}<span>匯入專案</span></button>` })}</td></tr>`;
-  if (list.some((p) => p.status === "analyzing") && currentPage() === "projects" && !pageArg()) pollTimer = setTimeout(loadProjects, 2000);
-}
+
+
+document.addEventListener("keydown", e=>{
+  if(e.key==="Enter"&&e.target.matches("#projects tr[data-id]"))e.target.click();
+});
 document.addEventListener("click", (e) => {
   if (!e.target.closest("#projects")) return;
   if (e.target.closest("[data-act='import']")) return openImport();
@@ -789,7 +858,7 @@ async function openImport() {
       const p = await busy(e.currentTarget, api("/api/projects", { method: "POST", body }));
       dr.close();
       if (p) location.hash = `projects/${p.id}`;
-      else loadProjects();
+      else renderProjects();
     } catch (err) { showMsg(el("#ip-err"), err); }
   });
 }
@@ -817,9 +886,8 @@ function evidenceLink(project, commit, ev) {
 }
 
 // Info: (20261219 - Luphia) ─────────────── 專案頁 FR-UI-14（ADR 0024） ───────────────
-const PROJECT_TABS = [["", "概況"], ["logs", "Logs"], ["settings", "設定"], ["vars", "環境變數"], ["history", "紀錄"]];
-/** Info: (20261219 - Luphia) `#projects/<id>/<tab>` 的分頁；概況為空字串 */
-const projectTab = () => { const t = location.hash.slice(1).split("/")[2] || ""; return PROJECT_TABS.some(([k]) => k === t) ? t : ""; };
+const PROJECT_TABS = [["","概況"],["monitor","監控"],["release","發布"],["logs","Logs"],["settings","設定"]];
+const projectTab = () => { const t=location.hash.slice(1).split("/")[2]||"";return ["history","vars"].includes(t)||PROJECT_TABS.some(([k])=>k===t)?t:""; };
 const DEPLOY_STAGES = [["fetch", "取得原始碼"], ["build", "建置"], ["release", "發布前任務"], ["start", "啟動"], ["health", "健康檢查"]];
 const VERIFY_STAGES = [["fetch", "取得"], ["analyze", "解析"], ["build", "建置"], ["static", "靜態檢查"], ["start", "啟動"], ["test", "測試"], ["smoke", "煙霧測試"], ["logs", "日誌"], ["report", "彙整"], ["destroy", "銷毀"]];
 const TRIGGER_LABEL = { manual: "手動", push: "push", deploy: "部署前", pr: "PR" };
@@ -854,16 +922,28 @@ const pj = { id: null, data: null, vars: null, runs: [], deps: [], stagingDeps: 
 /** Info: (20261219 - Luphia) 需要用戶提供、未設定的必填變數 */
 const missingVars = (vars) => (vars?.items || []).filter((i) => i.needed && !i.optional && !i.set && !i.ignored && i.source === "user");
 
+let projectRequest=0;
 async function loadProject(id) {
-  const [data, runs, allDeps] = await Promise.all([
+  const ticket=++projectRequest, tab=projectTab(), hours=pj.hours;
+  const needed=["","monitor","logs"].includes(tab);
+  const cached=pj.id===id&&hours===pj.monitor?.hours&&Date.now()-pj.sampled<28000;
+  const getMonitor=needed&&!cached;
+  const [data, runs, allDeps, monitor] = await Promise.all([
     api(`/api/projects/${encodeURIComponent(id)}`),
-    api(`/api/projects/${encodeURIComponent(id)}/verifications`).catch(() => []),
-    api(`/api/projects/${encodeURIComponent(id)}/deployments`).catch(() => []),
+    api(`/api/projects/${encodeURIComponent(id)}/verifications`),
+    api(`/api/projects/${encodeURIComponent(id)}/deployments`),
+    getMonitor?api(`/api/projects/${encodeURIComponent(id)}/monitor?hours=${hours}`).catch(()=>null):null,
   ]);
-  const vars = data.confirmed ? await api(`/api/projects/${encodeURIComponent(id)}/vars?env=production`).catch(() => null) : null;
+  const vars=data.confirmed?await api(`/api/projects/${encodeURIComponent(id)}/vars?env=production`).catch(()=>null):null;
+  if(ticket!==projectRequest||!stillHere(id,tab))return false;
+  if(pj.id!==id||pj.monitor?.hours!==hours)pj.monitor=null;
+  if(monitor){pj.monitor=monitor;pj.sampled=Date.now();}
+  pj.failed=false;pj.fetched=Date.now()/1000;
+  pj.sampleError=getMonitor&&!monitor;
+  notifyOps(id,data.project.name,data.operations);
   // Info: (20261219 - Luphia) ADR 0032：production 與 staging 的部署分開
   const deps = allDeps.filter((x) => x.kind !== "staging"), stagingDeps = allDeps.filter((x) => x.kind === "staging");
-  Object.assign(pj, { id, data, runs, deps, stagingDeps, vars });
+  Object.assign(pj, { id, data, runs, deps, stagingDeps, vars }); return true;
 }
 const stillHere = (id, tab) => currentPage() === "projects" && pageArg() === id && !pageSub() && (tab === undefined || projectTab() === tab);
 
@@ -871,14 +951,17 @@ const stillHere = (id, tab) => currentPage() === "projects" && pageArg() === id 
 async function renderProject(id) {
   clearTimeout(pollTimer);
   const tab = projectTab();
+  if(pj.id!==id||tab!=="monitor")pj.hours=24;
   if (pj.id !== id) $("#page").innerHTML = `<span class="c-skeleton"></span><span class="c-skeleton"></span>`;
-  try { await loadProject(id); }
-  catch (err) { return ($("#page").innerHTML = pageHeader("專案", "") + `<p class="c-msg c-msg--danger" role="alert">${esc(err.message)}</p><p><a href="#projects">回到專案列表</a></p>`); }
+  try { if(!await loadProject(id))return; }
+  catch (err) { if(!stillHere(id,tab))return; return ($("#page").innerHTML = pageHeader("專案", "") + `<p class="c-msg c-msg--danger" role="alert">${esc(err.message)}</p><p><a href="#projects">回到專案列表</a></p>`); }
   if (!stillHere(id, tab)) return;
   $("#page").innerHTML = `<header class="c-page-header" id="pj-head"></header>
     <nav class="c-tabs" aria-label="專案分頁" id="pj-tabs"></nav>
-    <div id="pj-global" class="l-stack"></div>
-    <div id="pj-tab" class="l-stack"></div>`;
+    <div id="pj-fresh" class="u-muted u-small"></div><div id="pj-global" class="l-stack"></div>
+    <div id="pj-tab" class="c-ops l-stack"></div>`;
+  $("#pj-nav")?.remove();
+  $('#nav [data-page="projects"]')?.insertAdjacentHTML("afterend",`<div id="pj-nav">${PROJECT_TABS.map(([k,label],i)=>`<a class="c-sidebar__item ${k===tab?"is-active":""}" href="#projects/${esc(id)}${k?"/"+k:""}" ${k===tab?'aria-current="page"':""}>${icon(["home","cpu","upload","inbox","key"][i])}${label}</a>`).join("")}</div>`);
   drawHead(id);
   drawGlobal();
   bindToolbar(id);
@@ -922,10 +1005,12 @@ function drawHead(id) {
   const { p, c, d } = s;
   const pageTitle = `${p.name} · 專案 · Caloud`;
   if (document.title !== pageTitle) document.title = pageTitle;
-  const statusText = s.resuming ? "恢復中" : s.paused ? "已暫停" : s.deploying ? "部署中" : s.live ? "運作中" : d?.error ? "部署失敗" : "尚未上線";
+  const settings=projectTab()==="settings";
+  const heading=PROJECT_TABS.find(([k])=>k===projectTab())?.[1]||({vars:"環境變數",history:"紀錄"})[projectTab()];
+  $("#pj-fresh").textContent=(pj.failed?"連線中斷，保留上次資料 · ":pj.sampleError?"監控更新失敗 · ":"")+"專案更新於 "+clockAt(pj.fetched);
   const btn = ({ act, ic, label, tip, off, href, tone = "" }) => {
     const cls = `c-toolbar__btn${tone ? ` c-toolbar__btn--${tone}` : ""}`;
-    const inner = `${icon(ic)}<span class="c-tooltip" role="tooltip">${esc(off || tip)}</span>`;
+    const inner = `${icon(ic)}${["open","deploy","deploy-commit"].includes(act)?`<span data-label-btn>${esc(act==="deploy"?"發布新版":label)}</span>`:""}<span class="c-tooltip" role="tooltip">${esc(off || tip)}</span>`;
     if (href && !off) return `<a class="${cls}" href="${esc(href)}" target="_blank" rel="noopener" aria-label="${esc(label)}">${inner}</a>`;
     return `<button class="${cls}" data-act="${act}" aria-label="${esc(label)}" ${off ? "disabled" : ""}>${inner}</button>`;
   };
@@ -936,7 +1021,7 @@ function drawHead(id) {
     btn({ act: "verify", ic: "verify", label: "立即驗證", tip: "立即驗證分支最新版本", off: noConfig || (s.deploying ? "部署中，完成後可驗證" : s.running ? "驗證進行中" : p.status === "analyzing" ? "解析中" : "") }),
     s.waiting && !deployOff
       ? btn({ act: "deploy-commit", ic: "upload", label: `部署 ${short(s.waiting.commit)}`, tip: `部署 ${short(s.waiting.commit)}（已通過驗證）`, tone: "primary" })
-      : btn({ act: "deploy", ic: "upload", label: d ? "重新部署" : "部署", off: deployOff,
+      : btn({ act: "deploy", tone:"primary", ic: "upload", label: d ? "重新部署" : "部署", off: deployOff,
         tip: s.live && s.upToDate ? `重新部署線上版本 ${short(s.live)}` : "部署分支最新版本（未驗證時先驗證，通過後部署）" }),
     btn({ act: "reanalyze", ic: "refresh", label: "重新解析", tip: "重新取得並解析儲存庫", off: p.status === "analyzing" ? "解析中" : s.deploying ? "部署中…" : "" }),
     s.paused ? btn({ act: "resume", ic: "play", label: "恢復專案", tip: "恢復專案：以原容器啟動", tone: "primary", off: s.resuming ? "恢復中…" : "" }) : "",
@@ -961,16 +1046,17 @@ function drawHead(id) {
     : s.live && s.upToDate ? "線上已是分支最新版本。" : "";
   setChangedHtml(head, `<div class="c-page-header__text">
       <nav class="c-breadcrumb" aria-label="位置"><a href="#projects">專案</a> / ${esc(p.name)}</nav>
-      <h1 class="c-page-header__title">${esc(p.name)}</h1>
-      <p class="c-page-header__desc">${esc(`${repoShort(p.repo_url)} · ${p.git_ref || p.branch || "預設分支"}${p.root ? ` · 根目錄 ${p.root}/` : ""}${p.installation_id ? " · GitHub App" : ""} · ${statusText}`)}</p></div>
-    <div class="c-toolbar"><div class="c-toolbar__actions" role="toolbar" aria-label="專案操作">${tools.join("")}
+      <h1 class="c-page-header__title">${esc(heading)} · ${esc(p.name)}</h1>
+      <p class="c-page-header__desc">${esc(`${repoShort(p.repo_url)} · ${p.git_ref || p.branch || "預設分支"}${p.root ? ` · 根目錄 ${p.root}/` : ""}${p.installation_id ? " · GitHub App" : ""}`)}</p></div>
+    <div class="c-toolbar"><div class="c-toolbar__actions" role="toolbar" aria-label="專案操作">${tools.filter((_,i)=>settings||![1,3].includes(i)).join("")}${settings?"":`<a class="c-toolbar__btn" href="#projects/${esc(id)}/settings" aria-label="專案設定">${icon("key")}</a>`}
+      ${settings?`
       <span class="c-toolbar__divider" aria-hidden="true"></span>
       <div class="c-toolbar__risk" role="group" aria-label="高風險操作（需確認）">${risk.join("")}</div>
-      ${adminTools.length ? `<div class="c-toolbar__admin" role="group" aria-label="Admin 專用操作">${adminTools.join("")}</div>` : ""}</div>
-      <p class="c-toolbar__reason" role="status">${esc(reason)}</p></div>`);
+      ${adminTools.length ? `<div class="c-toolbar__admin" role="group" aria-label="Admin 專用操作">${adminTools.join("")}</div>` : ""}`:""}</div>
+      ${settings||!c||s.paused?`<p class="c-toolbar__reason" role="status">${esc(reason)}</p>`:""}</div>`);
   const missing = missingVars(pj.vars).length;
   const tab = projectTab();
-  setChangedHtml($("#pj-tabs"), PROJECT_TABS.map(([k, label]) => `<a class="c-tabs__item" href="#projects/${esc(id)}${k ? `/${k}` : ""}" ${k === tab ? 'aria-current="page"' : ""}>${label}${k === "vars" && missing ? `<span class="c-badge c-badge--warning c-tabs__count">${missing} 未設定</span>` : ""}</a>`).join(""));
+  setChangedHtml($("#pj-tabs"), PROJECT_TABS.map(([k, label]) => `<a class="c-tabs__item" href="#projects/${esc(id)}${k ? `/${k}` : ""}" ${k === tab ? 'aria-current="page"' : ""}>${label}${k === "settings" && missing ? `<span class="c-badge c-badge--warning c-tabs__count">${missing} 未設定</span>` : ""}</a>`).join(""));
 }
 
 /** Info: (20261219 - Luphia) 解析中、解析失敗：每個分頁都顯示 */
@@ -1430,13 +1516,13 @@ function mountLogView(root, opts) {
 /** Info: (20261219 - Luphia) 專案「Logs」分頁 */
 let pjLogFocus = null;
 let pjLogView = null;
-function drawLogsTab(id, box) {
+function drawRuntime(id, box) {
   const { deployment: d, staging: sg } = pj.data;
   pjLogView?.stop();
   if (!d || !d.subdomain) { box.innerHTML = empty({ iconName: "inbox", title: "還沒有部署", body: "部署到 production 後，就能在這裡查看每個容器的 log。" }); return; }
   const env = sg && pjLogFocusEnv === "staging" ? "staging" : "production";
   box.innerHTML = `${sg ? `<div class="l-row"><div class="c-segmented" role="group" aria-label="環境" id="lg-env">${[["production", "production"], ["staging", "staging"]].map(([v, l]) => `<button class="c-segmented__item${env === v ? " is-active" : ""}" type="button" data-env="${v}" aria-pressed="${env === v}">${l}</button>`).join("")}</div></div>` : ""}<div id="lg-root"></div>`;
-  $("#lg-env", box)?.addEventListener("click", (e) => { const b = e.target.closest("[data-env]"); if (!b) return; pjLogFocusEnv = b.dataset.env; drawLogsTab(id, box); });
+  $("#lg-env", box)?.addEventListener("click", (e) => { const b = e.target.closest("[data-env]"); if (!b) return; pjLogFocusEnv = b.dataset.env; drawRuntime(id, box); });
   const enc = encodeURIComponent(id);
   pjLogView = mountLogView($("#lg-root", box), {
     name: `${pj.data.project.name}-${env}`,
@@ -1451,25 +1537,33 @@ let pjLogFocusEnv = "production";
 
 function drawTab(id, tab) {
   const box = $("#pj-tab"); if (!box) return;
-  ({ "": drawOverview, logs: drawLogsTab, settings: drawSettings, vars: drawVarsTab, history: drawHistoryTab })[tab](id, box);
+  ({ "": drawOverview, monitor:drawMonitor, release:drawRelease, logs: drawLogsTab, settings: drawSettings, vars: drawVarsTab, history: drawHistoryTab })[tab](id, box);
   schedulePoll(id, tab);
 }
 
-/** Info: (20261219 - Luphia) 進行中時每 3 秒更新：頁首有變動才重畫（ADR 0029）；設定與環境變數分頁可能正在編輯，內容只在解析中時重畫 */
-function schedulePoll(id, tab) {
+// Info: (20261220 - Luphia) FR-UI-17 輪詢只更新監控區，保留編輯中的表單。
+function schedulePoll(id,tab){
   clearTimeout(pollTimer);
-  const { project: p, deployment: d, staging: sg } = pj.data;
-  const active = p.status === "analyzing" || d?.in_progress || d?.status === "resuming" || sg?.in_progress || ["waking", "destroying"].includes(sg?.status) || pj.runs.some((r) => ["queued", "running"].includes(r.status));
-  if (!active) return;
-  pollTimer = setTimeout(async () => {
-    if (!stillHere(id, tab)) return;
-    if (tab && tab !== "logs" && pj.data.project.status === "analyzing") return renderProject(id);
-    try { await loadProject(id); } catch { return schedulePoll(id, tab); }
-    if (!stillHere(id, tab)) return;
-    drawHead(id); drawGlobal();
-    if (tab === "logs" && !$("#lg-root") && pj.data.deployment?.subdomain) drawLogsTab(id, $("#pj-tab"));
-    if (tab === "" || tab === "history") drawTab(id, tab); else schedulePoll(id, tab);
-  }, 3000);
+  const busy=activeRun(pj.data.operations?.release)||pj.data.project.status==="analyzing"||pj.data.deployment?.in_progress||pj.runs.some(activeRun)||pj.data.staging?.in_progress||["destroying","waking"].includes(pj.data.staging?.status)||pj.data.deployment?.status==="resuming";
+  if(busy||["","release","monitor","logs"].includes(tab))
+    pollTimer=setTimeout(()=>refreshProject(id,tab),busy?3000:15000);
+}
+async function refreshProject(id,tab){
+  if(!stillHere(id,tab))return;
+  if(tab&&tab!=="logs"&&pj.data.project.status==="analyzing")return renderProject(id);
+  const request=projectRequest+1;
+  try{if(!await loadProject(id))return;}
+  catch{
+    if(request!==projectRequest||!stillHere(id,tab))return;
+    pj.failed=true;
+    if(pj.data.operations)pj.data.operations.failed=true;
+  }
+  drawHead(id);drawGlobal();
+  if(["","release","monitor","logs","history"].includes(tab))drawTab(id,tab);
+  else {
+    if(tab==="settings")drawOpsStaging(id);
+    schedulePoll(id,tab);
+  }
 }
 
 /** Info: (20261219 - Luphia) 工具列按鈕處理中：換成轉圈圖示，保留 tooltip */
@@ -1501,7 +1595,7 @@ function bindToolbar(id) {
         case "delete": return deleteProject(id);
         default: return;
       }
-      renderProject(id);
+      if (["verify","force"].includes(b.dataset.act)) location.hash=`projects/${id}/release`; else renderProject(id);
     } catch (err) { toast(err.message, "danger"); }
   });
 }
@@ -1560,7 +1654,7 @@ async function deployProject(id, btn, body) {
     const r = await postDeploy(`/api/projects/${encodeURIComponent(id)}/deploy`, body || {}, btn);
     if (r === MIGRATION_CANCELLED) return;
     toast(r?.verification ? "已開始驗證，通過後自動部署" : "已開始部署");
-    if (projectTab() !== "") location.hash = `projects/${id}`; else renderProject(id);
+    if (projectTab() !== "release") location.hash = `projects/${id}/release`; else refreshProject(id,"release");
   } catch (err) { toast(err.message, "danger"); }
 }
 async function deployCommit(id, btn, commit, rollback) {
@@ -1627,15 +1721,8 @@ function drawOverview(id, box) {
     else if (mg.status === "done") out.push(banner("success", "check", "服務已搬到新的主機", `資料完整保留，網址不變；停機 ${mins(mg.frozen_at || mg.finished_at, mg.finished_at)} 分鐘（${relTime(mg.finished_at)}）。`));
     else if (mg.frozen_at) out.push(banner("warning", "alert", "遷移沒有完成", `服務已回到原本的主機繼續運作（${relTime(mg.finished_at)}）。`));
   }
-  // Info: (20261219 - Luphia) 線上版本：左側版本，右側網址、資源、紀錄
-  const liveCommit = d?.running_commit;
-  const liveRun = s.runs.find((r) => sameCommit(r.commit, liveCommit) && r.status === "passed");
-  const liveDep = pj.deps.find((x) => sameCommit(x.commit, liveCommit) && x.status === "success");
-  const pillState = s.paused ? d.status : s.deploying ? "deploying" : s.live ? "running" : d?.error ? "failed" : "none";
-  const counts = (r) => ["blocker", "high", "medium", "low"].filter((k) => r?.counts?.[k]).map((k) => `${k[0].toUpperCase()}${k.slice(1)} ${r.counts[k]}`).join("、");
-  let note = "";
-  if (liveCommit && s.upToDate) note = `<div class="c-version__note c-version__note--ok">${icon("check")}<span>已是分支最新版本${liveRun ? `，驗證通過${counts(liveRun) ? `（${esc(counts(liveRun))}）` : ""}` : ""}</span></div>`;
-  else if (!liveCommit) note = `<div class="c-version__note u-muted">${c ? "尚未上線" : "確認設定後才能驗證與部署"}</div>`;
+  const alerts=out.join("")+opsNotice();
+  const liveRun=s.runs.find(r=>sameCommit(r.commit,d?.running_commit)&&r.status==="passed");
   const lim = pj.data.limits;
   const gpu = (c?.result?.services || []).some((x) => x.gpu);
   const fmtGb = (mb) => `${+(mb / 1024).toFixed(1)} GB`;
@@ -1649,35 +1736,17 @@ function drawOverview(id, box) {
     ["自訂網域", `${(pj.data.hosts || []).map(hostRow).join("")}<a href="#mydomains">${(pj.data.hosts || []).length ? "管理" : "指到我的網域"}</a>`],
     ["紀錄", [liveRun ? `<a href="#projects/${esc(id)}/verifications/${esc(liveRun.id)}">驗證報告</a>` : "", `<a href="#projects/${esc(id)}/history">全部紀錄</a>`].filter(Boolean).join(" · ")],
   ];
-  out.push(`<section class="c-version" aria-label="線上版本"><div class="c-version__main">
-      <div class="c-version__head"><span>線上版本</span>${statusPill("deploy", pillState)}</div>
-      <div class="c-version__meta"><span class="c-version__commit">${liveCommit ? esc(short(liveCommit)) : "—"}</span>${liveCommit && d.deployed_at ? `<span>${relTime(d.deployed_at)}上線${liveDep ? ` · ${esc(DEPLOY_TRIGGER[liveDep.trigger] || liveDep.trigger)} 觸發` : ""}</span>` : ""}</div>
-      ${note}</div>
-    <dl class="c-kv">${kv.map(([k, v]) => `<dt class="c-kv__key">${k}</dt><dd class="c-kv__value">${v}</dd>`).join("")}</dl></section>`);
-  // Info: (20261219 - Luphia) 下一個版本：只在分支有更新的版本或設定有變動時
-  if (c && p.status !== "analyzing" && s.next && !s.upToDate && !(s.deploying && sameCommit(d.target_commit, s.next))) {
-    const v = s.nextRun;
-    const msg = d?.pending_changes ? `設定有變動，<a href="#projects/${esc(id)}/settings">確認後</a>才會使用新設定`
-      : !v ? "尚未驗證；部署時會先驗證，通過後部署"
-      : ["queued", "running"].includes(v.status) ? (v.deploy_after ? "通過後會自動部署到 production" : "驗證完成後不會自動部署")
-      : v.status === "passed" ? (v.deploy_note ? esc(v.deploy_note) : "已通過驗證，尚未部署")
-      : v.status === "failed" ? `未通過驗證${counts(v) ? `（${esc(counts(v))}）` : ""}，沒有部署 · <a href="#projects/${esc(id)}/verifications/${esc(v.id)}">查看報告</a>` : "驗證未完成";
-    out.push(`<section class="c-version c-version--next" aria-label="下一個版本"><div class="c-version__main">
-      <div class="c-version__head"><span>下一個版本</span>${v ? statusPill("verify", v.status) : ""}</div>
-      <div class="c-version__meta"><span class="c-version__commit">${esc(short(s.next))}</span>${v ? `<span>${esc(triggerLabel(v))} · ${relTime(v.created_at)}</span>` : ""}</div>
-      <div class="c-version__note">${msg}</div></div></section>`);
-  }
-  if (c) out.push(stagingSection(id));
-  // Info: (20261219 - Luphia) FR-RPT-05：概況輪詢沿用各區塊，避免重建進行中的 log。
-  if (!$("#pj-summary", box)) box.innerHTML = `<div id="pj-summary" class="l-stack"></div><div id="pj-flow"><div id="pj-verifying"></div><div id="pj-deploying"></div></div><div id="pj-todo"></div>
-    ${card("最近版本", `<div id="pj-activity"></div>`, `<span class="l-spacer"></span><a class="u-small" href="#projects/${esc(id)}/history">全部紀錄</a>`).replace('c-card__body l-stack', "c-card__body c-card__body--flush")}`;
-  const changed = setChangedHtml($("#pj-summary"), out.join(""));
-  drawFlow(id, s.running);
-  drawTodo(id);
-  drawActivity(id);
-  if (!changed) return;
-  $("#pj-staging-deploy")?.addEventListener("click", (e) => deployStaging(id, e.currentTarget));
-  $("#pj-staging-delete")?.addEventListener("click", () => deleteStaging(id));
+  if(!$("#pj-summary",box))box.innerHTML=`<div id="op-notice" class="l-stack"></div><div class="c-ops-grid"><div id="op-health"></div><div id="op-progress"></div></div>
+    <div id="pj-todo"></div><div id="op-containers"></div><div id="op-events"></div>
+    <details class="c-card"><summary class="c-card__header">網址與資源配置</summary><div class="c-card__body" id="pj-summary"></div></details>
+    ${card("最近版本",'<div id="pj-activity"></div>',opsLink("history","全部紀錄"))}`;
+  setChangedHtml($("#op-notice"),alerts);
+  setChangedHtml($("#op-health"),healthCard(false));
+  setChangedHtml($("#op-progress"),releaseSummary());
+  setChangedHtml($("#op-containers"),containersCard());
+  setChangedHtml($("#op-events"),eventCard());
+  setChangedHtml($("#pj-summary"),`<dl class="c-kv">${kv.map(([k,v])=>`<dt class="c-kv__key">${k}</dt><dd class="c-kv__value">${v}</dd>`).join("")}</dl>`);
+  drawTodo(id);drawActivity(id);
 }
 
 /** Info: (20261219 - Luphia) ADR 0032：Staging 卡——版本、狀態、網址、部署與刪除 */
@@ -1724,7 +1793,7 @@ async function deployStaging(id, btn, commit) {
   try {
     if ((await postDeploy(`/api/projects/${encodeURIComponent(id)}/staging`, { commit: pick }, btn)) === MIGRATION_CANCELLED) return;
     toast("已開始部署 staging");
-    if (projectTab() !== "") location.hash = `projects/${id}`; else renderProject(id);
+    if (projectTab() !== "settings") location.hash = `projects/${id}/settings`; else refreshProject(id,"settings");
   } catch (err) { toast(err.message, "danger"); }
 }
 
@@ -1739,77 +1808,236 @@ async function deleteStaging(id) {
   catch (err) { toast(err.message, "danger"); }
 }
 
-/** Info: (20261219 - Luphia) 進行中的驗證或部署：階段、耗時、預估 */
-function drawFlow(id, run) {
-  const box = $("#pj-flow"); if (!box) return;
-  const d = pj.data.deployment;
-  const now = Date.now() / 1000;
-  let verification = "", deployment = "", duration = "", deploySteps = "";
-  const timers = [];
-  if (run) {
-    const t = run.stage_times || {};
-    const elapsed = now - (run.started_at || run.created_at);
-    const avg = pj.data.verification?.avg_secs;
-    const eta = avg ? Math.max(0, avg - elapsed) : null;
-    const steps = VERIFY_STAGES.filter(([k]) => !["report", "destroy"].includes(k)).map(([k, label]) => {
-      const st = run.stages?.[k] || "pending";
-      const [s0, s1] = t[k] || [];
-      const counting = st === "running" && s0;
-      if (counting) timers.push(dur(now - s0));
-      const meta = counting ? "" : s0 && s1 ? dur(s1 - s0) : st === "skipped" ? "略過" : st === "pending" ? "等待" : "";
-      const cls = st === "passed" || st === "skipped" ? "is-done" : st === "running" ? "is-current" : st === "failed" ? "is-failed" : "";
-      return `<li class="c-flow__step ${cls}" ${st === "running" ? 'aria-current="step"' : ""}><span class="c-flow__label">${label}</span><span class="c-flow__meta" ${counting ? "data-elapsed" : ""}>${esc(meta)}</span></li>`;
-    });
-    if (run.deploy_after) steps.push(`<li class="c-flow__step"><span class="c-flow__label">部署</span><span class="c-flow__meta">通過後自動</span></li>`);
-    duration = `已進行 ${dur(elapsed)}${eta != null ? ` · 依最近 3 次，約還要 ${Math.max(1, Math.round(eta / 60))} 分鐘` : ""}`;
-    verification = card(`<span class="u-mono">${esc(short(run.commit))}</span> 正在驗證`,
-      `<ol class="c-flow" aria-label="驗證階段">${steps.join("")}</ol>`,
-      `<span class="u-small u-muted" id="pj-duration"></span><span class="l-spacer"></span>
-       <a class="c-btn c-btn--sm" href="#projects/${esc(id)}/verifications/${esc(run.id)}">即時 log</a><button class="c-btn c-btn--sm" id="pj-verify-cancel">${icon("stop")}<span>取消</span></button>`);
+// Info: (20261220 - Luphia) FR-UI-17、FR-OPS-39 各階段保留原始執行的起訖時間。
+const opLabels=["取得","建置","檢查","測試","部署","健康確認"];
+const groupOf=(stage,deploy)=>deploy?(stage==="health"?5:4):(["fetch","analyze"].includes(stage)?0:stage==="build"?1:stage==="static"?2:3);
+const opDate=t=>t?new Date(t*1000).toLocaleString("zh-TW",{hour12:false}):"—";
+function releaseState(){
+  const r=pj.data.operations?.release;
+  if(!r)return {};
+  const d=r.deploy?pj.deps.find(x=>x.id===r.id):null;
+  const v=branchRuns().find(x=>r.deploy?x.deploy_after&&x.status==="passed"&&x.commit===r.commit&&x.finished_at<=r.started&&r.started-x.finished_at<=120:x.id===r.id);
+  const active=activeRun(r), failed=["error","failed","failure"].includes(r.status);
+  const tone=failed?"danger":r.eta?.delayed?"warning":active?"accent":r.status==="canceled"?"":"success";
+  const stage=r.stage||(r.deploy?pj.data.deployment?.stage:Object.keys(v?.stages||{}).find(k=>v.stages[k]==="failed")||v?.stage);
+  const current=groupOf(stage||"fetch",r.deploy);
+  const now=Math.floor(Date.now()/1000), end=active?now:(d||v)?.finished_at;
+  const start=v?.started_at||r.started;
+  const times=opLabels.map(()=>[]);
+  for(const [k,[a,b]] of Object.entries(v?.stage_times||{})){
+    if(a&&v.stages?.[k]!=="skipped")times[groupOf(k,false)].push([a,b||v.finished_at||now]);
   }
-  if ((d?.in_progress || d?.error) && !["paused", "resuming"].includes(d.status)) {
-    const at = DEPLOY_STAGES.findIndex(([k]) => k === d.stage);
-    const steps = DEPLOY_STAGES.map(([k, label], i) => {
-      const cls = at < 0 || i < at ? "is-done" : i === at ? (d.error ? "is-failed" : "is-current") : "";
-      return `<li class="c-flow__step ${cls}"><span class="c-flow__label">${label}</span></li>`;
-    });
-    deploySteps = steps.join("");
-    const title = d.error ? (d.running_commit && d.status === "running" ? `部署 <span class="u-mono">${esc(short(d.target_commit))}</span> 失敗，仍在執行 <span class="u-mono">${esc(short(d.running_commit))}</span>` : `部署 <span class="u-mono">${esc(short(d.target_commit))}</span> 失敗`) : `正在部署 <span class="u-mono">${esc(short(d.target_commit))}</span>`;
-    // Info: (20261219 - Luphia) ADR 0031：這次部署的策略
-    const dep = pj.deps.find((x) => x.status === "in_progress" && sameCommit(x.commit, d.target_commit));
-    const how = dep?.strategy === "blue_green" ? "藍綠：舊版持續服務，新版就緒後切換" : dep?.strategy === "recreate" ? `先停後啟${dep.strategy_reason ? `：${dep.strategy_reason}` : ""}` : "";
-    deployment = card(title, `${how && !d.error ? `<p class="u-small u-muted">${esc(how)}</p>` : ""}<ol class="c-flow" aria-label="部署階段" id="pj-deploy-steps"></ol>
-      ${d.error ? `<p class="c-msg c-msg--danger" role="alert">${esc(d.error)}</p>` : ""}
-      ${d.logs?.length ? `<details ${d.error ? "open" : ""}><summary class="u-small">部署 log</summary><pre class="c-log" aria-label="部署 log" id="pj-log" tabindex="0"></pre></details>` : ""}
-      ${d.subdomain && d.status !== "none" ? `<p class="u-small"><a href="#projects/${esc(id)}/logs">查看各容器的 log</a></p>` : ""}`,
-      d.error ? `<span class="l-spacer"></span><button class="c-btn c-btn--sm c-btn--primary" id="pj-retry">${icon("refresh")}<span>重新部署</span></button>` : "");
-  }
-  box.classList.toggle("u-hidden", !verification && !deployment);
-  const changed = setChangedHtml($("#pj-deploying"), deployment);
-  if (deployment) setChangedHtml($("#pj-deploy-steps"), deploySteps);
-  const log = $("#pj-log");
-  if (log) {
-    const text = d.logs.map((l) => `[${l.stage}] ${l.line}`).join("\n");
-    const follow = atLogEnd(log) && !selectingLog(log);
-    if (text !== log.textContent && (follow || !log.textContent)) {
-      if (text.startsWith(log.textContent)) log.append(text.slice(log.textContent.length));
-      else log.textContent = text;
-      log.scrollTop = log.scrollHeight;
-    }
-    if (changed && !log.parentElement.open) log.parentElement.addEventListener("toggle", () => {
-      if (log.parentElement.open && !log.scrollTop && !selectingLog(log)) log.scrollTop = log.scrollHeight;
-    }, { once: true });
-  }
-  if (changed) $("#pj-retry")?.addEventListener("click", (e) => deployProject(id, e.currentTarget));
-  const updated = setChangedHtml($("#pj-verifying"), verification);
-  if (run) {
-    setChangedHtml($("#pj-duration"), esc(duration));
-    $$("#pj-verifying [data-elapsed]").forEach((el, i) => setChangedHtml(el, esc(timers[i])));
-  }
-  if (updated) $("#pj-verify-cancel")?.addEventListener("click", async (e) => {
-    try { await busy(e.currentTarget, api(`/api/verifications/${encodeURIComponent(run.id)}/cancel`, { method: "POST" })); toast("已取消驗證"); renderProject(id); }
-    catch (err) { toast(err.message, "danger"); }
+  const phases=Object.entries(d?.phase_times||{}).sort((a,b)=>a[1]-b[1]);
+  phases.forEach(([k,t],i)=>times[groupOf(k,true)].push([t,phases[i+1]?.[1]||end]));
+  const steps=opLabels.map((label,i)=>{
+    const list=times[i], skipped=(r.deploy&&!v&&i<4)||(!r.auto&&!r.deploy&&i>=4);
+    const results=Object.entries(v?.stages||{}).filter(([k])=>groupOf(k,false)===i).map(([,status])=>status);
+    const rejected=results.includes("failed");
+    const success=results.includes("passed")&&results.every(x=>["passed","skipped"].includes(x));
+    const done=!skipped&&!rejected&&(success||i<current||r.status==="success"||r.status==="passed"&&i<4);
+    const ongoing=!done&&i===current&&r.status!=="queued"&&!skipped;
+    const word=skipped?"不適用":rejected?"失敗":done?"完成":ongoing?(failed?"失敗":active?(r.eta?.delayed?"延遲":"進行中"):"中止"):active?"等待":"未執行";
+    const elapsed=list.length?Math.max(...list.map(x=>x[1]))-Math.min(...list.map(x=>x[0])):null;
+    return {label,word,elapsed:dur(elapsed)||"—",tone:rejected?"danger":done?"success":ongoing?tone:"",ongoing};
   });
+  return {r,d,v,steps,tone,start,elapsed:end?dur(end-start):"—",end,active,stage};
+}
+function releaseTime({r,elapsed,end,active}){
+  const estimate=r.eta, finish=estimate?.high&&!estimate.delayed&&!pj.failed?
+    [estimate.low,estimate.high].map(t=>clockAt(t).slice(0,5)).join("–"):"—";
+  return `<div data-estimate><div>${r.status==="queued"?"已排隊":"已耗時"}<b>${elapsed}</b></div><div>預估剩餘<b>${pj.failed?"—":remaining(r)}</b></div><div>${active?(r.auto?"預計上線":"預計驗證完成"):"結束時間"}<b>${active?finish:clockAt(end)}</b></div></div>`;
+}
+function opsNotice(){
+  const m=pj.data.operations,r=m?.release,i=r?.issue,h=healthKey(m);
+  const out=[];
+  if(["down","degraded","unknown"].includes(h))out.push(banner(h==="down"?"danger":"warning","alert","正式服務 · "+healthNames[h],
+    h==="unknown"?"尚未取得有效的最新探測與容器資料。":"請檢查 HTTP 探測、錯誤率與容器狀態。",opsLink(projectTab()==="monitor"?"logs":"monitor",projectTab()==="monitor"?"運行紀錄":"查看監控")));
+  if(i||["failed","error","failure"].includes(r?.status)||r?.eta?.delayed){
+    const link=i?opsLink("verifications/"+i.id,"查看異常報告"):projectTab()==="release"?"":opsLink("release","查看發布");
+    const reason=i?.rule==="infra/network_pool_overlap"?"平台網段重疊，請由管理員確認 Runner 可用網段後重試":i?.rule;
+    const detail=i?`${i.stage} / ${reason} · 共 ${i.count} 次 · 首次 ${opDate(i.first)} · 最近 ${opDate(i.last)}`:r.eta?.delayed?"已超過歷史 P90，請確認 Runner 與階段輸出。":(r.deploy?pj.deps:pj.runs).find(x=>x.id===r.id)?.error||"請查閱該次執行紀錄。";
+    out.push(banner(activeRun(r)?"warning":"danger","alert",`${esc(short(r.commit))} · ${runLabel(r)}${h==="healthy"?"，線上服務正常":""}`,esc(detail),link));
+  }
+  return out.join("");
+}
+function trend(points,key,label){
+  const values=points.map(p=>p[key]), valid=values.filter(Number.isFinite);
+  if(!valid.length)return `<small>${["p95","error_rate"].includes(key)&&points.some(p=>p.samples)?"無 HTTP 請求":"無樣本"}</small>`;
+  const max=Math.max(1,...valid), min=Math.min(...valid);
+  let path="";
+  values.forEach((n,i)=>{if(Number.isFinite(n))path+=`${Number.isFinite(values[i-1])?"L":"M"}${i*4+1} ${38-34*(n-min)/Math.max(1,max-min)}h.5`;});
+  return `<svg class="c-ops-spark" viewBox="0 0 191 42" preserveAspectRatio="none" role="img" aria-label="${label}，最小 ${+min.toFixed(2)}，最大 ${+max.toFixed(2)}"><path d="${path}" fill="none" stroke="currentColor" stroke-width="2" vector-effect="non-scaling-stroke" stroke-linecap="round"/></svg>`;
+}
+function healthCard(full){
+  const m=pj.monitor||{},s=m.summary||{},live=pj.data.operations;
+  const metrics=[["availability","可用率"],["p95","P95 延遲"],["error_rate","5xx 比例"],["cpu","CPU 合計"],["memory","平均記憶體"],["gpu","GPU 忙碌率"]];
+  return card(`正式服務　<code>${esc(short(live?.live))}</code> ${healthBadge(live)}`,
+    `<div class="c-ops-metrics">${metrics.slice(0,full?6:3).map(([key,label])=>`<div>${label}<strong>${key==="p95"?(s.p95>5000?"&gt;5 s":s.p95!=null?s.p95+" ms":"—"):opsPct(s[key])}</strong>${trend(m.points||[],key,label)}</div>`).join("")}</div>
+    <div class="u-small u-muted">${m.hours||pj.hours} h · 探測 ${s.samples??"—"} 次 · 覆蓋 ${opsPct(m.coverage)} · HTTP ${s.requests??"—"} 次 · ${opDate(m.at)}</div>
+    ${full?'<small>每 30 秒探測上游根路徑，連續三次失敗或成功才判定中斷或恢復。P95 為回應標頭耗時上界。CPU 以單核心為 100%，記憶體按容器上限計算，GPU 為分配卡的整體用量。折線缺口表示缺少樣本。</small>':""}`,
+    full?"":opsLink("monitor","查看監控 →"));
+}
+function eventCard(){
+  return card("服務事件",(pj.monitor?.events||[]).map(e=>`<div class="l-row"><time class="u-small u-muted">${opDate(e.at)}</time>${e.previous?healthNames[e.previous]+" → ":"首次觀測 "}${opsBadge(e.health==="healthy"?"success":e.health==="down"?"danger":"warning",healthNames[e.health])}<code>${esc(short(e.commit))}</code></div>`).join("")||"此時段沒有事件");
+}
+function containersCard(){
+  const m=pj.monitor||{}, rows=m.containers||[];
+  return card("容器 · "+(m.hours||pj.hours)+" h",rows.length?`<div class="c-table-wrap"><table class="c-table c-table--stack"><thead><tr><th>服務</th><th>狀態</th><th>重啟增量</th><th>CPU</th><th>記憶體</th><th>紀錄</th></tr></thead><tbody>${rows.map(c=>`<tr><td data-label="服務"><b>${esc(c.service)}</b></td><td data-label="狀態">${opsBadge(c.oom?"danger":c.state==="running"?"success":"warning",c.oom?"OOM":c.state)}</td><td data-label="重啟">${c.restart_delta??"—"}</td><td data-label="CPU">${opsPct(c.cpu)}${c.points?trend(c.points,"cpu","CPU"):""}</td><td data-label="記憶體">${opsPct(c.memory)}${c.points?trend(c.points,"memory","記憶體"):""}</td><td data-label="紀錄"><a href="#projects/${esc(pj.id)}/logs" data-service-log="${esc(c.service)}">查看 log →</a></td></tr>`).join("")}</tbody></table></div>`:"尚無容器快照",`<small>${opDate(m.at)}</small>`);
+}
+function drawMonitor(id,box){
+  if(!$("#op-range",box)){
+    box.innerHTML=`<div id="op-range" class="c-segmented">${[[1,"1 小時"],[24,"24 小時"],[168,"7 天"]].map(([h,l])=>`<button class="c-segmented__item" data-hours="${h}">${l}</button>`).join("")}</div><div id="op-detail" class="l-stack"></div>`;
+    $("#op-range").onclick=async e=>{
+      if(!e.target.dataset.hours)return;
+      pj.hours=Number(e.target.dataset.hours);
+      await refreshProject(id,"monitor");
+    };
+  }
+  $$("#op-range button").forEach(b=>{const on=Number(b.dataset.hours)===pj.hours;b.classList.toggle("is-active",on);b.setAttribute("aria-pressed",on);});
+  setChangedHtml($("#op-detail"),opsNotice()+healthCard(true)+containersCard()+eventCard());
+}
+function releaseSummary(){
+  const state=releaseState(),{r,steps,tone}=state;
+  return card("新版本發布",r?`<div class="l-row"><code>${esc(short(r.commit))}</code> ${opsBadge(tone,runLabel(r))} ${esc((r.deploy?DEPLOY_STAGES:VERIFY_STAGES).find(x=>x[0]===state.stage)?.[1]||"")}${state.active&&!r.deploy?(r.auto?" · 通過後自動部署":" · 僅驗證"):""}</div>
+    <div data-steps>${steps.map((s,i)=>`<a href="#projects/${esc(pj.id)}/release" data-focus-step="${i}" data-tone="${s.tone}" title="${s.word}"><b>${s.word==="完成"?"✓":i+1}</b>${s.label}</a>`).join("")}</div>${releaseTime(state)}`:"尚無發布紀錄",opsLink("release","查看發布 →"));
+}
+let stepFocus="";
+document.addEventListener("click",e=>{
+  const a=e.target.closest("[data-service-log],[data-focus-step]");
+  if(!a)return;
+  if(a.dataset.serviceLog){pjLogFocus=a.dataset.serviceLog;pjLogFocusEnv="production";}
+  else stepFocus=a.dataset.focusStep;
+});
+// Info: (20261220 - Luphia) FR-UI-17 保留已讀節點，使用者閱讀或選字時暫存新行。
+function mountReleaseStream(root,rail){
+  root.innerHTML=`<div class="c-card__header"><h2 class="c-card__title">${icon("inbox")} 即時 log</h2><span class="l-spacer"></span><button class="c-btn c-btn--sm" data-pause>暫停</button><button class="c-btn c-btn--sm" data-expand>展開</button></div>
+  <div data-tools><select class="c-select" aria-label="篩選階段"><option value="">全部階段</option>${opLabels.map((l,i)=>`<option value="${i}">${l}</option>`).join("")}</select><input class="c-input" type="search" placeholder="搜尋 log" aria-label="搜尋發布紀錄"><select class="c-select" aria-label="篩選等級"><option value="">全部等級</option><option value="warn">警告以上</option><option value="error">錯誤</option></select></div>
+  <div tabindex="0" data-lines aria-label="執行輸出"></div><footer><small role="status"></small><button class="c-btn c-btn--sm" data-latest>回到最新 ↓</button></footer>`;
+  const [stage,severity]=$$("select",root), query=$("input",root), log=$("[data-lines]",root), pause=$("[data-pause]",root), latest=$("[data-latest]",root), expand=$("[data-expand]",root);
+  let paused=false, shown=[], incoming=[], seq=0, problem="", last="", identity="", nextId="";
+  if(rail){stage.value=stepFocus;stepFocus="";}
+  function sync(){
+    if(rail)$$("[data-step]",rail).forEach(b=>b.setAttribute("aria-pressed",b.dataset.step===stage.value));
+  }
+  function matches(x){
+    return (!stage.value||String(x.group)===stage.value)&&(!severity.value||x.level===severity.value||x.level==="error")&&x.line.toLowerCase().includes(query.value.toLowerCase());
+  }
+  function paint(force=false,filter=false){
+    const follow=force||(!paused&&atLogEnd(log)&&!selectingLog(log));
+    if(follow){shown=incoming;identity=nextId;}
+    const rows=shown.filter(matches);
+    if(filter)log.replaceChildren();
+    if(follow||filter){
+      const ids=new Set(rows.map(x=>x.key));
+      while(log.firstChild&&!ids.has(log.firstChild.dataset.key))log.firstChild.remove();
+      const existing=new Set(Array.from(log.children,n=>n.dataset.key));
+      const fragment=document.createDocumentFragment();
+      for(const x of rows){
+        if(existing.has(x.key))continue;
+        const el=document.createElement("div");
+        el.dataset.key=x.key;el.dataset.level=x.level;
+        el.innerHTML=`<time>${clockAt(x.at)}</time><b>${opLabels[x.group]}</b><span>${esc(x.line)}</span>`;
+        fragment.append(el);
+      }
+      if(fragment.childNodes.length)log.append(fragment);
+      log.dataset.empty=shown.length?"沒有符合篩選的紀錄":"尚無可用輸出";
+      if(follow)log.scrollTop=log.scrollHeight;
+    }
+    const seen=new Set(shown.map(x=>x.key)), n=incoming.filter(x=>!seen.has(x.key)&&matches(x)).length;
+    latest.textContent=(n?n+" 行新紀錄 · ":"")+"回到最新 ↓";
+    const info=problem||(identity!==nextId?"已有新版執行，畫面保留原紀錄":paused?"已暫停":!follow?"閱讀中":"更新於 "+last);
+    $("small",root).textContent=`${info} · ${rows.length} 行 · 警告 ${rows.filter(x=>x.level==="warn").length} · 錯誤 ${rows.filter(x=>x.level==="error").length}`;
+    sync();
+  }
+  function resume(){paused=false;pause.textContent="暫停";paint(true);}
+  pause.onclick=()=>{if(paused)return resume();paused=true;pause.textContent="繼續";paint();};
+  latest.onclick=resume;
+  log.onscroll=()=>{if(!paused&&atLogEnd(log)&&!selectingLog(log)&&shown!==incoming)paint();};
+  expand.onclick=()=>{const follow=!paused&&atLogEnd(log)&&!selectingLog(log);root.toggleAttribute("data-wide");if(follow)log.scrollTop=log.scrollHeight;expand.textContent=root.hasAttribute("data-wide")?"收合":"展開";};
+  root.onkeydown=e=>{if(e.key==="Escape"&&root.hasAttribute("data-wide"))expand.click();};
+  stage.onchange=severity.onchange=query.oninput=()=>paint(!paused,true);
+  if(rail)rail.onclick=e=>{
+    const b=e.target.closest("[data-step]");if(!b)return;
+    stage.value=stage.value===b.dataset.step?"":b.dataset.step;
+    paint(!paused,true);
+  };
+  return async (v,d)=>{
+    const ticket=++seq;
+    const read=async (run,deploy)=>{
+      if(!run)return [];
+      const path=deploy?`/api/projects/${encodeURIComponent(pj.id)}/deployments/${encodeURIComponent(run.id)}/logs`:`/api/verifications/${encodeURIComponent(run.id)}`;
+      const data=await api(path);
+      return (deploy?data:data.logs).map(x=>({...x,key:run.id+":"+x.id,group:groupOf(x.stage,deploy),level:parseLogLine(x.line).level}));
+    };
+    try{
+      const data=await Promise.all([read(v,false),read(d,true)]);
+      if(ticket!==seq||!root.isConnected)return;
+      incoming=data.flat();nextId=v?.id||d?.id||"";problem="";last=clockAt(Date.now()/1000);
+    }catch(err){if(ticket!==seq||!root.isConnected)return;problem="讀取失敗 · "+err.message;}
+    paint();
+  };
+}
+function drawRelease(id,box){
+  const state=releaseState(),{r,v,d,tone,steps}=state;
+  if(!$("#op-launch",box)){
+    box.innerHTML=`<div id="op-notice" class="l-stack"></div><div class="c-ops-grid" id="op-launch">
+      <section class="c-card"><div class="c-card__header" id="op-version"></div><div class="c-card__body l-stack"><div id="op-time"></div><div class="c-ops-rail" aria-label="發布階段"></div><div id="op-actions" class="l-row"></div></div></section>
+      <section class="c-card c-ops-stream"></section></div><div id="op-past"></div>`;
+    box.updateOutput=mountReleaseStream($(".c-ops-stream",box),$(".c-ops-rail",box));
+    $("#op-actions").onclick=async e=>{
+      const b=e.target.closest("[data-cancel-run]");if(!b)return;
+      try{await busy(b,api("/api/verifications/"+encodeURIComponent(b.dataset.cancelRun)+"/cancel",{method:"POST"}));if(stillHere(id,"release"))refreshProject(id,"release");}
+      catch(err){toast(err.message,"danger");}
+    };
+    $("#op-past").onclick=e=>{
+      const b=e.target.closest("[data-archive]");if(!b)return;
+      const dr=drawer({title:"部署紀錄 · "+b.dataset.archive});
+      dr.body.innerHTML='<section class="c-card c-ops-stream"></section>';
+      mountReleaseStream($("section",dr.body))(null,{id:b.dataset.archive});
+    };
+  }
+  setChangedHtml($("#op-notice"),opsNotice());
+  setChangedHtml($("#op-version"),r?`<h2 class="c-card__title">${icon("upload")} <code>${esc(short(r.commit))}</code></h2><small>執行 ${esc(short(r.id))}</small><span class="l-spacer"></span>${opsBadge(tone,runLabel(r))}`:"尚無發布紀錄");
+  setChangedHtml($("#op-time"),r?releaseTime(state):"確認設定後即可驗證或部署。");
+  const rail=$(".c-ops-rail",box);
+  if(!r)rail.replaceChildren();
+  (steps||[]).forEach((s,i)=>{
+    let b=rail.children[i];
+    if(!b){b=document.createElement("button");b.dataset.step=i;rail.append(b);}
+    b.dataset.tone=s.tone;b.setAttribute("aria-current",s.ongoing?"step":"false");
+    b.setAttribute("aria-pressed",String($(".c-ops-stream select",box).value===String(i)));
+    setChangedHtml(b,`<b>${s.word==="完成"?"✓":i+1}</b><strong>${s.label}</strong><span>${s.word}</span><code>${s.elapsed}</code>`);
+  });
+  setChangedHtml($("#op-actions"),(v?opsLink("verifications/"+v.id,"驗證報告"):"")+(activeRun(v)?`<button class="c-btn c-btn--sm" data-cancel-run="${esc(v.id)}">取消驗證</button>`:"")+(r?.eta?`<button class="c-btn c-btn--sm" data-eta>估算方式 · ${r.eta.samples} 筆</button>`:""));
+  const estimate=$("[data-eta]",box);
+  if(estimate)estimate.onclick=()=>{const dr=drawer({title:"估算方式"});dr.body.textContent="使用同設定或策略最近 20 次成功紀錄，計算從目前階段到完成的 P50 至 P90，扣除已耗時間。少於 5 筆不估算，超過 P90 標為延遲。排隊另計。";};
+  box.updateOutput(v||(!r?.deploy?r:null),d||(r?.deploy?r:null));
+  const older=[...branchRuns().filter(x=>x.id!==v?.id),...pj.deps.filter(x=>x.id!==d?.id).map(x=>({...x,deploy:true}))].filter(x=>x.id!==r?.id).sort((a,b)=>b.created_at-a.created_at);
+  setChangedHtml($("#op-past"),card("歷次發布",older.slice(0,6).map(x=>`<div class="l-row"><time class="u-small u-muted">${opDate(x.created_at)}</time><code>${esc(short(x.commit))}</code> ${runLabel(x)}<span class="l-spacer"></span>${x.deploy?`<button class="c-btn c-btn--sm" data-archive="${esc(x.id)}">部署紀錄</button>`:opsLink("verifications/"+x.id,"驗證報告")}</div>`).join("")||"沒有更早的發布",opsLink("history","全部紀錄與回滾 →")));
+}
+function drawLogsTab(id,box){
+  if(!$("#op-source",box)){
+    box.innerHTML=`<div class="l-row"><select id="op-source" class="c-select" aria-label="紀錄來源"><option value="runtime">運行紀錄</option><option value="verify">驗證紀錄</option><option value="deploy">部署紀錄</option><option value="events">系統事件</option></select><select class="c-select" id="op-job" aria-label="選擇執行"></select></div><div id="op-pane"></div>`;
+    $("#op-source").onchange=()=>{pjLogView?.stop();box.source=null;drawLogsTab(id,box);};
+    $("#op-job").onchange=()=>{box.source=null;drawLogsTab(id,box);};
+  }
+  const mode=$("#op-source").value,job=$("#op-job"),pane=$("#op-pane");
+  job.classList.toggle("u-hidden",["runtime","events"].includes(mode));
+  if(mode==="runtime"){
+    if(!box.source||(!$("#lg-root")&&pj.data.deployment?.subdomain))drawRuntime(id,pane);
+    box.source=mode;return;
+  }
+  if(mode==="events"){if(box.source!==mode)renderedHtml.delete(pane);setChangedHtml(pane,eventCard());box.source=mode;return;}
+  const deploy=mode==="deploy",jobs=deploy?[...pj.deps,...pj.stagingDeps]:pj.runs;
+  const old=job.value;
+  setChangedHtml(job,jobs.map(x=>`<option value="${esc(x.id)}">${esc(x.kind||triggerLabel(x))} · ${esc(short(x.commit))} · ${opDate(x.created_at)} · ${esc(short(x.id))}</option>`).join(""));
+  if(jobs.some(x=>x.id===old))job.value=old;
+  if(box.source!==mode+job.value){
+    pane.innerHTML='<section class="c-card c-ops-stream"></section>';
+    box.output=mountReleaseStream($("section",pane));box.source=mode+job.value;
+  }
+  const run=jobs.find(x=>x.id===job.value);
+  box.output(deploy?null:run,deploy?run:null);
 }
 
 /** Info: (20261219 - Luphia) 需要處理：沒有事項時收合為一行；有事項時一項一列（ADR 0029） */
@@ -1832,7 +2060,7 @@ function drawTodo(id) {
   if (odd.length) item("warning", "版本", "容器版本與執行中版本不同", `<span class="u-mono">${odd.map((x) => `${esc(x.name)}：${esc(short(x.commit))}`).join("、")}</span>`, `<button class="c-btn" data-redeploy>${icon("upload")}<span>重新部署</span></button>`);
   if (!setChangedHtml(box, items.length
     ? card(`需要處理 <span class="c-badge c-badge--warning">${items.length}</span>`, `<ul class="c-todo">${items.join("")}</ul>`).replace('c-card__body l-stack', "c-card__body c-card__body--flush")
-    : `<div class="c-banner c-banner--success" role="status">${icon("check")}<div class="c-banner__body"><span>目前沒有需要處理的事項。</span></div></div>`)) return;
+    : "")) return;
   const fixes = volumeFixes();
   $$("[data-vfix]", box).forEach((b) => b.addEventListener("click", () => openVolumeFix(id, fixes[Number(b.dataset.vfix)].volume)));
   $$("[data-deploy]", box).forEach((b) => b.addEventListener("click", () => deployCommit(id, b, b.dataset.deploy, false)));
@@ -1875,6 +2103,12 @@ function drawActivity(id) {
 }
 
 // Info: (20261219 - Luphia) ── 設定 ──
+function drawOpsStaging(id){
+  const area=$("#op-staging");
+  if(!area||!setChangedHtml(area,stagingSection(id)))return;
+  $("#pj-staging-deploy")?.addEventListener("click",e=>deployStaging(id,e.currentTarget));
+  $("#pj-staging-delete")?.addEventListener("click",()=>deleteStaging(id));
+}
 function drawSettings(id, box) {
   const { project: p, analysis: a, confirmed: c, confirmed_diff: diff } = pj.data;
   const r = a?.result;
@@ -1991,7 +2225,10 @@ function drawSettings(id, box) {
       <tbody id="pk-list">${skeletonRows(5)}</tbody></table></div>`,
     `<span class="l-spacer"></span><button class="c-btn" id="pk-new">${icon("key")}<span>建立唯讀金鑰</span></button>`));
   out.push(card("刪除專案", `<div class="l-row"><span class="u-small u-muted l-spacer">解析紀錄、取得的原始碼與部署的環境會一併刪除，無法復原。</span><button class="c-btn c-btn--danger" id="ps-delete">${icon("trash")}<span>刪除專案</span></button></div>`));
-  box.innerHTML = out.join("") + actionBar;
+  const prefs=["alert","recover"].map((k,i)=>`<label class="c-switch"><input type="checkbox" role="switch" data-pref="${k}" ${localStorage.getItem(opsPrefs(id,k))!=="off"?"checked":""}><span class="c-switch__track" aria-hidden="true"></span> ${i?"異常恢復":"異常與延遲"}</label>`).join("");
+  box.innerHTML=card("專案設定",opsLink("vars","環境變數 · "+missingVars(pj.vars).length+" 項待設定")+`<div class="l-row">本機站內提示　${prefs}</div>`)+(c?'<div id="op-staging"></div>':"")+out.join("")+actionBar;
+  $$("[data-pref]",box).forEach(b=>b.onchange=()=>localStorage.setItem(opsPrefs(id,b.dataset.pref),b.checked?"on":"off"));
+  drawOpsStaging(id);
 
   // Info: (20261219 - Luphia) compose 顯示與編輯
   const drawCompose = () => {

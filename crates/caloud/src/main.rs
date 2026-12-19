@@ -90,6 +90,7 @@ async fn main() -> anyhow::Result<()> {
     caloud_api::spawn_offline_sweeper(state.clone());
     caloud_api::certs::spawn(state.clone());
     caloud_api::service::verify::spawn_sweeper(state.clone());
+    caloud_api::service::monitor::spawn(state.clone());
     caloud_api::service::staging::spawn(state.clone());
     caloud_api::service::user_domains::spawn(state.clone());
     caloud_api::service::failover::spawn(state.clone());

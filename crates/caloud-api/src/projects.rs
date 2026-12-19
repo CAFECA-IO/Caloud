@@ -21,6 +21,7 @@ pub async fn list(State(s): State<AppState>, me: CurrentUser) -> ApiResult<Json<
                 .map_err(crate::error::ApiError::from)?;
         let mut v = serde_json::to_value(&p).unwrap_or_default();
         v["verify_status"] = status.into();
+        v["operations"] = crate::service::monitor::snapshot(&s, &p).await?;
         out.push(v);
     }
     Ok(Json(out))
@@ -324,4 +325,23 @@ pub async fn create_key(
 pub async fn revoke_key(State(s): State<AppState>, me: CurrentUser, Path((id, kid)): Path<(String, String)>) -> ApiResult<StatusCode> {
     crate::service::keys::revoke(&s, &me, &id, &kid).await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+// Info: (20261220 - Luphia) FR-OPS-39 監控與歷史輸出分別查核專案授權。
+#[derive(serde::Deserialize)]
+pub struct Window {
+    hours: Option<i64>,
+}
+pub async fn monitor(
+    State(s): State<AppState>,
+    me: CurrentUser,
+    Path(id): Path<String>,
+    axum::extract::Query(q): axum::extract::Query<Window>,
+) -> ApiResult<Json<Value>> {
+    let project = projects::owned(&s, &me, &id).await?;
+    Ok(Json(crate::service::monitor::detail(&s, &project, q.hours.unwrap_or(24)).await?))
+}
+pub async fn release_output(State(s): State<AppState>, me: CurrentUser, Path((id, run)): Path<(String, String)>) -> ApiResult<Json<Value>> {
+    projects::owned(&s, &me, &id).await?;
+    Ok(Json(crate::service::monitor::output(&s, &id, &run).await?))
 }

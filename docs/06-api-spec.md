@@ -690,6 +690,10 @@ Caloud 是 `/mcp` 的 OAuth 2.1 授權伺服器（FR-MCP-14）。`<origin>` 為 
 
 ### 3.7 專案（平臺）
 
+FR-OPS-39 · ADR 0056。下列唯讀操作沿用 projects::owned。專案列表與專案詳情增加 operations（正式狀態、最近探測與可用率、發布階段及估算）。
+- `GET /api/projects/{id}/monitor?hours=24`，hours 限 1、24、168，回傳 health、at、containers（各容器含 48 格 CPU 與記憶體 points）、events、points、summary 與樣本覆蓋。無資料為 null。部署紀錄增加階段時間，deployment.logs 增加行號。
+- `GET /api/projects/{id}/deployments/{run}/logs`，回傳該專案該次部署的 id、stage、line、at 陣列，最多 500 行。
+
 平臺專案（[ADR 0010](adr/0010-platform.md)）：以公開儲存庫網址建立，背景取得並解析（[ADR 0014](adr/0014-analyzer-crate.md)），用戶在確認頁確認後才進入驗證（M6）。member+ 可建立，擁有者或 admin+ 可管理；寫入動作皆寫稽核。
 
 | Method | Path | 權限 | 需求 |
@@ -703,6 +707,8 @@ Caloud 是 `/mcp` 的 OAuth 2.1 授權伺服器（FR-MCP-14）。`<origin>` 為 
 | POST | `/api/projects/{id}/deploy` | 擁有者 | FR-ENV-12 |
 | POST | `/api/projects/{id}/verify` | 擁有者 | FR-CI-01 |
 | GET | `/api/projects/{id}/verifications` | 擁有者 | FR-RPT-02 |
+| GET | `/api/projects/{id}/monitor` | 擁有者 | FR-OPS-39 |
+| GET | `/api/projects/{id}/deployments/{run}/logs` | 擁有者 | FR-OPS-39 |
 | GET | `/api/projects/{id}/deployments` | 擁有者 | FR-ENV-14 |
 | GET | `/api/projects/{id}/logs` | 擁有者 | FR-APP-19 |
 | GET | `/api/verifications/{id}` | 專案擁有者 | FR-RPT-01 |
@@ -1146,6 +1152,8 @@ Caloud 是 `/mcp` 的 OAuth 2.1 授權伺服器（FR-MCP-14）。`<origin>` 為 
 帶資料遷移（ADR 0049）的資料流也走通道：控制面開 stream 送 `XFER <id>\n`；agent 找到已登記、角色為 `send`／`receive` 的傳輸才回 `OK\n`（每個 `id` 只能用一次），否則 `ERR …`。之後送出端寫入資料、接收端讀到 EOF 為止，資料為 tar 串流（volume）或 `docker save` 輸出（映像）；結束後兩端各回報 `transfer_done`。
 
 容器 log（FR-APP-19）也走通道：控制面開 stream 送 `LOGS <環境> <服務|*> <行數> <起始 Unix 秒|0>\n`。agent 只讀取這個節點上該環境的 compose 專案（藍綠時為目前的 slot）的容器：`docker ps -a -q --filter label=com.docker.compose.project=…`、`docker inspect`、每個容器 `docker logs --timestamps --tail <行數> [--since]`（stdout／stderr 分開讀），依時間合併後回 `OK\n` 接一份 JSON（`ContainerLogs`，見 `GET /api/projects/{id}/logs`）並關閉 stream；參數不合法或環境不在這個節點回 `ERR …`。舊版 agent 會把這行當成 `CONNECT` 而回 `ERR expected CONNECT`。
+
+FR-OPS-39：`STATS <env> <GPU 索引逗號清單或 ->` 經既有控制通道，回 OK 及 JSON（containers、gpu）。與 LOGS 共用作用中容器清單，藍綠 B 運行時保留 A 的共用服務並以 B 取代同名服務。未支援或逾時為未知。
 
 - agent 拒絕：雲端 metadata（`169.254.0.0/16`）、迴圈位址以外的控制面主機、格式錯誤的目標。
 - 同一節點重連時以新通道取代舊通道；節點被移除時通道立即中斷，Edge 對其路由回 `502`。

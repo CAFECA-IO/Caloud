@@ -80,6 +80,19 @@ async fn serve_stream(mut s: StreamHandle, blocked: &[IpAddr], envs: &crate::env
     if let Some(id) = line.strip_prefix("XFER ") {
         return envs.transfers.serve_stream(id.trim(), s).await;
     }
+    // Info: (20261220 - Luphia) FR-OPS-39 僅在既有 Runner 控制通道提供快照。
+    if let Some(req) = line.strip_prefix("STATS ") {
+        match envs.stats(req.trim()).await {
+            Ok(bytes) => {
+                write_line(&mut s, "OK").await?;
+                let mut w = caloud_core::tunnel::WriteOnly(&mut s);
+                w.write_all(&bytes).await?;
+                w.shutdown().await?;
+            }
+            Err(_) => write_line(&mut s, "ERR stats unavailable").await?,
+        }
+        return Ok(());
+    }
     // Info: (20261219 - Luphia) FR-APP-19：容器 log；回 `OK` 後送一份 JSON（ContainerLogs）並結束
     if line.starts_with("LOGS ") {
         let res = match caloud_core::agent::LogsRequest::parse(&line) {

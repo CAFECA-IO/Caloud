@@ -88,18 +88,18 @@ fn keep_tail(lines: &mut Vec<LogLine>, tail: usize) -> bool {
 
 /// Info: (20261219 - Luphia) compose 專案 `project` 的容器與 log；`service` 為 None 時讀取全部容器
 pub async fn collect(docker: &str, project: &str, service: Option<&str>, tail: u32, since: Option<i64>) -> anyhow::Result<ContainerLogs> {
-    let filter = format!("label=com.docker.compose.project={project}");
-    let (ids, _) = run(docker, &["ps", "-a", "-q", "--no-trunc", "--filter", &filter]).await?;
-    let ids: Vec<String> = String::from_utf8_lossy(&ids).split_whitespace().map(str::to_string).collect();
-    if ids.is_empty() {
-        return Ok(ContainerLogs::default());
-    }
-    let mut args = vec!["inspect", "--format", INSPECT_FORMAT];
-    args.extend(ids.iter().map(String::as_str));
-    let (out, _) = run(docker, &args).await?;
-    let mut found: Vec<(String, ContainerInfo)> = String::from_utf8_lossy(&out).lines().filter_map(parse_inspect).collect();
-    found.sort_by(|a, b| a.1.service.cmp(&b.1.service).then(a.1.name.cmp(&b.1.name)));
+    let found = inventory(docker, project).await?;
+    collect_from(docker, found, service, tail, since).await
+}
 
+// Info: (20261220 - Luphia) FR-APP-19、FR-OPS-39 與監控使用相同的作用中容器清單。
+pub async fn collect_from(
+    docker: &str,
+    found: Vec<(String, ContainerInfo)>,
+    service: Option<&str>,
+    tail: u32,
+    since: Option<i64>,
+) -> anyhow::Result<ContainerLogs> {
     let tail_s = tail.to_string();
     let since = since.map(|s| s.to_string());
     let mut lines = Vec::new();
@@ -121,6 +121,23 @@ pub async fn collect(docker: &str, project: &str, service: Option<&str>, tail: u
         lines,
         truncated,
     })
+}
+
+// Info: (20261220 - Luphia) FR-OPS-39 監控與容器紀錄共用 compose 範圍，不收集一次性任務。
+pub async fn inventory(docker: &str, project: &str) -> anyhow::Result<Vec<(String, ContainerInfo)>> {
+    let filter = format!("label=com.docker.compose.project={project}");
+    let (ids, _) = run(docker, &["ps", "-a", "-q", "--no-trunc", "--filter", &filter]).await?;
+    let ids: Vec<String> = String::from_utf8_lossy(&ids).split_whitespace().map(str::to_string).collect();
+    if ids.is_empty() {
+        return Ok(vec![]);
+    }
+    let mut args = vec!["inspect", "--format", INSPECT_FORMAT];
+    args.extend(ids.iter().map(String::as_str));
+    let (out, _) = run(docker, &args).await?;
+    let mut found: Vec<(String, ContainerInfo)> = String::from_utf8_lossy(&out).lines().filter_map(parse_inspect).collect();
+    found.sort_by(|a, b| a.1.service.cmp(&b.1.service).then(a.1.name.cmp(&b.1.name)));
+
+    Ok(found)
 }
 
 #[cfg(test)]

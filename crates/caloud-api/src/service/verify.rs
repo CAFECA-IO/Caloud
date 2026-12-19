@@ -75,7 +75,7 @@ pub struct Verification {
     pub settings: Option<String>,
 }
 
-fn as_json<S: serde::Serializer>(v: &str, s: S) -> Result<S::Ok, S::Error> {
+pub(super) fn as_json<S: serde::Serializer>(v: &str, s: S) -> Result<S::Ok, S::Error> {
     serde_json::from_str::<Value>(v).unwrap_or(Value::Null).serialize(s)
 }
 

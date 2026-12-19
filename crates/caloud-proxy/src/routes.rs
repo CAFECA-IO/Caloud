@@ -29,6 +29,7 @@ const WAKE_EVERY: std::time::Duration = std::time::Duration::from_secs(30);
 /// Info: (20261219 - Luphia) hostname → upstream，無鎖讀取
 #[derive(Default, Clone)]
 pub struct RouteTable {
+    traffic: TrafficMap,
     inner: Arc<ArcSwap<HashMap<String, Upstream>>>,
     /// Info: (20261219 - Luphia) TLS 直通：hostname → host:port（FR-DOM-09）
     passthrough: Arc<ArcSwap<HashMap<String, Upstream>>>,
@@ -60,7 +61,78 @@ struct IpRule {
     primary: Option<String>,
 }
 
+// Info: (20261220 - Luphia) FR-OPS-39 每個 Runner 上游使用固定大小的回應時間直方圖。
+type TrafficMap = Arc<std::sync::Mutex<HashMap<(String, String), Traffic>>>;
+#[derive(Clone, Default)]
+pub struct Traffic {
+    pub errors: u64,
+    pub bins: [u64; 22],
+}
+impl Traffic {
+    const LIMITS: [u64; 22] = [
+        1,
+        2,
+        5,
+        10,
+        20,
+        30,
+        50,
+        75,
+        100,
+        125,
+        150,
+        200,
+        250,
+        350,
+        500,
+        750,
+        1000,
+        1500,
+        2000,
+        3000,
+        5000,
+        u64::MAX,
+    ];
+    pub fn record(&mut self, ms: u64, error: bool) {
+        self.bins[Self::LIMITS.partition_point(|&v| v < ms)] += 1;
+        self.errors += u64::from(error);
+    }
+    pub fn merge(&mut self, other: &Self) {
+        self.errors += other.errors;
+        for (v, count) in self.bins.iter_mut().zip(other.bins) {
+            *v += count
+        }
+    }
+    pub fn total(&self) -> u64 {
+        self.bins.iter().sum()
+    }
+    pub fn p95(&self) -> Option<u64> {
+        let mut count = (self.total() * 95).div_ceil(100);
+        if count == 0 {
+            return None;
+        }
+        for (n, bound) in self.bins.iter().zip(Self::LIMITS) {
+            if count <= *n {
+                return Some(bound.min(5001));
+            }
+            count -= n;
+        }
+        None
+    }
+}
 impl RouteTable {
+    pub(crate) fn observe(&self, node: &str, target: &str, ms: u64, error: bool) {
+        self.traffic
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .entry((node.into(), target.into()))
+            .or_default()
+            .record(ms, error);
+    }
+    pub fn take_traffic(&self) -> HashMap<(String, String), Traffic> {
+        std::mem::take(&mut *self.traffic.lock().unwrap_or_else(|e| e.into_inner()))
+    }
+
     /// Info: (20261219 - Luphia) HTTP 轉發目標的 base URL
     pub fn lookup(&self, host: &str) -> Option<String> {
         self.lookup_route(host).map(|u| u.target)
@@ -268,6 +340,19 @@ mod tests {
     use super::*;
 
     // Info: (20261219 - Luphia) FR-DOM-04
+    // Info: (20261220 - Luphia) FR-OPS-39 上游 IP 可在不同節點重複，取樣後不重算。
+    #[test]
+    fn traffic_is_scoped_and_drained() {
+        let routes = RouteTable::default();
+        let target = "http://10.240.0.2:80";
+        routes.observe("a", target, 24, false);
+        routes.observe("b", target, 6500, true);
+        let counts = routes.clone().take_traffic();
+        assert_eq!(counts[&("a".into(), target.into())].errors, 0);
+        assert_eq!(counts[&("b".into(), target.into())].p95(), Some(5001));
+        assert!(routes.take_traffic().is_empty());
+    }
+
     #[test]
     fn lookup_normalizes_host() {
         let t = RouteTable::default();

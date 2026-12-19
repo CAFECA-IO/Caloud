@@ -250,6 +250,7 @@ pub async fn get(s: &AppState, me: &CurrentUser, id: &str) -> ApiResult<Value> {
         "deployment": deployment,
         "staging": staging,
         "verification": verification,
+        "operations": super::monitor::snapshot(s,&p).await?,
         "build_usage": build_usage,
         "failover": failover,
         // Info: (20261219 - Luphia) FR-OPS-17：這個專案 production 環境的專屬 IP

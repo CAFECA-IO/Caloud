@@ -122,6 +122,8 @@ pub fn router(state: AppState) -> Router {
         .route("/api/projects/{id}/verify", post(projects::verify))
         .route("/api/projects/{id}/verifications", get(projects::verifications))
         .route("/api/projects/{id}/deployments", get(projects::deployments))
+        .route("/api/projects/{id}/monitor", get(projects::monitor))
+        .route("/api/projects/{id}/deployments/{run}/logs", get(projects::release_output))
         .route("/api/projects/{id}/logs", get(projects::container_logs))
         .route(
             "/api/projects/{id}/volume-fix",

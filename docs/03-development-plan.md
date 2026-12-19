@@ -255,6 +255,8 @@
 | M9-16 | 修正 macOS relay 測試依賴額外回環位址的問題，驗證專屬 IP 網域隔離與未分配狀態 | FR-OPS-18、NFR-QA-01 | ✅ |
 | M9-17 | Logs 增量更新、穩定閱讀位置與搜尋焦點、調整容器清單及窄螢幕排版 | FR-APP-19、NFR-A11Y-01、NFR-COMPAT-01 | ✅ |
 | M9-18 | Runner 網段占用回報、改配與銷毀對帳，驗證與概況更新、錯誤分類及 log 滾動保存（[ADR 0055](adr/0055-runner-subnets.md)） | FR-CI-08、FR-RPT-05 | ✅ |
+| M9-19 | [專案管理互動設計稿](design/project-review.html) 與[驗收情境](design/project-review.md)，限設計審核，不接正式監控 | FR-UI-17 | ✅ 已核定 |
+| M9-20 | 專案監控、發布時間軸與即時紀錄、列表及通知（[ADR 0056](adr/0056-project-operations.md)） | FR-UI-17、FR-OPS-39 | ✅ |
 
 ## 3. 完成定義（Definition of Done）
 

@@ -619,16 +619,6 @@ pub(crate) async fn start_target_kind(
         .bind(&env.subdomain)
         .execute(&s.db)
         .await?;
-    // Info: (20261219 - Luphia) ADR 0035：重建說明寫在這次部署 log 的開頭
-    if let Some(line) = moved {
-        sqlx::query("INSERT INTO deploy_logs (env, stage, line, at) VALUES (?, 'fetch', ?, ?)")
-            .bind(&env.subdomain)
-            .bind(line)
-            .bind(ts)
-            .execute(&s.db)
-            .await?;
-    }
-
     // Info: (20261219 - Luphia) ADR 0023：部署紀錄；先前未結束的（agent 中斷等）標為失敗
     sqlx::query(
         "UPDATE deployments SET status = 'failure', error = '被新的部署取代', finished_at = ? WHERE env = ? AND status = 'in_progress'",
@@ -654,6 +644,16 @@ pub(crate) async fn start_target_kind(
     .bind(strat.reason_text())
     .execute(&s.db)
     .await?;
+    // Info: (20261219 - Luphia) ADR 0035：重建說明寫在這次部署 log 的開頭
+    if let Some(line) = moved {
+        sqlx::query("INSERT INTO deploy_logs (env, stage, line, at) VALUES (?, 'fetch', ?, ?)")
+            .bind(&env.subdomain)
+            .bind(line)
+            .bind(ts)
+            .execute(&s.db)
+            .await?;
+    }
+
     let public = super::primary::public_host(s, &env.subdomain, &env.hostname).await?;
     let env_url = format!("https://{public}");
     if !staging {
@@ -930,8 +930,8 @@ pub(crate) async fn deployment(s: &AppState, p: &Project) -> ApiResult<Option<Va
     let Some(e) = production(s, &p.id).await? else {
         return Ok(None);
     };
-    let mut logs: Vec<(String, String, i64)> =
-        sqlx::query_as("SELECT stage, line, at FROM deploy_logs WHERE env = ? ORDER BY id DESC LIMIT ?")
+    let mut logs: Vec<(i64, String, String, i64)> =
+        sqlx::query_as("SELECT id,stage, line, at FROM deploy_logs WHERE env = ? ORDER BY id DESC LIMIT ?")
             .bind(&e.subdomain)
             .bind(SHOW_LOGS)
             .fetch_all(&s.db)
@@ -989,13 +989,15 @@ pub(crate) async fn deployment(s: &AppState, p: &Project) -> ApiResult<Option<Va
         "vars_pending": vars_pending,
         "missing_vars": missing_vars,
         "strategy": strategy,
-        "logs": logs.into_iter().map(|(stage, line, at)| json!({ "stage": stage, "line": line, "at": at })).collect::<Vec<_>>(),
+        "logs": logs.into_iter().map(|(id,stage, line, at)| json!({ "id":id,"stage": stage, "line": line, "at": at })).collect::<Vec<_>>(),
     })))
 }
 
 /// Info: (20261219 - Luphia) 部署紀錄（ADR 0023）
 #[derive(Debug, serde::Serialize, sqlx::FromRow)]
 pub struct DeploymentRecord {
+    #[serde(serialize_with = "super::verify::as_json")]
+    pub phase_times: String,
     pub id: String,
     pub env: String,
     #[serde(rename = "commit")]
@@ -1021,7 +1023,7 @@ pub async fn history(s: &AppState, me: &CurrentUser, id: &str) -> ApiResult<Vec<
     owned(s, me, id).await?;
     let running: Option<String> = production(s, id).await?.and_then(|e| e.running_commit);
     Ok(sqlx::query_as(
-        "SELECT d.id, d.env, d.commit_sha, d.trigger, d.status, d.stage, d.error, d.created_by, d.created_at, d.finished_at, \
+        "SELECT d.phase_times, d.id, d.env, d.commit_sha, d.trigger, d.status, d.stage, d.error, d.created_by, d.created_at, d.finished_at, \
          (d.status = 'success' AND d.commit_sha != COALESCE(?, '') AND (d.analysis IS NOT NULL OR EXISTS ( \
             SELECT 1 FROM verifications v WHERE v.project = d.project AND v.commit_sha = d.commit_sha AND v.status = 'passed' AND v.trigger != 'pr'))) AS rollback, \
          d.strategy, d.strategy_reason, (SELECT kind FROM environments e WHERE e.subdomain = d.env) AS kind \

@@ -1,0 +1,449 @@
+//! Info: (20261220 - Luphia) FR-OPS-39 每個正式環境共用一份探測、流量與容器快照，頁面讀取不觸發 Docker。
+use crate::{
+    error::{ApiError, ApiResult},
+    AppState,
+};
+use caloud_core::{
+    agent::{EnvService, GpuAssign},
+    model::Project,
+    now,
+};
+use caloud_proxy::routes::Traffic;
+use futures_util::{stream, StreamExt, TryStreamExt};
+use serde_json::{json, Value};
+use std::time::Duration;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+#[derive(sqlx::FromRow)]
+struct Target {
+    project: String,
+    subdomain: String,
+    node: String,
+    hostname: String,
+    public_ip: String,
+    public_port: i64,
+    running_commit: Option<String>,
+    services: String,
+    gpus: String,
+}
+pub fn spawn(s: AppState) {
+    tokio::spawn(async move {
+        let mut tick = tokio::time::interval(Duration::from_secs(30));
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        loop {
+            tick.tick().await;
+            if let Err(e) = sample(&s).await {
+                tracing::warn!(error=?e,"project monitor failed")
+            }
+        }
+    });
+}
+pub async fn sample(s: &AppState) -> ApiResult<()> {
+    let mut traffic = s.routes.take_traffic();
+    let targets: Vec<Target> = sqlx::query_as(
+        "SELECT project,subdomain,node,hostname,public_ip,public_port,running_commit,services,gpus FROM environments
+ WHERE kind='production' AND project IS NOT NULL AND status='running' AND public_ip IS NOT NULL",
+    )
+    .fetch_all(&s.db)
+    .await?;
+    let jobs = targets.into_iter().map(|t| {
+        let addr = format!("{}:{}", t.public_ip, t.public_port);
+        let counts = traffic.remove(&(t.node.clone(), format!("http://{addr}"))).unwrap_or_default();
+        async move {
+            if let Err(e) = collect(s, &t, addr, counts).await {
+                tracing::warn!(error=?e,project=%t.project,"project sample failed")
+            }
+        }
+    });
+    stream::iter(jobs).buffer_unordered(16).collect::<Vec<_>>().await;
+    sqlx::query("DELETE FROM project_samples WHERE at < ?")
+        .bind(now() - 604800)
+        .execute(&s.db)
+        .await?;
+    Ok(())
+}
+async fn stats(s: &AppState, t: &Target) -> anyhow::Result<Value> {
+    let cards: Vec<GpuAssign> = serde_json::from_str(&t.gpus)?;
+    let gpu = cards.iter().map(|g| g.index.to_string()).collect::<Vec<_>>().join(",");
+    let line = format!("STATS {} {}", t.subdomain, if gpu.is_empty() { "-" } else { &gpu });
+    let mut stream = s.tunnels.open_line(&t.node, &line, Duration::from_secs(12)).await?.take(256 * 1024);
+    let mut buf = vec![];
+    stream.read_to_end(&mut buf).await?;
+    let data: Value = serde_json::from_slice(&buf)?;
+    anyhow::ensure!(data["containers"].is_array(), "missing stats");
+    Ok(data)
+}
+// Info: (20261220 - Luphia) FR-OPS-39 沿用 Edge 所使用的通道，只讀 HTTP 狀態碼。
+async fn probe(s: &AppState, t: &Target, addr: &str) -> bool {
+    let job = async {
+        let mut io = s.tunnels.dial(Some(&t.node), addr).await.ok()?;
+        io.write_all(
+            format!(
+                "GET / HTTP/1.1\r\nHost: {}\r\nUser-Agent: Caloud-Monitor\r\nConnection: close\r\n\r\n",
+                t.hostname
+            )
+            .as_bytes(),
+        )
+        .await
+        .ok()?;
+        let mut buf = [0; 12];
+        io.read_exact(&mut buf).await.ok()?;
+        let code = std::str::from_utf8(&buf).ok()?.split_whitespace().nth(1)?.parse::<u16>().ok()?;
+        Some(buf.starts_with(b"HTTP/") && (200..500).contains(&code))
+    };
+    matches!(tokio::time::timeout(Duration::from_secs(8), job).await, Ok(Some(true)))
+}
+fn transition(prev: i64, down: bool, ok: bool) -> (i64, bool) {
+    let n = if ok { prev.max(0) + 1 } else { prev.min(0) - 1 };
+    (n, n <= -3 || (down && n < 3))
+}
+async fn collect(s: &AppState, t: &Target, addr: String, traffic: Traffic) -> ApiResult<()> {
+    let (ok, result) = tokio::join!(probe(s, t, &addr), tokio::time::timeout(Duration::from_secs(15), stats(s, t)));
+    let at = now();
+    let last: Option<(i64, bool, Option<String>)> =
+        sqlx::query_as("SELECT streak,down,stats FROM project_samples WHERE project=? AND env=? AND at>? ORDER BY at DESC LIMIT 1")
+            .bind(&t.project)
+            .bind(&t.subdomain)
+            .bind(at - 90)
+            .fetch_optional(&s.db)
+            .await?;
+    let (n, down, prev) = last.unwrap_or_default();
+    let (streak, down) = transition(n, down, ok);
+    // Info: (20261220 - Luphia) FR-OPS-39 舊 Runner 或通道失敗時仍可保存 HTTP 探測，容器標示未知。
+    let snapshot = match result {
+        Ok(Ok(v)) => v,
+        _ => Value::Null,
+    };
+    let old: Value = prev.and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default();
+    let services: Vec<EnvService> = serde_json::from_str(&t.services).unwrap_or_default();
+    let incomplete = snapshot["containers"].as_array().is_some_and(|items| {
+        items.is_empty()
+            || services.iter().any(|svc| !items.iter().any(|c| c["service"] == svc.name))
+            || items.iter().any(|c| {
+                c["state"] != "running"
+                    || c["oom"] == true
+                    || old["containers"].as_array().is_some_and(|rows| {
+                        rows.iter()
+                            .any(|p| p["name"] == c["name"] && p["restarts"].as_u64() < c["restarts"].as_u64())
+                    })
+            })
+    });
+    let bad = traffic.total() >= 20 && (traffic.errors * 100 >= traffic.total() * 5 || traffic.p95().is_some_and(|x| x > 2000));
+    let health = if down {
+        "down"
+    } else if !ok || incomplete || bad {
+        "degraded"
+    } else if snapshot.is_null() {
+        "unknown"
+    } else {
+        "healthy"
+    };
+    sqlx::query("INSERT INTO project_samples(project,at,env,revision,ok,health,streak,down,traffic,stats)
+ SELECT ?,?,?,?,?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM environments WHERE subdomain=? AND project=? AND node=? AND status='running' AND running_commit IS ?)")
+ .bind(&t.project).bind(at).bind(&t.subdomain).bind(&t.running_commit).bind(ok).bind(health).bind(streak).bind(down)
+ .bind(json!([traffic.errors,traffic.bins]).to_string()).bind((!snapshot.is_null()).then(||snapshot.to_string()))
+ .bind(&t.subdomain).bind(&t.project).bind(&t.node).bind(&t.running_commit).execute(&s.db).await?;
+    Ok(())
+}
+
+#[derive(Default)]
+struct Bucket {
+    n: u64,
+    ok: u64,
+    http: Traffic,
+    usage: [(f64, u64); 3],
+}
+impl Bucket {
+    fn add(&mut self, ok: bool, http: &Traffic, usage: [Option<f64>; 3]) {
+        self.n += 1;
+        self.ok += u64::from(ok);
+        self.http.merge(http);
+        for ((sum, count), x) in self.usage.iter_mut().zip(usage) {
+            if let Some(v) = x {
+                *sum += v;
+                *count += 1;
+            }
+        }
+    }
+    fn value(&self) -> Value {
+        let requests = self.http.total();
+        let [cpu, memory, gpu] = self.usage.map(|(sum, n)| (n > 0).then(|| sum / n as f64));
+        json!({"samples":self.n,"availability":(self.n>0).then(||100.*self.ok as f64/self.n as f64),
+ "requests":requests,"p95":self.http.p95(),"error_rate":(requests>0).then(||100.*self.http.errors as f64/requests as f64),"cpu":cpu,"memory":memory,"gpu":gpu})
+    }
+}
+fn average(iter: impl Iterator<Item = f64>) -> Option<f64> {
+    let (sum, n) = iter.fold((0., 0), |(s, n), x| (s + x, n + 1));
+    (n > 0).then(|| sum / f64::from(n))
+}
+fn usage(stats: &Value) -> [Option<f64>; 3] {
+    let items = stats["containers"].as_array().map(Vec::as_slice).unwrap_or_default();
+    let cpu = items.iter().filter_map(|c| c["cpu"].as_f64()).reduce(|a, b| a + b);
+    [
+        cpu,
+        average(items.iter().filter_map(|c| c["memory"].as_f64())),
+        stats["gpu"].as_array().and_then(|a| average(a.iter().filter_map(Value::as_f64))),
+    ]
+}
+
+fn eta(mut values: Vec<i64>, start: i64, at: i64) -> Value {
+    values.retain(|n| *n > 0);
+    values.sort_unstable();
+    let n = values.len();
+    if n < 5 {
+        return json!({"samples":n});
+    }
+    let low = start + values[n.div_ceil(2) - 1];
+    let high = start + values[(n * 9).div_ceil(10) - 1];
+    json!({"samples":n,"low":low,"high":high,"delayed":at>high})
+}
+#[derive(sqlx::FromRow)]
+struct Active {
+    id: String,
+    status: String,
+    stage: Option<String>,
+    commit_sha: String,
+    started: i64,
+    deploy_after: bool,
+    settings: Option<String>,
+    times: String,
+}
+async fn progress(s: &AppState, p: &Project, env: &str) -> ApiResult<Value> {
+    let dep: Option<Active> = sqlx::query_as(
+        "SELECT id,status,CASE WHEN status='in_progress' THEN
+            (SELECT stage FROM environments WHERE subdomain=deployments.env)
+            ELSE stage END stage,commit_sha,created_at started,1 deploy_after,strategy settings,phase_times times
+         FROM deployments WHERE project=? AND env=? ORDER BY created_at DESC,rowid DESC LIMIT 1",
+    )
+    .bind(&p.id)
+    .bind(env)
+    .fetch_optional(&s.db)
+    .await?;
+    let run: Option<Active> = sqlx::query_as(
+        "SELECT id,status,COALESCE(stage,(SELECT key FROM json_each(verifications.stages) WHERE value='failed' LIMIT 1)) stage,
+            commit_sha,COALESCE(started_at,created_at) started,deploy_after,settings,stage_times times
+         FROM verifications WHERE project=? AND trigger!='pr' ORDER BY created_at DESC,rowid DESC LIMIT 1",
+    )
+    .bind(&p.id)
+    .fetch_optional(&s.db)
+    .await?;
+    let deploying = dep.as_ref().is_some_and(|d| {
+        d.status == "in_progress"
+            || run
+                .as_ref()
+                .is_none_or(|v| v.started <= d.started && !matches!(v.status.as_str(), "queued" | "running"))
+    });
+    let strategy = dep.as_ref().and_then(|d| d.settings.as_deref());
+    let Some(a) = (if deploying { dep.as_ref() } else { run.as_ref() }) else {
+        return Ok(Value::Null);
+    };
+    let mut result = json!({"id":a.id,"status":a.status,"stage":a.stage,"commit":a.commit_sha,"started":a.started,"deploy":deploying,"auto":a.deploy_after});
+    if !deploying && matches!(a.status.as_str(), "failed" | "error" | "queued" | "running") {
+        let issue: Option<(String, String, String, i64, i64, i64)> = sqlx::query_as(
+            "WITH failures AS (
+               SELECT v.id,i.stage,CASE WHEN i.rule='start/failed' AND i.detail LIKE '%pool overlaps with other one on this address space%'
+                 THEN 'infra/network_pool_overlap' ELSE i.rule END cause,v.created_at,v.rowid seq,i.severity
+               FROM verifications v JOIN verification_issues i ON i.verification=v.id
+               WHERE v.project=?1 AND v.commit_sha=?2 AND v.trigger!='pr' AND v.status IN ('failed','error')
+                 AND i.severity IN ('blocker','high') AND v.rowid>COALESCE((SELECT MAX(rowid) FROM verifications
+                   WHERE project=?1 AND commit_sha=?2 AND trigger!='pr' AND status='passed'),0)
+             ), latest AS (SELECT * FROM failures ORDER BY seq DESC,severity,cause LIMIT 1)
+             SELECT l.id,l.stage,l.cause,MIN(f.created_at),MAX(f.created_at),COUNT(DISTINCT f.id)
+             FROM latest l JOIN failures f ON l.stage=f.stage AND l.cause=f.cause GROUP BY l.id,l.stage,l.cause",
+        )
+        .bind(&p.id)
+        .bind(&a.commit_sha)
+        .fetch_optional(&s.db)
+        .await?;
+        if let Some((id, stage, rule, first, last, count)) = issue {
+            result["issue"] = json!({"id":id,"stage":stage,"rule":rule,"last":last,"first":first,"count":count});
+        }
+    }
+    if !matches!(a.status.as_str(), "running" | "in_progress") {
+        return Ok(result);
+    }
+    let times: Value = serde_json::from_str(&a.times).unwrap_or_default();
+    let stage = a.stage.as_deref().unwrap_or("fetch");
+    let start = if deploying {
+        times[stage].as_i64()
+    } else {
+        times[stage][0].as_i64()
+    }
+    .unwrap_or(a.started);
+    let values: Vec<i64> = if deploying {
+        sqlx::query_scalar(
+            "SELECT finished_at-COALESCE(json_extract(phase_times,?1),created_at) FROM deployments
+ WHERE project=?2 AND env=?3 AND strategy IS ?4 AND status='success' AND finished_at IS NOT NULL
+ AND (?5='fetch' OR json_extract(phase_times,?1) IS NOT NULL) ORDER BY created_at DESC LIMIT 20",
+        )
+        .bind(format!("$.{stage}"))
+        .bind(&p.id)
+        .bind(env)
+        .bind(strategy)
+        .bind(stage)
+        .fetch_all(&s.db)
+        .await?
+    } else {
+        sqlx::query_scalar("SELECT (CASE WHEN ?1 THEN (SELECT d.finished_at FROM deployments d WHERE d.project=v.project AND d.commit_sha=v.commit_sha AND d.env=?2 AND d.strategy IS ?3 AND d.status='success' AND d.created_at BETWEEN v.finished_at AND v.finished_at+120 ORDER BY d.created_at LIMIT 1) ELSE v.finished_at END) - json_extract(stage_times,?4) AS duration
+ FROM verifications v WHERE project=?5 AND settings IS ?6 AND status='passed' AND trigger!='pr' AND (NOT ?1 OR deploy_after) AND duration IS NOT NULL ORDER BY created_at DESC LIMIT 20")
+ .bind(a.deploy_after).bind(env).bind(strategy).bind(format!("$.{stage}[0]")).bind(&p.id).bind(&a.settings).fetch_all(&s.db).await?
+    };
+    result["eta"] = eta(values, start, now());
+    Ok(result)
+}
+pub async fn snapshot(s: &AppState, p: &Project) -> ApiResult<Value> {
+    let env = super::deploy::production(s, &p.id).await?;
+    let sub = env.as_ref().map(|e| e.subdomain.as_str()).unwrap_or_default();
+    let last: Option<(i64, String, Option<String>)> =
+        sqlx::query_as("SELECT at,health,revision FROM project_samples WHERE project=? AND env=? ORDER BY at DESC LIMIT 1")
+            .bind(&p.id)
+            .bind(sub)
+            .fetch_optional(&s.db)
+            .await?;
+    let (at, state, revision) = last.unwrap_or_default();
+    let health = match env.as_ref() {
+        None => "none",
+        Some(e) if e.status == "paused" => "paused",
+        Some(e) if e.status == "failed" => "down",
+        Some(e) if e.status != "running" || now() - at > 90 || revision != e.running_commit => "unknown",
+        _ => &state,
+    };
+    let availability: Option<f64> = sqlx::query_scalar("SELECT 100.0*AVG(ok) FROM project_samples WHERE project=? AND at>=?")
+        .bind(&p.id)
+        .bind(now() - 86400)
+        .fetch_one(&s.db)
+        .await?;
+    Ok(
+        json!({"at":at,"health":health,"live":env.as_ref().and_then(|e|e.running_commit.as_ref()),"availability":availability,"release":progress(s,p,sub).await?}),
+    )
+}
+pub async fn detail(s: &AppState, p: &Project, hours: i64) -> ApiResult<Value> {
+    if !matches!(hours, 1 | 24 | 168) {
+        return Err(ApiError::BadRequest("監控範圍必須是 1、24 或 168 小時。".into()));
+    }
+    let mut result = snapshot(s, p).await?;
+    let end = now();
+    let begin = end - hours * 3600;
+    let mut groups: [Bucket; 48] = std::array::from_fn(|_| Bucket::default());
+    let mut total = Bucket::default();
+    let mut rows = sqlx::query_as::<_, (i64, bool, String, Option<String>, String, Option<String>)>(
+        "SELECT at,ok,traffic,stats,health,revision FROM project_samples WHERE project=? AND at>? ORDER BY at",
+    )
+    .bind(&p.id)
+    .bind(begin)
+    .fetch(&s.db);
+    let mut changes = Vec::new();
+    let mut last = None;
+    let mut containers = Value::Null;
+    let mut trends = std::collections::HashMap::<String, [Bucket; 48]>::new();
+    let mut counters = std::collections::HashMap::new();
+    let mut restarts = std::collections::HashMap::<String, u64>::new();
+    while let Some((at, ok, traffic, stats, health, revision)) = rows.try_next().await? {
+        let (errors, bins) = serde_json::from_str(&traffic).unwrap_or_default();
+        let http = Traffic { errors, bins };
+        let stats: Value = stats.and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default();
+        let values = usage(&stats);
+        total.add(ok, &http, values);
+        let index = ((at - begin - 1) * 48 / (hours * 3600)).clamp(0, 47) as usize;
+        groups[index].add(ok, &http, values);
+        if last.as_ref() != Some(&health) {
+            changes.push(json!({"at":at,"health":health,"previous":last,"commit":revision}));
+            last = Some(health);
+        }
+        if let Some(items) = stats["containers"].as_array() {
+            for c in items {
+                let name = c["name"].as_str().unwrap_or_default().to_string();
+                let buckets = trends
+                    .entry(name.clone())
+                    .or_insert_with(|| std::array::from_fn(|_| Bucket::default()));
+                buckets[index].add(ok, &Traffic::default(), [c["cpu"].as_f64(), c["memory"].as_f64(), None]);
+                let n = c["restarts"].as_u64().unwrap_or(0);
+                if let Some(old) = counters.insert(name.clone(), n) {
+                    *restarts.entry(name).or_default() += n.checked_sub(old).unwrap_or(n);
+                }
+            }
+        }
+        if Some(at) == result["at"].as_i64() {
+            containers = stats["containers"].clone();
+        }
+    }
+    if let Some(items) = containers.as_array_mut() {
+        for c in items {
+            let name = c["name"].as_str().unwrap_or_default();
+            let delta = restarts.get(name).copied();
+            let points = trends.get(name).map(|bins| {
+                bins.iter()
+                    .map(|b| {
+                        let v = b.value();
+                        json!({"cpu":v["cpu"],"memory":v["memory"]})
+                    })
+                    .collect::<Vec<_>>()
+            });
+            c["restart_delta"] = json!(delta);
+            c["points"] = json!(points);
+        }
+    }
+    result["containers"] = containers;
+    result["events"] = Value::Array(changes.into_iter().rev().take(30).collect());
+    result["points"] = Value::Array(groups.iter().map(Bucket::value).collect());
+    result["summary"] = total.value();
+    result["coverage"] = json!((total.n as f64 * 100. / (hours * 120) as f64).min(100.));
+    result["hours"] = hours.into();
+    Ok(result)
+}
+pub async fn output(s: &AppState, id: &str, run: &str) -> ApiResult<Value> {
+    let rows: Vec<(i64, String, String, i64)> = sqlx::query_as(
+        "SELECT l.id,l.stage,l.line,l.at FROM release_output l JOIN deployments d ON d.id=l.run
+         WHERE d.project=? AND d.id=? ORDER BY l.id LIMIT 500",
+    )
+    .bind(id)
+    .bind(run)
+    .fetch_all(&s.db)
+    .await?;
+    Ok(Value::Array(
+        rows.into_iter()
+            .map(|(id, stage, line, at)| json!({"id":id,"stage":stage,"line":line,"at":at}))
+            .collect(),
+    ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    // Info: (20261220 - Luphia) FR-OPS-39 中斷與恢復均需三筆，無流量無分位數。
+    #[test]
+    fn outage_and_recovery() {
+        let mut state = (0, false);
+        for (ok, expected) in [
+            (false, false),
+            (false, false),
+            (false, true),
+            (true, true),
+            (true, true),
+            (true, false),
+        ] {
+            state = transition(state.0, state.1, ok);
+            assert_eq!(state.1, expected);
+        }
+        let mut b = Bucket::default();
+        assert!(b.value()["error_rate"].is_null());
+        assert!(b.value()["p95"].is_null());
+        let mut h = Traffic::default();
+        for _ in 0..19 {
+            h.record(112, false)
+        }
+        h.record(6000, true);
+        b.add(true, &h, [None; 3]);
+        assert_eq!(b.value()["p95"], 125);
+        assert_eq!(b.value()["error_rate"], 5.);
+    }
+    // Info: (20261220 - Luphia) FR-OPS-39 短樣本不估，逾時不顯示虛假倒數。
+    #[test]
+    fn estimate_uses_completed_samples() {
+        assert!(eta(vec![5; 4], 100, 103)["low"].is_null());
+        let v = eta(vec![6, 2, 4, 8, 9], 100, 110);
+        assert_eq!(v["low"], 106);
+        assert_eq!(v["high"], 109);
+        assert_eq!(v["delayed"], true);
+    }
+}

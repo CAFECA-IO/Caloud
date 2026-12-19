@@ -353,7 +353,7 @@ impl Env {
                  *'tar --create'*) cat \"$HV/$vol\"; exit 0;; \
                  *'cd /data'*) [ -s \"$HV/$vol\" ] && echo \"f 644 0:0 $(($(wc -c < \"$HV/$vol\"))) 0 ./data\"; sha256sum < \"$HV/$vol\"; exit 0;; esac\n\
                  case \"$*\" in 'ps -a -q --no-trunc --filter'*) echo cid-web; echo cid-worker;; \
-                 'inspect --format'*) printf 'cid-web\\tweb\\t/caloud-env-x-web-1\\trunning\\t0\\t0\\tfalse\\t2026-12-18T06:00:00Z\\t\\ncid-worker\\tworker\\t/caloud-env-x-worker-1\\trestarting\\t3\\t137\\ttrue\\t2026-12-18T06:02:06Z\\t\\n';; \
+                 'stats --no-stream'*) printf 'cid-web\\t32.50%%\\t24.20%%\\n';; 'inspect --format'*) printf 'cid-web\\tweb\\t/caloud-env-x-web-1\\trunning\\t0\\t0\\tfalse\\t2026-12-18T06:00:00Z\\t\\ncid-worker\\tworker\\t/caloud-env-x-worker-1\\trestarting\\t3\\t137\\ttrue\\t2026-12-18T06:02:06Z\\t\\n';; \
                  'logs --timestamps'*) case \"$*\" in *cid-web) echo '2026-12-18T06:02:01.004Z GET / 200'; echo '2026-12-18T06:02:03Z warn: slow' >&2;; *) echo '2026-12-18T06:02:02Z Task received';; esac;; \
                  *' run --rm -T '*) echo \"RUNENV S=${{SESSION_SECRET:-}}\" >> '{log}'; [ -f '{rfail}' ] && {{ echo 'migration failed' >&2; exit 1; }};; *' ps '*) echo '{{\"Service\":\"web\",\"Name\":\"caloud-x-web-1\",\"Image\":\"caloud-env/x/web:98b705d01234\",\"State\":\"running\",\"Health\":\"\"}}';; \
                  *' logs '*) echo 'web-1 | ready';; *caloud-test-*) [ -f '{slow}' ] && sleep 5;; *' up '*) [ -f '{hang}' ] && sleep 30; echo \"UPENV P=$3 S=${{SESSION_SECRET:-}} D=${{CALOUD_DB_PASSWORD:-}}\" >> '{log}'; echo \"PLATFORM C=${{CALOUD_COMMIT:-}} E=${{CALOUD_ENV:-}}\" >> '{log}';; esac\nexit 0\n",
@@ -3134,6 +3134,47 @@ async fn project_deploys_to_production_through_runner() {
     let up = env.routes.lookup_route(&format!("{sub}.caloud.tw")).expect("route");
     assert_eq!(up.target, "http://10.240.0.10:4000");
 
+    // Info: (20261220 - Luphia) FR-OPS-39 實際通道採樣，檢查無流量與部署紀錄分隔。
+    caloud_api::service::monitor::sample(&env.state).await.unwrap();
+    let mon = format!("/api/projects/{id}/monitor");
+    let (status, m) = env.call("GET", &mon, &member, None).await;
+    assert_eq!(status, StatusCode::OK, "{m}");
+    assert_eq!(m["summary"]["samples"], 1, "{m}");
+    assert!(m["summary"]["p95"].is_null());
+    assert_eq!(m["containers"][1]["service"], "worker", "{m}");
+    assert_eq!(m["health"], "degraded");
+    assert_eq!(m["summary"]["cpu"], 32.5, "{m}");
+    assert_eq!(m["summary"]["memory"], 24.2);
+    assert_eq!(m["containers"][0]["points"][47]["cpu"], 32.5);
+    assert!(m["containers"][0]["points"][0]["cpu"].is_null());
+    sqlx::query("UPDATE project_samples SET at=at-100 WHERE project=?")
+        .bind(&id)
+        .execute(&env.state.db)
+        .await
+        .unwrap();
+    let (_, stale) = env.call("GET", &mon, &member, None).await;
+    assert_eq!(stale["health"], "unknown");
+    assert_eq!(stale["summary"]["samples"], 1);
+    assert_eq!(
+        env.call("GET", &format!("{mon}?hours=48"), &member, None).await.0,
+        StatusCode::BAD_REQUEST
+    );
+    let run: String = sqlx::query_scalar("SELECT id FROM deployments WHERE project=?")
+        .bind(&id)
+        .fetch_one(&env.state.db)
+        .await
+        .unwrap();
+    let (_, output) = env
+        .call("GET", &format!("/api/projects/{id}/deployments/{run}/logs"), &member, None)
+        .await;
+    assert!(output.to_string().contains("caloud-env/"), "{output}");
+    assert_eq!(
+        env.call("GET", &format!("/api/projects/{id}/deployments/missing/logs"), &member, None)
+            .await
+            .1,
+        json!([])
+    );
+
     // Info: (20261219 - Luphia) FR-APP-19：容器 log 經節點通道讀取，依時間合併；可只看一個服務
     let logs_url = format!("/api/projects/{id}/logs");
     let (st, lg) = env.call("GET", &logs_url, &member, None).await;
@@ -3685,6 +3726,12 @@ esac"#,
         assert_eq!(r1["stages"][st], "passed", "{st}: {}", r1["stages"]);
     }
     assert_eq!(r1["stages"]["static"], "failed");
+    // Info: (20261220 - Luphia) FR-UI-17 完成後仍能定位失敗階段與該次報告。
+    let (_, project) = env.call("GET", &format!("/api/projects/{id}"), &member, None).await;
+    let release = &project["operations"]["release"];
+    assert_eq!(release["stage"], "static", "{release}");
+    assert_eq!(release["issue"]["id"], vid1);
+    assert_eq!(release["issue"]["count"], 1);
     let issue = d1["issues"]
         .as_array()
         .unwrap()
@@ -6560,7 +6607,11 @@ async fn offline_node_production_fails_over_automatically() {
     assert_eq!(count("failover_resume").await, 1);
     assert_eq!(count("env_failover").await, 1);
     let d = wait_deploy(&env, &member, &id, |d| {
-        d["status"] == "running" && d["stage"] == "done" && d["node"] == node_b.as_str()
+        // Info: (20261220 - Luphia) FR-ENV-18 資料庫完成後才重載路由，等待兩者一致。
+        d["status"] == "running"
+            && d["stage"] == "done"
+            && d["node"] == node_b.as_str()
+            && env.routes.lookup_route(&host).is_some_and(|u| !u.moving)
     })
     .await;
     assert_eq!(d["subdomain"], sub.as_str());

@@ -189,7 +189,13 @@ async fn handle(
     h.insert("x-forwarded-proto", HeaderValue::from_static(if https { "https" } else { "http" }));
 
     if up.node.is_some() || is_upgrade(&req) {
+        // Info: (20261220 - Luphia) FR-OPS-39 只計量轉發至 Runner 的請求，包含代理產生的 502。
+        let start = std::time::Instant::now();
         let res = forward_conn(req, &up, &p.tunnels).await;
+        if let Some(node) = &up.node {
+            p.routes
+                .observe(node, &up.target, start.elapsed().as_millis() as u64, res.status().is_server_error());
+        }
         return Ok(with_commit(edge_failure_page(res, html, &host), &up));
     }
 
