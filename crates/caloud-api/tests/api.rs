@@ -6705,17 +6705,37 @@ async fn relay_carries_destination_ip_and_dedicated_ip_filters_hosts() {
         Default::default(),
         vec!["127.0.0.1".parse().unwrap()],
     ));
-    // Info: (20261219 - Luphia) 轉接容器：監聽所有位址，轉給本體
-    let relay = tokio::net::TcpListener::bind("0.0.0.0:0").await.unwrap();
-    let port = relay.local_addr().unwrap().port();
-    tokio::spawn(caloud_proxy::serve_relay_listener(relay, inner_addr));
+    // Info: (20261219 - Luphia) FR-OPS-18：macOS 預設沒有 127.0.0.2，改用兩個內建回環位址。
+    #[cfg(target_os = "macos")]
+    let (shared, dedicated) = {
+        let v4 = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let v6 = tokio::net::TcpListener::bind("[::1]:0").await.unwrap();
+        let addresses = (v4.local_addr().unwrap(), v6.local_addr().unwrap());
+        tokio::spawn(caloud_proxy::serve_relay_listener(v4, inner_addr));
+        tokio::spawn(caloud_proxy::serve_relay_listener(v6, inner_addr));
+        addresses
+    };
+    #[cfg(not(target_os = "macos"))]
+    let (shared, dedicated) = {
+        let relay = tokio::net::TcpListener::bind("0.0.0.0:0").await.unwrap();
+        let port = relay.local_addr().unwrap().port();
+        tokio::spawn(caloud_proxy::serve_relay_listener(relay, inner_addr));
+        (
+            std::net::SocketAddr::from(([127, 0, 0, 1], port)),
+            std::net::SocketAddr::from(([127, 0, 0, 2], port)),
+        )
+    };
 
-    let http = reqwest::Client::new();
-    let get = |ip: &'static str, host: &'static str, path: &'static str| {
+    let http = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(8))
+        .build()
+        .unwrap();
+    let get = |address: std::net::SocketAddr, host: &'static str, path: &'static str| {
         let http = http.clone();
         async move {
             let r = http
-                .get(format!("http://{ip}:{port}{path}"))
+                .get(format!("http://{address}{path}"))
                 .header("host", host)
                 .send()
                 .await
@@ -6723,24 +6743,25 @@ async fn relay_carries_destination_ip_and_dedicated_ip_filters_hosts() {
             (r.status(), r.text().await.unwrap())
         }
     };
-    // Info: (20261219 - Luphia) 訪客連到哪個 IP，Edge 就看到哪個 IP
-    assert_eq!(get("127.0.0.1", "mine.test", "/.well-known/caloud-ip").await.1, "127.0.0.1");
-    assert_eq!(get("127.0.0.2", "mine.test", "/.well-known/caloud-ip").await.1, "127.0.0.2");
-    // Info: (20261219 - Luphia) 沒有規則時都是共用 IP
-    assert_eq!(get("127.0.0.2", "other.test", "/hello").await.0, StatusCode::OK);
+    // Info: (20261219 - Luphia) FR-OPS-18：確認兩個目的 IP 都經過 relay，分配前允許其他網域。
+    for addr in [shared, dedicated] {
+        assert_eq!(get(addr, "mine.test", "/.well-known/caloud-ip").await.1, addr.ip().to_string());
+    }
+    assert_eq!(get(dedicated, "other.test", "/hello").await.0, StatusCode::OK);
 
-    // Info: (20261219 - Luphia) 127.0.0.2 設為 mine.test 的專屬 IP、127.0.0.3 是還沒分配的專屬 IP
-    routes.set_ip_rules(vec![("127.0.0.2".into(), vec!["mine.test".into()]), ("127.0.0.3".into(), vec![])]);
-    let (st, body) = get("127.0.0.2", "mine.test", "/hello").await;
+    routes.set_ip_rules(vec![(dedicated.ip().to_string(), vec!["mine.test".into()])]);
+    let (st, body) = get(dedicated, "mine.test", "/hello").await;
     assert_eq!(st, StatusCode::OK);
     assert!(body.starts_with("hi "), "{body}");
-    let (st, body) = get("127.0.0.2", "other.test", "/hello").await;
+    let (st, body) = get(dedicated, "other.test", "/hello").await;
     assert_eq!(st, StatusCode::NOT_FOUND);
     assert!(body.contains("這個 IP 不提供此網域"), "{body}");
-    assert_eq!(get("127.0.0.3", "mine.test", "/hello").await.0, StatusCode::NOT_FOUND);
-    // Info: (20261219 - Luphia) 共用 IP 不受影響，分配對象在共用 IP 上也照常服務
-    assert_eq!(get("127.0.0.1", "other.test", "/hello").await.0, StatusCode::OK);
-    assert_eq!(get("127.0.0.1", "mine.test", "/hello").await.0, StatusCode::OK);
+    assert_eq!(get(shared, "other.test", "/hello").await.0, StatusCode::OK);
+    assert_eq!(get(shared, "mine.test", "/hello").await.0, StatusCode::OK);
+
+    // Info: (20261219 - Luphia) FR-OPS-18：收回分配後，同一專屬 IP 連原本的網域也不能服務。
+    routes.set_ip_rules(vec![(dedicated.ip().to_string(), vec![])]);
+    assert_eq!(get(dedicated, "mine.test", "/hello").await.0, StatusCode::NOT_FOUND);
 
     // Info: (20261219 - Luphia) 直接連內部 port、沒有 PROXY 標頭：關閉連線，不當成 HTTP 處理
     let mut raw = tokio::net::TcpStream::connect(inner_addr).await.unwrap();

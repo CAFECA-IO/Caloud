@@ -251,7 +251,8 @@
 | M9-12 | 容器對帳與操作紀錄：控制面與 agent 兩端、後台顯示；併同完成 M2-06（階段 4） | FR-OPS-35、FR-OPS-36、FR-APP-09 | ⬜ |
 | M9-13 | 每日真實環境測試：有 Docker 與 gVisor 的機器、政策逃逸案例與自我檢查（階段 4） | NFR-QA-02 | ⬜ |
 | M9-14 | 控制面主機改用 agent 執行系統服務，控制面容器移除 docker.sock；先寫 ADR（階段 5） | FR-OPS-37、NFR-SEC-07 | ⬜ |
-| M9-15 | 依 iSunFA 規範統一註解與 PR 範本，保留文件遵循與驗證清單，修正 macOS 文件檢查相容性與 Clippy 警告 | NFR-QA-01、NFR-QA-03 | 🚧 待驗證：本機 relay 整合測試連線至 `127.0.0.2` 逾時 |
+| M9-15 | 依 iSunFA 規範統一註解與 PR 範本，保留文件遵循與驗證清單，修正 macOS 文件檢查相容性與 Clippy 警告 | NFR-QA-01、NFR-QA-03 | ✅ |
+| M9-16 | 修正 macOS relay 測試依賴額外回環位址的問題，驗證專屬 IP 網域隔離與未分配狀態 | FR-OPS-18、NFR-QA-01 | ✅ |
 
 ## 3. 完成定義（Definition of Done）
 
