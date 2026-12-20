@@ -362,6 +362,14 @@ pub fn backoff(attempt: u32) -> Duration {
 
 /// Info: (20261219 - Luphia) 持續連線；權杖被拒時回傳錯誤（不無限重試）
 pub async fn run(opts: Options) -> anyhow::Result<()> {
+    // Info: (20261220 - Luphia) FR-CI-09 長時間運轉的節點也回收過期快取，重連時沿用原排程。
+    let runner = opts.envs.clone();
+    tokio::spawn(async move {
+        loop {
+            tokio::time::sleep(std::time::Duration::from_secs(3600)).await;
+            runner.reap_caches().await;
+        }
+    });
     let mut attempt = 0u32;
     let mut reports = Reports::default();
     // Info: (20261219 - Luphia) ADR 0042 §5：與控制面失聯超過門檻時釋放直連的專屬 IP

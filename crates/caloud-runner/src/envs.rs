@@ -212,7 +212,7 @@ impl EnvRunner {
     }
 
     /// Info: (20261219 - Luphia) 移除環境的建置快取（目錄與舊的 Docker volume）
-    async fn remove_cache(&self, env_id: &str) {
+    pub(crate) async fn remove_cache(&self, env_id: &str) {
         if let Some(w) = &self.work_dir {
             let _ = tokio::fs::remove_dir_all(w.join("bkcache").join(env_id)).await;
         }
@@ -254,6 +254,7 @@ impl EnvRunner {
 
     /// Info: (20261219 - Luphia) agent 啟動時：銷毀中斷的驗證環境，移除沒有環境的建置快取與映像；回傳清除的環境
     pub async fn cleanup_interrupted(&self) -> Vec<String> {
+        self.reap_caches().await;
         let mut gone = Vec::new();
         if let Ok(mut rd) = tokio::fs::read_dir(self.builds_dir("")).await {
             while let Ok(Some(e)) = rd.next_entry().await {
@@ -557,6 +558,7 @@ impl EnvRunner {
         let mut log = Log::new(tx, &env.id, "build").for_verify(verify).masking(&secrets);
         // Info: (20261219 - Luphia) ADR 0019：build args 的 `${NAME}` 以秘密變數內插
         let values: std::collections::HashMap<String, String> = env.vars.iter().map(|v| (v.name.clone(), v.value.clone())).collect();
+        let explicit: Vec<_> = jobs.iter().map(|j| j.args.len()).collect();
         for j in &mut jobs {
             for (k, v) in &mut j.args {
                 let (out, missing) = build::interpolate(v, &values);
@@ -575,13 +577,70 @@ impl EnvRunner {
                 }
             }
         }
+        let authorized = crate::artifacts::permission(src);
+        let trusted = authorized.filter(|_| verify.is_some());
+        let cache_id = trusted.map_or_else(|| env.id.clone(), |c| format!("trusted-{}", c.scope));
+        let approved = self.approved(src).await;
+        let mut candidate = crate::artifacts::Manifest {
+            commit: src.commit.clone(),
+            ..Default::default()
+        };
+        let mut local = HashMap::<String, String>::new();
+        let mut used_builder = false;
         let built: Vec<String> = jobs.iter().map(|j| j.service.clone()).collect();
         let limits = env.build.unwrap_or_default();
         let started = std::time::Instant::now();
         let job = async {
             let resolv = work.join("resolv.conf");
             tokio::fs::write(&resolv, sandbox::resolv_conf(&self.dns)).await?;
-            for j in &jobs {
+            for (j, argc) in jobs.iter().zip(explicit) {
+                let since = std::time::Instant::now();
+                let (input, base, rev, kit) = (j.clone(), repo.clone(), src.commit.clone(), self.buildkit_image.clone());
+                let key = tokio::task::spawn_blocking(move || crate::artifacts::fingerprint(&base, &rev, &input, argc, &kit))
+                    .await
+                    .ok()
+                    .and_then(Result::ok);
+                let prior = key.as_ref().and_then(|k| approved.images.get(k));
+                if let Some(k) = &key {
+                    if let Some(id) = local.get(k) {
+                        if self.retag(id, &j.tag).await {
+                            log.line(&format!("▶ {} · 相同輸入共用映像 {id}", j.service));
+                            continue;
+                        }
+                    }
+                    if let Some(id) = prior {
+                        let allowed = if verify.is_some() {
+                            crate::artifacts::pinned(j)
+                        } else {
+                            approved.commit == src.commit
+                        };
+                        if allowed && self.retag(id, &j.tag).await {
+                            log.line(&format!(
+                                "▶ {} · {} {id} → {}",
+                                j.service,
+                                if verify.is_some() {
+                                    "沿用固定基底映像"
+                                } else {
+                                    "晉升已驗證映像"
+                                },
+                                j.tag
+                            ));
+                            local.insert(k.clone(), id.clone());
+                            continue;
+                        }
+                    }
+                }
+                if verify.is_none() {
+                    log.line(&format!(
+                        "▶ {} · {}，執行建置",
+                        j.service,
+                        if authorized.is_some() {
+                            "輸入變更或映像不可用"
+                        } else {
+                            "本節點無可用驗證授權"
+                        }
+                    ));
+                }
                 // Info: (20261219 - Luphia) ADR 0018 補充：空間不足時先說清楚，不讓 apt 等工具在建置中途報錯
                 self.check_disk(&work).await?;
                 log.line(&format!("▶ 建置 {} → {}", j.service, j.tag));
@@ -599,16 +658,39 @@ impl EnvRunner {
                     (None, Some((d, f))) => (d.clone(), f.clone()),
                     (None, None) => anyhow::bail!("service `{}` 沒有 Dockerfile", j.service),
                 };
-                self.prepare_cache(&env.id).await?;
-                let cache = self.cache_source(&env.id);
+                used_builder = true;
+                self.prepare_cache(&cache_id).await?;
+                let cache = self.cache_source(&cache_id);
                 let args = build::build_command(limits, j, &env.id, &cache, &self.buildkit_image, &resolv, &df_dir, &df_name, &out);
+                if let (Some(_), Some(id), Some(k)) = (trusted, prior, &key) {
+                    log.line(&format!("▶ {} · 核對可變基底與建置結果", j.service));
+                    let same = crate::artifacts::resolved(&self.docker_bin, &args, &out, id, &mut log).await;
+                    tokio::fs::remove_dir_all(&out).await?;
+                    if same && self.retag(id, &j.tag).await {
+                        local.insert(k.clone(), id.clone());
+                        log.line(&format!(
+                            "▶ {} · 快取命中，略過匯出及載入 · {}s",
+                            j.service,
+                            since.elapsed().as_secs()
+                        ));
+                        continue;
+                    }
+                    tokio::fs::create_dir_all(&out).await?;
+                    set_mode(&out, 0o777).await;
+                    log.line(&format!("▶ {} · 未命中或無法核對，重新匯出", j.service));
+                }
                 let mut cmd = Command::new(&self.docker_bin);
                 cmd.args(&args);
-                build::run_logged(cmd, &mut log).await?;
+                build::run_progress(cmd, &mut log, Some((&j.service, &out))).await?;
                 let tar = out.join("image.tar").display().to_string();
                 let mut load = Command::new(&self.docker_bin);
                 load.args(["load", "-i", &tar]);
-                build::run_logged(load, &mut log).await?;
+                log.line(&format!("▶ {} · 載入映像", j.service));
+                build::run_progress(load, &mut log, Some((&j.service, &out))).await?;
+                if let (Some(k), Some(id)) = (key, self.image_id(&j.tag).await) {
+                    local.insert(k, id);
+                }
+                log.line(&format!("▶ {} · 建置完成 · {}s", j.service, since.elapsed().as_secs()));
                 let _ = tokio::fs::remove_dir_all(&out).await;
             }
             anyhow::Ok(())
@@ -625,16 +707,24 @@ impl EnvRunner {
         }
         if verify.is_none() {
             let _ = tokio::fs::remove_dir_all(&work).await;
-            // Info: (20261219 - Luphia) 部署環境的建置快取保留上限（驗證環境結束時整個銷毀）
+        } else {
+            if trusted.is_some() && res.as_ref().is_ok_and(|r| r.is_ok()) {
+                candidate.images = local.into_iter().collect();
+                if let Ok(bytes) = serde_json::to_vec(&candidate) {
+                    let _ = tokio::fs::write(work.join("candidate.json"), bytes).await;
+                }
+            }
+            let _ = tokio::fs::remove_dir_all(work.join("out")).await;
+            let _ = tokio::fs::remove_dir_all(work.join("inline")).await;
+        }
+        // Info: (20261220 - Luphia) FR-CI-09 未動用 BuildKit 時不需整理。
+        if used_builder && (verify.is_none() || trusted.is_some()) {
             log.line(&format!("▶ 整理建置快取（每個環境最多 {} GB）", build::CACHE_KEEP_MB / 1024));
-            let args = build::prune_command(&self.cache_source(&env.id), &self.buildkit_image, build::CACHE_KEEP_MB);
+            let args = build::prune_command(&self.cache_source(&cache_id), &self.buildkit_image, build::CACHE_KEEP_MB);
             let refs: Vec<&str> = args.iter().map(String::as_str).collect();
             if let Err(e) = self.docker(&refs, Duration::from_secs(300)).await {
                 log.line(&format!("⚠ 整理建置快取失敗：{}", short(&e.to_string())));
             }
-        } else {
-            let _ = tokio::fs::remove_dir_all(work.join("out")).await;
-            let _ = tokio::fs::remove_dir_all(work.join("inline")).await;
         }
         match res {
             Err(_) => Err(("build", anyhow::anyhow!("建置超過 20 分鐘，已中止。"))),
@@ -1395,6 +1485,7 @@ mod tests {
                 },
             ],
             source: Some(EnvSource {
+                cache: None,
                 repo_url: "https://github.com/a/b".into(),
                 commit: "98b705d0123456789abcdef0123456789abcdef0".into(),
                 git_ref: Some("main".into()),
@@ -1580,6 +1671,7 @@ mod tests {
             subnet_index: 9,
             public_service: "web".into(),
             source: Some(EnvSource {
+                cache: None,
                 repo_url: "https://github.com/a/b".into(),
                 commit: "98b705d0123456789abcdef0123456789abcdef0".into(),
                 git_ref: None,

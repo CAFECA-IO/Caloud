@@ -746,6 +746,7 @@ a.c-stat:hover, button.c-stat:hover { border-color: var(--color-border-strong); 
 .c-ops-stream [data-tools], .c-ops-stream footer { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); padding: var(--space-3); justify-content: space-between; }
 .c-ops-stream [data-tools] input { flex: 1; min-width: 7rem; }
 .c-ops-stream [data-tools] select, #op-source, #op-job { width: auto; max-width: 100%; min-width: 0; }
+.c-ops-stream [data-build-summary]:not(:empty) { padding: var(--space-2) var(--space-3); background: var(--color-surface-sunken); overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
 .c-ops-stream [data-lines] { background: var(--color-term-bg); color: var(--color-term-text); padding: var(--space-3); overflow: auto; flex: 1 1 0; height: 0; contain: size; font: var(--text-sm)/1.65 var(--font-mono); scrollbar-gutter: stable; overscroll-behavior: contain; }
 .c-ops-stream [data-lines]:empty::before { content: attr(data-empty); color: var(--color-term-muted); }
 .c-ops-stream [data-level] { display: grid; grid-template-columns: auto 5em 1fr; gap: var(--space-2); white-space: pre-wrap; overflow-wrap: anywhere; padding-block: var(--space-1); }

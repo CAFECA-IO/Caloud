@@ -353,7 +353,7 @@ impl Env {
                  *'tar --create'*) cat \"$HV/$vol\"; exit 0;; \
                  *'cd /data'*) [ -s \"$HV/$vol\" ] && echo \"f 644 0:0 $(($(wc -c < \"$HV/$vol\"))) 0 ./data\"; sha256sum < \"$HV/$vol\"; exit 0;; esac\n\
                  case \"$*\" in 'ps -a -q --no-trunc --filter'*) echo cid-web; echo cid-worker;; \
-                 'stats --no-stream'*) printf 'cid-web\\t32.50%%\\t24.20%%\\n';; 'inspect --format'*) printf 'cid-web\\tweb\\t/caloud-env-x-web-1\\trunning\\t0\\t0\\tfalse\\t2026-12-18T06:00:00Z\\t\\ncid-worker\\tworker\\t/caloud-env-x-worker-1\\trestarting\\t3\\t137\\ttrue\\t2026-12-18T06:02:06Z\\t\\n';; \
+                 'image inspect --format'*) [ -f '{log}.artifacts' ] && echo sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa;; 'stats --no-stream'*) printf 'cid-web\\t32.50%%\\t24.20%%\\n';; 'inspect --format'*) printf 'cid-web\\tweb\\t/caloud-env-x-web-1\\trunning\\t0\\t0\\tfalse\\t2026-12-18T06:00:00Z\\t\\ncid-worker\\tworker\\t/caloud-env-x-worker-1\\trestarting\\t3\\t137\\ttrue\\t2026-12-18T06:02:06Z\\t\\n';; \
                  'logs --timestamps'*) case \"$*\" in *cid-web) echo '2026-12-18T06:02:01.004Z GET / 200'; echo '2026-12-18T06:02:03Z warn: slow' >&2;; *) echo '2026-12-18T06:02:02Z Task received';; esac;; \
                  *' run --rm -T '*) echo \"RUNENV S=${{SESSION_SECRET:-}}\" >> '{log}'; [ -f '{rfail}' ] && {{ echo 'migration failed' >&2; exit 1; }};; *' ps '*) echo '{{\"Service\":\"web\",\"Name\":\"caloud-x-web-1\",\"Image\":\"caloud-env/x/web:98b705d01234\",\"State\":\"running\",\"Health\":\"\"}}';; \
                  *' logs '*) echo 'web-1 | ready';; *caloud-test-*) [ -f '{slow}' ] && sleep 5;; *' up '*) [ -f '{hang}' ] && sleep 30; echo \"UPENV P=$3 S=${{SESSION_SECRET:-}} D=${{CALOUD_DB_PASSWORD:-}}\" >> '{log}'; echo \"PLATFORM C=${{CALOUD_COMMIT:-}} E=${{CALOUD_ENV:-}}\" >> '{log}';; esac\nexit 0\n",
@@ -3102,6 +3102,8 @@ async fn project_deploys_to_production_through_runner() {
     assert_eq!(st, StatusCode::CONFLICT, "{e}");
     assert!(e["error"].as_str().unwrap().contains("建置環境"), "{e}");
     let agent = start("runner-build", true).await;
+    // Info: (20261220 - Luphia) FR-CI-09 模擬 Docker 提供完整 image ID。
+    std::fs::write(env.dir.join("docker.log.artifacts"), "").unwrap();
 
     // Info: (20261219 - Luphia) ADR 0020：尚未驗證 → 先驗證，通過後部署
     let (st, d) = deploy().await;
@@ -3123,11 +3125,17 @@ async fn project_deploys_to_production_through_runner() {
     assert!(d["logs"].to_string().contains("caloud-env/"), "{}", d["logs"]);
     let docker_log = env.docker_log();
     assert!(
-        docker_log.contains(&format!(
-            "run --rm --name caloud-build-{sub}-web --runtime runsc --security-opt seccomp=unconfined --network caloud-build"
-        )),
+        docker_log.contains("--runtime runsc --security-opt seccomp=unconfined --network caloud-build"),
         "{docker_log}"
     );
+    assert!(docker_log.contains("caloud-bkcache-trusted-"), "{docker_log}");
+    assert!(docker_log.contains("tag sha256:"), "{docker_log}");
+    assert!(d["logs"].to_string().contains("晉升已驗證映像"), "{}", d["logs"]);
+    assert!(
+        !docker_log.contains(&format!("run --rm --name caloud-build-{sub}-web ")),
+        "{docker_log}"
+    );
+    std::fs::remove_file(env.dir.join("docker.log.artifacts")).unwrap();
     let compose = std::fs::read_to_string(env.dir.join(format!("runner-build/envs/{sub}/compose.yml"))).unwrap();
     assert!(compose.contains(&format!("image: caloud-env/{sub}/web:98b705d01234")), "{compose}");
     // Info: (20261219 - Luphia) 路由：經節點通道到對外服務
@@ -5695,6 +5703,7 @@ async fn checks_pr_quota_and_release_tasks() {
     );
     let pr_log = env.docker_log()[before..].to_string();
     assert!(pr_log.contains("RUNENV S=\n"), "PR 驗證也執行發布前任務：{pr_log}");
+    assert!(!pr_log.contains("bkcache-trusted-") && !pr_log.contains(":/caloud-cache") && !pr_log.contains("caloud-env/cache-"));
     assert!(!pr_log.contains("supersecret-pr-guard"), "PR 驗證不注入用戶變數：{pr_log}");
     // Info: (20261219 - Luphia) 新 commit：更新同一則留言
     let sha2 = "2".repeat(40);

@@ -272,6 +272,9 @@ impl std::fmt::Debug for EnvValue {
 /// Info: (20261219 - Luphia) 原始碼位置；`auth_header` 只在記憶體使用，Debug 輸出遮蔽（ADR 0018）
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EnvSource {
+    /// Info: (20261220 - Luphia) FR-CI-09 控制面授權，PR 或舊協定不提供。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache: Option<BuildCache>,
     pub repo_url: String,
     /// Info: (20261219 - Luphia) 40 字元 commit
     pub commit: String,
@@ -283,6 +286,13 @@ pub struct EnvSource {
     /// Info: (20261219 - Luphia) git 的 `http.extraHeader`（私有儲存庫）
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auth_header: Option<String>,
+}
+
+/// Info: (20261220 - Luphia) FR-CI-09 專案隔離範圍及同節點可讀的已通過驗證。
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BuildCache {
+    pub scope: String,
+    pub run: Option<String>,
 }
 
 impl std::fmt::Debug for EnvSource {
@@ -787,6 +797,7 @@ mod tests {
         assert!(valid_node_name("runner-tky-01"));
         // Info: (20261219 - Luphia) ADR 0018：權杖不出現在 Debug；舊訊息沒有 source 仍可解析
         let src = EnvSource {
+            cache: None,
             repo_url: "https://github.com/a/b".into(),
             commit: "c".repeat(40),
             git_ref: None,

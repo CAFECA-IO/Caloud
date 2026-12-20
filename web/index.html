@@ -1091,7 +1091,8 @@ function parseLogLine(raw) {
       }
     } catch { /* Info: (20261219 - Luphia) 不是 JSON：照原樣 */ }
   }
-  const lv = (out.level || (/\b(FATAL|PANIC|CRITICAL|CRIT|ERROR|ERR|WARNING|WARN|DEBUG|TRACE)\b/i.exec(out.msg) || [])[1] || "").toUpperCase();
+  // Info: (20261220 - Luphia) FR-CI-09 排除 quick-error 等套件名稱及路徑，仍辨識 ERROR: 與 [error]。
+  const lv = (out.level || (/(?:^|[^\w./-])(FATAL|PANIC|CRITICAL|CRIT|ERROR|ERR|WARNING|WARN|DEBUG|TRACE)(?![\w./-])/i.exec(out.msg) || [])[1] || "").toUpperCase();
   out.level = /^(FATAL|PANIC|CRITICAL|CRIT|ERROR|ERR)/.test(lv) ? "error" : /^WARN/.test(lv) ? "warn" : /^(DEBUG|TRACE)/.test(lv) ? "debug" : "info";
   return out;
 }
@@ -1909,10 +1910,29 @@ document.addEventListener("click",e=>{
   else stepFocus=a.dataset.focusStep;
 });
 // Info: (20261220 - Luphia) FR-UI-17 保留已讀節點，使用者閱讀或選字時暫存新行。
+function buildSummary(lines){
+  const newest=lines.at(-1);
+  if(newest?.stage!=="build")return "";
+  const selected=newest.key.split(":")[0];
+  const run=lines.filter(x=>x.stage==="build"&&x.key.split(":")[0]===selected).reverse();
+  const activity=run.find(x=>x.line.startsWith("▶ ")&&!x.line.includes(" · Runner CPU "));
+  const stats=run.find(x=>x.line.startsWith("▶ ")&&x.line.includes(" · Runner CPU "));
+  const status=run.find(x=>/^#\d+ (?:sha256:|extracting |exporting )/.test(x.line));
+  let detail="";
+  if(status&&(!activity||status.at>=activity.at)){
+    const value=status.line.replace(/sha256:[a-f0-9]{32,}/ig,"").replace(/^#\d+ /,"").trim();
+    const transfer=/^([\d.]+)([KMGT]?B) \/ ([\d.]+)([KMGT]?B) ([\d.]+)s/.exec(value);
+    if(transfer&&+transfer[5]){
+      detail="下載 "+transfer[1]+transfer[2]+" / "+transfer[3]+transfer[4]+" · 平均 "+(+transfer[1]/+transfer[5]).toFixed(2)+transfer[2]+"/s";
+    }else if(value.startsWith("extracting")&&!value.endsWith("done"))detail="解壓縮中";
+    else if(value.startsWith("exporting")&&!value.endsWith("done"))detail="匯出映像中";
+  }
+  return [activity?.line,detail,stats&&(!activity||stats.at>=activity.at)?stats.line.slice(2):""].filter(Boolean).join("　");
+}
 function mountReleaseStream(root,rail){
   root.innerHTML=`<div class="c-card__header"><h2 class="c-card__title">${icon("inbox")} 即時 log</h2><span class="l-spacer"></span><button class="c-btn c-btn--sm" data-pause>暫停</button><button class="c-btn c-btn--sm" data-expand>展開</button></div>
   <div data-tools><select class="c-select" aria-label="篩選階段"><option value="">全部階段</option>${opLabels.map((l,i)=>`<option value="${i}">${l}</option>`).join("")}</select><input class="c-input" type="search" placeholder="搜尋 log" aria-label="搜尋發布紀錄"><select class="c-select" aria-label="篩選等級"><option value="">全部等級</option><option value="warn">警告以上</option><option value="error">錯誤</option></select></div>
-  <div tabindex="0" data-lines aria-label="執行輸出"></div><footer><small role="status"></small><button class="c-btn c-btn--sm" data-latest>回到最新 ↓</button></footer>`;
+  <div data-build-summary class="u-small u-muted"></div><div tabindex="0" data-lines aria-label="執行輸出"></div><footer><small role="status"></small><button class="c-btn c-btn--sm" data-latest>回到最新 ↓</button></footer>`;
   const [stage,severity]=$$("select",root), query=$("input",root), log=$("[data-lines]",root), pause=$("[data-pause]",root), latest=$("[data-latest]",root), expand=$("[data-expand]",root);
   let paused=false, shown=[], incoming=[], seq=0, problem="", last="", identity="", nextId="";
   if(rail){stage.value=stepFocus;stepFocus="";}
@@ -1925,6 +1945,11 @@ function mountReleaseStream(root,rail){
   function paint(force=false,filter=false){
     const follow=force||(!paused&&atLogEnd(log)&&!selectingLog(log));
     if(follow){shown=incoming;identity=nextId;}
+    if(follow||filter){
+      const summary=$("[data-build-summary]",root);
+      const text=buildSummary(shown.filter(x=>!stage.value||String(x.group)===stage.value));
+      if(summary.textContent!==text)summary.textContent=text;
+    }
     const rows=shown.filter(matches);
     if(filter)log.replaceChildren();
     if(follow||filter){

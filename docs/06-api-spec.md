@@ -1097,7 +1097,7 @@ FR-OPS-39 · ADR 0056。下列唯讀操作沿用 projects::owned。專案列表�
 | `subnet_conflict` | `env_id`、`attempted`（依序嘗試的索引，末項為目前值）、`occupied` | Docker 拒絕建立重疊網路時請求改配，最多兩次 |
 | `heartbeat` | `used`（`cpu_millis`、`memory_bytes`，主機目前用量） | 每 `heartbeat_secs` 秒一次；第一則在 `ack` 後立即送出 |
 | `env_status` | `env_id`、`status`（`deploying`／`running`／`failed`／`destroyed`／`paused`／`resumed`，後兩者回應 `stop`／`start`，ADR 0026）、`stage`?（`fetch`／`build`／`release`／`start`；`failed` 時為失敗的階段）、`error`?、`services`（`[{name, ip, image?}]`；`image` 為 `up` 之後容器實際的映像，ADR 0023） | 部署進度與結果；`deploying` 只用於回報目前階段（ADR 0018） |
-| `env_log` | `env_id`、`stage`、`line` | 部署過程的輸出，逐行；每行最多 500 字、每階段最多 2000 行 |
+| `env_log` | `env_id`、`stage`、`line` | 部署過程的輸出，逐行；每行最多 500 字、控制面滾動保留最新 2000 行 |
 | `verify_stage` | `id`、`stage`、`status`（`running`／`passed`／`failed`／`skipped`） | 驗證階段（ADR 0020） |
 | `verify_issue` | `id`、`issue`（`severity`、`stage`、`rule`、`title`、`detail`、`file`?、`line`?、`snippet`?） | 驗證發現的問題；值已遮蔽。`snippet`（ADR 0028）：前後 5 行程式碼（附行號、遮蔽秘密，最多 2 KB）；`secret/*` 不附 |
 | `verify_log` | `id`、`stage`、`line` | 驗證過程的輸出，每行最多 500 字，控制面滾動保留最新 2,000 行 |
@@ -1121,6 +1121,7 @@ FR-OPS-39 · ADR 0056。下列唯讀操作沿用 projects::owned。專案列表�
 | `ips` | `release_after_secs`、`ips`：`[{ address, env_id, egress_subnet?, ports: [{ protocol, port, target_ip, target_port }] }]` | 這個節點應該有的直連 IP 完整清單（FR-OPS-19，ADR 0042）。agent 把對外介面的位址與 `CALOUD-IP-*` 規則調整成與清單一致並回報 `ip_status`；與控制面失聯超過 `release_after_secs` 時自行移除。在註冊後、分配或轉發表變更後、路由重新載入時送出；只送給有網段群組的節點 |
 | `status` | `status` | 維運者排空或恢復節點時通知 |
 | `deploy` | `env`（`id`、`kind`、`compose`、`subnet_index`、`public_service`、`source`?、`vars`?、`build`?、`release`?、`platform_vars`?） | 部署或重新部署環境（FR-OPS-13）；agent 以平臺政策再檢查 compose。`source`（ADR 0018）：`repo_url`、`commit`、`git_ref`?、`compose_dir`、`auth_header`?；有 source 時 compose 可含 `build`（只限儲存庫內路徑與 `dockerfile_inline`），agent 先取得原始碼、在 gVisor BuildKit 建置後改寫為 image。`vars`（ADR 0019）：`[{name, value, user}]`，`docker compose up` 時放進行程環境變數；`user: true` 的名稱列入建置服務的 `environment`；build args 的 `${NAME}` 以此內插；log 與錯誤中的值遮蔽為 `***`。`build`（ADR 0021）：`{cpus, memory_mb}` 建置與沙箱資源；`release`：`[{service, command?}]` 發布前任務，以新設定 `docker compose run` 成功後才 `up`，失敗時回報 `stage: release` 並保留舊版。`platform_vars`（ADR 0023）：`[{name, value}]` 平臺提供的非秘密變數（`CALOUD_COMMIT` 等；`CALOUD_HOST`、`CALOUD_ORIGIN` 為主要網址，ADR 0045），對建置的服務同時作為執行期環境變數與 build arg，不遮蔽。`gpus`（ADR 0047）：`[{service, index, memory_mb}]` GPU 服務分到的卡；agent 為該服務掛 CDI 裝置 `caloud.dev/gpu=<index>` 並注入 `CALOUD_GPU_MEMORY_MB`，沒有列出的 GPU 服務掛 `caloud.dev/gpu=all` |
+| `source.cache`（deploy、verify 選填欄位） | `scope`、`run`? | FR-CI-09。專案範圍與允許使用的驗證 ID。PR 不傳，舊 Runner 略過，未知範圍使用一次性驗證。 |
 | `destroy` | `env_id` | 停止並刪除環境與其 volume |
 | `transfer` | `spec`：`{ id, env_id, item, role, expires_at }`；`item` 為 `{ kind: "volume", name, level }`（0 完整、1 變更含刪除）或 `{ kind: "image", image }`；`role` 為 `send`、`receive`（經控制面轉送）、`send_direct`（`addr`、`fingerprint`）、`receive_direct`（`allow_from`） | 登記一次傳輸（FR-OPS-23，ADR 0049）。`id` 為 32–64 位 hex，同時是一次性憑證；只接受 `caloud-env-<環境>_*` 的 volume 與 `caloud-env/<環境>/<服務>:<標籤>` 的映像；逾時或格式錯誤回 `transfer_done` 帶 `error` |
 | `cancel_transfer` | `id` | 取消尚未完成的傳輸 |

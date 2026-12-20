@@ -204,6 +204,17 @@ pub(crate) async fn place(s: &AppState, need: Resources, only: Option<&str>, bui
     place_in(s, need, only, build, gpu, None).await
 }
 
+/// Info: (20261220 - Luphia) FR-CI-09 節點親和性不放寬容量、隔離或 GPU 條件。
+pub(crate) async fn place_near(s: &AppState, need: Resources, preferred: Option<&str>, gpu: &GpuReq<'_>) -> ApiResult<Placed> {
+    if let Some(node) = preferred {
+        match place(s, need, Some(node), true, gpu).await {
+            Err(ApiError::Conflict(_)) => {}
+            other => return other,
+        }
+    }
+    place(s, need, None, true, gpu).await
+}
+
 /// Info: (20261219 - Luphia) 同 [`place`]；`segment` 有值時只選這個網段群組的節點（FR-OPS-19，ADR 0042）
 pub(crate) async fn place_in(
     s: &AppState,
@@ -633,20 +644,19 @@ pub(crate) async fn add_log(s: &AppState, node: Option<&str>, env_id: &str, stag
         return Ok(());
     }
     let line: String = line.chars().take(500).collect();
-    let id = sqlx::query("INSERT INTO deploy_logs (env, stage, line, at) VALUES (?, ?, ?, ?)")
+    sqlx::query("INSERT INTO deploy_logs (env, stage, line, at) VALUES (?, ?, ?, ?)")
         .bind(env_id)
         .bind(stage)
         .bind(line)
         .bind(now())
         .execute(&s.db)
-        .await?
-        .last_insert_rowid();
-    if id % 100 == 0 {
-        sqlx::query("DELETE FROM deploy_logs WHERE env = ? AND id <= (SELECT id FROM deploy_logs WHERE env = ? ORDER BY id DESC LIMIT 1 OFFSET 2000)")
-            .bind(env_id)
-            .bind(env_id)
-            .execute(&s.db)
-            .await?;
-    }
+        .await?;
+    // Info: (20261220 - Luphia) FR-CI-09 不以全域行號取餘數，避免交錯部署使單一環境無法清理。
+    sqlx::query(
+        "DELETE FROM deploy_logs WHERE env = ?1 AND id <= (SELECT id FROM deploy_logs WHERE env = ?1 ORDER BY id DESC LIMIT 1 OFFSET 2000)",
+    )
+    .bind(env_id)
+    .execute(&s.db)
+    .await?;
     Ok(())
 }

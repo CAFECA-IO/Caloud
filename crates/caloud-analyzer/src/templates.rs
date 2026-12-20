@@ -465,9 +465,9 @@ fn rust(o: &mut Out, text: &str) -> Option<Tpl> {
     let mut apt = vec!["ca-certificates".to_string()];
     apt.extend(inst.apt);
     let df = format!(
-        "FROM rust:1-bookworm AS build\nWORKDIR /src\nCOPY . .\nRUN cargo build --release --bin {bin}\n\
+        "FROM rust:1-bookworm AS build\nWORKDIR /src\nCOPY . .\nRUN --mount=type=cache,target=/usr/local/cargo/registry,sharing=locked --mount=type=cache,target=/usr/local/cargo/git,sharing=locked --mount=type=cache,target=/src/target,sharing=locked cargo build --release --bin {bin} && cp /src/target/release/{bin} /tmp/caloud-app\n\
          FROM debian:bookworm-slim\n{}WORKDIR /app\n\
-         COPY --from=build /src/target/release/{bin} /usr/local/bin/app\nENV PORT=8080\nEXPOSE 8080\nCMD [\"app\"]\n",
+         COPY --from=build /tmp/caloud-app /usr/local/bin/app\nENV PORT=8080\nEXPOSE 8080\nCMD [\"app\"]\n",
         apt_run(&apt)
     );
     Some(("rust".into(), df, vec![("PORT".into(), "8080".into())]))

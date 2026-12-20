@@ -485,6 +485,13 @@ pub(crate) async fn verify_after_push(s: &AppState, project: &str) {
     }
 }
 
+/// Info: (20261220 - Luphia) FR-CI-09 由可信資料產生範圍，移交帳戶後不沿用舊快取。
+pub(crate) fn build_scope(p: &Project, run: Option<String>) -> caloud_core::agent::BuildCache {
+    let key = format!("{}\0{}\0{}", p.owner, p.id, p.repo_url);
+    let scope = hex::encode(ring::digest::digest(&ring::digest::SHA256, key.as_bytes()));
+    caloud_core::agent::BuildCache { scope, run }
+}
+
 /// Info: (20261219 - Luphia) 以指定的部署內容開始部署；`trigger`：`manual`、`forced`、`push` 等（ADR 0023 部署紀錄）
 pub(crate) async fn start_target(s: &AppState, p: &Project, t: Target, trigger: &str, by: Option<&str>) -> ApiResult<Environment> {
     start_target_kind(s, p, t, trigger, by, EnvKind::Production).await
@@ -500,6 +507,20 @@ pub(crate) async fn start_target_kind(
     kind: EnvKind,
 ) -> ApiResult<Environment> {
     let staging = kind == EnvKind::Staging;
+    // Info: (20261220 - Luphia) FR-CI-09 只有同設定、同提交的分支驗證可授權晉升。
+    let approved: Option<(String, String)> = if trigger == "forced" || t.migrate {
+        None
+    } else {
+        sqlx::query_as(
+            "SELECT id,node FROM verifications WHERE project=? AND commit_sha=? AND settings=?
+         AND node IS NOT NULL AND trigger!='pr' AND pr_number IS NULL AND status='passed' ORDER BY finished_at DESC,rowid DESC LIMIT 1",
+        )
+        .bind(&p.id)
+        .bind(&t.commit)
+        .bind(&t.settings)
+        .fetch_optional(&s.db)
+        .await?
+    };
     // Info: (20261219 - Luphia) ADR 0021：建置分鐘上限與建置資源
     super::build::check_quota(s, &p.owner).await?;
     let build = super::build::limits(s).await?;
@@ -585,7 +606,8 @@ pub(crate) async fn start_target_kind(
         }
         None => {
             let gpu = envs_gpu(&t.gpu, &p.id, false);
-            let envs::Placed { node, index, gpus } = envs::place(s, need, None, true, &gpu).await?;
+            let envs::Placed { node, index, gpus } =
+                envs::place_near(s, need, approved.as_ref().map(|(_, node)| node.as_str()), &gpu).await?;
             let (subdomain, hostname) = super::admin::new_env_id(s, kind).await?;
             sqlx::query(
                 "INSERT INTO environments (subdomain, hostname, kind, node, subnet_index, compose, public_service, public_port, cpu_millis, memory_bytes, \
@@ -684,6 +706,9 @@ pub(crate) async fn start_target_kind(
                 subnet_index: env.subnet_index as u16,
                 public_service: t.public_service,
                 source: (!t.migrate).then(|| EnvSource {
+                    cache: approved
+                        .filter(|(_, node)| node == &env.node)
+                        .map(|(id, _)| build_scope(p, Some(id))),
                     repo_url: p.repo_url.clone(),
                     commit: t.commit.clone(),
                     git_ref: p.git_ref.clone().or_else(|| p.branch.clone()),

@@ -308,8 +308,19 @@ impl EnvRunner {
             bad_stages: Default::default(),
             repo: None,
         };
+        // Info: (20261220 - Luphia) FR-CI-09 同專案驗證序列使用 BuildKit 與套件快取，取消後等舊容器清除才交棒。
+        let trusted = spec.env.source.as_ref().and_then(crate::artifacts::permission);
+        let mut lease = None;
         let result = tokio::select! {
-            r = self.pipeline(spec, &mut rep) => Some(r),
+            r = async {
+                if let Some(c)=trusted{
+                    lease=Some(self.lock(&c.scope).lock_owned().await);
+                    let root=self.cache_home(&c.scope);
+                    let _=tokio::fs::create_dir_all(&root).await;
+                    let _=tokio::fs::write(root.join("used"),[]).await;
+                }
+                self.pipeline(spec, &mut rep).await
+            } => Some(r),
             _ = cancel_rx.wait_for(|c| *c) => None,
         };
         self.runs.lock().unwrap_or_else(|e| e.into_inner()).remove(&spec.id);
@@ -323,6 +334,16 @@ impl EnvRunner {
             }
             Some(err) => err,
         };
+        if !rep.bad && err.is_none() && trusted.is_some() {
+            if let Some(src) = &spec.env.source {
+                let mut log = Log::new(Some(tx), &spec.id, "report")
+                    .for_verify(Some(&spec.id))
+                    .masking(&rep.secrets);
+                if self.save_verified(src, &spec.id, &env_id, &mut log).await.is_err() {
+                    log.line("▶ 本次沒有可保存的驗證映像，部署時將重建");
+                }
+            }
+        }
         rep.stage("destroy", "running");
         self.remove_named(&env_id).await;
         if let AgentMsg::EnvStatus { status, error, .. } = self.destroy(&env_id).await {
@@ -417,15 +438,23 @@ impl EnvRunner {
         if have_src {
             rep.stage("static", "running");
             let r = repo.clone();
-            let found = tokio::task::spawn_blocking(move || crate::secrets::scan(&r))
-                .await
-                .unwrap_or_default();
             let mut log = Log::new(Some(tx), id, "static").for_verify(Some(id));
+            // Info: (20261220 - Luphia) FR-CI-09 唯讀掃描同步啟動，兩者均完成後才進下一階段。
+            let (found, ()) = tokio::join!(
+                tokio::task::spawn_blocking(move || crate::secrets::scan(&r)),
+                self.osv(spec, &repo, rep, &mut log)
+            );
+            let found = match found {
+                Ok(issues) => issues,
+                Err(_) => {
+                    rep.simple("blocker", "static", "scan/failed", "秘密掃描無法完成", String::new());
+                    vec![]
+                }
+            };
             log.line(&format!("秘密外洩掃描：{} 項", found.len()));
             for i in found {
                 rep.issue(i);
             }
-            self.osv(spec, &repo, rep, &mut log).await;
             if let Some(lint) = &spec.lint {
                 match self.sandbox(spec, "lint", lint, &repo, "static", tx).await {
                     Ok(()) => log.line("lint 通過"),
@@ -721,6 +750,34 @@ impl EnvRunner {
         if gpu {
             c.args(["--device", sandbox::GPU_DEVICE]);
         }
+        // Info: (20261220 - Luphia) FR-CI-09 測試快取只掛在同專案受信任的測試沙箱，PR 保持一次性。
+        let cache = spec
+            .env
+            .source
+            .as_ref()
+            .and_then(crate::artifacts::permission)
+            .filter(|_| kind == "test")
+            .map(|scope| self.cache_home(&scope.scope).join("packages"));
+        if let Some(path) = &cache {
+            if tokio::fs::create_dir_all(path).await.is_ok() {
+                c.args(["-v", &format!("{}:/caloud-cache", path.display())]);
+                if cmd.image.starts_with("rust:") {
+                    c.args([
+                        "-e",
+                        "CARGO_HOME=/caloud-cache/cargo",
+                        "-e",
+                        "CARGO_TARGET_DIR=/caloud-cache/target",
+                    ]);
+                } else if cmd.image.starts_with("node:") {
+                    c.args([
+                        "-e",
+                        "npm_config_cache=/caloud-cache/npm",
+                        "-e",
+                        "npm_config_store_dir=/caloud-cache/pnpm",
+                    ]);
+                }
+            }
+        }
         c.args([
             "--network",
             build::BUILD_NETWORK,
@@ -750,6 +807,22 @@ impl EnvRunner {
         let res = tokio::time::timeout(TEST_TIMEOUT, build::run_logged(c, &mut log)).await;
         self.add_usage(env_id, started.elapsed());
         let _ = tokio::fs::remove_dir_all(&copy).await;
+        if let Some(path) = cache {
+            if res.is_ok() {
+                let mut du = Command::new("du");
+                du.arg("-sk").arg(&path).kill_on_drop(true);
+                if let Ok(Ok(out)) = tokio::time::timeout(Duration::from_secs(15), du.output()).await {
+                    let kib = String::from_utf8_lossy(&out.stdout)
+                        .split_whitespace()
+                        .next()
+                        .and_then(|v| v.parse::<u64>().ok());
+                    if kib.is_some_and(|size| size > 4 * 1024 * 1024) {
+                        let _ = tokio::fs::remove_dir_all(path).await;
+                        log.line("▶ 測試快取超過 4 GiB，已執行清理");
+                    }
+                }
+            }
+        }
         match res {
             Err(_) => {
                 let _ = self.docker(&["rm", "-f", &name], Duration::from_secs(30)).await;
@@ -879,6 +952,7 @@ mod tests {
                 subnet_index: 7,
                 public_service: "web".into(),
                 source: Some(EnvSource {
+                    cache: None,
                     repo_url: "https://github.com/a/b".into(),
                     commit: "98b705d0123456789abcdef0123456789abcdef0".into(),
                     git_ref: None,
@@ -1014,6 +1088,59 @@ mod tests {
         assert!(!calls.contains("prune"));
         assert_eq!(short("Volume Creating\nNetwork failed\nfailed"), "Volume Creating\nNetwork failed");
         let _ = std::fs::remove_dir_all(base);
+    }
+
+    // Info: (20261220 - Luphia) FR-CI-09 同工作去重、同節點晉升與跨節點重建。
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn reuse_is_local_and_scoped() {
+        let base = std::env::temp_dir().join(format!("caloud-reuse-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let (r, log) = fake(&base);
+        let docker = base.join("docker.sh");
+        let script = std::fs::read_to_string(&docker).unwrap().replace(
+            "case \"$*\" in",
+            &format!("case \"$*\" in\n'image inspect --format'*) echo sha256:{};;", "a".repeat(64)),
+        );
+        std::fs::write(docker, script).unwrap();
+        let mut v = spec("12345678-1234-1234-1234-123456789abc");
+        v.env.compose.push_str("  worker:\n    build: ./app\n");
+        v.env.source.as_mut().unwrap().cache = Some(caloud_core::agent::BuildCache {
+            scope: "b".repeat(64),
+            run: None,
+        });
+        let src = v.env.source.as_ref().unwrap();
+        r.build_source_with(&v.env, src, None, &|_| {}, Some(&v.id)).await.unwrap();
+        let exports = || {
+            std::fs::read_to_string(&log)
+                .unwrap()
+                .lines()
+                .filter(|l| l.contains("type=docker,name="))
+                .count()
+        };
+        assert_eq!(exports(), 1);
+        assert!(std::fs::read_to_string(&log)
+            .unwrap()
+            .lines()
+            .any(|l| l.starts_with("tag sha256:") && l.contains("worker")));
+        r.save_verified(src, &v.id, &v.env.id, &mut Log::new(None, &v.id, "report"))
+            .await
+            .unwrap();
+        let mut src = src.clone();
+        src.cache.as_mut().unwrap().run = Some(v.id.clone());
+        assert_eq!(r.approved(&src).await.images.len(), 1);
+        let mut other = src.clone();
+        other.cache.as_mut().unwrap().scope = "c".repeat(64);
+        assert!(r.approved(&other).await.images.is_empty());
+        v.env.kind = "production".into();
+        v.env.id = "abcdefgh12345678".into();
+        r.build_source_with(&v.env, &src, None, &|_| {}, None).await.unwrap();
+        assert_eq!(exports(), 1);
+        let mut remote = EnvRunner::new(r.docker_bin.clone(), base.join("remote"), vec![]);
+        remote.git_bin = r.git_bin.clone();
+        remote.build_source_with(&v.env, &src, None, &|_| {}, None).await.unwrap();
+        assert_eq!(exports(), 2);
+        std::fs::remove_dir_all(base).unwrap();
     }
 
     // Info: (20261219 - Luphia) ADR 0020：完整流程；測試失敗仍跑 smoke、logs、destroy；建置失敗略過需要環境的階段；保留環境

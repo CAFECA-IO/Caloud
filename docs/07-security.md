@@ -50,7 +50,8 @@
 | hosts 預覽 | 預覽影響其他用戶或被當作正式站 | 只有改 hosts 的那台電腦會連到 Caloud；遷移環境的寫入會在最後同步時被舊站資料覆蓋，驗收清單提示不要在預覽中做正式交易 | FR-MIG-07 |
 | 執行用戶程式碼 | 容器逃逸、打內網或 metadata | 控制面與 Runner 分機；gVisor（runsc）；每個環境獨立 `cld<索引>` bridge 與固定網段；防火牆 `CALOUD-ENV-FWD` 丟棄往 10/8、172.16/12、192.168/16、169.254/16、100.64/10 與 TCP 25 的轉送，`CALOUD-ENV-IN` 丟棄環境連往 Runner 主機本身的封包（[ADR 0015](adr/0015-runner-sandbox.md)）；agent 收到的 compose 再以平臺政策檢查一次，且 M4 不接受 `build` | FR-OPS-11 |
 | Runner 自我檢查 | 未設定隔離的主機接到用戶環境 | 啟動時檢查 runsc、防火牆 chain、磁碟，並以兩個探測環境實際驗證；未通過的節點不被調度平臺環境 | FR-OPS-12 |
-| 建置用戶程式碼 | Dockerfile 的 RUN 步驟打主機、內網或其他用戶的建置 | 每次建置一個 gVisor 臨時容器，不共用 daemon；`cldbuild` 網路套用環境防火牆；快取以環境分開；資源上限（ADR 0018） | FR-ENV-12、FR-OPS-11 |
+| 建置用戶程式碼 | Dockerfile 的 RUN 步驟打主機、內網或其他用戶的建置 | 每次建置一個 gVisor 臨時容器，不共用 daemon；`cldbuild` 網路套用環境防火牆；正式、預備及 PR 快取以環境分開，受信任分支驗證依 ADR 0057 以專案分開；資源上限（ADR 0018） | FR-ENV-12、FR-OPS-11 |
+| 驗證產物（FR-CI-09） | 快取污染與映像替換 | 依 [ADR 0057](adr/0057-verified-images.md) 分隔租戶、專案、PR、正式及測試快取。僅控制面可指定授權執行，重算輸入，核對映像 ID，秘密值不得明文保存於索引或紀錄。 | FR-CI-09 |
 | GPU 環境（[ADR 0022](adr/0022-gpu.md)） | 經 GPU 驅動逃逸到主機；環境之間互相窺探或擠爆顯示記憶體 | 只有宣告 GPU 的服務用 `runsc-gpu`（gVisor nvproxy，只放行支援清單內的驅動 ioctl，只開 compute、utility 能力，只暴露 `/dev/nvidiactl`、`/dev/nvidia-uvm`、`/dev/nvidia#`）；驅動須在 gVisor 支援清單內且保持更新；自我檢查未通過不調度。已知殘餘風險：驅動漏洞不受 gVisor 保護、DMA 不驗證；依宣告分卡（ADR 0047），每個服務只掛分到的那張卡，但同卡的服務之間顯示記憶體不硬性隔離；所有 member 可用，M8 改依方案 | FR-ENV-13、FR-OPS-12 |
 | Runner 主機設定 | 設定腳本破壞主機上其他服務 | `runner-setup.sh` 只新增 Caloud 自己的 chain、檔案與 daemon.json 的 `runtimes.runsc`（有 GPU 時另加 `runtimes.runsc-gpu`、`/etc/cdi/caloud-gpu.json`，並安裝 NVIDIA 官方簽章的 nvidia-container-toolkit），預設 runtime 不變，以 reload 生效不重啟容器；`uninstall` 完整移除 | FR-OPS-11 |
 | Edge TLS 與憑證（[ADR 0016](adr/0016-edge-tls.md)） | 替他人網域簽發憑證；終結錯誤網域的流量 | HTTP-01 只對 TXT 驗證通過、非直通且綁定運作中 App 的網域申請；DNS-01 只對設有權杖的網域池根網域；SNI 沒有直通設定也沒有憑證即關閉連線；wildcard 只配對一層 | FR-DOM-05、FR-OPS-10 |

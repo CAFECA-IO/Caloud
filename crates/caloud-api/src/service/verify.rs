@@ -249,7 +249,27 @@ pub(crate) async fn start(
 
     let need = t.need;
     // Info: (20261219 - Luphia) ADR 0047：驗證略過同專案 production／staging 的 GPU 配置
-    let envs::Placed { node, index, gpus } = envs::place(s, need, None, true, &deploy::envs_gpu(&t.gpu, &p.id, true)).await?;
+    let preferred = if pr.is_none() {
+        deploy::production(s, &p.id).await?.map(|e| e.node)
+    } else {
+        None
+    };
+    let envs::Placed { node, index, gpus } =
+        envs::place_near(s, need, preferred.as_deref(), &deploy::envs_gpu(&t.gpu, &p.id, true)).await?;
+    let cache = if pr.is_none() && trigger != "pr" {
+        let previous: Option<String> = sqlx::query_scalar(
+            "SELECT id FROM verifications WHERE project=? AND node=? AND settings=?
+             AND trigger!='pr' AND pr_number IS NULL AND status='passed' ORDER BY finished_at DESC,rowid DESC LIMIT 1",
+        )
+        .bind(&p.id)
+        .bind(&node)
+        .bind(&t.settings)
+        .fetch_optional(&s.db)
+        .await?;
+        Some(deploy::build_scope(p, previous))
+    } else {
+        None
+    };
     let (subdomain, hostname) = super::admin::new_env_id(s, EnvKind::Verify).await?;
     let vars = super::vars::for_verify(s, &p.id, &t.compose, pr.is_none()).await?;
     let auth_header = match p.installation_id {
@@ -354,6 +374,7 @@ pub(crate) async fn start(
                     subnet_index: index as u16,
                     public_service: t.public_service,
                     source: Some(EnvSource {
+                        cache,
                         repo_url: p.repo_url.clone(),
                         commit: t.commit.clone(),
                         git_ref,

@@ -382,6 +382,7 @@ Runner 主機以 `scripts/runner-setup.sh install` 準備：安裝 gVisor、在 
 | [0016](adr/0016-edge-tls.md) | Edge TLS 終結：`:443` SNI 分流、wildcard（DNS-01）與已驗證網域（HTTP-01）憑證、主金鑰加密 Cloudflare 權杖 |
 | [0017](adr/0017-github-app-public-console.md) | GitHub App：安裝時確認安裝者、installation token 只在記憶體、webhook 驗簽；主控台經 Edge 對外與基本防護 |
 | [0018](adr/0018-minimal-deploy.md) | 最小部署流程：確認後建置（每次建置一個 gVisor BuildKit 臨時容器）、啟動、健康檢查、production 網址 |
+| [0057](adr/0057-verified-images.md) | 控制面授權與 Runner 本地驗證映像快取，跨節點缺件重建。 |
 | [0020](adr/0020-verification.md) | 驗證流程：agent 執行十個階段並逐步回報、gVisor 測試與掃描沙箱、問題分級與指紋、與前次比較、驗證通過才部署 |
 | [0021](adr/0021-checks-quota-release.md) | GitHub Checks 與 PR 留言、建置資源與建置分鐘、發布前任務（驗證與部署） |
 | [0019](adr/0019-project-vars.md) | 秘密變數：依環境加密保存、只寫不讀；部署時以行程環境變數注入建置的服務；平臺產生資料庫密碼 |

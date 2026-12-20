@@ -23,7 +23,7 @@ pub const BUILDKIT_IMAGE: &str = "moby/buildkit@sha256:5987568f92dafbfb679879de5
 pub const IMAGE_PREFIX: &str = "caloud-env/";
 /// Info: (20261219 - Luphia) 每行 log 上限（字元）
 pub const MAX_LINE: usize = 500;
-/// Info: (20261219 - Luphia) 每個階段 log 上限（行）
+/// Info: (20261220 - Luphia) FR-CI-09 大量輸出開始分批節流的行數。
 pub const MAX_LINES: usize = 2000;
 /// Info: (20261219 - Luphia) 每個環境保留的映像數
 pub const KEEP_IMAGES: usize = 2;
@@ -127,12 +127,6 @@ impl<'a> Log<'a> {
             self.tail.remove(0);
         }
         self.count += 1;
-        let line = match self.count {
-            // Info: (20261219 - Luphia) FR-RPT-05：驗證由控制面滾動保存，不能在建置中途截斷。
-            n if self.verify || n < MAX_LINES => line,
-            n if n == MAX_LINES => "…（log 過長，以下省略）".to_string(),
-            _ => return,
-        };
         if let Some(tx) = self.tx {
             let msg = if self.verify {
                 AgentMsg::VerifyLog {
@@ -153,7 +147,12 @@ impl<'a> Log<'a> {
 }
 
 /// Info: (20261219 - Luphia) 執行指令並把 stdout／stderr 逐行送進 log；回傳是否成功
-pub async fn run_logged(mut cmd: Command, log: &mut Log<'_>) -> anyhow::Result<()> {
+pub async fn run_logged(cmd: Command, log: &mut Log<'_>) -> anyhow::Result<()> {
+    run_progress(cmd, log, None).await
+}
+
+// Info: (20261220 - Luphia) FR-CI-09 階段無新行時仍回報 Runner 負載，避免解壓縮時看似停止。
+pub(crate) async fn run_progress(mut cmd: Command, log: &mut Log<'_>, progress: Option<(&str, &Path)>) -> anyhow::Result<()> {
     cmd.stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -177,16 +176,46 @@ pub async fn run_logged(mut cmd: Command, log: &mut Log<'_>) -> anyhow::Result<(
         pipe(Box::new(e), tx.clone());
     }
     drop(tx);
-    while let Some(l) = rx.recv().await {
+    let mut usage = progress.map(|_| crate::specs::Usage::new());
+    let start = std::time::Instant::now();
+    let mut tick = tokio::time::interval(std::time::Duration::from_secs(15));
+    tick.tick().await;
+    let (mut hits, mut completed) = (0usize, 0usize);
+    loop {
+        let l = tokio::select! {
+            line=rx.recv()=>match line{Some(l)=>l,None=>break},
+            _=tick.tick(),if progress.is_some()=>{
+                if let (Some((service,work)),Some(usage))=(progress,usage.as_mut()){
+                    let used=usage.sample();
+                    let free=free_mb(work).await.map_or_else(||"未知".to_string(),|n|format!("{} MiB",n));
+                    log.line(&format!("▶ {service} · {}s · Runner CPU {:.1} 核 · RAM {} MiB · 磁碟可用 {free}",start.elapsed().as_secs(),used.cpu_millis as f64/1000.,used.memory_bytes/1048576));
+                }
+                continue;
+            }
+        };
+        if progress.is_some() && l.starts_with('#') {
+            match l.split_whitespace().nth(1) {
+                Some("CACHED") => hits += 1,
+                Some("DONE") => completed += 1,
+                _ => {}
+            }
+        }
         log.line(&l);
         // Info: (20261219 - Luphia) FR-RPT-05：大量輸出分批讓出時間給控制通道，限制管線累積。
-        if log.verify && !l.trim_end().is_empty() && log.count >= MAX_LINES && log.count.is_multiple_of(100) {
+        if !l.trim_end().is_empty() && log.count >= MAX_LINES && log.count.is_multiple_of(100) {
             tokio::time::sleep(std::time::Duration::from_millis(100)).await;
         }
     }
     let st = child.wait().await?;
     if !st.success() {
         anyhow::bail!("{}", log.tail.join("\n"));
+    }
+    if let Some((service, _)) = progress.filter(|_| hits + completed > 0) {
+        log.line(&format!(
+            "▶ {service} · BuildKit 步驟快取命中 {hits}/{} · {}s",
+            hits + completed,
+            start.elapsed().as_secs()
+        ));
     }
     Ok(())
 }
@@ -375,9 +404,8 @@ pub fn plan(compose: &str, repo: &Path, src: &EnvSource, env_id: &str, keep: &[S
         };
         let tag = image_tag(env_id, &name, &src.commit);
         svc.insert("image".into(), tag.clone().into());
-        if svc.get("pull_policy").and_then(Value::as_str) == Some("build") {
-            svc.remove("pull_policy");
-        }
+        // Info: (20261220 - Luphia) FR-CI-09 不允許 Compose 用遠端同名映像替換本機建置結果。
+        svc.insert("pull_policy".into(), "never".into());
         jobs.push(BuildJob {
             service: name,
             context: ctx,
@@ -484,6 +512,7 @@ mod tests {
 
     fn src(dir: &str) -> EnvSource {
         EnvSource {
+            cache: None,
             repo_url: "https://github.com/a/b".into(),
             commit: "98b705d0123456789abcdef0123456789abcdef0".into(),
             git_ref: None,
@@ -515,7 +544,7 @@ mod tests {
         assert_eq!(jobs[1].inline.as_deref(), Some("FROM alpine\n"));
         let doc: Value = serde_yaml::from_str(&out).unwrap();
         assert_eq!(doc["services"]["Web_1"]["image"], "caloud-env/k2m9xq7a/web-1:98b705d01234");
-        assert!(doc["services"]["Web_1"].get("build").is_none() && doc["services"]["Web_1"].get("pull_policy").is_none());
+        assert!(doc["services"]["Web_1"].get("build").is_none() && doc["services"]["Web_1"]["pull_policy"] == "never");
         assert!(doc["services"].get("migrate").is_none(), "profiles 服務移除");
         assert_eq!(doc["services"]["db"]["image"], "postgres:16");
 
@@ -575,9 +604,9 @@ mod tests {
         let _ = std::fs::remove_dir_all(&repo);
     }
 
-    // Info: (20261219 - Luphia) ADR 0018 §3：每行與每階段的 log 上限
+    // Info: (20261219 - Luphia) ADR 0018 §3：每行長度上限
     #[test]
-    fn log_truncates_lines_and_count() {
+    fn log_truncates_lines_but_streams_late_output() {
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         let mut log = Log::new(Some(&tx), "e1", "build");
         log.line(&"x".repeat(900));
@@ -593,9 +622,9 @@ mod tests {
             last = Some(line);
             n += 1;
         }
-        assert_eq!(n, MAX_LINES);
+        assert_eq!(n, MAX_LINES + 51);
         assert_eq!(first.unwrap().chars().count(), MAX_LINE);
-        assert!(last.unwrap().contains("省略"));
+        assert_eq!(last.unwrap(), format!("l{}", MAX_LINES + 49));
         assert_eq!(log.tail.len(), 8);
 
         // Info: (20261219 - Luphia) FR-RPT-05：驗證的末行即使超過舊上限也要送出並遮蔽。
