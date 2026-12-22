@@ -221,6 +221,7 @@
 | M7-89 | 「我的網域」排版（設計稿「Caloud 我的網域：排版優化」方案 B）：四格摘要（網域、主機名稱、轉發中、需要處理）、搜尋與篩選（需要處理、平臺子網域、自有網域）、網域卡片兩欄排列（DomainCard）；狀態與 HTTPS 改為文字、需要處理時寫出下一步（設定 DNS 紀錄、恢復專案、驗證網域）、根網域標示；移除與新增主機名稱收進「⋯」選單 | FR-DOM-14 | ✅ |
 | M7-90 | 系統服務網域開放申請子網域（ADR 0043 補充）：`domains.claimable`、`PUT /api/domains/{hostname}/claimable`（只限主網域、驗證、與網域池不重疊、萬用字元 DNS 指到 Edge）、`GET /api/admin/claimable-domains`、`claim.pools` 合併、底下名稱不能另外托管、仍有申請名稱時不能刪除網域；`HostedDomain.platform_cert`；後台「開放申請子網域」改為設計稿方案 B（摘要、只列開放中的網域並背景每 30 秒檢查 DNS、關閉前確認影響、「開放新網域」三步抽屜：選網域 → 設定 DNS → 確認開放；`GET /api/admin/claimable-domains` 不查 DNS，`GET /api/admin/claimable-domains/{hostname}` 單一網域檢查）、網域列表標示 | FR-DOM-16 | ✅ |
 | M7-91 | 部署時原節點資源不足自動遷移：部署前的 GPU／CPU／記憶體檢查、目標節點選擇、volume 大小門檻與確認（`needs_migration`、`confirm_migration`）、先遷移再部署、push 觸發時的「需要確認遷移」、專案頁確認對話框與紀錄、MCP 的回應、稽核；docs/06、docs/07、README 與使用手冊；上線前盤點各節點的配置量（[ADR 0053](adr/0053-migrate-on-insufficient-node.md)）。已完成：後端、專案頁確認對話框、文件與使用手冊、整合測試（GPU 不足：沒有節點放得下、沒有 volume 直接遷移、1 GB 以上確認後遷移）、記憶體不足的整合測試（需求增加才遷移、需求不變時超額配置的節點照舊可部署）與單元測試；push 觸發且需要確認時，原因顯示在專案頁「需要處理」的「未部署」項目，按「部署」即進入確認；未完成：正式環境實測、Admin 指定節點與分散群組的排程規則（FR-OPS-33 尚未實作） | FR-ENV-24 | 🚧 |
+| M7-93 | 純靜態網站：約定的網站資料夾（根目錄、`public/`、`site/`、`www/`、`dist/`、`build/`、`docs/`）、只發布網站資料夾並排除 `.` 開頭的檔案、nginx 設定（相對網址轉址、`404.html`、單頁應用 `200.html`、gzip）、找不到時建議含 `index.html` 的子目錄；README 與 caloud.tw 使用手冊說明檔案規範 | FR-AN-01、FR-AN-06、FR-AN-14 | ✅ |
 
 ### M8 訂閱與上線
 

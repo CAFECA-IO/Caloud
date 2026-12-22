@@ -97,6 +97,7 @@
       <li><a href="#start">開始使用</a></li>
       <li><a href="#import">匯入專案</a></li>
       <li><a href="#analysis">確認解析結果</a></li>
+      <li><a href="#static">純靜態網站</a></li>
       <li><a href="#vars">環境變數與秘密</a></li>
       <li><a href="#deploy">驗證與部署</a></li>
       <li><a href="#gpu">GPU 服務</a></li>
@@ -140,6 +141,26 @@
       <li>不想讓 Caloud 判斷時，在儲存庫放 <code>.caloud/compose.yml</code>，Caloud 會直接採用。</li>
     </ul>
     <p>儲存庫的設定改變後，新的解析結果要再確認一次；確認之前，部署沿用上一次確認的版本。</p>
+
+    <h2 id="static">純靜態網站</h2>
+    <p>只有 HTML、CSS、JavaScript、圖片，不需要建置或伺服器程式的網站，Caloud 會以 nginx 直接提供。條件是專案根目錄沒有 compose 檔、Dockerfile，也沒有 <code>package.json</code>、<code>Cargo.toml</code>、<code>go.mod</code>、<code>pyproject.toml</code>、<code>requirements.txt</code>，而且找得到 <code>index.html</code>。</p>
+    <h3>網站資料夾放哪裡</h3>
+    <p>Caloud 依序找第一個有 <code>index.html</code> 的位置：專案根目錄 → <code>public/</code> → <code>site/</code> → <code>www/</code> → <code>dist/</code> → <code>build/</code> → <code>docs/</code>。</p>
+    <ul>
+      <li>放在資料夾裡時，<b>只發布那個資料夾</b>。建議用 <code>public/</code>，儲存庫的 README、設定檔就不會公開。</li>
+      <li><code>index.html</code> 直接放在專案根目錄時，整個根目錄都會發布。</li>
+      <li>網站在其他位置（例如 <code>web/site/</code>）時，把專案的<b>根目錄</b>設成那個資料夾：匯入時填在「匯入設定」，或之後到專案「設定」→「專案設定」修改。</li>
+      <li>多個資料夾都有 <code>index.html</code> 時採用最前面的，解析結果會列出其他候選讓你確認。</li>
+    </ul>
+    <h3>檔案規範</h3>
+    <ul>
+      <li>首頁是網站資料夾頂層的 <code>index.html</code>；<code>about/index.html</code> 對應網址 <code>/about/</code>，輸入 <code>/about</code> 會自動轉過去。</li>
+      <li>以 <code>.</code> 開頭的檔案與資料夾（<code>.env</code>、<code>.git</code>）<b>不會發布</b>。</li>
+      <li><code>404.html</code>：放在頂層，找不到頁面時顯示。</li>
+      <li><code>200.html</code>：單頁應用（SPA）用，找不到的路徑都回傳它，交給前端路由；通常把 <code>index.html</code> 複製一份即可。同時有 <code>404.html</code> 時以 <code>200.html</code> 為準。</li>
+      <li>Caloud <b>不會執行建置</b>：要建置的網站請提交建置結果（例如 <code>dist/</code>），或保留 <code>package.json</code> 讓 Caloud 以 Node 範本建置。</li>
+      <li>需要自訂轉址或快取規則時，自備 Dockerfile 或 <code>.caloud/compose.yml</code>。</li>
+    </ul>
 
     <h2 id="vars">環境變數與秘密</h2>
     <p>在專案頁的「環境變數」分頁設定。production 與 staging 分開設定，staging 沒有覆寫的變數沿用 production 的值。</p>
@@ -292,6 +313,8 @@ services:
     <p>授權與權杖都有範圍：讀取（必選）、部署與設定、刪除。助手代表你本人，權限不會超過你授權的範圍與目前的角色；每個操作都會留下稽核紀錄。授權 30 天沒有使用會自動失效，不用的授權與權杖請在「連接 AI 助理」頁撤銷。</p>
 
     <h2 id="faq">常見問題</h2>
+    <h3>靜態網站沒有被認出來，或子頁顯示 404？</h3>
+    <p>網站資料夾不在約定的位置，或專案根目錄有 <code>package.json</code> 等檔案。把專案的根目錄設成網站資料夾後重新解析；單頁應用請加上 <code>200.html</code>。</p>
     <h3>改了環境變數，服務沒有變？</h3>
     <p>秘密變數要重新部署才生效。</p>
     <h3><code>${CALOUD_GEN_…}</code> 在容器裡是空的？</h3>

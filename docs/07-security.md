@@ -24,6 +24,7 @@
 | 租戶隔離 | App 互相存取、搶占名稱 | 每 App 獨立 project 與 default 網路；禁止 `container_name`、`ports` | FR-APP-07 |
 | 管理介面 | XSS | 前端所有動態值經 `esc()`；不使用 `eval`／inline 事件屬性 | FR-UI-04 |
 | 資源 | 單一 App 耗盡主機 | 預設 `mem_limit: 1g`、`pids_limit: 512`；M3 配額 | FR-APP-12 |
+| 純靜態網站的檔案（FR-AN-14） | 原始碼、設定檔或 `.env`、`.git` 被當成網頁公開 | 只把網站資料夾複製進 nginx 映像，並刪除以 `.` 開頭的檔案與資料夾；網站資料夾為根目錄時，說明文件提醒其他檔案也會公開，建議放在 `public/` | FR-AN-14 |
 | API 權杖 | 外洩後被冒用 | 只顯示一次、DB 存雜湊、預設 90 天到期、可撤銷、記錄最後使用時間；權限為建立時勾選的範圍（預設只有 `caloud:read`）與使用者角色的交集，角色變化即時生效 | FR-MCP-02、FR-MCP-03、FR-MCP-09 |
 | MCP OAuth 授權碼（[ADR 0046](adr/0046-mcp-oauth.md)） | 被攔截後換取 token | 一律 PKCE S256；授權碼 10 分鐘、只能用一次並綁定用戶端與回呼網址；重複使用即撤銷整個授權 | FR-MCP-14 |
 | MCP OAuth 回呼網址 | 竄改 `redirect_uri` 把授權碼送到攻擊者 | 必須完全符合 CIMD 的 `redirect_uris`（loopback 只忽略埠號）；`client_id` 或 `redirect_uri` 無效時不轉址 | FR-MCP-14 |

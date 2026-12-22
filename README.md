@@ -38,7 +38,7 @@
 | 功能 | 說明 | 狀態 |
 | --- | --- | --- |
 | 匯入 GitHub 儲存庫 | 公開儲存庫貼網址即可；私有儲存庫經 Caloud GitHub App 授權；支援 monorepo 子目錄 | ✅ |
-| 自動解析 | 依序採用 `.caloud/compose.yml`、compose、Dockerfile、語言範本（Node、Python、Go、Rust）、靜態網站；每項判斷附信心度與依據（檔案與行號），可編輯 | ✅ |
+| 自動解析 | 依序採用 `.caloud/compose.yml`、compose、Dockerfile、語言範本（Node、Python、Go、Rust）、純靜態網站（見[純靜態網站](#純靜態網站)）；每項判斷附信心度與依據（檔案與行號），可編輯 | ✅ |
 | 驗證與報告 | 在隔離環境中建置、秘密外洩掃描、相依套件漏洞、lint、專案測試、煙霧測試、log 檢查；與前次比較；報告可下載 | ✅ |
 | 部署到 Runner | gVisor 隔離的 BuildKit 建置、gVisor 執行；健康檢查通過後開出 `https://<8 碼>.<網域池>`；未通過驗證不部署 | ✅ |
 | 藍綠發布與回滾 | 新版健康檢查通過才切換流量，失敗保留舊版；可部署指定版本或回滾 | ✅ |
@@ -290,6 +290,39 @@ cargo run -p caloud
 不想讓 Caloud 猜測時，在儲存庫放 `.caloud/compose.yml`，Caloud 會直接採用（仍須通過[平臺政策](docs/07-security.md#36-平臺-app-政策)）。
 
 之後儲存庫的設定改變時，重新解析的結果需要再確認一次。在確認之前，部署沿用已確認的版本。
+
+### 純靜態網站
+
+只有 HTML、CSS、JavaScript、圖片等檔案，不需要建置或伺服器程式的網站，Caloud 會以 nginx 直接提供（port 80，FR-AN-14）。
+
+**判斷條件**：專案根目錄（預設是儲存庫根目錄）沒有 compose 檔、Dockerfile，也沒有 `package.json`、`Cargo.toml`、`go.mod`、`pyproject.toml`、`requirements.txt`，而且找得到 `index.html`。
+
+**網站資料夾**：依序找第一個有 `index.html` 的位置：
+
+| 順序 | 位置 | 發布的內容 |
+| --- | --- | --- |
+| 1 | 專案根目錄的 `index.html` | 整個專案根目錄（README 等其他檔案也會公開） |
+| 2 | `public/` | 只有 `public/` |
+| 3 | `site/` | 只有 `site/` |
+| 4 | `www/` | 只有 `www/` |
+| 5 | `dist/` | 只有 `dist/` |
+| 6 | `build/` | 只有 `build/` |
+| 7 | `docs/` | 只有 `docs/` |
+
+- 建議把網站檔案放在 `public/`，儲存庫其他檔案（README、設定檔）就不會公開。
+- 有多個資料夾都有 `index.html` 時採用順序最前面的，解析結果會列出其他候選，需要你確認。
+- **指定網站資料夾**：網站放在其他位置（例如 `web/site/`），或儲存庫根目錄另有 `package.json` 等檔案時，把專案的**根目錄**設為網站資料夾。匯入時在「匯入設定」填寫，或之後在專案「設定」→「專案設定」修改；改變後會重新解析。
+- 都找不到時，解析結果會建議含 `index.html` 的子目錄。
+
+**檔案規範**：
+
+- 首頁是網站資料夾頂層的 `index.html`；子資料夾的 `index.html` 對應 `/路徑/`，例如 `about/index.html` 是 `/about/`。網址 `/about` 會自動轉到 `/about/`。
+- 檔名或資料夾名以 `.` 開頭的（例如 `.env`、`.git`、`.caloud`）**不會發布**。
+- `404.html`（放在網站資料夾頂層）：找不到頁面時顯示，狀態碼 404。
+- `200.html`（放在網站資料夾頂層）：單頁應用（SPA）用。找不到的路徑回傳 `200.html`、狀態碼 200，讓前端路由處理；同時有 `404.html` 時以 `200.html` 為準。通常把 `index.html` 複製一份為 `200.html` 即可。
+- Caloud **不會執行建置**。需要 `npm run build` 的網站，請把建置結果提交到 `dist/` 等資料夾並把根目錄設在不含 `package.json` 的位置，或保留 `package.json` 讓 Caloud 以 Node 範本建置。
+- 網址區分大小寫；檔名請避免空白與中文以免網址難以輸入。
+- 需要自訂 nginx 設定（轉址規則、快取標頭）時，自備 Dockerfile 或 `.caloud/compose.yml`。
 
 ### 環境變數（秘密變數）
 
@@ -688,6 +721,7 @@ services:
 | 登入時顯示「網域不符」 | `CALOUD_PUBLIC_ORIGIN` 與瀏覽器網址列不同（含 port、http／https），修正後重啟 |
 | 登入彈出視窗被擋 | 允許此網站的彈出視窗後再按一次 |
 | 「nonce 無效或已過期」 | 登入視窗停留超過 5 分鐘，重新按「以 CAFECA 登入」 |
+| 純靜態網站的子頁顯示 404，或沒有被當成靜態網站 | 網站資料夾不在[約定位置](#純靜態網站)，或專案根目錄有 `package.json` 等檔案；把專案的根目錄設為網站資料夾後重新解析。單頁應用請加上 `200.html` |
 | 建立 App 回「不允許使用 `ports`」等 | compose 含被禁止的設定，依訊息移除；對外流量改用網域綁定 |
 | App 狀態為「失敗」 | 在 App 詳細的 Logs 或錯誤訊息查看原因，常見為映像名稱錯誤或拉取失敗 |
 | 網域驗證找不到 TXT | DNS 尚未生效，或紀錄名稱少了 `_caloud-challenge.` 前綴；用 `dig TXT _caloud-challenge.<網域>` 確認 |

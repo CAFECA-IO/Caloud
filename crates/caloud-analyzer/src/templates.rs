@@ -130,13 +130,123 @@ pub(crate) fn detect(cx: &Ctx) -> Option<Detected> {
     if cx.fs.is_file("pyproject.toml") || cx.fs.is_file("requirements.txt") {
         return python(&mut o).map(|(k, d, e)| o.done(&k, d, e));
     }
+    static_site(o)
+}
+
+/// Info: FR-AN-14：純靜態網站的網站資料夾；專案根目錄的 `index.html` 優先，其次依序檢查這些資料夾
+pub(crate) const STATIC_DIRS: &[&str] = &["public", "site", "www", "dist", "build", "docs"];
+
+/// Info: FR-AN-14：純靜態網站。只發布網站資料夾，刪除以 `.` 開頭的檔案；nginx 設定不含 `$`
+/// （compose 會替換 `$`，平臺政策也不接受變數）
+fn static_site(mut o: Out) -> Option<Detected> {
+    let cx = o.cx;
+    let mut found: Vec<&str> = Vec::new();
     if cx.fs.is_file("index.html") {
-        let ev = cx.ev("index.html", None);
-        o.note("port", Confidence::High, "純靜態網站，以 nginx 提供（port 80）。", vec![ev]);
-        let df = "FROM nginx:1.27-alpine\nCOPY . /usr/share/nginx/html\nEXPOSE 80\n".to_string();
-        return Some(o.done("static", df, vec![]));
+        found.push(".");
     }
-    None
+    found.extend(STATIC_DIRS.iter().copied().filter(|d| cx.fs.is_file(&format!("{d}/index.html"))));
+    let dir = *found.first()?;
+    let path = |f: &str| if dir == "." { f.to_string() } else { format!("{dir}/{f}") };
+    let shown = |d: &str| {
+        if d == "." {
+            "專案根目錄".to_string()
+        } else {
+            format!("`{d}/`")
+        }
+    };
+    let ev = cx.ev(&path("index.html"), None);
+    o.note(
+        "port",
+        Confidence::High,
+        format!(
+            "純靜態網站：以 nginx 提供 {}（port 80）。只發布這個資料夾，以 `.` 開頭的檔案與資料夾不會發布；不執行建置。",
+            shown(dir)
+        ),
+        vec![ev.clone()],
+    );
+    if dir == "." {
+        o.note(
+            "static_root",
+            Confidence::Medium,
+            "網站資料夾是專案根目錄：根目錄的其他檔案（例如 README、設定檔）也會公開。建議把網站檔案放到 `public/`，或把專案根目錄設為網站資料夾。",
+            vec![ev.clone()],
+        );
+    }
+    if found.len() > 1 {
+        let others: Vec<String> = found[1..].iter().map(|d| shown(d)).collect();
+        let evs = found[1..]
+            .iter()
+            .map(|d| {
+                cx.ev(
+                    &if *d == "." {
+                        "index.html".to_string()
+                    } else {
+                        format!("{d}/index.html")
+                    },
+                    None,
+                )
+            })
+            .collect();
+        o.note(
+            "static_dir",
+            Confidence::Low,
+            format!(
+                "{} 也有 `index.html`，採用 {}。要改用其他資料夾，請把專案根目錄設為那個資料夾。",
+                others.join("、"),
+                shown(dir)
+            ),
+            evs,
+        );
+    }
+    let spa = cx.fs.is_file(&path("200.html"));
+    let not_found = cx.fs.is_file(&path("404.html"));
+    if spa {
+        o.note(
+            "static_fallback",
+            Confidence::High,
+            "有 `200.html`：視為單頁應用，找不到的路徑回傳 `200.html`（狀態碼 200）。",
+            vec![cx.ev(&path("200.html"), None)],
+        );
+    } else if not_found {
+        o.note(
+            "static_fallback",
+            Confidence::High,
+            "找不到頁面時顯示 `404.html`（狀態碼 404）。",
+            vec![cx.ev(&path("404.html"), None)],
+        );
+    }
+    Some(o.done("static", static_dockerfile(dir, spa, not_found), vec![]))
+}
+
+/// Info: FR-AN-14：nginx 映像只放網站資料夾；`/路徑` 以相對網址轉到 `/路徑/`（Edge 以 HTTPS 對外）
+pub(crate) fn static_dockerfile(dir: &str, spa: bool, not_found: bool) -> String {
+    let src = if dir == "." { ".".to_string() } else { format!("{dir}/") };
+    let mut conf = vec![
+        "server {",
+        "    listen 80;",
+        "    root /usr/share/nginx/html;",
+        "    index index.html;",
+        "    absolute_redirect off;",
+        "    server_tokens off;",
+        "    gzip on;",
+        "    gzip_types text/css application/javascript application/json image/svg+xml text/plain;",
+    ];
+    if spa {
+        conf.push("    error_page 404 =200 /200.html;");
+    } else if not_found {
+        conf.push("    error_page 404 /404.html;");
+    }
+    conf.push("}");
+    let lines: Vec<String> = conf.iter().map(|l| format!("'{l}'")).collect();
+    let mut df = String::from("FROM nginx:1.27-alpine\nRUN rm -rf /usr/share/nginx/html/*\n");
+    df.push_str(&format!("COPY {src} /usr/share/nginx/html\n"));
+    df.push_str("RUN find /usr/share/nginx/html -mindepth 1 -name '.*' -prune -exec rm -rf {} +\n");
+    df.push_str(&format!(
+        "RUN printf '%s\\n' {} > /etc/nginx/conf.d/default.conf\n",
+        lines.join(" ")
+    ));
+    df.push_str("EXPOSE 80\n");
+    df
 }
 
 type Tpl = (String, String, Vec<(String, String)>);

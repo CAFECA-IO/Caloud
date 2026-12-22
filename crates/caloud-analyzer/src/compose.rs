@@ -401,6 +401,8 @@ fn suggest_root(cx: &mut Ctx) {
         "go.mod",
         "pyproject.toml",
         "requirements.txt",
+        // Info: FR-AN-14：純靜態網站
+        "index.html",
     ];
     let dirs: Vec<String> = cx
         .fs

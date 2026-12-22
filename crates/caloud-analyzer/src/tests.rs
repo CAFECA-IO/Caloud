@@ -1071,3 +1071,86 @@ fn generated_names_in_compose() {
     );
     assert!(crate::generated_names("services: {}\n").is_empty());
 }
+
+// Info: FR-AN-14：純靜態網站的網站資料夾、發布範圍與 nginx 設定
+#[test]
+fn static_site_rules() {
+    let finding = |a: &Analysis, key: &str| a.findings.iter().find(|f| f.key == key).cloned();
+
+    // 專案根目錄：整個根目錄發布（以 . 開頭的刪除），提醒其他檔案也會公開
+    let root = Repo::new(
+        "static-root",
+        &[("index.html", "<h1>hi</h1>"), ("README.md", "x"), (".env", "SECRET=1")],
+    );
+    let a = root.analyze("");
+    assert_eq!(a.source, Source::Static);
+    assert_eq!(public(&a).port, Some(80));
+    let c = a.compose.clone().unwrap();
+    assert!(c.contains("COPY . /usr/share/nginx/html"), "{c}");
+    assert!(c.contains("-name '.*' -prune -exec rm -rf {} +"), "刪除以 . 開頭的檔案：{c}");
+    assert!(c.contains("absolute_redirect off;"), "{c}");
+    assert!(!c.contains('$'), "compose 會替換 $：{c}");
+    assert!(finding(&a, "static_root").is_some());
+
+    // 約定資料夾：只複製 public/；根目錄的其他檔案不發布
+    let pubdir = Repo::new("static-public", &[("public/index.html", "<h1>hi</h1>"), ("README.md", "x")]);
+    let a = pubdir.analyze("");
+    assert_eq!(a.source, Source::Static);
+    let c = a.compose.clone().unwrap();
+    assert!(c.contains("COPY public/ /usr/share/nginx/html"), "{c}");
+    assert!(finding(&a, "static_root").is_none());
+    assert!(finding(&a, "port").unwrap().message.contains("`public/`"));
+
+    // 多個候選：依序採用第一個，列出其他候選並需確認
+    let many = Repo::new(
+        "static-many",
+        &[("docs/index.html", "d"), ("dist/index.html", "x"), ("site/index.html", "s")],
+    );
+    let a = many.analyze("");
+    assert!(a.compose.clone().unwrap().contains("COPY site/ /usr/share/nginx/html"));
+    let f = finding(&a, "static_dir").unwrap();
+    assert_eq!(f.confidence, Confidence::Low);
+    assert!(f.message.contains("`dist/`") && f.message.contains("`docs/`"), "{}", f.message);
+    assert!(a.needs_confirmation);
+
+    // 404.html／200.html（單頁應用優先）
+    let nf = Repo::new("static-404", &[("public/index.html", "i"), ("public/404.html", "n")]);
+    let c = nf.analyze("").compose.unwrap();
+    assert!(c.contains("error_page 404 /404.html;") && !c.contains("=200"), "{c}");
+    let spa = Repo::new(
+        "static-spa",
+        &[("dist/index.html", "i"), ("dist/200.html", "i"), ("dist/404.html", "n")],
+    );
+    let c = spa.analyze("").compose.unwrap();
+    assert!(c.contains("error_page 404 =200 /200.html;") && !c.contains("/404.html"), "{c}");
+    let plain = Repo::new("static-plain", &[("index.html", "i")]);
+    assert!(!plain.analyze("").compose.unwrap().contains("error_page"));
+
+    // 指定根目錄為網站資料夾（FR-AN-06）
+    let nested = Repo::new("static-nested", &[("web/site/index.html", "i"), ("package.json", "{}")]);
+    let a = nested.analyze("web/site");
+    assert_eq!(a.source, Source::Static);
+    assert!(a.compose.clone().unwrap().contains("COPY . /usr/share/nginx/html"));
+
+    // 有語言標記檔時不是純靜態網站
+    let node = Repo::new(
+        "static-node",
+        &[
+            ("public/index.html", "i"),
+            ("package.json", r#"{"scripts":{"start":"node server.js"}}"#),
+            ("server.js", ""),
+        ],
+    );
+    assert_ne!(node.analyze("").source, Source::Static);
+
+    // 找不到：建議含 index.html 的子目錄
+    let other = Repo::new("static-elsewhere", &[("web/index.html", "i")]);
+    let a = other.analyze("");
+    assert_eq!(a.source, Source::None);
+    assert!(
+        a.findings.iter().any(|f| f.message.contains("`web/`")) || a.errors.iter().any(|e| e.contains("`web/`")),
+        "{:?} {:?}",
+        a.findings,
+        a.errors
+    );
+}
