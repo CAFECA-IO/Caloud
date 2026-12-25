@@ -854,3 +854,20 @@ body:has(.c-logview:modal) { overflow:hidden; }
 .c-mini-history [data-s=healthy] { background:var(--color-success); }
 .c-mini-history [data-s=down] { background:var(--color-danger); }
 .c-mini-history [data-s=degraded] { background:var(--color-warning); }
+
+/* Info: (20261225 - Luphia) FR-UI-21 微服務與試驗 */
+.c-tuning { container-type:inline-size; min-width:0; overflow-wrap:anywhere; }
+.c-tuning__grid { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,2fr); gap:var(--space-4); align-items:start; }
+.c-tuning .c-card__header, .c-tuning .l-row, .c-tuning .c-segmented { flex-wrap:wrap; }
+.c-tuning meter { display:block; width:100%; }
+.c-tuning [data-pick] { display:grid; grid-template-columns:minmax(0,1fr) auto; width:100%; height:auto; padding:var(--space-3); text-align:left; white-space:normal; border-color:transparent; box-shadow:none; }
+.c-tuning [data-pick] small { grid-column:1/-1; color:var(--color-text-muted); }
+.c-tuning [data-pick][aria-pressed=true] { background:var(--color-accent-subtle); color:var(--color-accent); border-color:var(--color-accent); }
+.c-tuning [hidden] { display:none; }
+.c-tuning summary { cursor:pointer; }
+.c-tuning [data-services] { max-height:24rem; overflow:auto; }
+@container (max-width: 760px) {
+ .c-tuning__grid { grid-template-columns:minmax(0,1fr); }
+ .c-tuning [data-services] { max-height:12rem; }
+ .c-tuning .c-ops-metrics strong { font-size:var(--text-md); }
+}

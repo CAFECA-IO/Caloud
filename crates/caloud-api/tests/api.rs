@@ -3111,7 +3111,14 @@ async fn project_deploys_to_production_through_runner() {
     assert_eq!(d["verification"]["trigger"], "deploy", "{d}");
     assert_eq!(d["verification"]["deploy_after"], true);
 
-    let d = wait_deploy(&env, &member, &id, |d| d["status"] == "running").await;
+    // Info: (20261225 - Luphia) FR-ENV-12 環境狀態先於路由重載完成。
+    let d = wait_deploy(&env, &member, &id, |d| {
+        d["status"] == "running"
+            && d["subdomain"]
+                .as_str()
+                .is_some_and(|sub| env.routes.lookup_route(&format!("{sub}.caloud.tw")).is_some())
+    })
+    .await;
     let sub = d["subdomain"].as_str().unwrap().to_string();
     assert_eq!(sub.len(), 8, "production 8 字元");
     assert_eq!(d["url"], format!("https://{sub}.caloud.tw"));
@@ -4646,6 +4653,19 @@ async fn staging_deploys_sleeps_and_wakes() {
     assert_eq!(st, StatusCode::FORBIDDEN, "force 只給 admin");
     let (st, _) = env.call("DELETE", &staging, &member, None).await;
     assert_eq!(st, StatusCode::NOT_FOUND);
+
+    // Info: (20261225 - Luphia) FR-ENV-02 強制部署需等歷史紀錄成功，才能以曾上線版本部署至 staging。
+    tokio::time::timeout(Duration::from_secs(8), async {
+        loop {
+            let (_, history) = env.call("GET", &format!("/api/projects/{id}/deployments"), &member, None).await;
+            if history[0]["commit"] == commit && history[0]["status"] == "success" {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .expect("production deployment history");
 
     // Info: (20261219 - Luphia) 部署曾上線的版本：12 字元子網域、先停後啟、沿用 production 的變數
     let (st, s) = env.call("POST", &staging, &member, Some(json!({ "commit": commit }))).await;

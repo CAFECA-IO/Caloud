@@ -2,7 +2,7 @@
 "use strict";
 const ServiceOps=(()=>{
  let local;
- function reset(){local={scope:0,filter:0,pin:null,tool:0,stages:new Map(),expanded:false,period:false};}
+ function reset(){local={drafts:new Map(),scope:0,filter:0,pin:null,tool:0,stages:new Map(),expanded:false,period:false};}
  reset();
  const button=(label,attrs,primary=false)=>`<button type="button" class="c-btn c-btn--sm${primary?" c-btn--primary":""}" ${attrs}>${label}</button>`;
  const link=(tab,label,attrs="")=>`<a href="#projects/${esc(pj.id)}/${tab}" ${attrs}>${label}</a>`;
@@ -31,6 +31,7 @@ const ServiceOps=(()=>{
   if(!fresh())return [];
   return rows().filter(x=>x.service&&x.current!=="unknown"&&x.recent_count>=24&&x.recent_peak>=90&&pj.data.limits?.services?.some(y=>y.service===x.service));
  }
+ const slowEntry=()=>fresh()&&pj.monitor.summary?.requests>0&&pj.monitor.summary.p95>5000;
  function findings(){
   const h=healthKey(pj.data.operations),r=pj.data.operations?.release,m=pj.monitor,items=[];
   const problem=rows().filter(x=>x.service&&["down","degraded"].includes(current(x)));
@@ -48,6 +49,7 @@ const ServiceOps=(()=>{
    add(1,"live-"+h,h==="down"?"danger":"warning",pj.sampleError?"監控讀取失敗":"正式服務 · "+healthNames[h],!fresh()?"檢查節點連線與最新探測時間。":(facts||"請確認入口探測")+"。"+metrics,
     opsLink("monitor","監控趨勢")+"　"+link("logs","即時 log",problem.length?`data-service-log="${esc(problem[0].service)}"`:""));
   }
+  if(slowEntry()&&h==="healthy")add(1,"slow-"+m.live,"warning","入口回應緩慢",`近 ${m.hours} 小時 · ${m.summary.requests} 次 HTTP 請求 · P95 回應標頭超過 5 秒`,opsLink("monitor","監控趨勢")+"　"+opsLink("parameters","資源與診斷"));
   if(m?.recovery?.state==="failed")add(1,"repair-"+m.recovery.attempted,"danger","單次復原未成功","請檢查退出紀錄與依賴。已停止重試。",opsLink("logs","查看紀錄"));
   if(fault(r)||r?.eta?.delayed||r?.issue){
    const i=r.issue,reason=i?.rule==="infra/network_pool_overlap"?"Docker 網段重疊，請檢查 Runner 可用網段":i?.rule||(r.deploy?pj.deps:pj.runs).find(x=>x.id===r.id)?.error;
@@ -247,42 +249,168 @@ const ServiceOps=(()=>{
    if(b.hasAttribute("data-close-period")){local.period=false;area.replaceChildren()}
   };
  }
+ // Info: (20261225 - Luphia) FR-UI-21 以精確容量計算單次試驗。每個草稿獨立使用正式設定為基準。
+ const memoryLabel=mb=>!Number.isFinite(mb)?"—":mb>=1024&&mb%128===0?mb/1024+" GiB":mb+" MiB";
+ function tuning(s){
+  const lim=pj.data.limits,from=s.memory_mb;
+  const cap=Math.min(131072,lim.memory_mb?lim.memory_mb-lim.total_memory_mb+from:1024);
+  const x=fresh()?rows().find(r=>r.service===s.service):null;
+  const enough=x&&x.current!=="unknown"&&x.recent_count>=24&&Number.isFinite(x.recent_peak);
+  const target=enough&&x.recent_peak>=90?Math.ceil(from*x.recent_peak/80/64)*64:null;
+  const status=x?.current||"unknown";
+  const rank=status==="down"?4:status==="degraded"?3:target?2:status==="unknown"?1:0;
+  const note=target&&target>cap?"配額不足":target?"建議調整":!enough?"樣本不足":"維持現值";
+  return {cap,x,target,status,rank,note};
+ }
  function parameters(id,box){
-  const lim=pj.data.limits,services=lim?.services||[],commit=pj.data.deployment?.running_commit;
-  if(!$("#op-tuning",box))box.innerHTML='<div id="op-tuning"></div><div id="op-staging"></div>';
+  const {limits:lim,deployment:d,staging:st,gpu}=pj.data,services=lim?.services||[];
+  const commit=d?.running_commit,m=pj.monitor,summary=m?.summary;
+  const drafts=local.drafts;
+  if(!$("#op-tuning",box))box.innerHTML='<div class="c-tuning l-stack" id="op-tuning"></div><div id="op-staging"></div>';
   if(pj.data.confirmed)drawOpsStaging(id);
-  const area=$("#op-tuning"),choices=recommendations(),sig=JSON.stringify([commit,lim,choices.map(x=>[x.service,x.recent_peak]),pj.vars?.items?.length]);
-  if(area.sig===sig||area.contains(document.activeElement)||area.dirty)return;
-  area.sig=sig;
-  const sorted=[...services].sort((a,b)=>Number(choices.some(x=>x.service===b.service))-Number(choices.some(x=>x.service===a.service)));
-  const advanced=`<details><summary>進階設定</summary>${sorted.map(s=>`<div class="l-row"><code>${esc(s.service)}</code><span class="l-spacer"></span>${s.cpus} 核 · ${s.memory_mb} MiB</div>`).join("")}<p>CPU ${lim?.total_cpus??"—"} 核 · GPU 服務 ${pj.data.gpu?.services?.length||0} 個 · 環境變數 ${pj.vars?.items?.length??"—"} 項</p><div class="l-row">${opsLink("settings","資源上限與專案設定")} ${opsLink("vars","環境變數")}</div></details>`;
-  const open=$(":scope > section > .c-card__body > details[open]",area);
-  area.innerHTML=card("資源與參數",(sorted.length?`<label class="c-field">正式服務<select class="c-select">${sorted.map((s,i)=>`<option value="${i}">${esc(s.service)}${choices.some(x=>x.service===s.service)?" · 建議調整":""}</option>`).join("")}</select></label><div id="op-ram"></div>`:"確認設定後可檢視資源。")+advanced,opsBadge(choices.length?"warning":"",choices.length?choices.length+" 項建議":"無建議"));
-  if(open)$(".c-card__body > details",area).open=true;
-  if(!sorted.length)return;
-  const picker=$("select",area),panel=$("#op-ram");
-  function edit(){
-   const {service,memory_mb:from_mb}=sorted[+picker.value],x=choices.find(x=>x.service===service);
-   const cap=lim.memory_mb?lim.memory_mb-lim.total_memory_mb+from_mb:1024;
-   const suggested=x?Math.ceil(from_mb*x.recent_peak/80/64)*64:from_mb;
-   panel.innerHTML=`<strong>主機記憶體 · ${from_mb} MiB</strong><p>${x?`近 15 分鐘峰值 ${opsPct(x.recent_peak)} · ${x.recent_count} 筆。以 80% 為目標，建議試用 ${suggested} MiB。`:"未取得需要擴容的充分證據，建議保留現值。"}</p>
-    <details ${x?"open":""}><summary>預備環境試驗</summary><div class="l-stack"><label class="c-field">記憶體上限（MiB，可用 ${cap}）<input class="c-input" type="number" required min="64" max="${cap}" value="${suggested}"></label>
-    <div class="l-row">${button("還原","data-undo")}${button("預覽差異","data-trial",true)}</div></div></details>`;
-   const field=$("input",panel);
-   field.oninput=()=>{area.dirty=true};
-   $("[data-undo]",panel).onclick=()=>{field.value=from_mb;area.dirty=false};
-   $("[data-trial]",panel).onclick=async e=>{
-    const b=e.currentTarget,memory_mb=+field.value;
-    if(!field.reportValidity())return;
-    if(memory_mb===from_mb||!commit)return toast(!commit?"請先上線正式版本":"沒有變更");
-    if(!await confirmDialog({title:"預備環境試驗 · "+service,body:`${short(commit)} · ${from_mb} → ${memory_mb} MiB。將取代目前 staging，先停後啟，沿用正式變數及 staging 覆寫。正式設定不變。重新部署原版本可移除試驗。`,confirmText:"部署到 staging",tone:"primary"})||!stillHere(id,"parameters"))return;
-    try{
-     if(await postDeploy(path()+"/staging",{commit,trial:{service,from_mb,memory_mb}},b)===MIGRATION_CANCELLED)return;
-     toast("已開始預備環境試驗");area.dirty=false;refreshProject(id,"parameters");
-    }catch(err){toast(err.message,"danger")}
-   };
+  const area=$("#op-tuning",box),get=q=>$(q,area);
+  if(!services.length){
+   area.service=null;
+   setChangedHtml(area,card("資源與參數","確認設定後可檢視資源。"+link("settings","專案設定")));
+   return;
   }
-  picker.onchange=()=>{area.dirty=true;edit()};edit();
+  const data=new Map(services.map(s=>[s.service,tuning(s)]));
+  const ordered=[...services].sort((a,b)=>data.get(b.service).rank-data.get(a.service).rank);
+  const s=services.find(v=>v.service===local.service)||ordered[0];
+  const {service,memory_mb:from_mb}=s;
+  local.service=service;
+  const {cap,x,target,note}=data.get(service);
+  const draft=drafts.get(service);
+  const outdated=draft&&(draft.commit!==commit||draft.from_mb!==from_mb);
+  const shell=card("專案資源",`<div data-diagnosis></div><div class="c-ops-metrics" data-quota></div>
+   <div class="l-row">${link("settings","管理配額與 GPU")} ${link("monitor","完整監控")}</div>`)+
+   `<div class="c-tuning__grid">${card("微服務",'<div data-services></div>')}
+   ${card('<span data-title></span>',`<div data-current></div>
+    <div data-advice></div>
+    <div class="l-row">${button("套用建議","data-apply")}${button("調整記憶體","data-edit")}</div>
+    <details data-editor><summary>預備環境試驗</summary>
+     <div class="l-stack"><label class="c-field">主機記憶體上限（MiB）<input class="c-input" type="number" required min="64" step="1" aria-describedby="ram-range ram-problem"></label>
+     <small id="ram-range"></small><div id="ram-problem" role="alert" class="c-field__error"></div>
+     <div class="l-row">${button("還原現值","data-undo")}${button("預覽差異","data-trial",true)}</div></div>
+    </details>
+    <details><summary>進階設定</summary><div class="l-stack">
+     <div data-extra></div><div class="l-row">${link("settings","CPU、GPU 與 Compose 設定")} ${link("vars","環境變數")} ${link("issues","復原授權")}</div>
+     <small>健康檢查與重啟策略請在版本庫的 Compose 調整，正式環境依原確認流程部署。</small>
+    </div></details>`, '<div data-period></div>')}</div>
+   <div data-diffs></div><div data-check></div>`;
+  const init=setChangedHtml(area,shell);
+  const slow=slowEntry();
+  setChangedHtml(get("[data-diagnosis]"),(!fresh()?"監控資料不足或版本已變更，暫停容量建議。":
+   slow?opsBadge("warning","效能待診斷")+` 近 ${m.hours} 小時 HTTP P95 回應標頭超過 5 秒，5xx ${opsPct(summary.error_rate)}。請比對慢請求、推論排隊、資料庫及上游等待時間。延遲本身不足以判斷需要擴容。 ${link("events","查看事件")} ${link("logs","查詢 log")}`:
+   summary?.requests?`近 ${m.hours} 小時 · HTTP P95 上界 ${summary.p95??"—"} ms · 5xx ${opsPct(summary.error_rate)}`:"尚無 HTTP 流量樣本")+`<div class="u-small u-muted">最近採樣 ${opDate(m?.at)} · 下方為配置額度，非主機剩餘資源</div>`);
+  const cores=n=>+n.toFixed(3)+" 核";
+  function quota(label,used,max,fmt,def){
+   return `<div>${label}<strong>${fmt(used)}</strong>${max?`<meter min="0" max="${max}" value="${used}" aria-label="${label}已配置"></meter>上限 ${fmt(max)} · ${used>max?"超額":"剩餘"} ${fmt(Math.abs(max-used))}`:"每服務上限 "+def}</div>`;
+  }
+  const cards=gpu?.assigned?.filter(a=>a.env==="production")||[];
+  setChangedHtml(get("[data-quota]"),quota("CPU",lim.total_cpus,lim.cpus,cores,"1 核")+quota("主機記憶體",lim.total_memory_mb,lim.memory_mb,memoryLabel,"1 GiB")+
+   `<div>GPU 服務<strong>${gpu?.services?.length||0} 個</strong>${cards.map(a=>esc(a.card||"GPU")+" · "+memoryLabel(a.memory_mb)).join("<br>")||"尚未分配"}</div>`);
+  const list=get("[data-services]");
+  if(init||area.names!==JSON.stringify(services.map(v=>v.service))){
+   area.names=JSON.stringify(services.map(v=>v.service));
+   list.innerHTML=ordered.map(v=>button("",`data-pick="${esc(v.service)}"`)).join("");
+  }
+  const editor=get("[data-editor]"),field=get("input");
+  const redraw=()=>parameters(id,box);
+  for(const b of $$("[data-pick]",list)){
+   const v=services.find(r=>r.service===b.dataset.pick),info=data.get(v.service);
+   b.setAttribute("aria-pressed",String(v===s));
+   setChangedHtml(b,`<strong>${esc(v.service)}${drafts.has(v.service)?" · 草稿":""}</strong>${opsBadge(tones[info.status],healthNames[info.status])}<small>${cores(v.cpus)} · ${memoryLabel(v.memory_mb)} · ${info.note}</small>`);
+   b.onclick=()=>{local.service=v.service;redraw()};
+  }
+  const period=get("[data-period]");
+  if(init)period.innerHTML=segments(["1 小時","24 小時","7 天"],"hours",[1,24,168].indexOf(pj.hours));
+  $$("button",period).forEach((b,i)=>{
+   const hours=[1,24,168][i],active=hours===pj.hours;
+   b.classList.toggle("is-active",active);b.setAttribute("aria-pressed",String(active));
+   b.onclick=()=>{if(!active){pj.hours=hours;local.pin=null;local.period=false;refreshProject(id,"parameters")}};
+  });
+  get("[data-title]").textContent=service+" · 正式環境";
+  const containers=(m?.containers||[]).filter(c=>c.service===service);
+  const points=containers[0]?.points||[];
+  const restarts=containers.length&&containers.every(c=>Number.isFinite(c.restart_delta))?containers.reduce((n,c)=>n+c.restart_delta,0):"—";
+  setChangedHtml(get("[data-current]"),`<div class="c-ops-metrics">${[["cpu","CPU"],["memory","記憶體"]].map(([key,label])=>`<div>${label}<strong>${opsPct(x?.[key])}</strong>${trend(points,key,label)}</div>`).join("")}<div>重啟增量<strong>${restarts}</strong>${link("logs","服務 log",`data-service-log="${esc(service)}"`)}</div></div><small>${containers.length>1?"趨勢取首個副本 · ":""}CPU 單核為 100% · 記憶體依容器上限 · 折線缺口為缺樣</small>`);
+  const reason=target?(`以 80% 為目標，估計需要 ${memoryLabel(target)}。`+(target>cap?`尚缺 ${memoryLabel(target-cap)}，請先檢查配額。`:"可先在預備環境驗證。")):
+   note==="樣本不足"?"需同版至少 24 筆有效用量。":"峰值未達 90%，目前無需擴容。";
+  setChangedHtml(get("[data-advice]"),`${opsBadge(target?"warning":"",note)} 近 15 分鐘峰值 ${opsPct(x?.recent_peak)} · ${x?.recent_count??0} 筆。${reason}<div class="l-row"><span>現值 ${memoryLabel(from_mb)}</span><span>最高可配置 ${memoryLabel(Math.max(0,cap))}</span><span>可再增加 ${memoryLabel(Math.max(0,cap-from_mb))}</span></div>`);
+  setChangedHtml(get("[data-extra]"),`CPU ${cores(s.cpus)} · 顯示記憶體 ${memoryLabel(cards.find(a=>a.service===service)?.memory_mb)} · 專案環境變數 ${pj.vars?.items?.length??"—"} 項`);
+  const switching=init||area.service!==service;
+  if(switching){
+   area.service=service;editor.open=!!draft;
+  }
+  if(switching||document.activeElement!==field)field.value=draft?.value??from_mb;
+  field.max=cap;
+  get("#ram-range").textContent=cap<64?"其他服務占用過多配額，請先調整配置。":"64 至 "+cap+" MiB · 1024 MiB = 1 GiB";
+  field.oninput=()=>{
+   if(+field.value===from_mb&&!outdated)drafts.delete(service);
+   else drafts.set(service,{commit:draft?draft.commit:commit,from_mb:draft?.from_mb??from_mb,value:field.value});
+   redraw();
+  };
+  const edit=value=>{editor.open=true;field.focus();if(value!=null){field.value=value;field.oninput()}};
+  get("[data-edit]").hidden=editor.open;
+  editor.ontoggle=()=>{get("[data-edit]").hidden=editor.open};
+  get("[data-edit]").onclick=()=>edit();
+  get("[data-apply]").hidden=!target||target>cap||!!outdated;
+  get("[data-apply]").onclick=()=>edit(target);
+  get("[data-undo]").onclick=()=>{drafts.delete(service);field.value=from_mb;redraw()};
+  const blocked=pj.failed||!commit||d.status!=="running"||d.in_progress||st?.in_progress||["destroying","waking"].includes(st?.status)||local.sending;
+  const error=cap<64?"無可用配額。":outdated?"版本或原值已變更，請先還原現值。":!field.validity.valid?`請輸入 64 至 ${cap} 之間的整數 MiB。`:blocked?"請等待正式版本運行、資料更新與部署完成。":"";
+  get("#ram-problem").textContent=error;
+  const preview=get("[data-trial]");
+  preview.disabled=!!error||!draft;
+  const diffs=get("[data-diffs]");
+  setChangedHtml(diffs,drafts.size?card("待試驗差異 · "+drafts.size,[...drafts].map(([key,v])=>`<div class="l-row"><strong>${esc(key)}</strong> ${memoryLabel(v.from_mb)} → ${v.value?memoryLabel(+v.value):"未填寫"} ${services.some(r=>r.service===key)&&v.commit===commit&&services.find(r=>r.service===key).memory_mb===v.from_mb?"":" · 已過期"}</div>`).join("")+"<small>每次只部署選取的服務變更，其餘草稿留在本頁。離開專案會清除草稿。</small>"+button("捨棄全部草稿","data-clear")):"");
+  if(drafts.size)get("[data-clear]").onclick=async()=>{
+   if(await confirmDialog({title:"捨棄全部草稿？",body:"正式設定及預備環境不受影響。",confirmText:"捨棄"})&&area.isConnected){drafts.clear();redraw()}
+  };
+  const stageKey=a=>JSON.stringify([a?.subdomain,a?.status,a?.running_commit,a?.commit,a?.deployed_at,a?.in_progress]);
+  const before=stageKey(st);
+  async function submit(b,restore){
+   const sha=restore?st.running_commit:commit;
+   const trial=restore?undefined:{service,from_mb,memory_mb:+draft.value};
+   const effect=!st?"首次建立預備環境。":st.status==="running"?"將先停止目前預備服務再啟動，期間會中斷。":"將重新部署既有預備環境。";
+   const body=(restore?"移除本次試驗覆寫，重新部署原設定。":service+" · "+memoryLabel(from_mb)+" → "+memoryLabel(trial.memory_mb)+"。僅套用此項，重新部署同版原設定可還原。")+effect+"沿用正式變數與預備環境覆寫，正式設定不變。";
+   if(!await confirmDialog({title:(restore?"還原預備環境":"預備環境試驗")+" · "+short(sha),body,confirmText:restore?"確認還原":"部署到 staging",tone:"primary"}))return;
+   if(!stillHere(id,"parameters")||!area.isConnected||local.sending)return;
+   const latest=pj.data.limits?.services?.find(v=>v.service===service);
+   if(pj.failed||before!==stageKey(pj.data.staging)||(!restore&&(!latest||latest.memory_mb!==from_mb||commit!==pj.data.deployment?.running_commit||drafts.get(service)!==draft||trial.memory_mb>tuning(latest).cap)))return toast("環境或設定已變更，請重新確認");
+   const session=local;
+   session.sending=true;
+   try{
+    if(await postDeploy(path()+"/staging",{commit:sha,trial},b)===MIGRATION_CANCELLED)return;
+    if(!restore&&drafts.get(service)===draft)drafts.delete(service);
+    toast(restore?"已開始還原預備環境":"已開始預備環境試驗");
+   }catch(err){toast(err.message,"danger")}
+   finally{session.sending=false;if(area.isConnected)refreshProject(id,"parameters")}
+  }
+  preview.onclick=()=>submit(preview,false);
+  const check=get("[data-check]");
+  if(!st?.running_commit||st.status!=="running"||st.in_progress){check.replaceChildren();check.key=null;return}
+  const key=JSON.stringify([before,service,commit]);
+  if(check.key!==key){
+   check.key=key;
+   check.innerHTML=card("比較容器 · "+esc(service),`<small>正式 ${esc(short(commit))} / 預備 ${esc(short(st.running_commit))} · 各容器自啟動起計數，負載和運行時間可能不同。</small><div data-result role="status"></div><div class="l-row">${button("比較目前狀態","data-compare")}${button("重新部署同版原設定","data-restore")}</div>`);
+  }
+  const restore=get("[data-restore]"),compare=get("[data-compare]");
+  restore.disabled=!!local.sending||!!pj.failed;
+  restore.onclick=()=>submit(restore,true);
+  compare.onclick=async()=>{
+   const result=get("[data-result]");
+   compare.disabled=true;result.textContent="正在讀取兩個環境…";
+   try{
+    const states=await Promise.all(["production","staging"].map(async env=>{
+     const r=await api(path()+"/logs?env="+env+"&tail=1&service="+encodeURIComponent(service));
+     return (env==="production"?"正式":"預備")+" · "+(r.containers.filter(c=>c.service===service).map(c=>`${c.state} · 重啟 ${c.restarts} 次${c.oom_killed?" · 記憶體不足終止":""}`).join(" / ")||"無容器樣本");
+    }));
+    result.textContent=opDate(Date.now()/1000)+" · "+states.join(" ｜ ");
+   }catch(err){result.textContent=err.message}
+   finally{compare.disabled=false}
+  };
  }
  function selected(){
   const id=location.hash.split("/")[3],latest=pj.data.operations?.release;
@@ -325,5 +453,5 @@ const ServiceOps=(()=>{
   const next={...(e.target.closest(".c-ops-rail")?{ArrowUp:i-1,ArrowDown:i+1}:{}),ArrowLeft:i-1,ArrowRight:i+1,Home:0,End:group.length-1}[e.key];
   if(next!==undefined){e.preventDefault();group[(next+group.length)%group.length].focus()}
  });
- return {history,initialStage,saveStage,reset,menu,overview,issues,events,parameters,release,selected};
+ return {memoryLabel,history,initialStage,saveStage,reset,menu,overview,issues,events,parameters,release,selected};
 })();

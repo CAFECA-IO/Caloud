@@ -30,7 +30,30 @@ function verifyViewer() {
       check(first() === anchor, "anchor " + op);
     }
     check(!$(".c-logview", root).matches(":modal"), "collapse");
+    // Info: (20261225 - Luphia) FR-UI-20 接近底部時展開、縮放和收合，包含重排後的延遲 scroll 事件。
+    const scroll = top => { sc.scrollTop = top; sc.dispatchEvent(new Event("scroll")); };
+    scroll(sc.scrollHeight - sc.clientHeight - 40);
+    const before = sc.scrollTop;
+    const near = first();
+    for (const op of ["wide", "smaller", "reset", "wide"]) {
+      click(op);
+      if (op === "smaller") viewer.update([...rows, { ...rows[0], id: 180, line: "buffered" }]);
+      sc.dispatchEvent(new Event("scroll"));
+    }
+    check(!sc.textContent.includes("buffered"), "buffer during reflow");
+    check(Math.abs(sc.scrollTop - before) <= 1 && first() === near, "near bottom");
+    click("wide");
+    scroll(sc.scrollHeight / 2);
+    const moved = first();
+    click("wide");
+    check(first() === moved, "new reading position");
     click("bottom");
+    click("wrap");
+    sc.scrollLeft = sc.scrollWidth;
+    const left = sc.scrollLeft;
+    for (const op of ["wide","smaller","reset","wide"]) click(op);
+    check(left > 0 && Math.abs(sc.scrollLeft - left) <= 1 && atLogEnd(sc), "horizontal follow");
+    click("wrap");
     click("live");
     viewer.update([...rows, { ...rows[0], id: 181, line: "ERROR extra" }]);
     check(!sc.textContent.includes("extra"), "pause");
@@ -44,6 +67,61 @@ function verifyViewer() {
     click("only");
     check(sc.children.length === 1 && $("mark", sc).textContent === "row-123", "search");
     viewer.stop();
+    // Info: (20261225 - Luphia) FR-UI-21 驗證限額、草稿、預覽與資料更新，不連線部署。
+    root.className = "c-ops l-stack";
+    root.replaceChildren();
+    const commit = "a".repeat(40);
+    const services = [{ service:"db", memory_mb:3072, cpus:0.5 }, { service:"inference", memory_mb:12288, cpus:2 }];
+    const limits = { services, total_memory_mb:15360, memory_mb:15872, total_cpus:2.5, cpus:3 };
+    const sample = { service:"inference", current:"healthy", recent_count:24, recent_peak:90, memory:15, cpu:1 };
+    pj.id = "fixture";
+    pj.data = { limits, operations:{ live:commit }, deployment:{ running_commit:commit, status:"running" } };
+    pj.hours = 24;
+    pj.monitor = { at:Date.now()/1000, live:commit, hours:24, matrix:[sample], summary:{requests:400,p95:5001} };
+    const draw = () => ServiceOps.parameters(pj.id,root);
+    const act = key => $("[data-" + key + "]",root).click();
+    const pick = key => $('[data-pick="' + key + '"]',root).click();
+    const input = () => $("input",root);
+    const change = n => { input().value = n; input().dispatchEvent(new Event("input")); };
+    draw();
+    check('正常' === $('[data-pick="inference"] .c-badge',root).textContent, "service health");
+    pick("inference");
+    check(root.textContent.includes("效能待診斷") && root.textContent.includes("可再增加 512 MiB"), "headroom");
+    check($("[data-apply]",root).hidden && root.textContent.includes("配額不足"), "over cap");
+    act("edit");
+    const field = input();
+    check(document.activeElement === field, "focus");
+    change(16384);
+    check($("[data-trial]",root).disabled, "reject over cap");
+    change(12800);
+    sample.memory = 22;
+    draw();
+    check(input() === field && document.activeElement === field && root.textContent.includes("22%"), "live while editing");
+    pick("db");
+    change(3000);
+    pick("inference");
+    check(input().value === "12800" && root.textContent.includes("待試驗差異 · 2"), "drafts");
+    act("trial");
+    check($("dialog:modal").textContent.includes("首次建立"), "first staging");
+    $('dialog [data-v="0"]').click();
+    pj.data.staging = { status:"running", running_commit:commit };
+    draw();
+    act("trial");
+    check($("dialog:modal").textContent.includes("中斷"), "existing staging");
+    $('dialog [data-v="0"]').click();
+    pj.data.deployment.running_commit = "b".repeat(40);
+    draw();
+    check($("[data-trial]",root).disabled, "reject stale draft");
+    act("undo");
+    pj.data.deployment.running_commit = commit;
+    limits.memory_mb = 18432;
+    draw();
+    act("apply");
+    check(input().value === "13824", "apply within quota");
+    sample.recent_count = 23;
+    draw();
+    check($("[data-apply]",root).hidden, "insufficient samples");
+    check(root.scrollWidth <= root.clientWidth + 1, "responsive width");
     document.body.textContent = "LOG_VIEWER_OK";
   } catch (error) {
     document.body.textContent = "LOG_VIEWER_FAILED " + error.message;
@@ -58,13 +136,14 @@ try {
     .replaceAll('"/assets/', '"' + new URL("../web/", import.meta.url).href)
     .replace("\nboot();", () => `\n(${verifyViewer})();`);
   const file = join(dir, "viewer.html");
-  writeFileSync(file, html);
-  for (const width of [360, 1440]) {
+
+  for (const width of [360, 1440]) for (const theme of ["light","dark"]) {
+    writeFileSync(file, html.replace("<html ", '<html data-theme="' + theme + '" '));
     const output = execFileSync(chrome, ["--headless", "--disable-background-networking",
       "--no-first-run", "--user-data-dir=" + dir, "--window-size=" + width + ",900",
       "--dump-dom", pathToFileURL(file).href], { encoding: "utf8", timeout: 30000, stdio: ["ignore", "pipe", "pipe"] });
     assert.ok(output.includes("<body>LOG_VIEWER_OK"), output.match(/LOG_VIEWER_FAILED [^<]*/)?.[0] || output.slice(-330));
-    console.log("Log Viewer OK", width);
+    console.log("Log Viewer & Parameters OK", width, theme);
   }
 } finally {
   rmSync(dir, { recursive: true, force: true });
