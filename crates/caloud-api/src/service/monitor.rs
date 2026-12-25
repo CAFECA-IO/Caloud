@@ -100,27 +100,36 @@ fn transition(prev: i64, down: bool, ok: bool) -> (i64, bool) {
 async fn collect(s: &AppState, t: &Target, addr: String, traffic: Traffic) -> ApiResult<()> {
     let (ok, result) = tokio::join!(probe(s, t, &addr), tokio::time::timeout(Duration::from_secs(15), stats(s, t)));
     let at = now();
-    let last: Option<(i64, bool, Option<String>)> =
-        sqlx::query_as("SELECT streak,down,stats FROM project_samples WHERE project=? AND env=? AND at>? ORDER BY at DESC LIMIT 1")
-            .bind(&t.project)
-            .bind(&t.subdomain)
-            .bind(at - 90)
-            .fetch_optional(&s.db)
-            .await?;
+    let last: Option<(i64, bool, Option<String>)> = sqlx::query_as(
+        "SELECT streak,down,stats FROM project_samples WHERE project=? AND env=? AND revision IS ? AND at>? ORDER BY at DESC LIMIT 1",
+    )
+    .bind(&t.project)
+    .bind(&t.subdomain)
+    .bind(&t.running_commit)
+    .bind(at - 90)
+    .fetch_optional(&s.db)
+    .await?;
     let (n, down, prev) = last.unwrap_or_default();
     let (streak, down) = transition(n, down, ok);
     // Info: (20261220 - Luphia) FR-OPS-39 舊 Runner 或通道失敗時仍可保存 HTTP 探測，容器標示未知。
-    let snapshot = match result {
+    let mut snapshot = match result {
         Ok(Ok(v)) => v,
         _ => Value::Null,
     };
     let old: Value = prev.and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default();
     let services: Vec<EnvService> = serde_json::from_str(&t.services).unwrap_or_default();
+    let missing = snapshot.is_null();
+    if missing {
+        snapshot = json!({});
+    }
+    snapshot["expected"] = json!(services.iter().map(|s| &s.name).collect::<Vec<_>>());
     let incomplete = snapshot["containers"].as_array().is_some_and(|items| {
         items.is_empty()
             || services.iter().any(|svc| !items.iter().any(|c| c["service"] == svc.name))
             || items.iter().any(|c| {
                 c["state"] != "running"
+                    || c["health"] == "unhealthy"
+                    || c["health"] == "starting"
                     || c["oom"] == true
                     || old["containers"].as_array().is_some_and(|rows| {
                         rows.iter()
@@ -133,16 +142,19 @@ async fn collect(s: &AppState, t: &Target, addr: String, traffic: Traffic) -> Ap
         "down"
     } else if !ok || incomplete || bad {
         "degraded"
-    } else if snapshot.is_null() {
+    } else if missing {
         "unknown"
     } else {
         "healthy"
     };
-    sqlx::query("INSERT INTO project_samples(project,at,env,revision,ok,health,streak,down,traffic,stats)
+    let stored=sqlx::query("INSERT INTO project_samples(project,at,env,revision,ok,health,streak,down,traffic,stats)
  SELECT ?,?,?,?,?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM environments WHERE subdomain=? AND project=? AND node=? AND status='running' AND running_commit IS ?)")
  .bind(&t.project).bind(at).bind(&t.subdomain).bind(&t.running_commit).bind(ok).bind(health).bind(streak).bind(down)
- .bind(json!([traffic.errors,traffic.bins]).to_string()).bind((!snapshot.is_null()).then(||snapshot.to_string()))
+ .bind(json!([traffic.errors,traffic.bins]).to_string()).bind(snapshot.to_string())
  .bind(&t.subdomain).bind(&t.project).bind(&t.node).bind(&t.running_commit).execute(&s.db).await?;
+    if stored.rows_affected() == 1 {
+        super::recovery::check(s, &t.project, &snapshot, streak, at).await?;
+    }
     Ok(())
 }
 
@@ -308,13 +320,34 @@ pub async fn snapshot(s: &AppState, p: &Project) -> ApiResult<Value> {
         Some(e) if e.status != "running" || now() - at > 90 || revision != e.running_commit => "unknown",
         _ => &state,
     };
-    let availability: Option<f64> = sqlx::query_scalar("SELECT 100.0*AVG(ok) FROM project_samples WHERE project=? AND at>=?")
-        .bind(&p.id)
-        .bind(now() - 86400)
-        .fetch_one(&s.db)
-        .await?;
+    let end = now();
+    let hourly: Vec<(i64, i64, i64, i64, i64, Option<i64>)> = sqlx::query_as(
+        "SELECT (?1-at)/3600,COUNT(*),SUM(ok),SUM(health!='unknown'),
+         MAX(CASE health WHEN 'down' THEN 3 WHEN 'degraded' THEN 2 ELSE 1 END),
+         MAX(CASE WHEN health IN ('down','degraded') THEN at END)
+         FROM project_samples WHERE project=?2 AND at>?1-86400 AND at<=?1 GROUP BY 1",
+    )
+    .bind(end)
+    .bind(&p.id)
+    .fetch_all(&s.db)
+    .await?;
+    let mut history = ["unknown"; 24];
+    let (mut total, mut passed) = (0, 0);
+    let mut last_incident = None;
+    for (bin, count, ok, valid, worst, last) in hourly {
+        total += count;
+        passed += ok;
+        last_incident = last_incident.max(last);
+        history[23 - bin as usize] = match worst {
+            3 => "down",
+            2 => "degraded",
+            _ if valid >= 96 => "healthy",
+            _ => "unknown",
+        };
+    }
+    let availability = (total > 0).then(|| 100. * passed as f64 / total as f64);
     Ok(
-        json!({"at":at,"health":health,"live":env.as_ref().and_then(|e|e.running_commit.as_ref()),"availability":availability,"release":progress(s,p,sub).await?}),
+        json!({"at":at,"health":health,"live":env.as_ref().and_then(|e|e.running_commit.as_ref()),"availability":availability,"history":history,"last_incident":last_incident,"release":progress(s,p,sub).await?}),
     )
 }
 pub async fn detail(s: &AppState, p: &Project, hours: i64) -> ApiResult<Value> {
@@ -326,25 +359,42 @@ pub async fn detail(s: &AppState, p: &Project, hours: i64) -> ApiResult<Value> {
     let begin = end - hours * 3600;
     let mut groups: [Bucket; 48] = std::array::from_fn(|_| Bucket::default());
     let mut total = Bucket::default();
-    let mut rows = sqlx::query_as::<_, (i64, bool, String, Option<String>, String, Option<String>)>(
-        "SELECT at,ok,traffic,stats,health,revision FROM project_samples WHERE project=? AND at>? ORDER BY at",
+    let mut rows = sqlx::query_as::<_, (i64, bool, String, Option<String>, String, Option<String>, bool)>(
+        "SELECT at,ok,traffic,stats,health,revision,down FROM project_samples WHERE project=? AND at>? AND at<=? ORDER BY at",
     )
     .bind(&p.id)
     .bind(begin)
+    .bind(end)
     .fetch(&s.db);
+    let mut matrix = super::health::Matrix::default();
     let mut changes = Vec::new();
     let mut last = None;
     let mut containers = Value::Null;
     let mut trends = std::collections::HashMap::<String, [Bucket; 48]>::new();
     let mut counters = std::collections::HashMap::new();
     let mut restarts = std::collections::HashMap::<String, u64>::new();
-    while let Some((at, ok, traffic, stats, health, revision)) = rows.try_next().await? {
+    while let Some((at, ok, traffic, stats, health, revision, down)) = rows.try_next().await? {
         let (errors, bins) = serde_json::from_str(&traffic).unwrap_or_default();
         let http = Traffic { errors, bins };
         let stats: Value = stats.and_then(|v| serde_json::from_str(&v).ok()).unwrap_or_default();
         let values = usage(&stats);
         total.add(ok, &http, values);
         let index = ((at - begin - 1) * 48 / (hours * 3600)).clamp(0, 47) as usize;
+        let bad = http.total() >= 20 && (http.errors * 100 >= http.total() * 5 || http.p95().is_some_and(|x| x > 2000));
+        matrix.sample(
+            at,
+            index / 2,
+            revision.as_deref(),
+            if down {
+                3
+            } else if !ok || bad {
+                2
+            } else {
+                1
+            },
+            &stats,
+            at > end - 900 && revision.as_deref() == result["live"].as_str(),
+        );
         groups[index].add(ok, &http, values);
         if last.as_ref() != Some(&health) {
             changes.push(json!({"at":at,"health":health,"previous":last,"commit":revision}));
@@ -379,10 +429,24 @@ pub async fn detail(s: &AppState, p: &Project, hours: i64) -> ApiResult<Value> {
                     })
                     .collect::<Vec<_>>()
             });
+            if let Some(obj) = c.as_object_mut() {
+                obj.remove("id");
+                obj.remove("recoverable");
+            }
             c["restart_delta"] = json!(delta);
             c["points"] = json!(points);
         }
     }
+    let latest = if matches!(result["health"].as_str(), Some("none" | "paused" | "unknown")) {
+        0
+    } else {
+        result["at"].as_i64().unwrap_or_default()
+    };
+    result["matrix"] = matrix.finish(hours * 5, latest);
+    result["window_start"] = begin.into();
+    result["window_end"] = end.into();
+    result["actions"]=json!(sqlx::query_as::<_,(i64,String)>("SELECT at,action FROM audit_log WHERE target=? AND at>? AND (action LIKE 'project_%' OR action='verification_done') ORDER BY at DESC,id DESC LIMIT 100").bind(&p.id).bind(begin).fetch_all(&s.db).await?);
+    result["recovery"] = super::recovery::view(s, p).await?;
     result["containers"] = containers;
     result["events"] = Value::Array(changes.into_iter().rev().take(30).collect());
     result["points"] = Value::Array(groups.iter().map(Bucket::value).collect());

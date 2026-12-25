@@ -1,0 +1,710 @@
+<!doctype html>
+<html lang="zh-Hant"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>Caloud · Unimatrix 維運設計審核</title>
+<style>/**
+ * Info: (20261219 - Luphia)
+ * Caloud Design System — 基礎 Token（所有風格共用）
+ * 規格：docs/04-design-language.md §2。
+ * 三層架構：基礎 Token（本檔）→ 語意 Token（theme.css）→ 元件（components.css）。
+ * 元件只能引用 Token，不可寫死色碼與尺寸。 */
+
+:root {
+  /* Info: (20261219 - Luphia) 間距：4px 基準 */
+  --space-0: 0;
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-8: 32px;
+  --space-10: 40px;
+  --space-12: 48px;
+  --space-16: 64px;
+
+  /* Info: (20261219 - Luphia) 字級與行高 */
+  --text-xs: 12px;
+  --text-sm: 13px;
+  --text-md: 14px;
+  --text-lg: 16px;
+  --text-xl: 20px;
+  --text-2xl: 24px;
+  --text-3xl: 30px;
+  --leading-tight: 1.25;
+  --leading: 1.5;
+  --weight-regular: 400;
+  --weight-medium: 500;
+  --weight-semibold: 600;
+
+  /* Info: (20261219 - Luphia) 動態 */
+  --duration-fast: 100ms;
+  --duration: 160ms;
+  --duration-slow: 240ms;
+  --ease: cubic-bezier(0.2, 0, 0, 1);
+
+  /* Info: (20261219 - Luphia) 圖層 */
+  --z-sticky: 10;
+  --z-overlay: 40;
+  --z-drawer: 50;
+  --z-toast: 60;
+
+  /* Info: (20261219 - Luphia) 版面 */
+  --sidebar-width: 232px;
+  --content-width: 1200px;
+  --drawer-width: 560px;
+  --breakpoint-md: 768px; /* Info: (20261219 - Luphia) 僅供文件參照，CSS 媒體查詢寫死同值 */
+
+}
+
+/* Info: (20261219 - Luphia) 組合 Token：引用語意 Token */
+:root {
+  --border: 1px solid var(--color-border);
+  --border-strong: 1px solid var(--color-border-strong);
+  --focus-ring: 2px solid var(--color-focus);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --duration-fast: 0ms;
+    --duration: 0ms;
+    --duration-slow: 0ms;
+  }
+}
+/**
+ * Info: (20261219 - Luphia)
+ * Caloud Design System — 語意 Token（正式風格：企業儀表板，ADR 0007）
+ * 規格：docs/04-design-language.md §2.2–2.3。
+ * 三個區塊都必須定義完整的語意 Token（scripts/check-docs.sh 檢查）：
+ *   1. 淺色（含字體、圓角等非色彩 Token）
+ *   2. 跟隨系統深色（data-theme="light" 可強制淺色）
+ *   3. data-theme="dark" 強制深色 */
+
+:root {
+  --font-ui: system-ui, -apple-system, "Segoe UI", "Noto Sans TC", "PingFang TC", sans-serif;
+  --font-display: var(--font-ui);
+  --font-mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  --radius-control: 6px;
+  --radius-card: 8px;
+  --radius-overlay: 10px;
+  --control-height: 32px;
+  --brand-mark: linear-gradient(135deg, #2563eb, #1d4ed8);
+  --color-bg: #f6f7f9;
+  --color-surface: #ffffff;
+  --color-surface-raised: #ffffff;
+  --color-surface-sunken: #f1f3f6;
+  --color-surface-hover: #f1f3f6;
+  --color-text: #111827;
+  --color-text-muted: #4b5563;
+  --color-text-subtle: #5f6774;
+  --color-border: #e4e7ec;
+  --color-border-strong: #cfd4dc;
+  --color-accent: #1d4ed8;
+  --color-accent-hover: #1e40af;
+  --color-accent-subtle: #eef3ff;
+  --color-on-accent: #ffffff;
+  --color-success: #15803d;
+  --color-success-subtle: #ecfdf3;
+  --color-warning: #a15c07;
+  --color-warning-subtle: #fef6e7;
+  --color-danger: #b42318;
+  --color-danger-subtle: #fef3f2;
+  --color-focus: #2563eb;
+  --color-sidebar-bg: #0f172a;
+  --color-sidebar-text: #a8b3c4;
+  --color-sidebar-text-active: #ffffff;
+  --color-sidebar-active-bg: #1e293b;
+  --color-sidebar-border: #1e293b;
+  --color-overlay: rgb(15 23 42 / 0.45);
+  --color-admin: #6d28d9;
+  --color-admin-subtle: #f6f2ff;
+  --color-admin-border: #ddd1fb;
+  --color-sidebar-admin-bg: rgb(139 92 246 / 0.16);
+  --color-sidebar-admin-text: #c4b5fd;
+  --color-term-bg: #0d121b;
+  --color-term-text: #e6e9ef;
+  --color-term-muted: #8c95a3;
+  --color-term-accent: #93bbff;
+  --color-term-error: #f87171;
+  --color-term-error-bg: rgb(248 113 113 / 0.09);
+  --color-term-warning: #fbbf24;
+  --color-term-restart: #fdba74;
+  --color-term-svc-1: #6ea2ff;
+  --color-term-svc-2: #c4a5ff;
+  --color-term-svc-3: #fdba74;
+  --color-term-svc-4: #4ade80;
+  --color-term-svc-5: #f9a8d4;
+  --color-term-svc-6: #67e8f9;
+  --shadow-card: 0 1px 2px rgb(16 24 40 / 0.06);
+  --shadow-overlay: 0 16px 40px rgb(16 24 40 / 0.18);
+  color-scheme: light;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --color-bg: #0b0f17;
+    --color-surface: #111722;
+    --color-surface-raised: #18202d;
+    --color-surface-sunken: #0d121b;
+    --color-surface-hover: #18202d;
+    --color-text: #e6e9ef;
+    --color-text-muted: #a3acb9;
+    --color-text-subtle: #8c95a3;
+    --color-border: #222b38;
+    --color-border-strong: #334052;
+    --color-accent: #6ea2ff;
+    --color-accent-hover: #93bbff;
+    --color-accent-subtle: #14223d;
+    --color-on-accent: #08101f;
+    --color-success: #4ade80;
+    --color-success-subtle: #0f2a1b;
+    --color-warning: #fbbf24;
+    --color-warning-subtle: #2b2210;
+    --color-danger: #f87171;
+    --color-danger-subtle: #2d1515;
+    --color-focus: #6ea2ff;
+    --color-sidebar-bg: #070b12;
+    --color-sidebar-text: #9aa4b2;
+    --color-sidebar-text-active: #f8fafc;
+    --color-sidebar-active-bg: #162030;
+    --color-sidebar-border: #161d29;
+    --color-overlay: rgb(0 0 0 / 0.6);
+    --color-admin: #c4b5fd;
+    --color-admin-subtle: #1a1530;
+    --color-admin-border: #3a2e63;
+    --color-sidebar-admin-bg: rgb(139 92 246 / 0.14);
+    --color-sidebar-admin-text: #c4b5fd;
+    --color-term-bg: #0d121b;
+    --color-term-text: #e6e9ef;
+    --color-term-muted: #8c95a3;
+    --color-term-accent: #93bbff;
+    --color-term-error: #f87171;
+    --color-term-error-bg: rgb(248 113 113 / 0.09);
+    --color-term-warning: #fbbf24;
+    --color-term-restart: #fdba74;
+    --color-term-svc-1: #6ea2ff;
+    --color-term-svc-2: #c4a5ff;
+    --color-term-svc-3: #fdba74;
+    --color-term-svc-4: #4ade80;
+    --color-term-svc-5: #f9a8d4;
+    --color-term-svc-6: #67e8f9;
+    --shadow-card: none;
+    --shadow-overlay: 0 16px 40px rgb(0 0 0 / 0.5);
+    color-scheme: dark;
+  }
+}
+
+:root[data-theme="dark"] {
+  --color-bg: #0b0f17;
+  --color-surface: #111722;
+  --color-surface-raised: #18202d;
+  --color-surface-sunken: #0d121b;
+  --color-surface-hover: #18202d;
+  --color-text: #e6e9ef;
+  --color-text-muted: #a3acb9;
+  --color-text-subtle: #8c95a3;
+  --color-border: #222b38;
+  --color-border-strong: #334052;
+  --color-accent: #6ea2ff;
+  --color-accent-hover: #93bbff;
+  --color-accent-subtle: #14223d;
+  --color-on-accent: #08101f;
+  --color-success: #4ade80;
+  --color-success-subtle: #0f2a1b;
+  --color-warning: #fbbf24;
+  --color-warning-subtle: #2b2210;
+  --color-danger: #f87171;
+  --color-danger-subtle: #2d1515;
+  --color-focus: #6ea2ff;
+  --color-sidebar-bg: #070b12;
+  --color-sidebar-text: #9aa4b2;
+  --color-sidebar-text-active: #f8fafc;
+  --color-sidebar-active-bg: #162030;
+  --color-sidebar-border: #161d29;
+  --color-overlay: rgb(0 0 0 / 0.6);
+  --color-admin: #c4b5fd;
+  --color-admin-subtle: #1a1530;
+  --color-admin-border: #3a2e63;
+  --color-sidebar-admin-bg: rgb(139 92 246 / 0.14);
+  --color-sidebar-admin-text: #c4b5fd;
+  --color-term-bg: #0d121b;
+  --color-term-text: #e6e9ef;
+  --color-term-muted: #8c95a3;
+  --color-term-accent: #93bbff;
+  --color-term-error: #f87171;
+  --color-term-error-bg: rgb(248 113 113 / 0.09);
+  --color-term-warning: #fbbf24;
+  --color-term-restart: #fdba74;
+  --color-term-svc-1: #6ea2ff;
+  --color-term-svc-2: #c4a5ff;
+  --color-term-svc-3: #fdba74;
+  --color-term-svc-4: #4ade80;
+  --color-term-svc-5: #f9a8d4;
+  --color-term-svc-6: #67e8f9;
+  --shadow-card: none;
+  --shadow-overlay: 0 16px 40px rgb(0 0 0 / 0.5);
+  color-scheme: dark;
+}
+body{margin:0;background:var(--color-bg)}</style></head><body>
+<div id="ca-health" class="c-review" lang="zh-Hant">
+<style>
+#ca-health{--ink:var(--color-text);--sub:var(--color-text-muted);--paper:var(--color-surface);--bg:var(--color-bg);--edge:var(--color-border);--link:var(--color-accent);--good:var(--color-success);--warn:var(--color-warning);--bad:var(--color-danger);--mono:var(--font-mono);--gap:var(--space-4);--round:var(--radius-overlay);--p:var(--space-5);background:var(--bg);color:var(--ink);font:14px/1.55 system-ui,"PingFang TC",sans-serif;font-variant-numeric:tabular-nums;overflow-wrap:anywhere;container-type:inline-size}
+#ca-health *{box-sizing:border-box}
+#ca-health :is(button,select,input){font:inherit;color:inherit;background:var(--paper);border:1px solid var(--edge);border-radius:6px;padding:6px 11px;max-width:100%}
+#ca-health :is(button,select){cursor:pointer}
+#ca-health button:hover{color:var(--link);border-color:currentColor}
+#ca-health button[data-btn=primary]:hover{background:var(--color-accent-hover);color:var(--color-on-accent);border-color:transparent}
+#ca-health :focus-visible{outline:2px solid var(--link);outline-offset:2px}
+#ca-health [data-row]{display:flex;gap:10px;align-items:center;flex-wrap:wrap}
+#ca-health [data-grow]{flex:1;min-width:130px}
+#ca-health header{background:var(--paper);border-bottom:1px solid var(--edge);padding:14px var(--p)}
+#ca-health main{max-width:1190px;margin:auto;padding:var(--p);display:grid;gap:var(--gap);grid-template-columns:minmax(0,1fr)}
+#ca-health :is(h1,h2,h3,p,pre){margin:0}
+#ca-health h1{font-size:24px;letter-spacing:-.6px}
+#ca-health h2{font-size:17px}
+#ca-health h3{font-size:15px}
+#ca-health :is(small,p){font-size:13px;color:var(--sub)}
+#ca-health code{font:13px var(--mono)}
+#ca-health [data-btn=primary]{background:var(--color-accent);color:var(--color-on-accent);border-color:transparent;font-weight:600}
+#ca-health [data-btn=text]{background:transparent;color:var(--link);border:none;padding-inline:2px}
+#ca-health nav{display:flex;gap:var(--space-1);position:sticky;top:0;background:var(--paper);z-index:var(--z-sticky);border-radius:var(--round);border:var(--border);padding:var(--space-1);box-shadow:var(--shadow-card)}
+#ca-health nav button{background:none;border:none;color:var(--sub);justify-content:center;flex:1;min-width:0;padding:var(--space-3) var(--space-1);white-space:nowrap}
+#ca-health nav button:hover{background:var(--bg)}
+#ca-health nav button[aria-current]{color:var(--link);font-weight:650;background:var(--color-accent-subtle);box-shadow:inset 0 -3px var(--link)}
+#ca-health nav [data-symbol]{display:inline-flex;position:relative}
+#ca-health nav [data-count]{font:600 var(--text-xs) var(--font-ui);display:inline-grid;place-items:center;border-radius:var(--radius-overlay);padding:0 var(--space-1);min-width:19px;height:19px}
+#ca-health nav [data-short]{display:none}
+#ca-health [data-pill]{max-width:100%;flex-wrap:wrap}
+#ca-health [data-pill] button[aria-pressed=true]{box-shadow:var(--shadow-card)}
+#ca-health [data-tools]{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:var(--space-2)}
+#ca-health [data-tools] button{display:flex;gap:var(--space-2);align-items:center;justify-content:center;padding:var(--space-3) var(--space-1)}
+#ca-health [data-tools] [aria-pressed=true]{color:var(--link);border-color:var(--link);background:var(--color-accent-subtle);font-weight:600}
+#ca-health main :focus-visible{scroll-margin-top:var(--space-16)}
+#ca-health [data-switch]{display:flex;gap:var(--space-2);flex-wrap:wrap}
+#ca-health [data-switch] button{display:flex;align-items:center;gap:var(--space-2);font-size:var(--text-sm)}
+#ca-health [data-switch] [aria-pressed=true]{font-weight:600;color:var(--link);background:var(--color-accent-subtle);border-color:var(--link)}
+#ca-health article{background:var(--paper);border:1px solid var(--edge);border-radius:var(--round);padding:var(--p);display:grid;gap:14px;align-content:start;grid-template-columns:minmax(0,1fr)}
+#ca-health [data-tone]{--tone:var(--sub);color:var(--tone);font-size:12px;font-weight:600;background:color-mix(in srgb,var(--tone) 9%,transparent);padding:3px 8px;border-radius:5px}
+#ca-health [data-tone="0"]{--tone:var(--good)}
+#ca-health [data-tone="1"]{--tone:var(--warn)}
+#ca-health [data-tone="2"]{--tone:var(--bad)}
+#ca-health [data-split]{display:grid;gap:var(--gap);grid-template-columns:minmax(0,1.45fr) minmax(0,1fr)}
+#ca-health [data-line]{border-top:1px solid var(--edge);padding-top:14px}
+#ca-health [data-service]{display:grid;align-items:center;gap:10px;grid-template-columns:100px 76px 1fr 76px 70px}
+#ca-health [data-service]>:nth-last-child(-n+2){text-align:right}
+#ca-health [data-track]{display:grid;grid-template-columns:repeat(24,1fr);gap:3px}
+#ca-health [data-track] button,#ca-health [data-key]{min-width:0;border:none;padding:0;border-radius:3px;height:21px;background:color-mix(in srgb,var(--good) 53%,var(--paper));font:bold 12px var(--mono);color:var(--ink)}
+#ca-health [data-map]{position:relative}
+#ca-health [data-map] [data-lit]>code:first-child{color:var(--link);font-weight:700;text-decoration:underline;text-underline-offset:var(--space-1)}
+#ca-health [data-track] button[data-col]{box-shadow:0 0 0 1px var(--link)}
+#ca-health [data-track] button[data-preview]{outline:2px solid var(--link);outline-offset:1px;position:relative;z-index:1}
+#ca-health [data-track] button[aria-pressed=true]::after{content:"";position:absolute;inset:2px;border:1px solid var(--paper);border-radius:2px}
+#ca-health [data-track] button[aria-pressed=true]{position:relative}
+#ca-health [data-tip]{position:absolute;z-index:2;pointer-events:none;background:var(--color-term-bg);color:var(--color-term-text);box-shadow:var(--shadow-overlay);padding:var(--space-2) var(--space-3);border-radius:var(--radius-card);font-size:var(--text-sm);max-width:calc(100% - var(--space-4));width:max-content}
+#ca-health [data-tip] strong{font-family:var(--mono)}
+#ca-health [data-tip] div{display:flex;gap:var(--space-4);justify-content:space-between;margin-bottom:var(--space-1)}
+#ca-health [data-tip]::after{content:"";position:absolute;top:100%;left:var(--arrow);transform:translateX(-50%);border:6px solid transparent;border-top-color:var(--color-term-bg)}
+#ca-health [data-tip][data-below]::after{top:auto;bottom:100%;border-color:transparent transparent var(--color-term-bg)}
+#ca-health [data-selection]:empty{display:none}
+#ca-health [data-selection] [data-note]{background:var(--color-accent-subtle);box-shadow:inset 3px 0 var(--link)}
+#ca-health [data-selection] h3{color:var(--link)}
+#ca-health [data-track] button[aria-pressed=true]{outline:2px solid var(--ink);outline-offset:1px}
+#ca-health [data-track] [data-s="1"],#ca-health [data-key="1"]{background:var(--color-warning);color:var(--color-surface)}
+#ca-health [data-track] [data-s="2"],#ca-health [data-key="2"]{background:var(--bad);color:var(--paper)}
+#ca-health [data-track] [data-s="3"],#ca-health [data-key="3"]{background:repeating-linear-gradient(135deg,var(--bg) 0 3px,var(--edge) 3px 6px)}
+#ca-health [data-key]{display:inline-grid;place-items:center;height:14px;width:14px;margin-right:5px;vertical-align:middle}
+#ca-health [data-axis]{display:flex;justify-content:space-between}
+#ca-health [data-pill]{display:flex;background:var(--bg);padding:3px;border-radius:7px;gap:3px}
+#ca-health [data-pill] button{padding:4px 10px;font-size:13px}
+#ca-health [data-pill] [aria-pressed=false]{color:var(--sub);border-color:transparent;background:none}
+#ca-health [data-pill] [aria-pressed=true]{color:var(--link);font-weight:650}
+#ca-health [data-note]{padding:14px;background:var(--bg);border-radius:7px}
+#ca-health pre{background:var(--color-term-bg);color:var(--color-term-text);padding:16px;font:13px/1.9 var(--mono);white-space:pre-wrap;border-radius:7px;overflow-wrap:anywhere}
+#ca-health label{display:grid;gap:6px}
+#ca-health [data-mark]{background:var(--color-accent);color:var(--color-on-accent);border-radius:8px;display:grid;place-items:center;width:32px;height:32px}
+#ca-health [data-release]{display:grid;grid-template-columns:minmax(265px,34%) minmax(0,1fr);gap:var(--p)}
+#ca-health [data-rail]{display:grid;gap:var(--space-1)}
+#ca-health [data-rail] button{display:grid;grid-template-columns:20px 1fr auto 18px;align-items:center;text-align:left;gap:var(--space-3);min-height:46px;border-color:transparent}
+#ca-health [data-rail] button:hover{background:var(--bg)}
+#ca-health [data-rail] button[aria-pressed=true]{background:var(--color-accent-subtle);box-shadow:inset 3px 0 var(--link);font-weight:600;color:var(--link)}
+#ca-health [data-rail] button[aria-pressed=false]>svg:last-child{color:var(--sub)}
+#ca-health [data-icon]{display:inline-block;vertical-align:middle;flex:none}
+#ca-health [data-output]{display:flex;flex-direction:column;background:var(--color-term-bg);color:var(--color-term-text);border-radius:var(--round);overflow:hidden;min-width:0}
+#ca-health [data-output]>div{padding:var(--space-3) var(--gap);border-bottom:1px solid color-mix(in srgb,var(--color-term-text) 14%,transparent)}
+#ca-health [data-output] pre{min-height:120px;flex:1}
+#ca-health [data-output] p{background:var(--color-warning-subtle);color:var(--warn);padding:var(--gap)}
+#ca-health #ca-mem{min-height:40px;width:100%}
+#ca-health [data-edit] label{min-width:0;font-size:var(--text-sm);color:var(--sub)}
+#ca-health #ca-mem{color:var(--ink);font-size:var(--text-md);padding-inline:var(--space-3)}
+#ca-health [data-fold]{border-top:var(--border);padding-top:var(--space-3)}
+#ca-health [data-fold] summary{list-style:none;display:flex;align-items:center;gap:var(--space-2);cursor:pointer;font-weight:600;color:var(--sub);min-height:36px}
+#ca-health [data-fold] summary::-webkit-details-marker{display:none}
+#ca-health [data-fold] summary svg:last-child{margin-left:auto}
+#ca-health [data-fold][open] summary svg:last-child{transform:rotate(90deg)}
+#ca-health [data-fold]>:not(summary){margin-top:var(--space-2)}
+#ca-health [data-fold] dl{display:grid;grid-template-columns:1fr auto;gap:var(--space-3);padding:var(--gap);background:var(--bg);border-radius:var(--radius-card);margin:0}
+#ca-health [data-fold] dd{text-align:right;margin:0;font-weight:600}
+#ca-health [data-edit]{display:grid;gap:var(--space-3);padding:var(--gap);background:var(--bg);border-radius:var(--radius-card)}
+#ca-health [data-actions]{display:flex;gap:var(--space-2);justify-content:flex-end;flex-wrap:wrap}
+#ca-health [data-btn]:disabled{opacity:.48;cursor:default;pointer-events:none}
+#ca-health nav button{display:flex;align-items:center;gap:var(--space-2)}
+@container(max-width:860px){
+
+#ca-health nav{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:0}
+#ca-health nav button{flex-direction:column;gap:var(--space-1);font-size:var(--text-xs);padding:var(--space-2) 0}
+#ca-health nav [data-long]{display:none}
+#ca-health nav [data-short]{display:block}
+#ca-health nav [data-count]{position:absolute;transform:translate(15px,-15px);min-width:15px;height:15px;font-size:11px;padding:0 2px}
+#ca-health nav [data-count=release] [data-long]{display:none}
+#ca-health [data-tools]{grid-template-columns:repeat(2,minmax(0,1fr))}
+#ca-health main :focus-visible{scroll-margin-top:80px}
+#ca-health [data-rail] button{min-height:44px}
+}
+@container(max-width:800px){
+#ca-health [data-release]{grid-template-columns:minmax(0,1fr)}
+#ca-health [data-split]{grid-template-columns:minmax(0,1fr)}
+#ca-health [data-service]{grid-template-columns:95px 72px 1fr}
+#ca-health [data-service]>:nth-last-child(-n+2){display:none}
+#ca-health [data-track]{gap:2px}
+}
+@container(max-width:590px){
+#ca-health :is(main,article,header){padding:12px}
+#ca-health [data-service]{grid-template-columns:1fr auto;gap:5px}
+#ca-health [data-service]>:nth-child(3){grid-column:1/-1}
+#ca-health [data-selection] [data-grow]{flex-basis:100%}
+#ca-health [data-track]{gap:1px}
+#ca-health [data-track] button{height:25px;font-size:10px}
+#ca-health nav{gap:0}
+#ca-health [data-service=axis]>:first-child,#ca-health [data-service=axis]>:nth-child(2){display:none}
+#ca-health [data-grow]{flex-basis:155px}
+#ca-health [data-service] code{font-weight:600}
+}
+</style>
+<header data-row><span data-mark><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 18a5 5 0 0 1-1-10 7 7 0 0 1 13 1 4.6 4.6 0 0 1 0 9H6Z"/><path d="M7 13h3l2-3 2 4 2-2"/></svg></span><strong>Caloud</strong><small data-grow>專案　/　Unimatrix</small><small>設計審核 · 示意資料</small><select aria-label="模擬情境" id="ca-case"><option>服務變慢</option><option>全部正常</option><option>服務中斷</option><option>資料過期</option></select><button id="ca-theme">切換深淺色</button></header>
+<main><div data-row><h1>Unimatrix</h1><span data-tone="3">正式環境</span><small data-grow>main　·　08dea01</small><small id="ca-stamp"></small></div><nav aria-label="專案功能"></nav><div id="ca-view" style="display:contents"></div></main>
+</div>
+<script>
+(()=>{
+// Info: (20261225 - Luphia) FR-UI-18 示意事件只存在於此頁。
+const root=document.getElementById('ca-health'),q=s=>root.querySelector(s),view=q('#ca-view');
+const routes=['health','issues','events','settings','release'];
+let issueGroup=0,limited=false,run=142,tool=0,attempt=false;
+const pages=['概況','待處理','事件與紀錄','參數','發布與 CI/CD'],names=['服務入口','web','inference','worker','db','searxng'],states=['正常','降級','中斷','未知'],marks=['','!','×','?'];
+let page=0,scene=0,range=24,chosen=null,filter=0,ack=false,draft=10,phase=0,step=4,action='',audit=[],demo=false;
+const badge=(s,t)=>`<span data-tone="${s}">${t}</span>`,btn=(txt,op,type='')=>`<button data-btn="${type}" data-op="${op}">${txt}</button>`;
+const row=(title,sub,right='',attr='')=>`<div data-row ${attr}><div data-grow><h3>${title}</h3><p>${sub}</p></div>${right}</div>`;
+const seg=(list,i,cmd)=>`<div data-pill>${list.map((n,j)=>`<button aria-pressed="${i===j}" data-op="${cmd}:${j}">${n}</button>`).join('')}</div>`;
+const clock=minutes=>{let d=new Date(Date.UTC(2026,11,20,18)-minutes*60000);return `${d.getUTCMonth()+1}/${d.getUTCDate()} ${d.toISOString().slice(11,16)}`};
+const width=()=>range*60/24;
+const now=i=>scene===3?3:scene===2&&i<2?2:scene===0&&(i===0||i===2)?1:0;
+function cell(i,j){
+ const lo=(23-j)*width(),hi=lo+width(),over=(a,b)=>lo<b&&hi>a;
+ if(scene===2&&i<2&&over(0,6))return 2;
+ if(scene===0&&(i===0||i===2)&&over(0,12))return 1;
+ if((i===3||i===0)&&over(335,339))return 1;
+ if((i===0||i===1)&&over(2130,2141))return 2;
+ if(i===5&&over(762,774)||scene===3&&over(0,4))return 3;
+ return 0;
+}
+const problem=()=>['推論請求變慢','服務運作正常','網站無法連線','監控資料過期'][scene];
+const evidence=()=>['入口 P95 上界由 500 ms 升至 4 s，inference 記憶體達上限的 94%。','5 個微服務運行中，近期探測均成功。','入口連續探測失敗，web 容器已停止。','Runner 已 4 分鐘未回報，暫停自動處置。'][scene];
+const failed=()=>scene!==1;
+// Info: (20261225 - Luphia) FR-UI-18 操作圖示與狀態標記分開。
+function icon(name){
+ const paths={
+  shield:'M12 2l8 3v6q0 7-8 11-8-4-8-11V5zM8 11l3 3 5-6',
+  arrow:'M9 5l7 7-7 7', terminal:'M4 6l6 6-6 6M13 18h7',
+  ok:'M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M7 12l3 3 7-7',
+  fail:'M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M9 9l6 6m0-6-6 6',
+  wait:'M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M12 6v6l4 2',
+  skip:'M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M8 12h8',
+  run:'M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M10 8l6 4-6 4Z',
+  info:'M22 12a10 10 0 1 1-20 0 10 10 0 1 1 20 0M12 11v5M12 7v.5',
+  settings:'M3 7h5m4 0h9M3 17h10m4 0h4M8 4h4v6H8zM13 14h4v6h-4z',
+  pulse:'M2 12h5l3-9 4 18 3-9h5',
+  release:'M6 3v12m0 6a3 3 0 1 0 0-6 3 3 0 1 0 0 6M18 3a3 3 0 1 0 0 6 3 3 0 1 0 0-6M18 9q0 6-9 9'
+ };
+ return `<svg data-icon aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="${paths[name]}"/></svg>`
+}
+const slotTime=k=>clock(k*width())+(range===1?(k%2?':30':':00'):'');
+function interval(j){
+ const a=slotTime(24-j),b=slotTime(23-j);
+ return a+' – '+(a.slice(0,5)===b.slice(0,5)?b.slice(6):b)+' · UTC+8'
+}
+function healthHelp(){
+ return `<div data-selection aria-live="polite">${chosen?detail():''}</div>
+ <div data-tip hidden aria-hidden="true"></div>
+ <details data-fold><summary>${icon('info')}健康判定與鍵盤操作${icon('arrow')}</summary>
+ <p><b>入口</b>　確認服務可達。<br><b>微服務</b>　依容器狀態和已設定的探測判定。若未設定業務探測，功能是否成功仍待確認。</p>
+ <p>滑過或聚焦方格預覽時段，點按或 Enter 固定明細。方向鍵移動，Esc 返回分頁。</p></details>`
+}
+function health(){
+ const cpu=['—','0.42','1.32','0.21','0.18','0.05'],mem=['—','46%','94%','32%','58%','19%'];
+ if(scene!==0)mem[2]='61%';
+ const ticks=[24,18,12,6,0].map(k=>k===0?'現在':clock(k*width()).slice(range===168?0:6,range===168?5:11));
+ return `<article data-map aria-label="服務健康"><div data-row><h2>服務健康</h2>${badge(scene===1?0:scene===0?1:scene===2?2:3,['! 效能降級','✓ 全部正常','× 服務中斷','? 狀態未知'][scene])}<span data-grow></span>${seg(['1 小時','24 小時','7 天'],[1,24,168].indexOf(range),'time')}</div>
+ <div data-service="axis"><small>服務</small><small>目前</small><small data-axis>${ticks.map(t=>`<span>${t}</span>`).join('')}</small><small>CPU 核</small><small>記憶體</small></div>
+ ${names.map((n,i)=>`<div data-service><code>${n}</code><div>${badge(now(i),['✓ 正常','! 降級','× 中斷','? 未知'][now(i)])}</div><div data-track>${Array.from({length:24},(_,j)=>{
+ const s=cell(i,j),label=`${n} ${interval(j)} ${states[s]}`;
+ return `<button data-s="${s}" tabindex="${(chosen?chosen[0]===i&&chosen[1]===j:i===0&&j===23)?0:-1}" data-op="pick:${i}:${j}" aria-label="${label}" aria-pressed="${chosen?.join()===[i,j].join()}">${marks[s]}</button>`
+ }).join('')}</div><code>${now(i)>1?'—':cpu[i]}</code><code>${now(i)>1?'—':mem[i]}</code></div>`).join('')}
+ <div data-row data-line>${states.map((t,i)=>`<small><span data-key="${i}">${marks[i]}</span>${t}</small>`).join('')}<span data-grow></span><small>每格 ${range===1?'2 分 30 秒':range===24?'1 小時':'7 小時'} · 顯示最差狀態</small></div>${healthHelp()}</article>`
+}
+function detail(){
+ const [i,j]=chosen,s=cell(i,j),end=(23-j)*width(),live=end<12&&s===now(i)&&i!==3;
+ const text=s===0?'此時段未記錄異常。':s===3?'樣本不足，無法判定健康。':live?evidence():s===2?'web 中斷 11 分鐘，已恢復。':'worker 重啟 1 次，4 分鐘後恢復。';
+ return row(names[i]+'　'+states[s]+(j===23&&now(i)<2&&i>0?' · CPU '+['','0.42','1.32','0.21','0.18','0.05'][i]+' 核':''),interval(j)+'<br>'+text,btn('查看該時段','period','text')+btn('取消選取','close'),'data-note')
+}
+function overview(){
+ return health()+`<div data-split><article>${row('需要關注　'+(failed()?2:0),'',btn('全部議題 →','go:1','text'))}
+ ${failed()?row(badge(now(0),ack?'追蹤中':'線上')+'　'+problem(),evidence(),btn('診斷','go:1','primary'),'data-line')+row(badge(2,'發布')+'　新版啟動失敗','17:36 · #142 網段重疊，線上版本未切換。',btn('查紀錄','failure'),'data-line'):row('✓ 暫無待處理議題','可在事件與紀錄查看已恢復的問題。')}</article>
+ <article>${row('線上表現','最近 5 分鐘 · 入口 HTTP 標頭回應')}<div data-row data-line>${['P95 上界','5xx','探測成功'].map((t,i)=>`<div style="flex:1"><small>${t}</small><h2>${[['4 s','1.2%','10 / 10'],['500 ms','0.1%','10 / 10'],['—','—','0 / 10'],['—','—','—']][scene][i]}</h2></div>`).join('')}</div>
+ ${row('線上版本 08dea01','12/20 09:20 上線 · #141',btn('查看 #141','run:141','text'),'data-line')}</article></div>`
+}
+function issues(){
+ const scope=failed()?seg(['全部 2','線上 1','發布 1'],issueGroup,'scope'):'';
+
+ return `<article>${row('待處理議題',failed()?'依線上影響排序 · 重複訊號合併為同一件事':'所有議題已結案',scope)}
+ ${failed()?(issueGroup===2?'':row(badge(now(0),ack?'追蹤中':'優先處理')+'　'+problem(),evidence(),btn(ack?'取消追蹤':'開始追蹤','ack'),'data-line')+
+ `<div data-note><h3>${['17:48 起 · 可能有推論排隊','', '17:54 起 · 入口不可達','17:56 起 · 無新樣本'][scene]}</h3><p>${['佇列等待時間與記憶體用量同步增加，尚無 OOM 證據。先比對流量與併發，再在預備環境測試調整。','','先確認節點與依賴正常，再檢查 web 退出原因。只有核准的無狀態服務可嘗試一次重啟。','先檢查 Runner 心跳和通道，恢復取樣後再判定服務狀態。'][scene]}</p></div>
+ <div data-row>${btn('查看相關紀錄','incident')+btn(scene===0?'比較參數':'檢視修復條件',scene===0?'go:3':'fix','primary')}</div>`)+
+ (issueGroup===1?'':row(badge(2,'候選版')+'　#142 部署失敗','Docker 位址池重疊 · 不影響現行版本',btn('查看失敗步驟','run:142'),'data-line')):row('無需介入','最近一次 worker 重啟已恢復。','', 'data-line')}</article>`+(issueGroup===2?'':repair())
+}
+function repair(){
+ if(audit.includes('web 重啟演練'))return '<article role="status"><h2>重啟演練完成 · 冷卻中</h2><p>已模擬重啟 web 一次，復檢 3/3 成功。30 分鐘內禁止重試，若再次失敗則通知值班人員。原始情境保留。</p></article>';
+ return `<article>${row('自動修復', '預設僅診斷 · 示範規則，不會操作環境',badge(3,'未啟用'))}
+ ${row('僅允許 web 單次重啟','須連續 3 次探測失敗、容器停止、節點可用、無部署或遷移，且 30 分鐘內未處置。',btn('模擬判斷','fix'),'data-line')}
+ ${action==='fix'?`<div data-note role="status">${scene===2?'符合示意條件。先保存退出紀錄，重啟一次，連續 3 次探測成功才結案。逾時通知值班人員。':'未執行。'+(scene===3?'監控已過期。':'web 沒有中斷，效能告警也不會觸發重啟。')}</div>${scene===2?btn('演練重啟與復檢','restart','primary'):''}`:''}
+ ${action==='restart'?'<div data-note role="status">模擬完成 · 重啟 1 次，復檢 3/3 成功，進入冷卻。原始情境保留。</div>':''}</article>`
+}
+const error='Network caloud-env-preview failed to create network<br>invalid pool request: Pool overlaps with other one on this address space';
+const incident=()=>[ ['17:48','inference','WARN queue_wait_ms=3210 · memory_ratio=0.94<br>edge GET /search 200 · upstream=3.74s'],null,['17:54','web','container exited · code=1<br>probe failed × 3 · connection refused'],['17:56','Runner','heartbeat expired · sample unavailable'] ][scene];
+function events(){
+ let rows=[...audit.map(x=>['18:00','操作',x,'審核演練 · 未送出正式請求']),...(failed()?[[incident()[0],'服務',problem(),incident()[1]+'　'+incident()[2]],['17:36','發布','#142 · 89db1d8 啟動失敗',error]]:[]),['12:25','服務','worker 重新啟動','12:21 restart_count +1<br>12:25 worker running · recovered'],['09:20','發布','#141 · 08dea01 上線','health check passed · traffic switched'],['09:05','操作','管理者調整 web CPU','0.5 → 1 核 · 由 #141 生效'],['05:18','服務','searxng 樣本缺漏','05:06 – 05:18 · 未收到容器快照'],['12/19 06:30','服務','web 中斷後恢復','06:19 – 06:30 · upstream unavailable']];
+ if(limited&&chosen&&chosen){
+ const [i,j]=chosen,s=cell(i,j),end=(23-j)*width();
+ rows=[[interval(j),'服務',names[i]+' · '+states[s],s===0?'該時段沒有已記錄的異常':s===3?'缺少監控樣本':end<12&&i!==3&&s===now(i)?incident()[2]:s===2?rows.at(-1)[3]:rows.find(r=>r[2].startsWith('worker'))[3]]]
+ }
+ const cats=['全部','服務','發布','操作'];
+ rows=rows.filter(r=>!filter||cats[filter]===r[1]);
+ return `<article>${row('事件與紀錄',limited&&chosen?'已限定所選時段及服務':'12/19 – 12/20 · UTC+8　按時間倒序',limited&&chosen?btn('清除篩選','filter:0'):seg(cats,filter,'filter'))}
+ ${rows.map(([t,k,n,l],i)=>`<details data-line ${i===0?'open':''}><summary style="cursor:pointer"><small>${t}　${k}　</small><strong>${n}</strong></summary><div style="margin-top:12px;display:grid;gap:12px"><pre>${l}</pre>${n.startsWith('#142')?btn('查看失敗步驟','run:142'):n.startsWith('#141')?btn('查看線上版','run:141'):n===problem()?btn('檢視診斷','go:1'):''}</div></details>`).join('')||'<p>此類別尚無紀錄。</p>'}</article>`
+}
+let editing=false,advanced=false;
+function settings(){
+ const changed=draft!==8,show=scene===0||editing||changed;
+ return `<div ${show?'data-split':''}><article>
+ ${row('資源與參數','inference · 正式環境',badge(scene===0?1:scene===3?3:0,scene===0?'1 項建議':scene===3?'資料過期':'✓ 暫無調整建議'))}
+ ${show?`<div data-edit>
+ ${row('主機記憶體上限','正式環境 8 GiB',scene===0?badge(1,'峰值 94%'):'')}
+ ${scene===0?'<p>近 15 分鐘峰值 7.52 GiB。建議先在預備環境試用 10 GiB，並檢查佇列及 GPU 負載。</p>':'<p>目前沒有足夠的擴容證據，建議保留現值。</p>'}
+ <label>預備環境試驗值<select id="ca-mem">${[8,9,10,12,16].map(m=>`<option value="${m}" ${draft===m?'selected':''}>${m} GiB ${m===8?'· 現值':m===10&&scene===0?'· 建議試驗':''}</option>`).join('')}</select></label>
+ <div data-actions>${scene!==0?btn('取消','cancel'):''}<button data-btn data-op="restore" ${changed?'':'disabled'}>還原</button><button data-btn="primary" data-op="preview" ${changed?'':'disabled'}>預覽差異</button></div></div>`:
+ row('主機記憶體上限　8 GiB',scene===3?'等待恢復取樣後再評估。':'目前建議維持現值。',btn('手動調整','edit'),'data-line')}
+ <details data-fold id="ca-advanced" ${advanced?'open':''}><summary>${icon('settings')}進階設定 ${icon('arrow')}</summary>
+ <dl><dt>CPU 上限</dt><dd>2 核</dd><dt>GPU</dt><dd>1 張</dd><dt>環境變數</dt><dd>6 項 · 已遮蔽</dd></dl></details>
+ </article>${show?`<article><h2>變更檢查</h2>
+ ${phase?`<pre>inference.mem_limit<br>− 8 GiB<br>+ ${draft} GiB</pre><p>${draft>12?'超過預備節點可分配額度 12 GiB，禁止套用。':'預備節點容量足夠。重建該容器，配置增加 '+(draft-8)+' GiB。費用待核算。'}</p>${draft<=12?phase===1?btn('模擬預備環境驗證','trial','primary'):'<div data-note role="status">驗證完成 · 健康檢查通過。仍需同流量壓測及人工核准，正式設定維持 8 GiB。</div>':''}`:`<p>${changed?'預覽後核對容量、成本及重啟範圍。':'試驗值與正式環境相同。'}</p>`}
+ ${row('復原方式','保留原設定版本，必要時還原為 8 GiB 並重新驗證。','','data-line')}</article>`:''}</div>`
+}
+function stagePanel(logs){
+ const titles=['取得','建置','檢查','測試','啟動','健康確認'];
+ const durations=demo?['00:01','01:09','—','—','—','—']:(run===142)?['00:01','04:32','00:25','03:10','00:04','—']:['00:01','03:20','00:12','02:30','00:10','00:20'];
+ const state=i=>demo?(i===0?'ok':i===1?'run':'wait'):(run===142)&&i>=4?(i===4?'fail':'skip'):'ok';
+ const labels={ok:'完成',run:'進行中',wait:'等待',fail:'失敗',skip:'略過'};
+ const colors={ok:'good',run:'link',wait:'sub',fail:'bad',skip:'sub'};
+ return `<div data-release><div data-rail role="group" aria-label="發布階段">
+ ${titles.map((title,i)=>`<button data-op="step:${i}" aria-pressed="${step===i}" aria-controls="ca-output" aria-label="${title}，${labels[state(i)]}，${durations[i]}，檢視紀錄">
+ <span style="color:var(--${colors[state(i)]})">${icon(state(i))}</span><span>${title}</span><code>${durations[i]}</code>${icon(i===step?'terminal':'arrow')}</button>`).join('')}
+ </div><section id="ca-output" data-output aria-live="polite"><div data-row>${icon('terminal')}<strong data-grow>${titles[step]} · ${labels[state(step)]}</strong><code>#${demo?143:(run===142)?142:141}</code></div>
+ <pre>${logs[step]}</pre>
+ ${!demo&&(run===142)&&step===4?'<p>網段與既有網路衝突。先核對節點網段清單及可用範圍，再重新驗證。線上版無需回滾。</p>':''}
+ </section></div>`
+}
+function release(){
+ const versions=[141,...(failed()?[142]:[]),...(attempt?[143]:[])];
+ const switcher=`<div data-switch role="group" aria-label="發布紀錄">${versions.map(v=>`<button aria-pressed="${run===v}" data-op="run:${v}">${icon(v===141?'ok':v===142?'fail':'run')} #${v} ${v===141?'線上':v===142?'失敗':'驗證中'}</button>`).join('')}</div>`;
+
+ if(demo)return `<article>${switcher}${row('重新驗證 #143　'+retryCommit,'18:00 開始 · 線上維持 #141 · 通過後需核准',badge(3,'建置中'))}
+ <div data-note>${row('預估尚需 5–8 分鐘','已耗時 01:10 · 以同設定 12 次成功驗證的 P50–P90 估算')}</div>
+ ${stagePanel(['checkout '+retryCommit,'▶ 建置 web<br>#12 CACHED<br>#13 Compiling unimatrix<br>▶ Runner CPU 1.8 核 · RAM 3120 MiB<br>▶ 快取命中 9/12 · 69s',...Array(4).fill('尚未開始')])}${btn('返回 #'+retryFrom,'previous')}</article>`;
+
+ const logs=['Git checkout · main','web · BuildKit 14/18 CACHED<br>worker · reuse web image<br>inference · digest matched','static checks passed','test result: passed',(run===142)?error:'compose up · completed',(run===142)?'未進入健康確認':'3/3 passed'];
+ return `<article>${switcher}${row((run===142)?'候選版 #142　89db1d8':'線上版 #141　08dea01',(run===142)?'17:36 結束 · 共 08:12 · 正式流量仍在 #141':'09:20 上線 · 共 06:33',badge((run===142)?2:0,(run===142)?'啟動失敗':'✓ 上線成功'))}
+ ${stagePanel(logs)}</article>
+ <article><h2>發布工具</h2><div data-tools role="group" aria-label="發布工具">${['版本差異','重新驗證','回滾預檢','執行耗時'].map((t,i)=>`<button data-op="tool:${i}" aria-pressed="${tool===i}">${icon(['release','run','shield','wait'][i])}${t}</button>`).join('')}</div><div data-note aria-live="polite">${[(run===142)?'#141 → #142 · web、worker 共用的程式碼已變更。inference 建置輸入相同。未修改資料庫結構。':'#140 → #141 · web CPU 0.5 → 1 核。','完整重跑檢查與測試，保留已核對的快取。通過後仍需核准部署。',(run===142)?'#142 未接手流量，維持 #141。回滾不會還原資料庫。':'#140 有成功部署紀錄。須先核對資料庫相容性及設定差異。',(run===142)?'建置 04:32、測試 03:10。啟動失敗，無上線預估。':'建置 03:20、測試 02:30。已完成。','模擬驗證 #143 已排入，未變更正式流量。'][tool]}${tool===1?(attempt?'　目前 #143 正在驗證 '+retryCommit+'，完成後可再排程。':btn('模擬排程','retry','text')):''}</div></article>`
+}
+q('#ca-theme').onclick=()=>{document.documentElement.dataset.theme=getComputedStyle(document.documentElement).colorScheme==='dark'?'light':'dark'};
+// Info: (20261225 - Luphia) FR-UI-18 主要功能顯示各自的狀態，發布結果與線上健康分開。
+let retryFrom=142,retryCommit='89db1d8';
+function navigation(){
+ const status=attempt?'驗證中':failed()?'失敗':'成功';
+ const counts=['',failed()?'2':'','',scene===0?'1':'',status];
+ const hints=['服務健康與歷史',failed()?'2 件待處理議題':'暫無待處理議題','服務、發布與操作紀錄',scene===0?'1 項調整建議':'資源與參數','最新發布'+status];
+ return pages.map((name,i)=>{
+  const tone=i===4?(attempt?3:failed()?2:0):i===1&&scene===2?2:1;
+  const counter=counts[i]?`<span data-count="${routes[i]}" data-tone="${tone}">${i===4?`<span data-long>${status}</span><span data-short>${attempt?'…':failed()?'×':'✓'}</span>`:counts[i]}</span>`:'';
+  return `<button ${i===page?'aria-current="page"':''} title="${hints[i]}" aria-label="${name}，${hints[i]}" data-op="go:${i}"><span data-symbol>${icon(['pulse','info','wait','settings','release'][i])}</span><span data-long>${name}</span><span data-short>${['概況','待處理','紀錄','參數','發布'][i]}</span>${counter}</button>`
+ }).join('')
+}
+function render(){
+ q('#ca-stamp').textContent=scene===3?'最後回報 17:56 · 已過期':'12/20 18:00 · 8 秒前更新';
+ q('nav').innerHTML=navigation();
+ view.innerHTML=[overview,issues,events,settings,release][page]();
+ if(page===0&&chosen)preview(null);
+}
+// Info: (20261225 - Luphia) FR-UI-18 預覽僅更新標記與浮層，保留選取、焦點和紀錄位置。
+function preview(target){
+ const map=q('[data-map]');
+ if(!map)return;
+ const tip=q('[data-tip]');
+ map.querySelectorAll('[data-preview],[data-col],[data-lit]').forEach(el=>{
+  delete el.dataset.preview;delete el.dataset.col;delete el.dataset.lit;
+ });
+ const current=target||q('[data-track] [aria-pressed=true]');
+ if(current){
+  current.closest('[data-service]').dataset.lit='';
+  const col=current.dataset.op.split(':')[2];
+  map.querySelectorAll('[data-track] button:nth-child('+(Number(col)+1)+')').forEach(el=>el.dataset.col='');
+ }
+ tip.hidden=!target;
+ if(!target)return;
+ target.dataset.preview='';
+ const [,i,j]=target.dataset.op.split(':').map(Number);
+ const status=cell(i,j);
+ tip.innerHTML=`<div><strong>${names[i]}</strong><span>${marks[status]} ${states[status]}</span></div>${interval(j)}`;
+ const box=target.getBoundingClientRect(),area=map.getBoundingClientRect();
+ const center=box.left+box.width/2-area.left-map.clientLeft;
+ const left=Math.max(8,Math.min(center-tip.offsetWidth/2,map.clientWidth-tip.offsetWidth-8));
+ const below=box.top<tip.offsetHeight+12;
+ tip.toggleAttribute('data-below',below);
+ tip.style.left=left+'px';
+ tip.style.top=((below?box.bottom+9:box.top-tip.offsetHeight-9)-area.top-map.clientTop)+'px';
+ tip.style.setProperty('--arrow',(center-left)+'px');
+}
+function selectCell(target){
+ chosen=target.dataset.op.split(':').slice(1).map(Number);writeRoute(true);
+ for(const button of root.querySelectorAll('[data-track] button')){
+  button.setAttribute('aria-pressed',String(button===target));
+  button.tabIndex=button===target?0:-1;
+ }
+ q('[data-selection]').innerHTML=detail();
+ preview(target);
+}
+function clearCell(){
+ const previous=q('[data-track] [aria-pressed=true]');
+ chosen=null;writeRoute(true);
+ previous.setAttribute('aria-pressed','false');
+ q('[data-selection]').replaceChildren();
+ previous.focus({preventScroll:true});
+ preview(null);
+}
+function isCell(el){return el?.matches?.('[data-track] button')}
+root.addEventListener('pointerover',e=>{
+ if(e.pointerType!=='touch'&&isCell(e.target))preview(e.target);
+});
+root.addEventListener('pointerout',e=>{
+ if(e.pointerType!=='touch'&&isCell(e.target)&&!isCell(e.relatedTarget))preview(null);
+});
+root.addEventListener('focusin',e=>{if(isCell(e.target))preview(e.target)});
+root.addEventListener('focusout',e=>{if(isCell(e.target))preview(null)});
+root.addEventListener('pointerdown',e=>{if(!isCell(e.target))preview(null)});
+window.addEventListener('resize',()=>preview(q('[data-preview]')));
+root.addEventListener('keydown',e=>{
+ const op=e.target.closest('button')?.dataset.op;
+ if(e.target.closest('nav')&&['ArrowLeft','ArrowRight','Home','End'].includes(e.key)){
+  e.preventDefault();
+  const n=+op.split(':')[1];
+  q('nav [data-op="go:'+({ArrowLeft:(n+4)%5,ArrowRight:(n+1)%5,Home:0,End:4}[e.key])+'"]').focus();
+  return;
+ }
+ if(op?.startsWith('step:')&&['ArrowUp','ArrowDown','Home','End'].includes(e.key)){
+  e.preventDefault();
+  const idx={ArrowUp:(step+5)%6,ArrowDown:(step+1)%6,Home:0,End:5}[e.key];
+  q('[data-op="step:'+idx+'"]').click();
+  return;
+ }
+ if(e.target.closest('[data-pill],[data-switch],[data-tools]')&&['ArrowLeft','ArrowRight','Home','End'].includes(e.key)){
+  e.preventDefault();
+  const group=[...e.target.parentElement.querySelectorAll('button')],n=group.indexOf(e.target);
+  const index={ArrowLeft:(n+group.length-1)%group.length,ArrowRight:(n+1)%group.length,Home:0,End:group.length-1};
+  group[index[e.key]].focus();
+  return
+ }
+ if(!op?.startsWith('pick:'))return;
+ const [,i,j]=op.split(':').map(Number);
+ const target={ArrowLeft:[i,j-1],ArrowRight:[i,j+1],ArrowDown:[i+1,j],ArrowUp:[i-1,j],Home:[i,0],End:[i,23]}[e.key];
+ if(target){e.preventDefault();q('[data-op="pick:'+target.join(':')+'"]')?.focus()}
+ if(e.key==='Escape'){preview(null);q('nav [aria-current]').focus()}
+});
+root.addEventListener('toggle',e=>{if(e.target.id==='ca-advanced')advanced=e.target.open},true);
+root.addEventListener('change',e=>{
+ if(e.target.id==='ca-case'){editing=advanced=false;scene=e.target.selectedIndex;page=phase=filter=0;step=4;ack=false;chosen=null;action='';draft=scene===0?10:8;audit=[];attempt=limited=false;issueGroup=0;selectRun(failed()?142:141);writeRoute(true);render()}
+ if(e.target.id==='ca-mem'){draft=+e.target.value;phase=0;render();q('#ca-mem').focus()}
+});
+root.addEventListener('click',e=>{
+ const op=e.target.closest('button')?.dataset.op;if(!op)return;
+ const [cmd,a,b]=op.split(':'),i=Number(a),old=page;
+ if(cmd!=='step')action='';
+ switch(cmd){
+ case 'go':if(i===1&&!e.target.closest('nav'))issueGroup=0;page=i;break;
+ case 'scope':issueGroup=i;break;
+ case 'run':if(page===4&&run===i)return;selectRun(i);page=4;break;
+ case 'time':limited=false;range=[1,24,168][i];chosen=null;break;
+
+ case 'pick':selectCell(e.target.closest('button'));return;
+ case 'close':clearCell();return;
+ case 'period':limited=true;page=2;filter=0;break;
+ case 'failure':limited=false;page=2;filter=2;break;
+ case 'incident':limited=false;page=2;filter=1;break;
+ case 'filter':limited=false;filter=i;break;
+ case 'ack':ack=!ack;break;
+ case 'fix':action='fix';break;
+ case 'restart':action='restart';if(!audit.includes('web 重啟演練'))audit.push('web 重啟演練');break;
+ case 'edit':editing=true;break;
+ case 'cancel':editing=false;draft=8;phase=0;break;
+ case 'restore':draft=8;phase=0;break;
+ case 'preview':phase=1;break;
+ case 'trial':phase=2;audit.unshift('預備環境試驗 '+draft+' GiB');break;
+ case 'step':step=i;break;
+ case 'previous':selectRun(retryFrom);break;
+ case 'tool':tool=i;break;
+ case 'retry':retryFrom=run;retryCommit=run===141?'08dea01':'89db1d8';attempt=true;selectRun(143);audit.unshift('重跑驗證 #143');break;
+ }
+ writeRoute(old===page&&!['run','retry','previous'].includes(cmd));
+ render();
+ const el=q('[data-op="'+op+'"]')||q('[aria-current]');
+ if(old!==page||cmd==='retry'||cmd==='previous'){
+  q('[aria-current]').focus({preventScroll:true});
+  if(q('main').getBoundingClientRect().top<0)q('main').scrollIntoView({block:'start'})
+ }
+ else if(cmd==='edit'||cmd==='restore')q('#ca-mem').focus();
+ else el.focus({preventScroll:true});
+});
+function selectRun(number){
+ run=number;demo=run===143;step=demo?1:4;tool=0
+}
+function writeRoute(replace){
+ const state={scene,page,range,chosen,filter,limited,issueGroup,run,step,tool};
+ window.history[replace?'replaceState':'pushState'](state,'','#'+routes[page])
+}
+function openSection(){
+ const state=window.history.state;
+ page=Math.max(0,routes.indexOf(location.hash.slice(1)));
+ if(state?.scene===scene&&state.page===page&&(!state.limited||state.chosen)&&(state.run!==143||attempt)){
+  ({range,chosen,filter,limited,issueGroup,run,step,tool}=state);demo=run===143
+ }
+ action='';render()
+}
+window.addEventListener('popstate',openSection);
+openSection();
+writeRoute(true);
+if(globalThis.Tweak){
+ const style={density:'標準'};
+ const tweak=new Tweak({container:root,onChange:()=>root.style.setProperty('--p',style.density==='精簡'?'12px':'20px')});
+ tweak.addSelect(style,'density',{label:'資訊密度',options:['標準','精簡']});
+}
+})();
+</script>
+</body></html>

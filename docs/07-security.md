@@ -42,6 +42,7 @@
 | 網段占用（FR-CI-08） | 誤改其他節點或運作中的網路 | 僅接受連線所屬節點的快照和改配，只能重試尚未啟動的新環境，保留自檢索引。銷毀只操作原 Compose 專案，禁止全域清理與刪除占用來源。 |
 | 容器 log（`LOGS`） | 讀到其他環境或主機上的容器 log；log 中的秘密外流 | 只有控制面能開 stream；agent 驗證環境 ID 與服務名稱格式，只以 compose 專案標籤篩選該環境的容器，不接受容器 ID 或任意 docker 參數；API 只給專案擁有者與 Admin 以上；控制面不留存 log。log 內容由應用程式輸出，平臺不遮蔽，請勿在 log 印出秘密 | FR-APP-19 |
 | 專案監控（FR-OPS-39） | 跨專案數據混用 | 只由控制面指定已分配環境及 GPU，Runner 驗證 ID 並依 compose 標籤取容器。Edge 不保存路徑、標頭、IP 來源或請求內容。歷史紀錄須同時限制專案與執行 ID。 |
+| 單次復原 | 誤啟動持久服務或舊版本 | FR-OPS-40。Admin 明示授權綁定環境、擁有者和版本。僅非正常退出的無掛載對外容器，重新核對容器 ID、依賴、冷卻與環境鎖。拒絕未知狀態。 | FR-OPS-40 |
 | 匯入公開儲存庫 | 以網址夾帶帳密或非 https 協定讀取內網；git hook、symlink、LFS 在取得時執行或讀取主機資料；超大儲存庫塞滿磁碟 | 只接受 `https://` 且不可帶帳密；git 以 `protocol.allow=never`＋`protocol.https.allow=always`、`core.symlinks=false`、`core.hooksPath=/dev/null`、`GIT_LFS_SKIP_SMUDGE=1` 執行，不提示帳密；淺層取得、逾時 120 秒；checkout 後超過 1 GB 即刪除並回錯誤；每位用戶最多 20 個專案 | FR-GH-04、FR-AN-10 |
 | 服務解析 | 惡意儲存庫以 symlink 讀主機檔案、以超大或大量檔案拖垮控制面、讓解析執行程式碼 | 不跟隨 symlink、只讀根目錄內的檔案；單檔 1 MB、最多 5,000 個檔案；略過 `node_modules`、`.git`、`target`、`dist`、`.next`、`vendor`；只讀不執行；產出仍須通過 §3.6 | FR-AN-01、FR-AN-05 |
 | 用戶自有設備 | 被入侵的設備取得其他用戶的工作或內網 | 只派送擁有者的工作與秘密；通道只轉發擁有者的網域，不提供反向進平臺內網的路徑 | FR-DEV-02、FR-OPS-08 |

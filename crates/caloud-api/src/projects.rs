@@ -345,3 +345,15 @@ pub async fn release_output(State(s): State<AppState>, me: CurrentUser, Path((id
     projects::owned(&s, &me, &id).await?;
     Ok(Json(crate::service::monitor::output(&s, &id, &run).await?))
 }
+
+/// Info: (20261225 - Luphia) FR-OPS-40 由專案擁有權與管理員角色共同限定。
+pub async fn recovery(
+    State(s): State<AppState>,
+    me: CurrentUser,
+    Path(id): Path<String>,
+    Json(input): Json<crate::service::recovery::Policy>,
+) -> ApiResult<Json<Value>> {
+    me.require_admin()?;
+    let p = projects::owned(&s, &me, &id).await?;
+    Ok(Json(crate::service::recovery::set(&s, &p, &me, input).await?))
+}

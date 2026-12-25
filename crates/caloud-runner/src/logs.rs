@@ -61,6 +61,25 @@ impl EnvRunner {
         } else {
             String::new()
         };
+        let mut details = std::collections::HashMap::new();
+        if !found.is_empty() {
+            let mut inspect = vec![
+                "inspect",
+                "--format",
+                "{{.Id}} {{len .Mounts}} {{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}} {{.HostConfig.Runtime}}",
+            ];
+            inspect.extend(found.iter().map(|(id, _)| id.as_str()));
+            if let Ok(raw) = self.docker(&inspect, Duration::from_secs(4)).await {
+                for line in raw.lines() {
+                    if let [key, mounts, health, runtime] = line.split_whitespace().collect::<Vec<_>>().as_slice() {
+                        details.insert(
+                            key.to_string(),
+                            (*mounts == "0" && *runtime == sandbox::RUNTIME, health.to_string()),
+                        );
+                    }
+                }
+            }
+        }
         let mut containers = vec![];
         for (key, c) in found {
             let usage = text.lines().find_map(|l| {
@@ -68,7 +87,9 @@ impl EnvRunner {
                 (parts.next()? == key).then(|| (parts.next().and_then(percent), parts.next().and_then(percent)))
             });
             let (cpu, memory) = usage.unwrap_or_default();
-            containers.push(json!({"service":c.service,"name":c.name,"state":c.state,"restarts":c.restarts,"oom":c.oom_killed,"started":c.started_at,"cpu":cpu,"memory":memory}));
+            let entry = details.get(&key);
+            let recoverable = entry.is_some_and(|e| e.0) && c.state == "exited" && !c.oom_killed && (1..=125).contains(&c.exit_code);
+            containers.push(json!({"id":key,"health":entry.map(|v|&v.1),"recoverable":recoverable,"service":c.service,"name":c.name,"state":c.state,"restarts":c.restarts,"oom":c.oom_killed,"started":c.started_at,"cpu":cpu,"memory":memory}));
         }
         let mut cards = vec![];
         if !indexes.is_empty() {
@@ -92,5 +113,44 @@ impl EnvRunner {
             }
         }
         Ok(serde_json::to_vec(&json!({"containers":containers,"gpu":cards}))?)
+    }
+}
+
+// Info: (20261225 - Luphia) FR-OPS-40 只啟動當前環境原有容器。鎖內重新查驗，不接受名稱替代 ID。
+impl EnvRunner {
+    pub(crate) async fn recover(&self, req: &str) -> anyhow::Result<()> {
+        use std::time::Duration;
+        let parts = req.split_whitespace().collect::<Vec<_>>();
+        let [env, service, id] = parts.as_slice() else {
+            anyhow::bail!("invalid recovery")
+        };
+        anyhow::ensure!(caloud_core::agent::valid_env_id(env) && id.len() == 64 && id.bytes().all(|x| x.is_ascii_hexdigit()));
+        let lock = self.lock(env);
+        let _guard = lock.try_lock()?;
+        let found = self.active_containers(env).await?;
+        anyhow::ensure!(found.iter().filter(|(_, c)| c.service == *service).count() == 1);
+        anyhow::ensure!(found.iter().any(|(key, c)| key == id
+            && c.service == *service
+            && c.state == "exited"
+            && !c.oom_killed
+            && (1..=125).contains(&c.exit_code)));
+        anyhow::ensure!(found.iter().all(|(key, c)| key == id || c.state == "running"));
+        let raw = self
+            .docker(
+                &[
+                    "inspect",
+                    "--format",
+                    "{{.State.Status}} {{.State.OOMKilled}} {{len .Mounts}} {{.HostConfig.Runtime}} {{.State.ExitCode}}",
+                    id,
+                ],
+                Duration::from_secs(4),
+            )
+            .await?;
+        let parts = raw.split_whitespace().collect::<Vec<_>>();
+        anyhow::ensure!(
+            matches!(parts.as_slice(),["exited","false","0",runtime,n] if *runtime == sandbox::RUNTIME && n.parse::<i32>().is_ok_and(|x|(1..=125).contains(&x)))
+        );
+        self.docker(&["start", id], Duration::from_secs(12)).await?;
+        Ok(())
     }
 }

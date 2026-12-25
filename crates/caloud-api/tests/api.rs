@@ -3151,6 +3151,23 @@ async fn project_deploys_to_production_through_runner() {
     assert!(m["summary"]["p95"].is_null());
     assert_eq!(m["containers"][1]["service"], "worker", "{m}");
     assert_eq!(m["health"], "degraded");
+    // Info: (20261225 - Luphia) FR-OPS-40 實際通道、缺樣與授權邊界。
+    assert_eq!(m["history"].as_array().unwrap().len(), 24);
+    assert_eq!(m["history"][23], "degraded");
+    assert_eq!(m["matrix"][0]["cells"].as_array().unwrap().len(), 24);
+    assert_eq!(m["matrix"][0]["cells"][0]["health"], "unknown");
+    assert!(m["matrix"].as_array().unwrap().iter().any(|v| v["service"] == "worker"));
+    let policy = format!("/api/projects/{id}/recovery");
+    let body = json!({"service":"web","enabled":true,"revision":"wrong"});
+    assert_eq!(env.call("PUT", &policy, &member, Some(body.clone())).await.0, StatusCode::FORBIDDEN);
+    assert_eq!(env.call("PUT", &policy, &admin, Some(body)).await.0, StatusCode::CONFLICT);
+    assert_eq!(m["recovery"]["enabled"], false);
+    for enabled in [true, false] {
+        let body = json!({"service":m["recovery"]["service"],"enabled":enabled,"revision":m["live"]});
+        let (code, reply) = env.call("PUT", &policy, &admin, Some(body)).await;
+        assert_eq!(code, StatusCode::OK, "{reply}");
+        assert_eq!(env.call("GET", &mon, &member, None).await.1["recovery"]["enabled"], enabled);
+    }
     assert_eq!(m["summary"]["cpu"], 32.5, "{m}");
     assert_eq!(m["summary"]["memory"], 24.2);
     assert_eq!(m["containers"][0]["points"][47]["cpu"], 32.5);

@@ -80,6 +80,15 @@ async fn serve_stream(mut s: StreamHandle, blocked: &[IpAddr], envs: &crate::env
     if let Some(id) = line.strip_prefix("XFER ") {
         return envs.transfers.serve_stream(id.trim(), s).await;
     }
+    // Info: (20261225 - Luphia) FR-OPS-40 僅在既有 Runner 控制通道接受單次復原。
+    if let Some(req) = line.strip_prefix("RECOVER ") {
+        let success = matches!(
+            tokio::time::timeout(std::time::Duration::from_secs(20), envs.recover(req)).await,
+            Ok(Ok(()))
+        );
+        write_line(&mut s, if success { "OK" } else { "ERR recovery blocked" }).await?;
+        return Ok(());
+    }
     // Info: (20261220 - Luphia) FR-OPS-39 僅在既有 Runner 控制通道提供快照。
     if let Some(req) = line.strip_prefix("STATS ") {
         match envs.stats(req.trim()).await {

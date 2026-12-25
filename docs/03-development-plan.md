@@ -259,6 +259,8 @@
 | M9-19 | [專案管理互動設計稿](design/project-review.html) 與[驗收情境](design/project-review.md)，限設計審核，不接正式監控 | FR-UI-17 | ✅ 已核定 |
 | M9-20 | 專案監控、發布時間軸與即時紀錄、列表及通知（[ADR 0056](adr/0056-project-operations.md)） | FR-UI-17、FR-OPS-39 | ✅ |
 | M9-21 | [驗證產物晉升、隔離快取與發布進度](adr/0057-verified-images.md) | FR-CI-09 | ✅ |
+| M9-22 | [維運互動稿](design/service-health.html) 與[分期計畫](design/service-health.md)，限設計審核 | FR-UI-18 | ✅ 已核定 |
+| M9-23 | [服務維運與發布](adr/0058-service-health.md) | FR-UI-19、FR-OPS-40 | ✅ |
 
 ## 3. 完成定義（Definition of Done）
 

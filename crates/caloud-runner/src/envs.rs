@@ -1279,6 +1279,37 @@ mod tests {
         p.display().to_string()
     }
 
+    // Info: (20261225 - Luphia) FR-OPS-40 使用替身檢查授權對象與實際啟動命令。
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn recovery_only_starts_the_exact_stateless_container() {
+        let base = std::env::temp_dir().join(format!("caloud-recovery-{}-{}", std::process::id(), caloud_core::now()));
+        let key = "a".repeat(64);
+        let extra = format!(
+            r#"case "$*" in
+          ps*) echo {key};;
+          inspect*RestartCount*) printf '{key}\tweb\t/web\texited\t0\t1\tfalse\t-\tFalse\n';;
+          inspect*ExitCode*) echo 'exited false 0 runsc 1';;
+          inspect*) echo '{key} 0 none runsc';;
+        esac"#
+        );
+        let runner = EnvRunner::new(fake_docker(&base, &extra), base.join("state"), vec![]);
+        let env = "k2m9xq7a4tz1ab3c";
+        std::fs::create_dir_all(runner.dir.join(env)).unwrap();
+        let stats = runner.stats(&format!("{env} -")).await.unwrap();
+        let data: serde_json::Value = serde_json::from_slice(&stats).unwrap();
+        assert_eq!(data["containers"][0]["recoverable"], true, "{data}");
+        assert!(runner.recover(&format!("{env} web {}", "b".repeat(64))).await.is_err());
+        assert!(runner.recover(&format!("{env} db {key}")).await.is_err());
+        runner.recover(&format!("{env} web {key}")).await.unwrap();
+        let log = std::fs::read_to_string(base.join("docker.log")).unwrap();
+        assert_eq!(
+            log.lines().filter(|l| l.starts_with("start ")).collect::<Vec<_>>(),
+            [format!("start {key}")]
+        );
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
     // Info: (20261219 - Luphia) ADR 0018 補充：agent 啟動時清除中斷的驗證、沒有環境的建置快取與映像；保留現有環境的
     #[cfg(unix)]
     #[tokio::test]

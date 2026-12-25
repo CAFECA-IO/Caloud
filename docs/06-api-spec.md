@@ -692,6 +692,8 @@ Caloud 是 `/mcp` 的 OAuth 2.1 授權伺服器（FR-MCP-14）。`<origin>` 為 
 
 FR-OPS-39 · ADR 0056。下列唯讀操作沿用 projects::owned。專案列表與專案詳情增加 operations（正式狀態、最近探測與可用率、發布階段及估算）。
 - `GET /api/projects/{id}/monitor?hours=24`，hours 限 1、24、168，回傳 health、at、containers（各容器含 48 格 CPU 與記憶體 points）、events、points、summary 與樣本覆蓋。無資料為 null。部署紀錄增加階段時間，deployment.logs 增加行號。
+- FR-OPS-40 專案摘要增加 `history`（過去 24 小時每小時最差狀態）與 `last_incident`（最後異常樣本秒數）。監控補充 `window_start`、`window_end`、`matrix`（入口 service 為 null，及各服務的 current、24 個 cells、近期記憶體、異常時間、每個服務最近 100 次狀態轉換 transitions）、`actions`（僅動作、時間）、`recovery`。`PUT /api/projects/{id}/recovery` 接受 service、enabled、revision，設定正式對外服務授權，回傳 enabled。Runner 內部 `RECOVER <env> <service> <容器 ID>` 僅按 ADR 0058 啟動已退出容器，舊 Runner 回錯不變更。
+- POST staging 支援選填 trial（service、from_mb、memory_mb），僅限正式線上版本，重新檢查原值與額度。只修改本次 Staging 服務記憶體和調度預留，重新部署原版本可還原。
 - `GET /api/projects/{id}/deployments/{run}/logs`，回傳該專案該次部署的 id、stage、line、at 陣列，最多 500 行。
 
 平臺專案（[ADR 0010](adr/0010-platform.md)）：以公開儲存庫網址建立，背景取得並解析（[ADR 0014](adr/0014-analyzer-crate.md)），用戶在確認頁確認後才進入驗證（M6）。member+ 可建立，擁有者或 admin+ 可管理；寫入動作皆寫稽核。
@@ -708,6 +710,7 @@ FR-OPS-39 · ADR 0056。下列唯讀操作沿用 projects::owned。專案列表�
 | POST | `/api/projects/{id}/verify` | 擁有者 | FR-CI-01 |
 | GET | `/api/projects/{id}/verifications` | 擁有者 | FR-RPT-02 |
 | GET | `/api/projects/{id}/monitor` | 擁有者 | FR-OPS-39 |
+| PUT | `/api/projects/{id}/recovery` | admin+ | FR-OPS-40 |
 | GET | `/api/projects/{id}/deployments/{run}/logs` | 擁有者 | FR-OPS-39 |
 | GET | `/api/projects/{id}/deployments` | 擁有者 | FR-ENV-14 |
 | GET | `/api/projects/{id}/logs` | 擁有者 | FR-APP-19 |
@@ -994,7 +997,7 @@ FR-OPS-39 · ADR 0056。下列唯讀操作沿用 projects::owned。專案列表�
 | `POST /mcp` | MCP 端點（§5） |
 | `GET /agent/v1/connect` | Runner agent 的 WebSocket 連線（§6，[ADR 0011](adr/0011-runner-websocket.md)） |
 | `GET /agent/v1/tunnel` | Runner 通道：Edge 經此轉發到節點上的環境（§6.1） |
-| `GET /assets/{*path}` | Design System 靜態檔，只提供 `caloud-api::assets::FILES` 白名單：`ds/tokens.css`、`ds/components.css`、`ds/theme.css`、`ds/ui.js`、`ds/qrcode.js`（QR 登入，ADR 0030）、`ds/logo.svg`（品牌標誌，04 §4.1）、`ds/logo-small.svg`（小尺寸簡化標誌）、`ds/logo-512.png`（PNG 標誌，給 MCP 用戶端）、`ds/favicon.ico`；其餘回 404 |
+| `GET /assets/{*path}` | Design System 靜態檔，只提供 `caloud-api::assets::FILES` 白名單：`ds/tokens.css`、`ds/components.css`、`ds/theme.css`、`ds/ui.js`、`ds/operations.js`、`ds/qrcode.js`（QR 登入，ADR 0030）、`ds/logo.svg`（品牌標誌，04 §4.1）、`ds/logo-small.svg`（小尺寸簡化標誌）、`ds/logo-512.png`（PNG 標誌，給 MCP 用戶端）、`ds/favicon.ico`；其餘回 404 |
 | `GET /favicon.ico` | 同 `ds/favicon.ico`（瀏覽器與 MCP 用戶端以網域圖示顯示 Caloud 標誌） |
 | 代理 `:80` `/.well-known/acme-challenge/{token}` | ACME HTTP-01 回應（M2） |
 | 代理 `:80` `/.well-known/caloud-ip` | 回應訪客連到的 IP（經轉接容器進來時；否則 `unknown`），供後台檢查固定 IP（FR-OPS-16，ADR 0040） |

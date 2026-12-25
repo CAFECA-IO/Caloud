@@ -886,6 +886,7 @@ async fn call(s: &AppState, me: &CurrentUser, name: &str, a: Args<'_>) -> CallRe
         }
         "deploy_staging" => {
             let input = service::staging::StagingInput {
+                trial: None,
                 commit: a.str("commit")?.to_string(),
                 force: false,
                 confirm_migration: false,

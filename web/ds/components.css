@@ -755,9 +755,7 @@ a.c-stat:hover, button.c-stat:hover { border-color: var(--color-border-strong); 
 .c-ops-stream [data-level=warn] { color: var(--color-term-warning); }
 .c-ops-stream [data-level=error] { color: var(--color-term-error); background: var(--color-term-error-bg); }
 .c-ops-stream footer { color: var(--color-text-muted); }
-@media (min-width: 769px) {
-  body:has(#pj-nav) #pj-tabs { display: none; }
-}
+
 @media (max-width: 1150px) {
   .c-ops-grid, #op-launch { grid-template-columns: minmax(0,1fr); }
 }
@@ -783,3 +781,64 @@ a.c-stat:hover, button.c-stat:hover { border-color: var(--color-border-strong); 
   #op-launch .c-card__body { gap: var(--space-2); padding: var(--space-3); }
   .c-ops-rail button { padding-block: var(--space-2); }
 }
+
+/* Info: (20261225 - Luphia) FR-UI-19 專案導覽與可鍵盤選取的服務歷史 */
+.c-project-menu { display:flex; gap:var(--space-5); background:var(--color-bg); border-bottom:var(--border); position:sticky; top:0; z-index:5; }
+.c-project-menu a { display:flex; align-items:center; gap:var(--space-2); text-decoration:none; color:var(--color-text-muted); padding-block:var(--space-3); border-bottom:2px solid transparent; }
+.c-project-menu a:hover, .c-project-menu [aria-current], .c-release-tools [aria-current] { color:var(--color-accent); border-color:currentColor; font-weight:var(--weight-medium); }
+.c-project-menu [data-short] { display:none; }
+.c-ops { container-type:inline-size; overflow-wrap:anywhere; }
+.c-ops summary { cursor:pointer; color:var(--color-text-muted); padding-block:var(--space-2); }
+.c-ops .c-segmented { flex-wrap:wrap; width:fit-content; max-width:100%; }
+.c-ops .c-card__header { flex-wrap:wrap; }
+.c-ops-rail button[aria-pressed=true] { box-shadow:inset 3px 0 var(--color-accent); }
+.c-release-tools [aria-current] { background:var(--color-accent-subtle); }
+.c-release-tools .c-segmented { display:grid; width:100%; grid-template-columns:repeat(4,1fr); }
+.c-release-tools .c-segmented__item { min-height:var(--space-10); }
+.c-period-log { white-space:pre-wrap; max-height:50vh; overflow:auto; padding:var(--space-3); margin:0; background:var(--color-surface-sunken); }
+.c-service-map { position:relative; font-size:var(--text-sm); }
+.c-service-map [data-service] { display:grid; grid-template-columns: minmax(8em,1fr) 6em 5fr 5em 5em; gap:var(--space-2); align-items:center; padding-block:var(--space-2); }
+.c-service-map [data-service]>:nth-last-child(-n+2) { text-align:right; }
+.c-service-map [data-lit] { background:var(--color-accent-subtle); color:var(--color-accent); font-weight:var(--weight-medium); }
+.c-service-map [data-track] { display:grid; grid-template-columns:repeat(24,minmax(0,1fr)); gap:3px; }
+.c-service-map [data-axis], .c-service-map [data-tip]>div { display:flex; justify-content:space-between; gap:var(--space-2); }
+.c-service-map [data-slot] { border:none; border-radius:3px; height:var(--space-6); cursor:pointer; padding:0; font:bold var(--text-xs) var(--font-mono); color:var(--color-surface); background:color-mix(in srgb,var(--color-success) 65%,var(--color-surface)); }
+.c-service-map [data-s=down] { background:var(--color-danger); }
+.c-service-map [data-s=degraded] { background:var(--color-warning); }
+.c-service-map [data-s=unknown] { background:repeating-linear-gradient(135deg,var(--color-border) 0 3px,var(--color-bg) 3px 6px); color:var(--color-text-muted); }
+.c-service-map [data-col] { box-shadow:0 0 0 1px var(--color-accent); }
+.c-service-map [data-slot]:is([aria-pressed=true],[data-preview],:focus-visible) { position:relative; outline:2px solid var(--color-accent); outline-offset:1px; box-shadow:0 0 0 1px var(--color-surface); }
+.c-service-map [data-tip] { position:absolute; z-index:2; pointer-events:none; max-width:98%; background:var(--color-text); color:var(--color-surface); border-radius:var(--radius-control); padding:var(--space-2) var(--space-3); box-shadow:var(--shadow-card); }
+.c-service-map [data-tip]::after { content:""; position:absolute; left:var(--arrow); top:100%; border:6px solid transparent; border-top-color:var(--color-text); transform:translateX(-50%); }
+.c-service-map [data-tip][data-below]::after { top:auto; bottom:100%; border-color:transparent transparent var(--color-text); }
+.c-service-map .l-row { margin-top:var(--space-3); }
+.c-service-map [data-selection] .l-row { background:var(--color-accent-subtle); padding:var(--space-3); border-radius:var(--radius-control); }
+@container (max-width:850px) {
+ .c-service-map [data-service] { grid-template-columns:minmax(7em,1fr) 6em 4fr; }
+ .c-service-map [data-service]>:nth-last-child(-n+2) { display:none; }
+}
+@container (max-width:590px) {
+ .c-service-map [data-service] { grid-template-columns:1fr auto; }
+ .c-service-map [data-track], .c-service-map [data-axis] { grid-column:1/-1; gap:2px; }
+ .c-service-map [data-service=axis]>:nth-child(-n+2) { display:none; }
+ .c-service-map [data-slot] { border-radius:2px; font-size:var(--text-xs); }
+ .c-release-tools .c-segmented { grid-template-columns:repeat(2,1fr); }
+ .c-ops .c-segmented__item { padding-inline:var(--space-2); font-size:var(--text-xs); }
+}
+@media(max-width:1100px) {
+ #pj-tabs.c-project-menu { justify-content:space-between; gap:var(--space-1); }
+ .c-project-menu [data-long] { display:none; }
+ .c-project-menu [data-short] { display:inline; }
+}
+@media(max-width:600px) {
+ .c-project-menu a { flex-direction:column; gap:var(--space-1); position:relative; flex:1; font-size:var(--text-xs); }
+ .c-project-menu .c-badge { position:absolute; top:var(--space-1); left:60%; padding-inline:var(--space-1); font-size:var(--text-xs); }
+}
+
+.c-service-map [data-service][hidden] { display:none; }
+.c-ops-grid > #op-issues > .c-card { height:auto; margin-bottom:var(--space-2); }
+.c-mini-history { display:grid; grid-template-columns:repeat(24,1fr); gap:1px; width:9rem; margin-block:var(--space-1); }
+.c-mini-history span { height:var(--space-3); background:var(--color-border-strong); font-size:9px; text-align:center; line-height:1; color:var(--color-surface); }
+.c-mini-history [data-s=healthy] { background:var(--color-success); }
+.c-mini-history [data-s=down] { background:var(--color-danger); }
+.c-mini-history [data-s=degraded] { background:var(--color-warning); }

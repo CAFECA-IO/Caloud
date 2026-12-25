@@ -16,6 +16,8 @@ use std::time::Duration;
 /// Info: (20261219 - Luphia) `POST /api/projects/{id}/staging` 的內容
 #[derive(Debug, Default, serde::Deserialize)]
 pub struct StagingInput {
+    #[serde(default)]
+    pub trial: Option<Trial>,
     pub commit: String,
     /// Info: (20261219 - Luphia) admin+：部署未通過驗證的版本（使用目前確認的設定）
     #[serde(default)]
@@ -23,6 +25,31 @@ pub struct StagingInput {
     /// Info: (20261219 - Luphia) 原節點放不下、需要遷移時的確認（FR-ENV-24，ADR 0053）
     #[serde(default)]
     pub confirm_migration: bool,
+}
+
+// Info: (20261225 - Luphia) FR-OPS-40 重算整份 compose 的配額與預留量，只在此次 staging 使用。
+#[derive(Debug, serde::Deserialize)]
+pub struct Trial {
+    pub service: String,
+    pub from_mb: u64,
+    pub memory_mb: u64,
+}
+
+fn trial_compose(compose: &str, trial: &Trial) -> ApiResult<String> {
+    if !(64..=131072).contains(&trial.memory_mb) {
+        return Err(ApiError::BadRequest("記憶體範圍為 64 至 131072 MiB".into()));
+    }
+    let mut doc: serde_yaml::Value = serde_yaml::from_str(compose).map_err(|e| ApiError::Conflict(e.to_string()))?;
+    let svc = doc["services"]
+        .get_mut(trial.service.as_str())
+        .filter(|s| s.is_mapping())
+        .ok_or_else(|| ApiError::Conflict("找不到服務".into()))?;
+    let value = serde_yaml::Value::String(format!("{}m", trial.memory_mb));
+    if svc["deploy"]["resources"]["limits"].get("memory").is_some() {
+        svc["deploy"]["resources"]["limits"]["memory"] = value.clone();
+    }
+    svc["mem_limit"] = value;
+    serde_yaml::to_string(&doc).map_err(|e| ApiError::Conflict(e.to_string()))
 }
 
 pub(crate) async fn staging(s: &AppState, project: &str) -> ApiResult<Option<Environment>> {
@@ -36,13 +63,35 @@ pub async fn deploy(s: &AppState, me: &CurrentUser, id: &str, input: StagingInpu
     if commit.len() != 40 || !commit.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err(ApiError::BadRequest("commit 需為 40 碼的 sha。".into()));
     }
-    let row = if input.force {
+    let mut row = if input.force {
         me.require_admin()?;
         confirmed(s, &p).await?
     } else {
         analysis_for_commit(s, &p.id, &commit).await?.0
     };
     let mut t = target_for(&p, &row, commit.clone(), false)?;
+    let mut change = String::new();
+    if let Some(trial) = input.trial {
+        let live = deploy::production(s, id).await?.ok_or(ApiError::NotFound)?;
+        if input.force
+            || live.status != "running"
+            || in_progress(&live)
+            || live.running_commit.as_ref() != Some(&commit)
+            || !t.limits.iter().any(|l| l.service == trial.service && l.memory_mb == trial.from_mb)
+        {
+            return Err(ApiError::Conflict("版本或設定已變更，請重新載入。".into()));
+        }
+        row.compose = Some(trial_compose(&t.compose, &trial)?);
+        t = target_for(&p, &row, commit.clone(), false)?;
+        if !t
+            .limits
+            .iter()
+            .any(|l| l.service == trial.service && l.memory_mb == trial.memory_mb)
+        {
+            return Err(ApiError::Conflict("無法套用試驗記憶體。".into()));
+        }
+        change = format!(" trial={} {}->{}MiB", trial.service, trial.from_mb, trial.memory_mb);
+    }
     t.confirm_migration = input.confirm_migration;
     let env = deploy::start_target_kind(
         s,
@@ -53,7 +102,12 @@ pub async fn deploy(s: &AppState, me: &CurrentUser, id: &str, input: StagingInpu
         EnvKind::Staging,
     )
     .await?;
-    let detail = format!("{} {}{}", env.hostname, &commit[..12], if input.force { " forced" } else { "" });
+    let detail = format!(
+        "{} {}{}{change}",
+        env.hostname,
+        &commit[..12],
+        if input.force { " forced" } else { "" }
+    );
     audit(
         &s.db,
         Some(&me.0.account),
@@ -224,4 +278,27 @@ pub fn spawn(s: AppState) {
             }
         }
     });
+}
+
+#[cfg(test)]
+mod trial_tests {
+    use super::*;
+    // Info: (20261225 - Luphia) FR-OPS-40 同步兩種宣告並保留其他服務。
+    #[test]
+    fn memory_change_is_local() {
+        let trial = Trial {
+            service: "web".into(),
+            from_mb: 128,
+            memory_mb: 256,
+        };
+        let out = trial_compose(
+            "services:\n  web: {image: x, deploy: {resources: {limits: {memory: 128m}}}}\n  worker: {image: x, mem_limit: 64m}",
+            &trial,
+        )
+        .unwrap();
+        let v: serde_yaml::Value = serde_yaml::from_str(&out).unwrap();
+        assert_eq!(v["services"]["web"]["deploy"]["resources"]["limits"]["memory"], "256m");
+        assert_eq!(v["services"]["worker"]["mem_limit"], "64m");
+        assert!(trial_compose(&out, &Trial { memory_mb: 0, ..trial }).is_err());
+    }
 }
