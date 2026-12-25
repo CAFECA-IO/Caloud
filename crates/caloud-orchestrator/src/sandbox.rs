@@ -207,7 +207,7 @@ pub fn parse_memory_mb(v: &Value) -> Option<u64> {
         }
         _ => return None,
     };
-    (bytes.is_finite() && bytes >= 0.0).then(|| (bytes / (1024.0 * 1024.0)) as u64)
+    (bytes.is_finite() && bytes >= 0.0).then_some((bytes / (1024.0 * 1024.0)) as u64)
 }
 
 fn parse_cpus(v: &Value) -> Option<f64> {

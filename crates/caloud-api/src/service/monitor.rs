@@ -179,9 +179,9 @@ impl Bucket {
     }
     fn value(&self) -> Value {
         let requests = self.http.total();
-        let [cpu, memory, gpu] = self.usage.map(|(sum, n)| (n > 0).then(|| sum / n as f64));
-        json!({"samples":self.n,"availability":(self.n>0).then(||100.*self.ok as f64/self.n as f64),
- "requests":requests,"p95":self.http.p95(),"error_rate":(requests>0).then(||100.*self.http.errors as f64/requests as f64),"cpu":cpu,"memory":memory,"gpu":gpu})
+        let [cpu, memory, gpu] = self.usage.map(|(sum, n)| if n > 0 { Some(sum / n as f64) } else { None });
+        json!({"samples":self.n,"availability":if self.n>0 {Some(100.*self.ok as f64/self.n as f64)} else {None},
+ "requests":requests,"p95":self.http.p95(),"error_rate":if requests>0 {Some(100.*self.http.errors as f64/requests as f64)} else {None},"cpu":cpu,"memory":memory,"gpu":gpu})
     }
 }
 fn average(iter: impl Iterator<Item = f64>) -> Option<f64> {
@@ -345,7 +345,11 @@ pub async fn snapshot(s: &AppState, p: &Project) -> ApiResult<Value> {
             _ => "unknown",
         };
     }
-    let availability = (total > 0).then(|| 100. * passed as f64 / total as f64);
+    let availability = if total > 0 {
+        Some(100. * passed as f64 / total as f64)
+    } else {
+        None
+    };
     Ok(
         json!({"at":at,"health":health,"live":env.as_ref().and_then(|e|e.running_commit.as_ref()),"availability":availability,"history":history,"last_incident":last_incident,"release":progress(s,p,sub).await?}),
     )

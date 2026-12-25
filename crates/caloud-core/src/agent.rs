@@ -421,7 +421,7 @@ pub struct ContainerLogs {
 /// Info: (20261219 - Luphia) docker 的 RFC 3339 時間（`--timestamps`、`StartedAt`）→ Unix 毫秒
 pub fn docker_time_ms(s: &str) -> Option<i64> {
     let t = time::OffsetDateTime::parse(s, &time::format_description::well_known::Rfc3339).ok()?;
-    (t.year() > 1970).then(|| (t.unix_timestamp_nanos() / 1_000_000) as i64)
+    (t.year() > 1970).then_some((t.unix_timestamp_nanos() / 1_000_000) as i64)
 }
 
 /// Info: (20261219 - Luphia) 環境 ID：小寫英數，6–32 字元（也作為目錄名稱）
