@@ -387,3 +387,7 @@ Runner 主機以 `scripts/runner-setup.sh install` 準備：安裝 gVisor、在 
 | [0020](adr/0020-verification.md) | 驗證流程：agent 執行十個階段並逐步回報、gVisor 測試與掃描沙箱、問題分級與指紋、與前次比較、驗證通過才部署 |
 | [0021](adr/0021-checks-quota-release.md) | GitHub Checks 與 PR 留言、建置資源與建置分鐘、發布前任務（驗證與部署） |
 | [0019](adr/0019-project-vars.md) | 秘密變數：依環境加密保存、只寫不讀；部署時以行程環境變數注入建置的服務；平臺產生資料庫密碼 |
+
+### FR-CI-10 首次部署與驗證
+
+沿用 Analysis JSON。新增 verify_revision，舊資料預設為 0，重新解析升至 1。驗證指紋納入版本及完整 VerifyPlan。

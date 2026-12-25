@@ -2681,7 +2681,7 @@ async fn project_import_analysis_and_confirmation() {
     let (st, _) = env.call("POST", &format!("/api/projects/{id}/analysis"), &member, None).await;
     assert_eq!(st, StatusCode::ACCEPTED);
     let v = wait_project(&env, &member, &id).await;
-    assert_eq!(v["project"]["status"], "confirmed", "已有確認版本");
+    assert_eq!(v["project"]["status"], "needs_review", "保留舊版，最新解析仍需確認");
     assert_eq!(v["confirmed"]["id"], first_confirmed.as_str());
     assert_ne!(v["analysis"]["id"], first_confirmed.as_str());
     assert_eq!(v["analysis"]["result"]["needs_confirmation"], true);
@@ -3984,6 +3984,9 @@ esac"#,
     assert_eq!(wait_verification(&env, &member, bid).await["verification"]["status"], "canceled");
     let (st, _) = env.call("POST", &format!("/api/verifications/{bid}/cancel"), &member, None).await;
     assert_eq!(st, StatusCode::CONFLICT);
+    // Info: (20261226 - Luphia) FR-CI-10 最新驗證取消，不沿用先前的通過紀錄。
+    let (_, v) = env.call("GET", &format!("/api/projects/{id}"), &member, None).await;
+    assert_eq!(v["verification"]["verified"], false);
     std::fs::remove_file(env.dir.join("docker.slow")).unwrap();
     // Info: (20261219 - Luphia) 取消的環境由 agent 清除
     for _ in 0..200 {
@@ -4254,6 +4257,18 @@ async fn settings_carry_over_rollback_vars_and_volume() {
     assert!(g["verification"].is_object(), "{g}");
     wait_verification(&env, &member, g["verification"]["id"].as_str().unwrap()).await;
 
+    // Info: (20261226 - Luphia) FR-CI-10 僅調整驗證檔也要重新確認，禁止以舊設定啟動。
+    std::fs::create_dir_all(env.dir.join("gitrepo/.caloud")).unwrap();
+    std::fs::write(env.dir.join("gitrepo/.caloud/verify.yml"), "test: {image: node, command: jest}").unwrap();
+    env.call("POST", &format!("/api/projects/{id}/analysis"), &member, None).await;
+    let changed = wait_project(&env, &member, &id).await;
+    assert_eq!(changed["project"]["status"], "needs_review");
+    assert_eq!(changed["verification"]["verified"], false);
+    assert_eq!(env.call("POST", &deploy, &member, None).await.0, StatusCode::CONFLICT);
+    assert_eq!(
+        env.call("POST", &format!("/api/projects/{id}/verify"), &member, None).await.0,
+        StatusCode::CONFLICT
+    );
     // Info: (20261219 - Luphia) 5. 設定改變的推送：不沿用確認，列出差異
     head(c3);
     put_repo(vec![

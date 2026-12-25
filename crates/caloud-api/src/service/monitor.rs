@@ -211,6 +211,7 @@ fn eta(mut values: Vec<i64>, start: i64, at: i64) -> Value {
 }
 #[derive(sqlx::FromRow)]
 struct Active {
+    test: Option<String>,
     id: String,
     status: String,
     stage: Option<String>,
@@ -224,7 +225,7 @@ async fn progress(s: &AppState, p: &Project, env: &str) -> ApiResult<Value> {
     let dep: Option<Active> = sqlx::query_as(
         "SELECT id,status,CASE WHEN status='in_progress' THEN
             (SELECT stage FROM environments WHERE subdomain=deployments.env)
-            ELSE stage END stage,commit_sha,created_at started,1 deploy_after,strategy settings,phase_times times
+            ELSE stage END stage,commit_sha,created_at started,1 deploy_after,strategy settings,phase_times times,NULL test
          FROM deployments WHERE project=? AND env=? ORDER BY created_at DESC,rowid DESC LIMIT 1",
     )
     .bind(&p.id)
@@ -233,7 +234,7 @@ async fn progress(s: &AppState, p: &Project, env: &str) -> ApiResult<Value> {
     .await?;
     let run: Option<Active> = sqlx::query_as(
         "SELECT id,status,COALESCE(stage,(SELECT key FROM json_each(verifications.stages) WHERE value='failed' LIMIT 1)) stage,
-            commit_sha,COALESCE(started_at,created_at) started,deploy_after,settings,stage_times times
+            commit_sha,COALESCE(started_at,created_at) started,deploy_after,settings,stage_times times,json_extract(stages,'$.test') test
          FROM verifications WHERE project=? AND trigger!='pr' ORDER BY created_at DESC,rowid DESC LIMIT 1",
     )
     .bind(&p.id)
@@ -249,7 +250,7 @@ async fn progress(s: &AppState, p: &Project, env: &str) -> ApiResult<Value> {
     let Some(a) = (if deploying { dep.as_ref() } else { run.as_ref() }) else {
         return Ok(Value::Null);
     };
-    let mut result = json!({"id":a.id,"status":a.status,"stage":a.stage,"commit":a.commit_sha,"started":a.started,"deploy":deploying,"auto":a.deploy_after});
+    let mut result = json!({"id":a.id,"status":a.status,"stage":a.stage,"commit":a.commit_sha,"started":a.started,"deploy":deploying,"auto":a.deploy_after,"test":a.test});
     if !deploying && matches!(a.status.as_str(), "failed" | "error" | "queued" | "running") {
         let issue: Option<(String, String, String, i64, i64, i64)> = sqlx::query_as(
             "WITH failures AS (

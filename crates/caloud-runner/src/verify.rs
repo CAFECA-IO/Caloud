@@ -458,7 +458,7 @@ impl EnvRunner {
             if let Some(lint) = &spec.lint {
                 match self.sandbox(spec, "lint", lint, &repo, "static", tx).await {
                     Ok(()) => log.line("lint 通過"),
-                    Err(e) => rep.simple("medium", "static", "lint/failed", "lint 未通過", e),
+                    Err(e) => rep.simple("high", "static", "lint/failed", "lint 未通過", e),
                 }
             }
             rep.finish("static");
@@ -581,6 +581,16 @@ impl EnvRunner {
                             format!("服務 `{}` 沒有回應 HTTP", env.public_service),
                         ),
                         Some(c) if c >= 500 => rep.simple("high", "smoke", "smoke/5xx", format!("`{p}` 回應 {c}"), String::new()),
+                        Some(c @ 300..=399) => {
+                            log.line(&format!("GET {p} → {c}"));
+                            rep.simple(
+                                "low",
+                                "smoke",
+                                "smoke/redirect",
+                                format!("入口 {p} 回應 {c}"),
+                                "僅驗證入口回應，未檢查轉址後的功能。",
+                            );
+                        }
                         Some(c) => log.line(&format!("GET {p} → {c}")),
                     }
                 }

@@ -79,11 +79,17 @@ pub(crate) struct Target {
 }
 
 /// Info: (20261219 - Luphia) 設定指紋（ADR 0024）：有效 compose（編輯過的優先）、compose 目錄、對外服務。
-/// Info: (20261219 - Luphia) 部署與驗證只依這三項建置與啟動；指紋相同即同一份設定。
+/// Info: (20261226 - Luphia) FR-CI-10 設定指紋包含驗證版本與完整計畫。
 pub(crate) fn settings_key(a: &AnalysisRow) -> Option<String> {
     let r: Analysis = serde_json::from_str(&a.result).ok()?;
     let compose = a.compose.clone().or(r.compose)?;
-    let raw = format!("{compose}\0{}\0{}", r.compose_dir, a.public_service.as_deref().unwrap_or_default());
+    let plan = serde_json::to_string(&r.verify).ok()?;
+    let raw = format!(
+        "{compose}\0{}\0{}\0{}\0{plan}",
+        r.compose_dir,
+        a.public_service.as_deref().unwrap_or_default(),
+        r.verify_revision
+    );
     Some(hex::encode(
         &ring::digest::digest(&ring::digest::SHA256, raw.as_bytes()).as_ref()[..16],
     ))
@@ -110,24 +116,26 @@ pub(crate) async fn confirmed(s: &AppState, p: &Project) -> ApiResult<AnalysisRo
     analysis(s, cid).await?.ok_or_else(|| conflict("請先確認解析結果再部署。"))
 }
 
-/// Info: (20261219 - Luphia) 最新解析產生的設定與確認時相同（compose 與 compose 目錄）
-fn same_generated(a: &Analysis, b: &Analysis) -> bool {
-    a.compose.is_some() && a.compose == b.compose && a.compose_dir == b.compose_dir
+// Info: (20261226 - Luphia) FR-CI-10 舊解析或錯誤的明示設定不可開啟新驗證。
+pub(crate) fn check_plan(a: &Analysis) -> ApiResult<()> {
+    if a.verify_revision != 1 {
+        return Err(conflict("驗證規則已更新，請重新解析儲存庫。"));
+    }
+    if let Some(f) = a
+        .findings
+        .iter()
+        .find(|f| f.key == "verify_file" && f.confidence == caloud_analyzer::Confidence::Low)
+    {
+        return Err(conflict(f.message.clone()));
+    }
+    Ok(())
 }
 
 pub(crate) async fn target(s: &AppState, p: &Project) -> ApiResult<Target> {
     let c = confirmed(s, p).await?;
-    let ca = parse(&c)?;
-    let (commit, pending_changes) = match latest(s, &p.id).await? {
-        Some(l) if l.id != c.id => {
-            if same_generated(&parse(&l)?, &ca) && !l.commit_sha.is_empty() {
-                (l.commit_sha, false)
-            } else {
-                (c.commit_sha.clone(), true)
-            }
-        }
-        _ => (c.commit_sha.clone(), false),
-    };
+    check_plan(&parse(&c)?)?;
+    let pending_changes = p.status != "confirmed" || latest(s, &p.id).await?.is_some_and(|l| l.id != c.id);
+    let commit = c.commit_sha.clone();
     target_for(p, &c, commit, pending_changes)
 }
 
@@ -156,6 +164,9 @@ pub(crate) fn target_for(p: &Project, c: &AnalysisRow, commit: String, pending_c
     let public_service = c.public_service.clone().ok_or_else(|| conflict("請先選擇對外服務並確認。"))?;
     let depth = ca.compose_dir.split('/').filter(|x| !x.is_empty()).count();
     let v = validate_with(&compose, Policy::platform(depth)).map_err(|e| conflict(e.to_string()))?;
+    if ca.verify.release.iter().any(|task| !v.services.contains(&task.service)) {
+        return Err(conflict("發布前任務指定的服務不存在，請檢查 compose。"));
+    }
     let public_port = ca
         .services
         .iter()
@@ -344,17 +355,19 @@ pub struct DeployInput {
 /// Info: (20261219 - Luphia) 指定版本使用的設定（ADR 0024）：最近一次通過驗證所用的解析；沒有時用曾成功部署時的解析。
 /// Info: (20261219 - Luphia) 回傳（解析、是否為回到舊版）
 pub(crate) async fn analysis_for_commit(s: &AppState, project: &str, commit: &str) -> ApiResult<(AnalysisRow, bool)> {
-    let verified: Option<String> = sqlx::query_scalar(
-        "SELECT analysis FROM verifications WHERE project = ? AND commit_sha = ? AND status = 'passed' AND trigger != 'pr' \
+    let verified: Option<(String, Option<String>, String)> = sqlx::query_as(
+        "SELECT analysis, settings, status FROM verifications WHERE project = ? AND commit_sha = ? AND trigger != 'pr' \
          ORDER BY created_at DESC, rowid DESC LIMIT 1",
     )
     .bind(project)
     .bind(commit)
     .fetch_optional(&s.db)
     .await?;
-    if let Some(a) = verified {
+    if let Some((a, Some(key), status)) = verified {
         if let Some(row) = analysis(s, &a).await? {
-            return Ok((row, false));
+            if status == "passed" && settings_key(&row).as_ref() == Some(&key) && check_plan(&parse(&row)?).is_ok() {
+                return Ok((row, false));
+            }
         }
     }
     let deployed: Option<String> = sqlx::query_scalar(
@@ -405,10 +418,13 @@ pub async fn deploy(s: &AppState, me: &CurrentUser, id: &str, input: DeployInput
         .await;
         return Ok(deployment(s, &p).await?.unwrap_or(Value::Null));
     }
+    let mut t = target(s, &p).await?;
+    if t.pending_changes {
+        return Err(conflict("請先確認最新解析設定。"));
+    }
     if input.force {
         me.require_admin()?;
     } else {
-        let t = target(s, &p).await?;
         if !super::verify::passed(s, &p.id, &t.commit, &t.settings).await? {
             let v = super::verify::start(
                 s,
@@ -424,7 +440,6 @@ pub async fn deploy(s: &AppState, me: &CurrentUser, id: &str, input: DeployInput
             return Ok(json!({ "verification": v }));
         }
     }
-    let mut t = target(s, &p).await?;
     t.confirm_migration = input.confirm_migration;
     let env = start_target(s, &p, t, if input.force { "forced" } else { "manual" }, Some(&me.0.account)).await?;
     let detail = format!(
@@ -447,8 +462,10 @@ pub async fn deploy(s: &AppState, me: &CurrentUser, id: &str, input: DeployInput
 /// Info: (20261219 - Luphia) 驗證通過後部署（`deploy_after`，ADR 0020）：部署通過驗證的那個 commit；`by` 為觸發驗證的人
 pub(crate) async fn deploy_verified(s: &AppState, p: &Project, commit: &str, via: &str, by: Option<&str>) -> ApiResult<()> {
     let trigger = if via == "github" { "push" } else { "manual" };
-    let c = confirmed(s, p).await?;
-    let t = target_for(p, &c, commit.to_string(), false)?;
+    let t = target(s, p).await?;
+    if t.pending_changes || t.commit != commit || !super::verify::passed(s, &p.id, commit, &t.settings).await? {
+        return Err(conflict("目標或驗證狀態已變更，請重新驗證。"));
+    }
     let env = start_target(s, p, t, trigger, by).await?;
     audit(
         &s.db,
@@ -478,7 +495,7 @@ pub(crate) async fn verify_after_push(s: &AppState, project: &str) {
         return;
     }
     // Info: (20261219 - Luphia) ADR 0026：暫停中只驗證，不自動部署
-    let deployed = matches!(production(s, project).await, Ok(Some(e)) if !paused(&e));
+    let deployed = matches!(production(s, project).await, Ok(Some(e)) if e.running_commit.is_some() && !paused(&e));
     let unchanged = matches!(target(s, &p).await, Ok(t) if !t.pending_changes);
     if let Err(e) = super::verify::start(s, &p, "push", deployed && unchanged, false, None, "via=github", None).await {
         tracing::warn!(%project, error = %e, "verification after push skipped");

@@ -325,3 +325,7 @@
 | `CurrentUser` | `caloud-api::auth` | 取得登入者與來源（`via`） | 需要登入的 handler 以參數取得；`require_deploy()`／`require_admin()`／`can_manage(owner)` 做權限檢查；稽核使用 `audit_detail()` 附上來源 |
 | `spawn_deploy(state, app, compose)` | `caloud-api::apps` | 背景部署並更新狀態與路由 | 觸發部署的唯一方式 |
 | `service::fail_interrupted_deploys(db)` | `caloud-api::service` | 把留在 `deploying` 的 App 改為 `failed`（FR-APP-09） | 只在啟動時、載入路由之前呼叫一次；執行中呼叫會誤判進行中的部署 |
+
+### FR-CI-10 首次部署與驗證
+
+專案概況、分頁計數及待處理共用 ServiceOps.findings，復用既有卡片與操作按鈕。

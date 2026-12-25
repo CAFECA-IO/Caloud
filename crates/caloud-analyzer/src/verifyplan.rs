@@ -17,6 +17,7 @@ pub struct VerifyCmd {
 
 /// Info: (20261219 - Luphia) 發布前任務（FR-ENV-08，ADR 0021）
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ReleaseTask {
     pub service: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -42,6 +43,7 @@ pub struct VerifyPlan {
 
 /// Info: (20261219 - Luphia) `.caloud/verify.yml` 的格式；`lint` 的 image、setup 省略時沿用 `test`
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct FileCmd {
     image: Option<String>,
     setup: Option<String>,
@@ -49,6 +51,7 @@ struct FileCmd {
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct VerifyFile {
     release: Option<Vec<ReleaseTask>>,
     test: Option<FileCmd>,
@@ -143,43 +146,50 @@ fn detect(fs: &RepoFs) -> VerifyPlan {
     plan
 }
 
-/// Info: (20261219 - Luphia) 偵測或讀取 `.caloud/verify.yml`；檔案格式錯誤時列為 finding 並沿用偵測結果
+// Info: (20261226 - Luphia) FR-CI-10 設定錯誤須阻擋發布，不回退至推測指令。
+pub(crate) fn invalid(cx: &mut Ctx, reason: &str) -> VerifyPlan {
+    let msg = format!("{VERIFY_FILE}：{reason}");
+    cx.errors.push(msg.clone());
+    cx.note("verify_file", Confidence::Low, msg, vec![cx.ev(VERIFY_FILE, None)]);
+    VerifyPlan::default()
+}
+
 pub(crate) fn plan(cx: &mut Ctx) -> VerifyPlan {
-    let detected = detect(cx.fs);
+    if cx.fs.absent(VERIFY_FILE) {
+        return detect(cx.fs);
+    }
     let Some(text) = cx.fs.read(VERIFY_FILE) else {
-        return detected;
+        return invalid(cx, "無法讀取，請檢查大小、權限與符號連結");
     };
+    let Ok(file) = serde_yaml::from_str::<VerifyFile>(&text) else {
+        return invalid(cx, "格式或欄位錯誤");
+    };
+    if file.test.is_none() && file.lint.is_none() && file.smoke.is_none() && file.release.is_none() {
+        return invalid(cx, "缺少驗證設定");
+    }
     let ev = cx.ev(VERIFY_FILE, None);
-    let file: VerifyFile = match serde_yaml::from_str(&text) {
-        Ok(f) => f,
-        Err(e) => {
-            cx.note(
-                "verify_file",
-                Confidence::Low,
-                format!("`{VERIFY_FILE}` 無法解析（{e}），改用自動偵測的測試指令。"),
-                vec![ev],
-            );
-            return detected;
-        }
-    };
-    let base = detected.test.clone();
+    let detected = detect(cx.fs);
+    let base = detected.test;
     let to_cmd = |c: FileCmd, fallback: Option<&VerifyCmd>| -> Option<VerifyCmd> {
         let image = c.image.or_else(|| fallback.map(|f| f.image.clone()))?;
-        valid_image(&image).then(|| VerifyCmd {
+        (valid_image(&image) && !c.command.trim().is_empty()).then(|| VerifyCmd {
             image,
             setup: c.setup.or_else(|| fallback.map(|f| f.setup.clone())).unwrap_or_default(),
             command: c.command,
         })
     };
+    let required = (file.test.is_some(), file.lint.is_some());
     let test = file.test.and_then(|c| to_cmd(c, base.as_ref()));
-    let lint = file.lint.and_then(|c| to_cmd(c, test.as_ref().or(base.as_ref())));
-    let mut smoke: Vec<String> = file
-        .smoke
-        .unwrap_or_default()
-        .into_iter()
-        .filter(|p| valid_path(p))
-        .take(20)
-        .collect();
+    let lint = file
+        .lint
+        .and_then(|c| to_cmd(c, test.as_ref().or(base.as_ref()).or(detected.lint.as_ref())));
+    if required != (test.is_some(), lint.is_some()) {
+        return invalid(cx, "test 或 lint 的映像、指令無效");
+    }
+    let mut smoke = file.smoke.unwrap_or_default();
+    if smoke.len() > 20 || smoke.iter().any(|p| !valid_path(p)) {
+        return invalid(cx, "smoke 路徑無效或超過 20 筆");
+    }
     if smoke.is_empty() {
         smoke.push("/".into());
     }
@@ -207,8 +217,12 @@ pub(crate) fn release(cx: &mut Ctx, plan: &mut VerifyPlan, doc: &serde_yaml::Val
     };
     let names: Vec<String> = services.keys().filter_map(|k| k.as_str().map(str::to_string)).collect();
     if plan.custom && !plan.release.is_empty() {
+        let expected = plan.release.len();
         plan.release
             .retain(|r| names.contains(&r.service) && r.command.as_deref().is_none_or(|c| !c.trim().is_empty()));
+        if plan.release.len() != expected {
+            *plan = invalid(cx, "release 服務不存在或指令空白");
+        }
         return;
     }
     let mut out = Vec::new();

@@ -399,7 +399,7 @@ pub(crate) fn spawn_analysis(s: AppState, p: Project, deploy_after: bool) {
         let res = match out {
             Ok(()) => {
                 sqlx::query(
-                    "UPDATE projects SET status = CASE WHEN confirmed_analysis IS NULL THEN 'needs_review' ELSE 'confirmed' END, \
+                    "UPDATE projects SET status = CASE WHEN confirmed_analysis = (SELECT id FROM analyses WHERE project=projects.id ORDER BY created_at DESC,rowid DESC LIMIT 1) THEN 'confirmed' ELSE 'needs_review' END, \
                      error = NULL, updated_at = ? WHERE id = ?",
                 )
                 .bind(t)
@@ -536,7 +536,13 @@ pub(crate) async fn auto_confirm(s: &AppState, project: &str, new_id: &str) -> A
     let (Some(ca), Some(na)) = (parse(&c), parse(&n)) else {
         return Ok(false);
     };
-    if na.compose.is_none() || na.compose != ca.compose || na.compose_dir != ca.compose_dir || !na.errors.is_empty() {
+    if na.compose.is_none()
+        || na.compose != ca.compose
+        || na.compose_dir != ca.compose_dir
+        || na.verify != ca.verify
+        || na.verify_revision != ca.verify_revision
+        || !na.errors.is_empty()
+    {
         return Ok(false);
     }
     let Some(public) = c.public_service.clone() else { return Ok(false) };
@@ -615,6 +621,7 @@ pub async fn confirm(s: &AppState, me: &CurrentUser, id: &str, input: ConfirmInp
     let row = latest(s, id).await?.ok_or_else(|| ApiError::Conflict("還沒有解析結果。".into()))?;
     let analysis: Analysis = serde_json::from_str(&row.result).map_err(|e| ApiError::Internal(e.into()))?;
 
+    super::deploy::check_plan(&analysis)?;
     // Info: (20261219 - Luphia) 低信心項目全部確認
     let missing: Vec<String> = analysis
         .findings
@@ -640,6 +647,9 @@ pub async fn confirm(s: &AppState, me: &CurrentUser, id: &str, input: ConfirmInp
         .ok_or_else(|| bad("解析有阻擋項，請先編輯 compose 解決後再確認。"))?;
     let depth = analysis.compose_dir.split('/').filter(|c| !c.is_empty()).count();
     let compose = validate_with(&yaml, Policy::platform(depth)).map_err(|e| bad(e.to_string()))?;
+    if analysis.verify.release.iter().any(|task| !compose.services.contains(&task.service)) {
+        return Err(bad("發布前任務指定的服務不存在，請檢查 compose。"));
+    }
     let public = opt(&input.public_service).ok_or_else(|| bad("請選擇對外服務。"))?;
     if !compose.services.contains(&public) {
         return Err(bad(format!("compose 中沒有服務 `{public}`。")));

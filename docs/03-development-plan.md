@@ -264,6 +264,7 @@
 | M9-24 | 統一 Log Viewer 與放大閱讀位置 | FR-UI-20、FR-APP-19 | ✅ |
 | M9-25 | 閱讀定位與參數工作台 | FR-UI-20、FR-UI-21、FR-OPS-40、FR-ENV-02、FR-ENV-12 | ✅ |
 | M9-26 | B 方案雲中之鯨、深淺色標誌與分頁圖示 | FR-UI-04 | ✅ |
+| M9-27 | [大型專案驗證與首次部署](adr/0059-first-release.md) | FR-CI-10 | ✅ |
 
 ## 3. 完成定義（Definition of Done）
 

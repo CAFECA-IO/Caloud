@@ -55,9 +55,23 @@ const ServiceOps=(()=>{
    const i=r.issue,reason=i?.rule==="infra/network_pool_overlap"?"Docker 網段重疊，請檢查 Runner 可用網段":i?.rule||(r.deploy?pj.deps:pj.runs).find(x=>x.id===r.id)?.error;
    add(2,"run-"+(i?.rule||r.id)+r.commit,activeRun(r)?"warning":"danger",short(r.commit)+" · "+runLabel(r),[reason||"查閱該次發布階段與輸出",i?`累計 ${i.count} 次 · 首次 ${opDate(i.first)} · 最近 ${opDate(i.last)}`:""].filter(Boolean).join(" · "),runLink(i||r,i||fault(r)?"查看失敗步驟":"查看發布階段")+(i?"　"+opsLink("verifications/"+i.id,"異常報告"):""));
   }
-  const missing=missingVars(pj.vars).length;
-  if(missing||["needs_review","error"].includes(pj.data.project.status)){
-   add(2,"config","warning","發布設定需確認",missing?"缺少 "+missing+" 項必填變數":"請檢查專案解析及設定差異",missing?opsLink("vars","環境變數"):opsLink("settings","檢查設定"));
+  // Info: (20261226 - Luphia) FR-CI-10 待處理、概況及選單共用同一份發布事項。
+  const s=projectState(),d=s.d,missing=missingVars(pj.vars);
+  const todo=(key,title,body,actions,tone="warning")=>add(2,key,tone,title,body,actions);
+  if(d?.status==="paused")todo("paused","專案已暫停",d.error||"恢復後才能部署。",button("恢復專案","data-resume"));
+  if(s.p.status!=="analyzing"){
+   if(s.legacy||s.p.status==="error")todo("analysis","請重新解析儲存庫",s.p.error||"舊版可能漏讀驗證設定，重新解析後才能發布。",button("重新解析","data-reanalyze"));
+   else if(!s.ready)todo("config","確認解析結果",s.a?.result?.errors?.[0]||"檢查服務、驗證計畫及設定差異。",opsLink("settings","檢查設定"));
+   else if(!s.running&&!s.deploying&&!s.paused&&!missing.length&&!fault(r)&&!r?.issue){
+    if(s.waiting)todo("deploy-"+s.next,short(s.next)+(s.first?" · 等待首次部署":" · 尚未部署"),s.waiting.deploy_note||runLabel(s.waiting)+"。手動驗證不會自動上線。",button(s.first?"首次部署":"部署新版","data-redeploy",true));
+    else if(s.first)todo("first","尚未首次部署","可先單獨驗證，或授權通過後部署。",button("僅驗證","data-verify-only")+" "+button("驗證並部署","data-redeploy",true));
+   }
+  }
+  if(missing.length)todo("missing",missing.length+" 個必填變數未設定",missing.slice(0,6).map(x=>x.name).join("、"),opsLink("vars","環境變數"));
+  volumeFixes().forEach((f,i)=>todo("volume-"+f.volume.service+f.volume.target,f.volume.service+" · "+f.volume.target+" 有資料遺失風險",f.message,button("加上 volume…","data-vfix="+i),"danger"));
+  if(d&&!d.in_progress&&!s.paused){
+   const odd=(d.services||[]).filter(x=>x.commit&&d.running_commit&&!d.running_commit.startsWith(x.commit)&&!d.error);
+   if(d.vars_pending||odd.length)todo("redeploy",odd.length?"容器版本與線上版本不同":"環境變數已變更",odd.map(x=>x.name+" · "+short(x.commit)).join("、")||"重新部署後生效。",button("重新部署","data-redeploy"));
   }
   return items.sort((a,b)=>a.type-b.type||Number(b.tone==="danger")-Number(a.tone==="danger"));
  }
@@ -201,6 +215,12 @@ const ServiceOps=(()=>{
   setChangedHtml(box,segments(filters,"scope",local.scope)+(active.map((i,k)=>card(esc(i.title),`<p>${esc(i.body)}</p><small>專案負責人 · ${esc(pj.data.project.owner||"—")}</small><div class="l-row">${i.actions}<span class="l-spacer"></span>${button(localStorage.getItem(key(i))?"取消追蹤":"追蹤","data-track-item="+k)}</div>`,opsBadge(i.tone,i.type===1?"正式環境":"發布"))).join("")||card("待處理","目前沒有符合條件的議題"))+policy);
   box.onclick=async e=>{
    const b=e.target.closest("button");if(!b)return;
+   if(b.matches("[data-vfix]"))return openVolumeFix(id,volumeFixes()[+b.dataset.vfix].volume);
+   if(b.matches("[data-redeploy]"))return deployProject(id,b);
+   if(b.matches("[data-resume],[data-reanalyze],[data-verify-only]")){
+    const act=b.hasAttribute("data-resume")?"resume":b.hasAttribute("data-reanalyze")?"reanalyze":"verify";
+    return $(`#pj-head [data-act="${act}"]`)?.click();
+   }
    if(b.dataset.scope){local.scope=+b.dataset.scope;issues(id,box)}
    if(b.dataset.trackItem){
     const k=key(active[+b.dataset.trackItem]);if(localStorage.getItem(k))localStorage.removeItem(k);else localStorage.setItem(k,"1");
