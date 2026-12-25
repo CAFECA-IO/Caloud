@@ -770,7 +770,7 @@ fn verify_plan_detection() {
     assert_eq!((t.image.as_str(), t.command.as_str()), ("golang:1.23-bookworm", "go test ./..."));
 }
 
-// Info: (20261219 - Luphia) ADR 0020：`.caloud/verify.yml` 覆寫；lint 沿用 test 的 image 與 setup；不合法的路徑與映像忽略
+// Info: (20261219 - Luphia) ADR 0020：`.caloud/verify.yml` 覆寫；lint 沿用 test 的 image 與 setup
 #[test]
 fn verify_file_overrides() {
     let r = Repo::new(
@@ -780,7 +780,7 @@ fn verify_file_overrides() {
             ("package-lock.json", "{}"),
             (
                 ".caloud/verify.yml",
-                "test:\n  command: npm run test:ci\nlint:\n  command: npm run lint\nsmoke: [/, /api/health, 'http://evil/x', '/a b']\n",
+                "test:\n  command: npm run test:ci\nlint:\n  command: npm run lint\nsmoke: [/, /api/health]\n",
             ),
         ],
     );
@@ -842,10 +842,7 @@ fn release_tasks() {
         &[
             ("docker-compose.yml", compose),
             ("Dockerfile", "FROM node:22\nEXPOSE 3000\n"),
-            (
-                ".caloud/verify.yml",
-                "release:\n  - service: web\n    command: npm run seed\n  - service: nope\n",
-            ),
+            (".caloud/verify.yml", "release:\n  - service: web\n    command: npm run seed\n"),
         ],
     );
     let a = r.analyze("");
@@ -855,7 +852,7 @@ fn release_tasks() {
             service: "web".into(),
             command: Some("npm run seed".into())
         }],
-        "不存在的服務略過"
+        "保留有效任務"
     );
 }
 
@@ -1153,4 +1150,47 @@ fn static_site_rules() {
         a.findings,
         a.errors
     );
+}
+
+// Info: (20261226 - Luphia) FR-CI-10 明示的錯誤設定不可降級成僅煙霧測試。
+#[test]
+fn reject_invalid_verify() {
+    for text in [
+        "test: [",
+        "typo: true",
+        "test: {image: bad!, command: test}",
+        "lint: {image: node, command: ''}",
+        "smoke: [https://example.org]",
+        "release: [{service: missing}]",
+        &"x".repeat(fs::MAX_FILE as usize + 1),
+    ] {
+        let r = Repo::new(
+            "bad-verify",
+            &[("Dockerfile", "FROM nginx\nEXPOSE 80"), (".caloud/verify.yml", text)],
+        );
+        let a = r.analyze("");
+        assert!(a.errors.iter().any(|e| e.contains("verify.yml")));
+    }
+}
+
+// Info: (20261226 - Luphia) FR-CI-10 大型專案先解析指定的測試與發布任務。
+#[test]
+fn verification_before_scan_limit() {
+    let r = Repo::new(
+        "large-verify",
+        &[
+            ("docker-compose.yml", "services: {web: {image: nginx, expose: [80]}}"),
+            (
+                ".caloud/verify.yml",
+                "test: {image: node:24, command: jest}\nlint: {command: lint}\nrelease: [{service: web}]",
+            ),
+        ],
+    );
+    for i in 0..=fs::MAX_FILES {
+        std::fs::write(r.0.join(format!("{i}.ts")), "").unwrap();
+    }
+    let a = r.analyze("");
+    assert!(has(&a, "scan_truncated") && a.needs_confirmation);
+    assert!(a.verify.custom && a.verify.test.is_some() && a.verify.lint.is_some());
+    assert_eq!(a.verify.release.len(), 1);
 }

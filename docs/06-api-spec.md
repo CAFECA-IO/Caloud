@@ -742,7 +742,7 @@ FR-OPS-39 · ADR 0056。下列唯讀操作沿用 projects::owned。專案列表�
   "confirmed_analysis": null, "created_at": 0, "updated_at": 0 }
 ```
 
-- `status`：`analyzing` → `needs_review` | `error`；確認後 `confirmed`。重新解析時回到 `analyzing`，完成後若已有確認版本則回 `confirmed`，否則 `needs_review`。
+- `status`：`analyzing` → `needs_review` | `error`；確認後 `confirmed`。重新解析時回到 `analyzing`，完成後若最新解析已確認則回 `confirmed`，否則 `needs_review`。
 - `git_ref` 為 null 表示儲存庫的預設分支，`branch` 為解析時取得的分支名稱。
 
 列表（`GET /api/projects`）的每個專案另含 `verify_status`：最近一次驗證的狀態（沒有時為 null；ADR 0020）。
@@ -1175,3 +1175,8 @@ FR-OPS-39：`STATS <env> <GPU 索引逗號清單或 ->` 經既有控制通道，
 | agent → 控制面 | `task_done` | 工作結果與錯誤 |
 
 REST 路徑（建立遷移、演練、比對、驗收清單、切換、回退）於 M7-11 實作時寫入 §3。
+
+### FR-CI-10 首次部署與驗證
+
+專案解析 result.verify_revision 為 1 時採用新版驗證關卡。verification.verified 僅承認目前設定與 commit 的最新非 PR 驗證。舊解析請重新解析，無效驗證設定或未確認的變更阻擋一般發布。
+列表 verify_status 排除 PR，operations.release.test 揭露測試階段狀態。

@@ -127,6 +127,8 @@ pub struct EnvVar {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Analysis {
+    #[serde(default)]
+    pub verify_revision: u8,
     pub source: Source,
     /// Info: (20261219 - Luphia) 分析根目錄（儲存庫相對路徑）
     pub root: String,
@@ -198,6 +200,7 @@ fn image_role(image: &str) -> Role {
 pub fn analyze(repo: &Path, opts: &Options) -> Analysis {
     let Some(fs) = RepoFs::new(repo, &opts.root) else {
         return Analysis {
+            verify_revision: 1,
             source: Source::None,
             root: opts.root.clone(),
             compose_dir: String::new(),
@@ -217,6 +220,8 @@ pub fn analyze(repo: &Path, opts: &Options) -> Analysis {
         code: Default::default(),
     };
 
+    // Info: (20261226 - Luphia) FR-CI-10 在走訪原始碼前取得驗證與發布設定。
+    let mut verify = verifyplan::plan(&mut cx);
     let plan = compose::plan(&mut cx);
     let (source, compose_dir, mut doc, mut app_env) = (plan.source, plan.compose_dir, plan.doc, plan.app_env);
     // Info: (20261219 - Luphia) M5-08：用戶自己的 Dockerfile 與 compose 只檢查、不修改
@@ -298,18 +303,26 @@ pub fn analyze(repo: &Path, opts: &Options) -> Analysis {
         env.extend(deps::generated(c));
     }
     note_build_env(&mut cx, &env, matches!(source, Source::Template { .. }));
-    let mut verify = verifyplan::plan(&mut cx);
     if let Some(c) = compose_out
         .as_deref()
         .and_then(|c| serde_yaml::from_str::<serde_yaml::Value>(c).ok())
     {
         verifyplan::release(&mut cx, &mut verify, &c);
-    } else {
-        verify.release.clear();
+    } else if !verify.release.is_empty() {
+        verify = verifyplan::invalid(&mut cx, "缺少可核對發布任務的 compose");
     }
 
+    if fs.truncated() {
+        cx.note(
+            "scan_truncated",
+            Confidence::Low,
+            format!("已達 {} 次掃描上限，請核對環境變數、服務與驗證設定。", fs::MAX_FILES),
+            vec![],
+        );
+    }
     let needs_confirmation = !cx.errors.is_empty() || cx.findings.iter().any(|f| f.confidence == Confidence::Low);
     Analysis {
+        verify_revision: 1,
         source,
         root: fs.root().to_string(),
         compose_dir,

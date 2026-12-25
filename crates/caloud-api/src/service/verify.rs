@@ -137,33 +137,12 @@ async fn owned_run(s: &AppState, me: &CurrentUser, id: &str) -> ApiResult<Verifi
     Ok(v)
 }
 
-/// Info: (20261219 - Luphia) 驗證時的設定指紋；舊紀錄沒有時由它的解析計算（ADR 0024）
-async fn run_settings(s: &AppState, v_settings: Option<String>, analysis: &str) -> ApiResult<Option<String>> {
-    if v_settings.is_some() {
-        return Ok(v_settings);
-    }
-    let row: Option<AnalysisRow> = sqlx::query_as("SELECT * FROM analyses WHERE id = ?")
-        .bind(analysis)
-        .fetch_optional(&s.db)
-        .await?;
-    Ok(row.as_ref().and_then(deploy::settings_key))
-}
-
-/// Info: (20261219 - Luphia) 部署關卡：這個 commit 在相同設定（設定指紋，ADR 0024）下已通過驗證
+// Info: (20261226 - Luphia) FR-CI-10 最新非 PR 執行才可授權發布，舊指紋及空值不沿用。
 pub(crate) async fn passed(s: &AppState, project: &str, commit: &str, settings: &str) -> ApiResult<bool> {
-    let runs: Vec<(Option<String>, String)> = sqlx::query_as(
-        "SELECT settings, analysis FROM verifications WHERE project = ? AND commit_sha = ? AND status = 'passed' AND trigger != 'pr'",
-    )
-    .bind(project)
-    .bind(commit)
-    .fetch_all(&s.db)
-    .await?;
-    for (set, analysis) in runs {
-        if run_settings(s, set, &analysis).await?.as_deref() == Some(settings) {
-            return Ok(true);
-        }
-    }
-    Ok(false)
+    let latest:Option<(String,Option<String>)>=sqlx::query_as(
+        "SELECT status,settings FROM verifications WHERE project=? AND commit_sha=? AND trigger!='pr' ORDER BY created_at DESC,rowid DESC LIMIT 1"
+    ).bind(project).bind(commit).fetch_optional(&s.db).await?;
+    Ok(!settings.is_empty() && latest.is_some_and(|(status, key)| status == "passed" && key.as_deref() == Some(settings)))
 }
 
 /// Info: (20261219 - Luphia) `POST /api/projects/{id}/verify`
@@ -219,6 +198,9 @@ pub(crate) async fn start(
         ApiError::Conflict(m) => ApiError::Conflict(m.replace("部署", "驗證")),
         other => other,
     })?;
+    if t.pending_changes && pr.is_none() {
+        return Err(conflict("請先確認最新解析設定。"));
+    }
     // Info: (20261219 - Luphia) ADR 0021：建置分鐘上限
     super::build::check_quota(s, &p.owner).await?;
     let build = super::build::limits(s).await?;
@@ -288,9 +270,6 @@ pub(crate) async fn start(
         stages.insert(st.into(), "pending".into());
     }
     stages.insert("analyze".into(), "passed".into());
-    if t.pending_changes {
-        stages.insert("analyze".into(), "failed".into());
-    }
     let owner = actor.map(str::to_string).unwrap_or_else(|| p.owner.clone());
     let mut tx = s.db.begin().await?;
     // Info: (20261219 - Luphia) 驗證環境：不屬於專案（不受 production 唯一限制）、不進路由
@@ -337,23 +316,6 @@ pub(crate) async fn start(
     .bind(ts)
     .execute(&mut *tx)
     .await?;
-    if t.pending_changes {
-        insert_issue(
-            &mut tx,
-            &id,
-            &Issue {
-                severity: "high".into(),
-                stage: "analyze".into(),
-                rule: "analyze/changed".into(),
-                title: "設定有變動，請重新確認".into(),
-                detail: "最新解析的 compose 與確認版本不同；這次驗證使用確認時的 commit。".into(),
-                file: None,
-                line: None,
-                snippet: None,
-            },
-        )
-        .await?;
-    }
     tx.commit().await?;
     envs::refresh_assigned(s, &node).await?;
 
@@ -493,6 +455,11 @@ pub(crate) async fn on_issue(s: &AppState, node: &str, id: &str, issue: Issue) -
     if active(s, node, id).await.is_none() {
         return Ok(());
     }
+    // Info: (20261226 - Luphia) FR-CI-10 相容尚未更新的 Runner，lint 失敗也阻擋發布。
+    let mut issue = issue;
+    if issue.rule == "lint/failed" && issue.severity != "blocker" {
+        issue.severity = "high".into();
+    }
     let mut conn = s.db.acquire().await?;
     insert_issue(&mut conn, id, &issue).await
 }
@@ -533,6 +500,14 @@ async fn counts(s: &AppState, id: &str) -> ApiResult<Value> {
     Ok(Value::Object(m))
 }
 
+// Info: (20261226 - Luphia) FR-CI-10 沒有收到問題並不代表必要階段完成。
+fn incomplete(stages: &Value, test: bool) -> Option<&'static str> {
+    VERIFY_STAGES
+        .into_iter()
+        .filter(|k| *k != "report")
+        .find(|&k| stages[k] != "passed" && !(k == "test" && !test && stages[k] == "skipped"))
+}
+
 /// Info: (20261219 - Luphia) 刪除驗證環境紀錄；`kept` 時保留到期限
 async fn release_env(s: &AppState, v: &Verification, kept: bool) -> ApiResult<()> {
     let Some(sub) = &v.env else { return Ok(()) };
@@ -560,6 +535,18 @@ pub(crate) async fn on_done(s: &AppState, node: &str, id: &str, error: Option<St
         return release_env(s, &v, kept).await;
     }
     let c = counts(s, id).await?;
+    let mut error = error;
+    if error.is_none() && verdict(&c) == "passed" {
+        let row: AnalysisRow = sqlx::query_as("SELECT * FROM analyses WHERE id=?")
+            .bind(&v.analysis)
+            .fetch_one(&s.db)
+            .await?;
+        let a: caloud_analyzer::Analysis = serde_json::from_str(&row.result).map_err(|e| ApiError::Internal(e.into()))?;
+        let stages: Value = serde_json::from_str(&v.stages).unwrap_or_default();
+        if let Some(stage) = incomplete(&stages, a.verify.test.is_some()) {
+            error = Some(format!("必要驗證階段未完成：{stage}"));
+        }
+    }
     let status = match error.as_deref() {
         Some("已取消") => "canceled",
         Some(_) => "error",
@@ -599,7 +586,7 @@ pub(crate) async fn on_done(s: &AppState, node: &str, id: &str, error: Option<St
         {
             // Info: (20261219 - Luphia) 確認的設定（設定指紋）在驗證期間沒有變（ADR 0024）
             let now_settings = deploy::confirmed(s, &p).await.ok().as_ref().and_then(deploy::settings_key);
-            let ran = run_settings(s, v.settings.clone(), &v.analysis).await?;
+            let ran = v.settings.clone();
             let note = if now_settings.is_none() || now_settings != ran {
                 Some("驗證期間設定有變動，未自動部署；可在紀錄中部署這個版本。".to_string())
             } else {
@@ -667,8 +654,8 @@ pub(crate) async fn summary(s: &AppState, p: &Project) -> ApiResult<Value> {
             .fetch_optional(&s.db)
             .await?;
     let verified = match deploy::target(s, p).await {
-        Ok(t) => passed(s, &p.id, &t.commit, &t.settings).await?,
-        Err(_) => false,
+        Ok(t) if !t.pending_changes => passed(s, &p.id, &t.commit, &t.settings).await?,
+        _ => false,
     };
     // Info: (20261219 - Luphia) ADR 0024：最近 3 次已結束驗證的平均耗時（預估剩餘時間）
     let avg: Option<f64> = sqlx::query_scalar(
@@ -953,6 +940,15 @@ mod tests {
     }
 
     // Info: (20261219 - Luphia) FR-RPT-01
+    // Info: (20261226 - Luphia) FR-CI-10 僅未設定測試時允許略過。
+    #[test]
+    fn required_stages() {
+        let mut stages = json!({"analyze":"passed","fetch":"passed","build":"passed","static":"passed","start":"passed","test":"skipped","smoke":"passed","logs":"passed","destroy":"passed"});
+        assert_eq!(incomplete(&stages, true), Some("test"));
+        assert_eq!(incomplete(&stages, false), None);
+        stages["static"] = "pending".into();
+        assert_eq!(incomplete(&stages, false), Some("static"));
+    }
     #[test]
     fn fingerprints_and_verdict() {
         let i = |title: &str, file: Option<&str>| Issue {

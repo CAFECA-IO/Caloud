@@ -122,6 +122,30 @@ function verifyViewer() {
     draw();
     check($("[data-apply]",root).hidden, "insufficient samples");
     check(root.scrollWidth <= root.clientWidth + 1, "responsive width");
+    // Info: (20261226 - Luphia) FR-CI-10 首次部署只有一個待處理項目，舊報告不可放行。
+    state.me={account:"fixture"};
+    root.innerHTML='<nav class="c-project-menu" id="pj-tabs"></nav><div id="op-map"></div><div id="op-issues"></div><div id="pj-tab"></div>';
+    const a={id:"a",commit,result:{verify_revision:1,findings:[]}};
+    pj.monitor=null;
+    pj.runs=[{id:"v",status:"passed",commit,stages:{test:"skipped"}}];
+    pj.data={project:{status:"confirmed"},analysis:a,confirmed:a,verification:{verified:true},operations:{health:"none",release:pj.runs[0]}};
+    const drawRelease=()=>{
+      ServiceOps.menu(pj.id);
+      ServiceOps.overview();
+      ServiceOps.issues(pj.id,$("#pj-tab"));
+    };
+    drawRelease();
+    check($("#op-issues").textContent.includes("待處理 · 1") && $("#pj-tabs a:nth-child(2)").ariaLabel.includes("1"),"pending count");
+    check($("#pj-tab").textContent.includes("未執行專案測試") && $("[data-redeploy]"),"first release");
+    $("#pj-tabs a").focus();
+    document.activeElement.dispatchEvent(new KeyboardEvent("keydown",{key:"ArrowRight",bubbles:true}));
+    check(document.activeElement===$("#pj-tabs a:nth-child(2)"),"keyboard navigation");
+    pj.data.verification.verified=false;
+    drawRelease();
+    check(!projectState().waiting && $("[data-verify-only]"),"invalidate old verification");
+    delete a.result.verify_revision;
+    drawRelease();
+    check($("[data-reanalyze]") && !$("[data-redeploy]"),"legacy analysis");
     document.body.textContent = "LOG_VIEWER_OK";
   } catch (error) {
     document.body.textContent = "LOG_VIEWER_FAILED " + error.message;

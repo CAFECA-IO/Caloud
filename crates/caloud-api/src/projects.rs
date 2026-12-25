@@ -13,12 +13,13 @@ pub async fn list(State(s): State<AppState>, me: CurrentUser) -> ApiResult<Json<
     let list = projects::list(&s, &me).await?;
     let mut out = Vec::with_capacity(list.len());
     for p in list {
-        let status: Option<String> =
-            sqlx::query_scalar("SELECT status FROM verifications WHERE project = ? ORDER BY created_at DESC, rowid DESC LIMIT 1")
-                .bind(&p.id)
-                .fetch_optional(&s.db)
-                .await
-                .map_err(crate::error::ApiError::from)?;
+        let status: Option<String> = sqlx::query_scalar(
+            "SELECT status FROM verifications WHERE project = ? AND trigger != 'pr' ORDER BY created_at DESC, rowid DESC LIMIT 1",
+        )
+        .bind(&p.id)
+        .fetch_optional(&s.db)
+        .await
+        .map_err(crate::error::ApiError::from)?;
         let mut v = serde_json::to_value(&p).unwrap_or_default();
         v["verify_status"] = status.into();
         v["operations"] = crate::service::monitor::snapshot(&s, &p).await?;

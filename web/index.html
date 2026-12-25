@@ -257,21 +257,23 @@ async function renderOverview() {
   } catch (err) { return page.insertAdjacentHTML("beforeend", `<p class="c-msg c-msg--danger" role="alert">${esc(err.message)}</p>`); }
   const mine = isAdmin() ? projects.filter((p) => p.owner === state.me.account) : projects;
   const badVerify = mine.filter((p) => ["failed", "error"].includes(p.verify_status));
-  const review = mine.filter((p) => p.status === "needs_review");
+  const review = mine.filter((p) => ["error","needs_review"].includes(p.status));
+  const firstRelease = mine.filter(p=>p.status==="confirmed"&&p.operations?.health==="none"&&!activeRun(p.operations.release)&&!badVerify.includes(p));
   const stat = (label, value, total, meta, href) => `<a class="c-stat" href="${href}"><span class="c-stat__label">${label}</span><span class="c-stat__value">${value}${total !== null ? `<span class="u-muted u-small"> / ${total}</span>` : ""}</span><span class="c-stat__meta">${meta}</span></a>`;
-  $("#stats").innerHTML =
-    stat("我的專案", mine.length, null, review.length ? `${statusPill("project", "needs_review")} ${review.length} 個待確認` : "沒有待確認的設定", "#projects") +
-    stat("驗證通過", mine.filter((p) => p.verify_status === "passed").length, mine.length, badVerify.length ? `${statusPill("verify", "failed")} ${badVerify.length} 個未通過` : "沒有未通過的驗證", "#projects") +
-    stat("待處理", badVerify.length + review.length, null, badVerify.length + review.length ? "見下方清單" : "目前沒有", "#overview");
   const row = (i) => `<div class="c-banner ${i.tone ? "c-banner--" + i.tone : ""}">${icon(i.icon)}<div class="c-banner__body"><strong>${esc(i.title)}</strong><span class="u-muted u-small">${esc(i.body)}</span></div><a class="c-btn c-btn--sm" href="${i.href}">${i.action}</a></div>`;
   const items = [
     ...badVerify.map((p) => ({ tone: "danger", icon: "alert", title: `${p.name} 驗證未通過`, body: "查看驗證報告中的 Blocker 與 High 問題。", href: `#projects/${p.id}`, action: "查看" })),
+    ...firstRelease.map(p=>({tone:"warning",icon:"upload",title:p.name+" · 尚未首次部署",body:"請檢查驗證計畫與發布條件。",href:`#projects/${p.id}/issues`,action:"查看待處理"})),
     ...review.map((p) => ({ tone: "warning", icon: "alert", title: `${p.name} 需要確認設定`, body: "確認解析結果後才能驗證與部署。", href: `#projects/${p.id}/settings`, action: "前往設定" })),
     // Info: (20261219 - Luphia) FR-DOM-13、FR-DOM-12：托管網域待驗證或驗證失效、主機名稱等待 DNS
     ...state.my.domains.filter((x) => x.state !== "verified").map((x) => ({ tone: x.state === "suspended" ? "danger" : "warning", icon: "globe", title: `${x.hostname} ${{ pending: "尚未驗證", failing: "驗證失效", suspended: "已停止轉發" }[x.state]}`, body: "設定 DNS TXT 紀錄後按「驗證」。", href: "#mydomains", action: "前往驗證" })),
     ...state.my.domains.flatMap((x) => x.hosts).filter((x) => x.state === "waiting_dns").map((x) => ({ tone: "warning", icon: "globe", title: `${x.hostname} 等待 DNS`, body: "把 DNS 紀錄指到 Caloud 後才會申請 HTTPS 憑證。", href: "#mydomains", action: "查看紀錄" })),
   ];
-  $("#todo").innerHTML = `<section class="c-card"><div class="c-card__header"><h2 class="c-card__title">需要處理</h2></div><div class="c-card__body">${
+  $("#stats").innerHTML =
+    stat("我的專案", mine.length, null, review.length ? `${statusPill("project", "needs_review")} ${review.length} 個待確認` : "沒有待確認的設定", "#projects") +
+    stat("驗證通過", mine.filter((p) => p.verify_status === "passed").length, mine.length, badVerify.length ? `${statusPill("verify", "failed")} ${badVerify.length} 個未通過` : "沒有未通過的驗證", "#projects") +
+    stat("待處理", items.length, null, items.length ? "見下方清單" : "目前沒有", "#overview");
+  $("#todo").innerHTML = `<section class="c-card"><div class="c-card__header"><h2 class="c-card__title">待處理</h2></div><div class="c-card__body">${
     items.length ? items.map(row).join("") : empty({ iconName: "check", title: "目前沒有待處理事項", body: mine.length ? "你的專案都運作正常。" : "從 GitHub 匯入第一個專案開始。", action: mine.length ? "" : `<a class="c-btn c-btn--primary" href="#projects">前往專案</a>` })}</div></section>`;
   if (!isAdmin()) return;
   // Info: (20261219 - Luphia) Admin：系統服務、網域、使用者與他人的專案
@@ -618,7 +620,8 @@ function healthBadge(m) {
   return opsBadge(({healthy:"success", degraded:"warning", down:"danger"})[key]||"",healthNames[key]);
 }
 const activeRun = r => ["running","queued","in_progress"].includes(r?.status);
-const runLabel = r => r?.eta?.delayed ? "進度延遲" : ({in_progress:"部署中",failure:"部署失敗",success:"已上線",passed:"驗證通過",failed:"驗證失敗",running:"驗證中",error:"驗證異常",canceled:"已取消",queued:"排隊中"})[r?.status]||"尚無發布";
+const verificationBadge = r => r.status==="passed" && r.stages?.test==="skipped" ? badge("warning",runLabel(r)) : statusPill("verify",r.status);
+const runLabel = r => r?.status==="passed" && (r.stages?.test==="skipped" || r.test==="skipped") ? "部分通過（未執行專案測試）" : r?.eta?.delayed ? "進度延遲" : ({in_progress:"部署中",failure:"部署失敗",success:"已上線",passed:"驗證通過",failed:"驗證失敗",running:"驗證中",error:"驗證異常",canceled:"已取消",queued:"排隊中"})[r?.status]||"尚無發布";
 const clockAt = t => t ? new Date(t*1000).toLocaleTimeString("zh-TW",{hour12:false}) : "—";
 const opsPct = v => Number.isFinite(v) ? +(v.toFixed(2))+"%" : "—";
 const opsLink = (tab,text) => `<a href="#projects/${esc(pj.id)}${tab?"/"+tab:""}">${esc(text)}</a>`;
@@ -977,11 +980,16 @@ function projectState() {
   const next = d?.branch_commit || a?.commit;
   const nextRun = runs.find((r) => sameCommit(r.commit, next));
   const running = runs.find((r) => ["queued", "running"].includes(r.status));
-  const liveAt = d?.deployed_at || 0;
-  const waiting = d?.in_progress || (running && running.deploy_after) ? null
-    : runs.find((r) => r.status === "passed" && !sameCommit(r.commit, d?.running_commit) && (r.finished_at || 0) > liveAt);
+  // Info: (20261226 - Luphia) FR-CI-10 以目前分支、確認設定與伺服器授權為準。
+  const legacy = !!a?.result && a.result.verify_revision !== 1;
+  const ready = !!c && c.id === a?.id && !legacy && p.status === "confirmed";
+  const first = !d?.running_commit && !d?.deployed_at;
+  const waiting = ready && !d?.in_progress && !running && !["paused","resuming"].includes(d?.status)
+    && pj.data.verification?.verified && nextRun?.status === "passed" && !sameCommit(next,d?.running_commit)
+    && !(pj.deps || []).some(x=>sameCommit(x.commit,next) && x.created_at >= nextRun.finished_at && x.status==="failure")
+    ? nextRun : null;
   return {
-    p, a, c, d, runs, live, next, nextRun, running, waiting,
+    p, a, c, d, runs, live, next, nextRun, running, waiting, ready, legacy, first,
     deploying: !!d?.in_progress,
     paused: ["paused", "resuming"].includes(d?.status),
     resuming: d?.status === "resuming",
@@ -1011,18 +1019,18 @@ function drawHead(id) {
   $("#pj-fresh").textContent=(pj.failed?"連線中斷，保留上次資料 · ":pj.sampleError?"監控更新失敗 · ":"")+"專案更新於 "+clockAt(pj.fetched);
   const btn = ({ act, ic, label, tip, off, href, tone = "" }) => {
     const cls = `c-toolbar__btn${tone ? ` c-toolbar__btn--${tone}` : ""}`;
-    const inner = `${icon(ic)}${["open","deploy","deploy-commit"].includes(act)?`<span data-label-btn>${esc(act==="deploy"?"發布新版":label)}</span>`:""}<span class="c-tooltip" role="tooltip">${esc(off || tip)}</span>`;
+    const inner = `${icon(ic)}${["open","deploy","deploy-commit"].includes(act)?`<span data-label-btn>${esc(label)}</span>`:""}<span class="c-tooltip" role="tooltip">${esc(off || tip)}</span>`;
     if (href && !off) return `<a class="${cls}" href="${esc(href)}" target="_blank" rel="noopener" aria-label="${esc(label)}">${inner}</a>`;
     return `<button class="${cls}" data-act="${act}" aria-label="${esc(label)}" ${off ? "disabled" : ""}>${inner}</button>`;
   };
-  const noConfig = !c ? "確認設定後才能使用" : "";
-  const deployOff = noConfig || (s.deploying ? "部署中…" : s.paused ? "已暫停，請先恢復" : s.running?.deploy_after ? `${short(s.running.commit)} 通過驗證後會自動部署` : "");
+  const noConfig = s.legacy ? "請先重新解析" : !s.ready ? "確認設定後才能使用" : "";
+  const deployOff = noConfig || (s.deploying ? "部署中…" : s.paused ? "已暫停，請先恢復" : s.running ? "驗證進行中" : "");
   const tools = [
     btn({ act: "open", ic: "globe", label: "開啟網站", tip: `開啟 ${d?.public_host || d?.hostname || "網站"}`, href: d?.url, off: s.live && d?.url ? "" : s.paused ? "已暫停，網址回 503" : "尚未上線" }),
     btn({ act: "verify", ic: "verify", label: "立即驗證", tip: "立即驗證分支最新版本", off: noConfig || (s.deploying ? "部署中，完成後可驗證" : s.running ? "驗證進行中" : p.status === "analyzing" ? "解析中" : "") }),
-    s.waiting && !deployOff
+    s.waiting && !s.first && !deployOff
       ? btn({ act: "deploy-commit", ic: "upload", label: `部署 ${short(s.waiting.commit)}`, tip: `部署 ${short(s.waiting.commit)}（已通過驗證）`, tone: "primary" })
-      : btn({ act: "deploy", tone:"primary", ic: "upload", label: d ? "重新部署" : "部署", off: deployOff,
+      : btn({ act: "deploy", tone:"primary", ic: "upload", label: s.first ? (s.waiting ? "首次部署" : "驗證並部署") : s.upToDate ? "重新部署" : "發布新版", off: deployOff,
         tip: s.live && s.upToDate ? `重新部署線上版本 ${short(s.live)}` : "部署分支最新版本（未驗證時先驗證，通過後部署）" }),
     btn({ act: "reanalyze", ic: "refresh", label: "重新解析", tip: "重新取得並解析儲存庫", off: p.status === "analyzing" ? "解析中" : s.deploying ? "部署中…" : "" }),
     s.paused ? btn({ act: "resume", ic: "play", label: "恢復專案", tip: "恢復專案：以原容器啟動", tone: "primary", off: s.resuming ? "恢復中…" : "" }) : "",
@@ -1040,9 +1048,9 @@ function drawHead(id) {
     : s.resuming ? "正在恢復專案。"
     : s.paused ? "專案已暫停：網址回「此服務暫停中」，部署前請先恢復。"
     : s.deploying ? `正在部署 ${short(d.target_commit)}，完成前不能驗證、重新部署或暫停。`
-    : !c ? "確認設定後才能驗證與部署。"
-    : s.running ? `${short(s.running.commit)} 驗證中${s.running.deploy_after ? "，通過後會自動部署" : ""}。`
-    : s.waiting ? `${short(s.waiting.commit)} 已通過驗證、尚未部署。`
+    : !s.ready ? noConfig
+    : s.running ? `${short(s.running.commit)} 驗證中${s.running.deploy_after ? "，通過後會自動部署" : "，本次僅驗證"}。`
+    : s.waiting ? `${short(s.waiting.commit)} · ${runLabel(s.waiting)}，${s.first?"等待首次部署":"尚未部署"}。`
     : s.failedNext ? `${short(s.next)} 驗證未通過，沒有部署${isAdmin() ? "；Admin 可強制部署" : ""}。`
     : s.live && s.upToDate ? "線上已是分支最新版本。" : "";
   setChangedHtml(head, `<div class="c-page-header__text">
@@ -1794,6 +1802,11 @@ async function postDeploy(path, body, btn) {
 
 /** Info: (20261219 - Luphia) 部署（未通過驗證時先驗證，ADR 0020）或部署指定版本（ADR 0024） */
 async function deployProject(id, btn, body) {
+  if (!body && projectState().first) {
+    const s=projectState();
+    if (!s.ready || s.running || s.deploying) return toast("請確認設定並等候目前工作完成。","warning");
+    if (!await confirmDialog({title:"首次部署至正式環境？", body:`${short(s.next)} · ${s.waiting?runLabel(s.waiting):"先驗證，通過後自動部署"}。${s.c.result?.verify?.test?"":"未設定專案測試。"}${s.c.result?.verify?.release?.length?"將執行發布前任務。":""}將啟動正式服務。`,confirmText:"確認首次部署",tone:"primary"})) return;
+  }
   try {
     const r = await postDeploy(`/api/projects/${encodeURIComponent(id)}/deploy`, body || {}, btn);
     if (r === MIGRATION_CANCELLED) return;
@@ -1882,7 +1895,7 @@ function drawOverview(id, box) {
   ];
   if(!$("#pj-summary",box))box.innerHTML=`<div id="op-notice" class="l-stack"></div><div id="op-map"></div>
     <div class="c-ops-grid"><div id="op-issues"></div><div id="op-health"></div></div>
-    <div id="op-progress"></div><div id="pj-todo"></div>
+    <div id="op-progress"></div>
     <details class="c-card"><summary class="c-card__header">網址與資源配置</summary><div class="c-card__body" id="pj-summary"></div></details>
     ${card("最近版本",'<div id="pj-activity"></div>',opsLink("history","全部紀錄"))}`;
   setChangedHtml($("#op-notice"),alerts);
@@ -1890,7 +1903,7 @@ function drawOverview(id, box) {
   setChangedHtml($("#op-progress"),releaseSummary());
   ServiceOps.overview(id);
   setChangedHtml($("#pj-summary"),`<dl class="c-kv">${kv.map(([k,v])=>`<dt class="c-kv__key">${k}</dt><dd class="c-kv__value">${v}</dd>`).join("")}</dl>`);
-  drawTodo(id);drawActivity(id);
+  drawActivity(id);
 }
 
 /** Info: (20261219 - Luphia) ADR 0032：Staging 卡——版本、狀態、網址、部署與刪除 */
@@ -1924,7 +1937,7 @@ function stagingSection(id) {
 /** Info: (20261219 - Luphia) ADR 0032：選一個通過驗證的版本部署到 staging */
 async function deployStaging(id, btn, commit) {
   const seen = new Set();
-  const opts = branchRuns().filter((r) => r.status === "passed" && !seen.has(r.commit) && seen.add(r.commit)).slice(0, 20);
+  const opts = branchRuns().filter((r) => !seen.has(r.commit) && seen.add(r.commit) && r.status === "passed" && (!sameCommit(r.commit,projectState().next)||pj.data.verification?.verified)).slice(0, 20);
   if (!opts.length) return toast("還沒有通過驗證的版本", "danger");
   let pick = commit || opts[0].commit;
   const ok = await confirmDialog({
@@ -2193,36 +2206,6 @@ function drawLogsTab(id,box){
 }
 
 /** Info: (20261219 - Luphia) 需要處理：沒有事項時收合為一行；有事項時一項一列（ADR 0029） */
-function drawTodo(id) {
-  const box = $("#pj-todo"); if (!box) return;
-  const { project: p, analysis: a, confirmed: c, deployment: d } = pj.data;
-  const s = projectState();
-  const items = [];
-  const item = (tone, label, title, body, action) => items.push(`<li class="c-todo__item">${tag({ danger: "alert", warning: "alert" }[tone] || "info", tone, label)}<div class="c-todo__body"><span class="c-todo__title">${title}</span>${body ? `<span>${body}</span>` : ""}</div>${action}</li>`);
-  if (d?.status === "paused") item("warning", "暫停", "專案已暫停", `網址回「此服務暫停中」；資料與網址保留，暫停期間不會部署。${d.error ? `<br>${esc(d.error)}` : ""}`, `<button class="c-btn c-btn--primary" data-resume>${icon("play")}<span>恢復專案</span></button>`);
-  if (!c && a?.result) item("warning", "確認", "確認解析結果後才能驗證與部署", "檢查服務、對外服務與低信心的判斷。", `<a class="c-btn c-btn--primary" href="#projects/${esc(id)}/settings">前往設定</a>`);
-  if (c && a && c.id !== a.id && p.status !== "analyzing") item("warning", "設定", "最新解析的設定有變動，需要確認", `確認前仍使用 ${esc(short(c.commit))} 的設定與程式碼。`, `<a class="c-btn" href="#projects/${esc(id)}/settings">查看差異</a>`);
-  volumeFixes().forEach((f, i) => item("danger", "資料遺失", `重新部署時，<code class="c-code">${esc(f.volume.service)}</code> 的 <code class="c-code">${esc(f.volume.target)}</code> 會被清空`, `${fmtMsg(f.message)}`, `<button class="c-btn c-btn--primary" data-vfix="${i}">加上 volume…</button>`));
-  if (s.waiting) item("warning", "未部署", `<span class="u-mono">${esc(short(s.waiting.commit))}</span> 已通過驗證，但沒有部署`, s.waiting.deploy_note ? esc(s.waiting.deploy_note) : "", `<button class="c-btn" data-deploy="${esc(s.waiting.commit)}">${icon("upload")}<span>部署 ${esc(short(s.waiting.commit))}</span></button>`);
-  const miss = missingVars(pj.vars);
-  if (miss.length) item("warning", "變數", `${miss.length} 個必填的環境變數未設定`, `<span class="u-mono">${miss.slice(0, 6).map((x) => esc(x.name)).join("、")}${miss.length > 6 ? "…" : ""}</span>；確定不需要的可以標為「不需要」。`, `<a class="c-btn" href="#projects/${esc(id)}/vars">前往環境變數</a>`);
-  if (d?.vars_pending && !d.in_progress) item("", "變數", "環境變數已變更", "重新部署後生效。", `<button class="c-btn" data-redeploy>${icon("upload")}<span>重新部署</span></button>`);
-  // Info: (20261219 - Luphia) ADR 0023：容器實際的映像與執行中版本不一致
-  const odd = (d?.services || []).filter((x) => x.commit && d.running_commit && !d.running_commit.startsWith(x.commit) && !d.in_progress && !d.error);
-  if (odd.length) item("warning", "版本", "容器版本與執行中版本不同", `<span class="u-mono">${odd.map((x) => `${esc(x.name)}：${esc(short(x.commit))}`).join("、")}</span>`, `<button class="c-btn" data-redeploy>${icon("upload")}<span>重新部署</span></button>`);
-  if (!setChangedHtml(box, items.length
-    ? card(`需要處理 <span class="c-badge c-badge--warning">${items.length}</span>`, `<ul class="c-todo">${items.join("")}</ul>`).replace('c-card__body l-stack', "c-card__body c-card__body--flush")
-    : "")) return;
-  const fixes = volumeFixes();
-  $$("[data-vfix]", box).forEach((b) => b.addEventListener("click", () => openVolumeFix(id, fixes[Number(b.dataset.vfix)].volume)));
-  $$("[data-deploy]", box).forEach((b) => b.addEventListener("click", () => deployCommit(id, b, b.dataset.deploy, false)));
-  $$("[data-redeploy]", box).forEach((b) => b.addEventListener("click", () => deployProject(id, b)));
-  $$("[data-resume]", box).forEach((b) => b.addEventListener("click", async () => {
-    try { await busy(b, api(`/api/projects/${encodeURIComponent(id)}/resume`, { method: "POST" })); toast("正在恢復"); renderProject(id); }
-    catch (err) { toast(err.message, "danger"); }
-  }));
-}
-
 /** Info: (20261219 - Luphia) 最近版本：以 commit 為單位合併驗證與部署（ADR 0029） */
 function drawActivity(id) {
   const box = $("#pj-activity"); if (!box) return;
@@ -2236,8 +2219,8 @@ function drawActivity(id) {
   const rows = [...by.values()].sort((x, y) => y.at - x.at).slice(0, 6).map(({ commit, at, run, dep }) => {
     const parts = [];
     if (run) {
-      if (["queued", "running"].includes(run.status)) parts.push(statusPill("verify", run.status), `<span>${run.deploy_after ? "→ 通過後自動部署" : "→ 不會自動部署"}</span>`);
-      else parts.push(badge(run.status === "passed" ? "success" : run.status === "failed" || run.status === "error" ? "danger" : "", run.status === "passed" ? "驗證通過" : run.status === "failed" ? "驗證未通過" : run.status === "canceled" ? "驗證已取消" : "驗證錯誤"));
+      if (["queued", "running"].includes(run.status)) parts.push(verificationBadge(run), `<span>${run.deploy_after ? "→ 通過後自動部署" : "→ 不會自動部署"}</span>`);
+      else parts.push(badge(run.status === "passed" ? "success" : run.status === "failed" || run.status === "error" ? "danger" : "", run.status === "passed" ? runLabel(run) : run.status === "failed" ? "驗證未通過" : run.status === "canceled" ? "驗證已取消" : "驗證錯誤"));
     }
     const isLive = sameCommit(commit, live);
     if (dep?.status === "success") parts.push(...(run ? ["<span>→</span>"] : []), isLive ? tag("globe", "success", "線上") : badge("", "已部署 · 已被取代"));
@@ -2278,10 +2261,16 @@ function drawSettings(id, box) {
 
   // Info: (20261219 - Luphia) 確認狀態
   if (isConfirmedLatest) out.push(banner("", "check", "設定已確認",
-    `${c.confirmed_via === "auto" ? "最新解析的設定與上次相同，已自動沿用確認" : `${relTime(c.confirmed_at)}確認`}${c.compose ? "（使用編輯過的 compose）" : ""}；對外服務 <code class="c-code">${esc(c.public_service)}</code>。push 後以這份設定驗證，通過即自動部署。`));
+    `${c.confirmed_via === "auto" ? "最新解析的設定與上次相同，已自動沿用確認" : `${relTime(c.confirmed_at)}確認`}${c.compose ? "（使用編輯過的 compose）" : ""}；對外服務 <code class="c-code">${esc(c.public_service)}</code>。首次部署請按頁首部署按鈕。手動驗證只產生報告，已有部署且設定不變時，推送驗證通過才自動部署。`));
   else if (c && a && !analyzing) out.push(banner("warning", "info", "最新解析的設定有變動",
     `目前使用 ${esc(short(c.commit))} 確認的設定。檢查下方的差異、服務與判斷後，按頁面底部的「確認新設定」才會改用；之前通過驗證的版本仍可在「紀錄」部署。`) + (diff ? card("compose 差異", `${UI.diffLines(diff.before, diff.after)}<p class="u-small u-muted">左側 − 為目前確認的版本，+ 為最新解析產生的版本。</p>`) : ""));
-  else if (!c && r) out.push(banner("warning", "info", "確認解析結果", "檢查下方的服務與判斷，再按頁面底部的「確認設定」；確認後才會開始驗證與部署。"));
+  else if (!c && r) out.push(banner("warning", "info", "確認解析結果", "檢查下方的服務與判斷，再按頁面底部的「確認設定」；確認後可選擇僅驗證或驗證並部署。"));
+  if (r && r.verify_revision!==1) out.push(banner("warning","alert","請重新解析","舊版可能漏讀驗證計畫，請按頁首的重新解析。"));
+  else if(r?.verify){
+    const v=r.verify;
+    out.push(card(v.custom?"驗證計畫 · .caloud/verify.yml":"驗證計畫 · 自動偵測",
+      [["專案測試",v.test?.command||"未設定，僅執行其他檢查"],["Lint",v.lint?.command||"未設定"],["入口探測",(v.smoke||[]).join("、")],["發布前任務",(v.release||[]).map(t=>t.service+" · "+(t.command||"預設指令")).join("、")||"無"]].map(([k,val])=>`<div><strong>${k}</strong> <code class="c-code">${esc(val)}</code></div>`).join("")));
+  }
   if (r?.errors.length) out.push(banner("danger", "alert", `${r.errors.length} 個阻擋項`, `${r.errors.map(fmtMsg).join("<br>")}${r.compose === null && !suggest ? "<br>可以在下方編輯 compose 解決後再確認。" : ""}`));
   if (suggest) {
     const dirs = [...suggest.message.matchAll(/`([^`]+)\/`/g)].map((m) => m[1]);
@@ -2610,14 +2599,14 @@ function drawHistoryTab(id, box) {
   // Info: (20261219 - Luphia) 曾成功上線的舊版本：回到這個版本；只通過驗證的：部署這個版本
   const wasLive = (x) => x.deps.some((dp) => dp.status === "success");
   const canRollback = (x) => !x.pr && !sameCommit(x.commit, live) && wasLive(x) && (x.deps.some((dp) => dp.rollback) || x.runs.some((r) => r.status === "passed"));
-  const canDeploy = (x) => !x.pr && !canRollback(x) && x.runs.some((r) => r.status === "passed") && !sameCommit(x.commit, live);
+  const canDeploy = (x) => !x.pr && !canRollback(x) && x.runs[0]?.status === "passed" && (!sameCommit(x.commit,projectState().next)||pj.data.verification?.verified) && !sameCommit(x.commit, live);
   if (historyFilter === "deployable") list = list.filter((x) => canDeploy(x) || canRollback(x));
   if (historyFilter === "pr") list = list.filter((x) => x.pr);
   const depBadge = (dp) => dp.status === "success" ? tag("check", "success", "部署成功") : dp.status === "failure" ? tag("x", "danger", `部署失敗${dp.stage ? `（${dp.stage}）` : ""}`) : tag("loader", "accent", "部署中", { pulse: true });
   const tr = list.map((x) => {
     const r = x.runs[0], dp = x.deps[0];
     const isLive = sameCommit(x.commit, live);
-    const verify = r ? `${statusPill("verify", r.status)}<div class="c-table__secondary">${esc(triggerLabel(r))} · ${relTime(r.created_at)} · <a href="#projects/${esc(id)}/verifications/${esc(r.id)}">報告</a></div>${r.status !== "queued" && r.status !== "running" ? `<div class="c-table__secondary u-nowrap">${countBadges(r.counts)}</div>` : ""}${x.runs.length > 1 ? `<div class="c-table__secondary">另有 ${x.runs.length - 1} 次：${x.runs.slice(1, 4).map((o) => `<a href="#projects/${esc(id)}/verifications/${esc(o.id)}">${esc(STATUS_TEXT[o.status] || o.status)}</a>`).join("、")}</div>` : ""}` : '<span class="u-muted">—</span>';
+    const verify = r ? `${verificationBadge(r)}<div class="c-table__secondary">${esc(triggerLabel(r))} · ${relTime(r.created_at)} · <a href="#projects/${esc(id)}/verifications/${esc(r.id)}">報告</a></div>${r.status !== "queued" && r.status !== "running" ? `<div class="c-table__secondary u-nowrap">${countBadges(r.counts)}</div>` : ""}${x.runs.length > 1 ? `<div class="c-table__secondary">另有 ${x.runs.length - 1} 次：${x.runs.slice(1, 4).map((o) => `<a href="#projects/${esc(id)}/verifications/${esc(o.id)}">${esc(STATUS_TEXT[o.status] || o.status)}</a>`).join("、")}</div>` : ""}` : '<span class="u-muted">—</span>';
     const onStaging = !x.pr && sameCommit(x.commit, stagingLive);
     const sg = onStaging ? ` ${tag("box", "accent", "staging 執行中")}` : "";
     const deploy = dp ? `${depBadge(dp)}${isLive && dp.status === "success" ? ` ${tag("globe", "success", "線上")}` : ""}${sg}<div class="c-table__secondary">${esc(DEPLOY_TRIGGER[dp.trigger] || dp.trigger)} · ${relTime(dp.created_at)}${dp.strategy ? ` · <span tabindex="0" data-tip="${esc(dp.strategy === "blue_green" ? "藍綠：新版就緒後才切換，沒有停機" : `先停後啟：${dp.strategy_reason || ""}`)}">${dp.strategy === "blue_green" ? "藍綠" : "先停後啟"}</span>` : ""}</div>${dp.error ? `<div class="c-table__secondary u-truncate" title="${esc(dp.error)}">${esc(dp.error)}</div>` : ""}`
@@ -2627,7 +2616,7 @@ function drawHistoryTab(id, box) {
     const prodAction = canDeploy(x) ? `<button class="c-btn c-btn--sm c-btn--primary" data-deploy="${esc(x.commit)}" ${busyNow ? "disabled" : ""}>部署這個版本</button>`
       : canRollback(x) ? `<button class="c-btn c-btn--sm" data-rollback="${esc(x.commit)}" ${busyNow ? "disabled" : ""}>回到這個版本</button>` : "";
     // Info: (20261219 - Luphia) ADR 0032：通過驗證的版本可以部署到 staging
-    const stagingAction = !x.pr && x.runs.some((r) => r.status === "passed") && !onStaging
+    const stagingAction = !x.pr && x.runs[0]?.status==="passed" && (!sameCommit(x.commit,projectState().next)||pj.data.verification?.verified) && !onStaging
       ? `<button class="c-btn c-btn--sm c-btn--icon" data-staging="${esc(x.commit)}" aria-label="部署到 staging" title="部署到 staging" ${stagingBusy ? "disabled" : ""}>${icon("box")}</button>` : "";
     const action = prodAction + stagingAction;
     return `<tr><td><span class="c-table__primary u-mono">${esc(short(x.commit))}</span>${x.pr ? ` ${tag("branch", "", `PR #${x.pr}`)}` : ""}</td><td>${verify}</td><td>${deploy}</td><td><div class="c-table__actions">${action}</div></td></tr>`;
@@ -2719,7 +2708,7 @@ async function renderReport(pid, vid) {
   const running = () => ["queued", "running"].includes(d.verification.status);
   const update = () => {
     const run = d.verification;
-    setChangedHtml($("#rp-status"), statusPill("verify", run.status));
+    setChangedHtml($("#rp-status"), verificationBadge(run));
     setChangedHtml($("#rp-stages"), stageBadges(run.stages));
     setChangedHtml($("#rp-counts"), countBadges(run.counts));
     $("#rp-error").hidden = !run.error;

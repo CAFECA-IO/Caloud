@@ -25,6 +25,7 @@ pub struct RepoFs {
     /// Info: (20261219 - Luphia) 分析根目錄（儲存庫相對路徑，"" 為儲存庫根目錄）
     root: String,
     budget: Cell<usize>,
+    truncated: Cell<bool>,
 }
 
 /// Info: (20261219 - Luphia) 正規化相對路徑；絕對路徑、`..`、反斜線一律拒絕
@@ -51,6 +52,7 @@ impl RepoFs {
             repo: repo.to_path_buf(),
             root: String::new(),
             budget: Cell::new(MAX_FILES),
+            truncated: Cell::new(false),
         };
         if !root.is_empty() && !fs.is_dir(&root) {
             return None;
@@ -85,9 +87,29 @@ impl RepoFs {
         Some(p)
     }
 
+    pub fn truncated(&self) -> bool {
+        self.truncated.get()
+    }
+
+    // Info: (20261226 - Luphia) FR-CI-10 只接受確定不存在的設定，逐層拒絕連結。
+    pub fn absent(&self, rel: &str) -> bool {
+        let Some(path) = clean_rel(rel) else { return false };
+        let mut p = self.repo.join(&self.root);
+        for part in path.split('/') {
+            p.push(part);
+            match std::fs::symlink_metadata(&p) {
+                Ok(m) if m.is_symlink() => return false,
+                Err(e) => return e.kind() == std::io::ErrorKind::NotFound,
+                _ => {}
+            }
+        }
+        false
+    }
+
     fn take_budget(&self) -> bool {
         let b = self.budget.get();
         if b == 0 {
+            self.truncated.set(true);
             return false;
         }
         self.budget.set(b - 1);
