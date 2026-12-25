@@ -322,7 +322,7 @@ body{margin:0;background:var(--color-bg)}</style></head><body>
 #ca-health [data-note]{padding:14px;background:var(--bg);border-radius:7px}
 #ca-health pre{background:var(--color-term-bg);color:var(--color-term-text);padding:16px;font:13px/1.9 var(--mono);white-space:pre-wrap;border-radius:7px;overflow-wrap:anywhere}
 #ca-health label{display:grid;gap:6px}
-#ca-health [data-mark]{background:var(--color-accent);color:var(--color-on-accent);border-radius:8px;display:grid;place-items:center;width:32px;height:32px}
+#ca-health [data-mark]{display:grid;place-items:center;width:32px;height:32px}
 #ca-health [data-release]{display:grid;grid-template-columns:minmax(265px,34%) minmax(0,1fr);gap:var(--p)}
 #ca-health [data-rail]{display:grid;gap:var(--space-1)}
 #ca-health [data-rail] button{display:grid;grid-template-columns:20px 1fr auto 18px;align-items:center;text-align:left;gap:var(--space-3);min-height:46px;border-color:transparent}
@@ -381,7 +381,7 @@ body{margin:0;background:var(--color-bg)}</style></head><body>
 #ca-health [data-service] code{font-weight:600}
 }
 </style>
-<header data-row><span data-mark><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 18a5 5 0 0 1-1-10 7 7 0 0 1 13 1 4.6 4.6 0 0 1 0 9H6Z"/><path d="M7 13h3l2-3 2 4 2-2"/></svg></span><strong>Caloud</strong><small data-grow>專案　/　Unimatrix</small><small>設計審核 · 示意資料</small><select aria-label="模擬情境" id="ca-case"><option>服務變慢</option><option>全部正常</option><option>服務中斷</option><option>資料過期</option></select><button id="ca-theme">切換深淺色</button></header>
+<header data-row><span data-mark><svg viewBox="0 0 32 32" width="32" height="32" aria-hidden="true"><path fill="var(--color-accent)" d="M6.5 28H5.5A5.5 5.5 0 0 1 2.5 18A6.4 6.4 0 0 1 8 10C10.2 2 21.8 2 24 10A6.4 6.4 0 0 1 29.5 18A5.5 5.5 0 0 1 26.5 28H15.5C17.1 24.3 16.7 22.8 19 21.6C22.8 19.6 27.6 19.4 26 11.6C24.3 15.1 19.1 12.3 16 17C13 12.3 7.7 15.1 6 11.6C4.5 18 9.6 19.8 13 21.3C16.8 23.1 9.9 25 6.5 28Z"/></svg></span><strong>Caloud</strong><small data-grow>專案　/　Unimatrix</small><small>設計審核 · 示意資料</small><select aria-label="模擬情境" id="ca-case"><option>服務變慢</option><option>全部正常</option><option>服務中斷</option><option>資料過期</option></select><button id="ca-theme">切換深淺色</button></header>
 <main><div data-row><h1>Unimatrix</h1><span data-tone="3">正式環境</span><small data-grow>main　·　08dea01</small><small id="ca-stamp"></small></div><nav aria-label="專案功能"></nav><div id="ca-view" style="display:contents"></div></main>
 </div>
 <script>

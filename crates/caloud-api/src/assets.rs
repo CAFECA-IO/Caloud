@@ -49,6 +49,7 @@ const FILES: &[(&str, &str, &[u8])] = &[
     ),
     // Info: (20261219 - Luphia) MCP 用戶端與瀏覽器分頁的標誌（由 logo.svg 產生）
     ("ds/logo-512.png", "image/png", include_bytes!("../../../web/ds/logo-512.png")),
+    ("ds/favicon.svg", "image/svg+xml", include_bytes!("../../../web/ds/favicon.svg")),
     ("ds/favicon.ico", "image/x-icon", include_bytes!("../../../web/ds/favicon.ico")),
 ];
 
@@ -157,6 +158,30 @@ pub async fn favicon() -> Response {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Info: (20261225 - Luphia) FR-UI-04 網頁、分頁與 MCP 使用同源向量，ICO 保留三個獨立尺寸。
+    #[test]
+    fn brand_assets_match_sources() {
+        for (name, source) in [
+            ("ds/logo.svg", include_str!("../../../docs/images/brand/caloud-mark.svg")),
+            (
+                "ds/logo-small.svg",
+                include_str!("../../../docs/images/brand/caloud-favicon-32.svg"),
+            ),
+            ("ds/favicon.svg", include_str!("../../../docs/images/brand/caloud-favicon-16.svg")),
+        ] {
+            let (_, mime, bytes) = FILES.iter().find(|(path, _, _)| *path == name).unwrap();
+            assert_eq!(*mime, "image/svg+xml");
+            assert_eq!(*bytes, source.as_bytes());
+            assert!(source.contains("prefers-color-scheme:dark") && source.contains("prefers-color-scheme:light"));
+            assert!(INDEX.contains(name));
+        }
+        let ico = include_bytes!("../../../web/ds/favicon.ico");
+        assert_eq!(&ico[..6], &[0, 0, 1, 0, 3, 0]);
+        for (entry, size) in ico[6..54].as_chunks::<16>().0.iter().zip([16, 32, 48]) {
+            assert_eq!(&entry[..2], &[size, size]);
+        }
+    }
 
     // Info: (20261219 - Luphia) ADR 0023：index 的資源都帶版本，並標示載入的版本
     #[test]

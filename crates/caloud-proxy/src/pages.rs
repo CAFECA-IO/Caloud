@@ -212,7 +212,7 @@ const ART_NOT_FOUND: &str = concat!(
 );
 
 const TEMPLATE: &str = r##"<!doctype html>
-<html lang="zh-Hant"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex">%HEAD%<title>%TITLE%</title>
+<html lang="zh-Hant"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex">%HEAD%<title>%TITLE%</title><link rel="icon" type="image/svg+xml" sizes="any" href="data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAxNiAxNiIgd2lkdGg9IjE2IiBoZWlnaHQ9IjE2IiByb2xlPSJpbWciIGFyaWEtbGFiZWw9IkNhbG91ZCI+CiAgPHN0eWxlPkBtZWRpYSAocHJlZmVycy1jb2xvci1zY2hlbWU6bGlnaHQpe3BhdGh7ZmlsbDojMTQ1NGQ5fX1AbWVkaWEgKHByZWZlcnMtY29sb3Itc2NoZW1lOmRhcmspe3BhdGh7ZmlsbDojODBhZmZmfX08L3N0eWxlPgogIDxwYXRoIGZpbGw9IiMzNzc2ZTgiIGQ9Ik0zIDE0SDIuN0MwIDE0IC0xIDEwLjUgMSA5Qy41IDcgMS45IDUgNCA1QzUuMSAxIDEwLjkgMSAxMiA1QzE0LjEgNSAxNS41IDcgMTUgOUMxNyAxMC41IDE2IDE0IDEzLjMgMTRIOEM5LjEgMTEuNCA4LjYgMTEuMyAxMC4yIDEwLjZDMTIuMSA5LjggMTMuMyA4LjkgMTMgNkMxMS41IDcuNyA5LjYgNiA4IDguNkM2LjQgNiA0LjUgNy43IDMgNkMyLjcgOC43IDQgOS45IDYgMTAuNkM3LjkgMTEuMyA0LjQgMTIuNyAzIDE0WiIvPgo8L3N2Zz4K">
 <style>
 :root{--bg:#f6f7f9;--text:#111827;--muted:#4b5563;--subtle:#5f6774;--border:#d9dee6;--surface:#fff;--accent:#1d4ed8;--on-accent:#fff;--line:#b8c4da;--shadow:rgba(16,24,40,.08);
 --warn:#a15c07;--warn-bg:#fef6e7;--warn-led:#f59e0b;--warn-glow:#e6edff;--danger:#b42318;--danger-bg:#fef3f2;--danger-led:#ef4444;--danger-glow:#fdecea;--spark:#f59e0b;--cloud0:#94a3b8;--cloud1:#64748b;--line-err:#c3cad6;--info-bg:#eef3ff;--ghost:#c9d0db;--ok-led:#16a34a;--track:#e4e7ec;color-scheme:light dark}
@@ -258,7 +258,7 @@ h1{margin:0;font-size:clamp(26px,4vw,34px);line-height:1.25;font-weight:600;lett
 <div class="actions">%ACTIONS%</div>
 <div class="info-row"><p class="meta">%META%</p><p class="owner">%OWNER%</p></div>
 </main>
-<footer class="foot"><a href="https://caloud.tw"><svg viewBox="5 0 64 64" width="16" height="16" aria-hidden="true"><defs><mask id="caloud-gap-16" maskUnits="userSpaceOnUse" x="-20" y="-20" width="110" height="110"><rect x="-20" y="-20" width="110" height="110" fill="#fff"/><g stroke="#000" stroke-width="5" stroke-linejoin="round"><circle cx="19" cy="40" r="11"/><circle cx="32" cy="33" r="13"/><rect x="8" y="38" width="36" height="14" rx="7"/></g></mask></defs><g fill="#2555d5" mask="url(#caloud-gap-16)"><path d="M38 48C48 46 51 36 50 25" fill="none" stroke="#2555d5" stroke-width="9" stroke-linecap="round"/><path transform="translate(50 22) rotate(8) scale(1.2)" d="M0 6C-7 6-13 1-15-8C-9-6-4-4 0-1C4-4 9-6 15-8C13 1 7 6 0 6Z"/></g><g fill="#99bbfb"><circle cx="19" cy="40" r="11"/><circle cx="32" cy="33" r="13"/><rect x="8" y="38" width="36" height="14" rx="7"/></g></svg>由 Caloud 托管</a></footer>
+<footer class="foot"><a href="https://caloud.tw"><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="var(--accent)" d="M3 14H2.7C0 14 -1 10.5 1 9C.5 7 1.9 5 4 5C5.1 1 10.9 1 12 5C14.1 5 15.5 7 15 9C17 10.5 16 14 13.3 14H8C9.1 11.4 8.6 11.3 10.2 10.6C12.1 9.8 13.3 8.9 13 6C11.5 7.7 9.6 6 8 8.6C6.4 6 4.5 7.7 3 6C2.7 8.7 4 9.9 6 10.6C7.9 11.3 4.4 12.7 3 14Z"/></svg>由 Caloud 托管</a></footer>
 </div></body></html>
 "##;
 
