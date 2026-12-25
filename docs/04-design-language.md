@@ -188,24 +188,18 @@ Member 看不到任何 Admin 區域。Admin 區域內的卡片、表格維持一
 
 ### 4.1 品牌標誌
 
-2026-12-12 改用「鯨尾雲」（取代 2026-12-11 的「節點雲」）：一條深藍鯨尾從淺藍雲海後方揚起。雲海代表 Caloud 托管的雲端，雲上的白線是水面；鯨尾代表在水面下承載一切的主機與 Runner，建置與調度藏在水面下，露出來的只有上線的服務。三個方案候選與比較見 Design 畫布「Caloud 標誌與 favicon 三個方案」（方案 G）。
+2026-12-25 採用 B 方案「雲中之鯨」（FR-UI-04）。雲形外輪廓內以負空間呈現大翅鯨的兩片尾鰭，彎曲尾柄向左下開口，露出背景。圖形為單一閉合路徑，保留原有 Caloud 字標外框。
 
-| 檔案 | 用途 |
+| 原始檔（docs/images/brand） | 使用方式 |
 | --- | --- |
-| `docs/images/brand/caloud-mark.svg` | 標誌圖形原始檔（64 單位格線，`viewBox="5 0 64 64"` 讓圖形置中） |
-| `docs/images/brand/caloud-logo-light.svg`、`caloud-logo-dark.svg` | 橫式標誌（圖形＋字樣），分別用於淺色、深色背景；字樣已轉外框，不依賴字型 |
-| `docs/images/brand/caloud-favicon-32.svg` | 小尺寸版：鯨尾與間隙加粗、尾鰭放大，用於 24～48px |
-| `docs/images/brand/caloud-favicon-16.svg` | 16px 專用版：再加粗、拿掉水面白線，只用於 favicon 的 16px |
-| `docs/images/brand/build.sh` | 由上列原始檔產生 `web/ds/logo.svg`、`logo-small.svg`、`logo-512.png`、`favicon.ico` |
-| `web/ds/logo.svg` | 完整標誌（同 `caloud-mark.svg`）；登入畫面（48px）與 MCP 圖示，經 `/assets/ds/logo.svg` 提供 |
-| `web/ds/logo-small.svg` | 小尺寸版（同 `caloud-favicon-32.svg`）；側欄（24px） |
-| `web/ds/favicon.ico` | 瀏覽器分頁圖示：16px 用 16px 專用版，32／48px 用小尺寸版 |
+| `caloud-mark.svg` | 100 單位方形畫布。登入、OAuth、MCP 及 48px 以上圖示。 |
+| `caloud-stacked-light.svg`、`caloud-stacked-dark.svg` | B 方案上下排列版，沿用同一組字標外框。 |
+| `caloud-logo-light.svg`、`caloud-logo-dark.svg` | 固定淺底、深底橫式標誌。字樣分別用 #141C2F、#FFFFFF，不依賴外部字型。 |
+| `caloud-favicon-32.svg`、`caloud-favicon-16.svg` | 24–48px 版與 16px 光學調整版。小尺寸加寬尾柄、加深尾鰭缺口並放大雲朵。 |
+| `build.sh` | 同步橫式圖形、獨立網站、手冊、Edge 和設計稿，產出主控台與 MCP 資產。 |
 
-- 顏色：雲海淺藍 `#99BBFB`、鯨尾深藍 `#2555D5`、水面白線為白色 70% 透明度；字樣淺色背景用 `#141C2F`，深色背景用白色。標誌本身不隨深淺色主題改色。
-- 雲與鯨尾之間的間隙以遮罩（`<mask>`）挖空，不是畫白邊，因此放在深色背景上不會出現白框。內嵌多個標誌的頁面，遮罩 `id` 沿用原始檔（`caloud-gap`、`caloud-gap-32`、`caloud-gap-16`、`caloud-gap-l`、`caloud-gap-d`），同一頁不可放兩個不同尺寸版本卻共用同一 `id`。
-- 尺寸：32px 以上用完整標誌；24～32px 用小尺寸版，16px 用 16px 專用版。橫式標誌高度至少 24px；周圍留白至少為圖形高度的 1/4。
-- 不可拉伸、旋轉、改色、加陰影，或把鯨尾從雲海中取出單獨使用；不可加上貨櫃或畫成完整的側面鯨魚，以免與 Docker 的鯨魚標誌混淆。
-- 形象頁（`deploy/site/`）以內嵌 SVG 使用完整標誌，分頁圖示用小尺寸版；Edge 狀態頁的頁尾用 16px 專用版。
+- 透明背景，淺底使用鈷藍 `#1454D9`、深底使用亮藍 `#80AFFF`。向量檔依所在背景的色彩模式切換。點陣圖與不支援媒體查詢的環境使用雙背景可見的 `#3776E8`。固定深色側欄使用深底版本，分頁圖示配合瀏覽器色彩模式。官網以內嵌 SVG 為主，部署時同步提供根目錄 favicon.ico。
+- 內嵌圖形可用各頁主題的藍色強調色。橫式標誌高度至少 24px，周圍留白至少為圖形高度的 1/4。不可拉伸、旋轉、加陰影或填滿尾鰭留白。
 
 ## 5. 狀態與回饋
 

@@ -17,6 +17,7 @@
 | `web/ds/components.css` | 本節所有元件 |
 | `web/ds/ui.js` | 共用函式與圖示（§A.4、§A.5） |
 | `web/ds/logo-512.png`、`web/ds/favicon.ico` | 以 `docs/images/brand/build.sh` 產生：PNG（512，完整標誌）給 MCP 用戶端；ICO 的 16px 用 16px 專用版、32／48px 用簡化版，給瀏覽器分頁圖示（docs/04 §4.1） |
+| `web/ds/logo.svg`、`web/ds/favicon.svg` | FR-UI-04 自適應標誌與 16px 分頁圖示，保留 ICO 後備。 |
 | `web/ds/logo-small.svg` | 小尺寸簡化標誌（24～32px，側欄），同 `docs/images/brand/caloud-favicon-32.svg` |
 | `web/ds/qrcode.js` | 第三方 QR 產生器 qrcode-generator 1.4.4（MIT，保留授權標頭）；只在登入頁使用（ADR 0030） |
 | `web/index.html` | 管理介面：只組合元件，不另寫樣式 |

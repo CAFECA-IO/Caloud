@@ -42,7 +42,7 @@ p { margin: 0; }
   min-width: 0;
 }
 .c-sidebar__brand { display: flex; align-items: center; gap: var(--space-2); padding: var(--space-1) var(--space-2); color: var(--color-sidebar-text-active); font-family: var(--font-display); font-weight: var(--weight-semibold); font-size: var(--text-lg); }
-.c-sidebar__mark { width: 24px; height: 24px; flex: none; display: block; } /* Info: (20261219 - Luphia) 品牌標誌圖（docs/04 §4.1） */
+.c-sidebar__mark { color-scheme: dark; width: 24px; height: 24px; flex: none; display: block; } /* Info: (20261219 - Luphia) 品牌標誌圖（docs/04 §4.1） */
 .c-sidebar__nav { display: flex; flex-direction: column; gap: 2px; }
 .c-sidebar__item {
   display: flex; align-items: center; gap: var(--space-3);

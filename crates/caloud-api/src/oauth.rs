@@ -1062,7 +1062,7 @@ fn notice(msg: &str) -> String {
 fn page(status: StatusCode, title: &str, body: &str, form_target: &str) -> Response {
     let html = format!(
         "<!doctype html><html lang=\"zh-Hant\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\
-         <title>{t} · Caloud</title><link rel=\"icon\" href=\"/favicon.ico\" sizes=\"16x16 32x32 48x48\">\
+         <title>{t} · Caloud</title><link rel=\"icon\" href=\"/favicon.ico\" sizes=\"16x16 32x32 48x48\"><link rel=\"icon\" type=\"image/svg+xml\" sizes=\"any\" href=\"/assets/ds/favicon.svg\">\
          <link rel=\"stylesheet\" href=\"/assets/ds/tokens.css\"><link rel=\"stylesheet\" href=\"/assets/ds/theme.css\"><link rel=\"stylesheet\" href=\"/assets/ds/components.css\"></head>\
          <body><main class=\"c-login\"><section class=\"c-login__panel\"><img class=\"c-login__mark\" src=\"/assets/ds/logo.svg\" alt=\"\" aria-hidden=\"true\">\
          <h1 class=\"c-login__title\">{t}</h1>{body}</section></main></body></html>",

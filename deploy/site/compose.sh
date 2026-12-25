@@ -13,6 +13,7 @@ services:
     environment:
       PAGE_GZ_B64: "$(enc "$dir/index.html")"
       GUIDE_GZ_B64: "$(enc "$dir/guide.html")"
+      ICON_GZ_B64: "$(enc "$dir/../../web/ds/favicon.ico")"
       CONF_GZ_B64: "$(enc "$dir/nginx.conf")"
-    command: ["sh", "-c", "echo \\"\$\$PAGE_GZ_B64\\" | base64 -d | gunzip > /usr/share/nginx/html/index.html && echo \\"\$\$GUIDE_GZ_B64\\" | base64 -d | gunzip > /usr/share/nginx/html/guide.html && echo \\"\$\$CONF_GZ_B64\\" | base64 -d | gunzip > /etc/nginx/conf.d/default.conf && exec nginx -g 'daemon off;'"]
+    command: ["sh", "-c", "echo \\"\$\$PAGE_GZ_B64\\" | base64 -d | gunzip > /usr/share/nginx/html/index.html && echo \\"\$\$GUIDE_GZ_B64\\" | base64 -d | gunzip > /usr/share/nginx/html/guide.html && echo \\"\$\$CONF_GZ_B64\\" | base64 -d | gunzip > /etc/nginx/conf.d/default.conf && echo \"\$\$ICON_GZ_B64\" | base64 -d | gunzip > /usr/share/nginx/html/favicon.ico && exec nginx -g 'daemon off;'"]
 YAML
