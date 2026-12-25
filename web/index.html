@@ -1113,11 +1113,59 @@ function exitReason(c) {
 /**
  * Info: (20261219 - Luphia)
  * 掛上 log 檢視器。
+ * Info: (20261225 - Luphia) FR-UI-20 opts.stream 外部以 update 提供完整快照，at 為 Unix 毫秒，key 在每次執行內須唯一。
  * opts.load({ service, tail, since }) → ContainerLogs；opts.deployLog() → [{ stage, line }]（「最近一次部署輸出」）；
  * opts.drawer：抽屜版（容器改為分頁）；opts.alive()：離開頁面時回 false 以停止輪詢；opts.settingsHref：資源設定的連結
  */
 function mountLogView(root, opts) {
-  const st = { cur: opts.focus || "all", q: "", level: "all", range: "tail", live: true, wrap: true, time: true, tail: 1000,
+  // Info: (20261225 - Luphia) FR-UI-20 以原行及行內比例定位，重排時不替換日誌節點。
+  let panel, zoom=2, reflowing=false, frame, buffered=null;
+  const sizes=[12,13,14,16,20,24];
+  function setZoom(index){
+    zoom=Math.max(0,Math.min(index,sizes.length-1));
+    panel.dataset.size=sizes[zoom];
+    $("[data-lv=reset]",panel).textContent=sizes[zoom]+"px";
+    $("[data-lv=smaller]",panel).disabled=zoom===0;
+    $("[data-lv=larger]",panel).disabled=zoom===sizes.length-1;
+  }
+  function reflow(change){
+    const sc=scroller(), top=sc.getBoundingClientRect().top;
+    if(panel.classList.contains("is-nowrap"))st.left=sc.scrollLeft;
+    const left=st.wrap?0:st.left||0;
+    const stick=st.stick && atLogEnd(sc);
+    if(!stick)st.stick=false;
+    const line=stick?null:Array.from(sc.children).find(el=>el.getBoundingClientRect().bottom>top);
+    const rect=line?.getBoundingClientRect();
+    const offset=rect?(rect.top-top)/Math.max(1,rect.height):0;
+    reflowing=true;
+    change();
+    if(stick)sc.scrollTop=sc.scrollHeight;
+    else if(line){
+      const next=line.getBoundingClientRect();
+      sc.scrollTop+=next.top-sc.getBoundingClientRect().top-offset*next.height;
+    }
+    sc.scrollLeft=left;
+    cancelAnimationFrame(frame);
+    frame=requestAnimationFrame(()=>{reflowing=false});
+  }
+  function toggleWide(){
+    const expand=!panel.matches(":modal"),button=$("[data-lv=wide]",panel);
+    reflow(()=>{
+      if(expand){
+        root.style.minHeight=panel.offsetHeight+"px";
+        panel.close();
+        panel.showModal();
+      }else{
+        panel.close();
+        panel.open=true;
+        root.style.minHeight="";
+      }
+      button.setAttribute("aria-expanded",String(expand));
+      button.textContent=expand?"收合":"展開";
+      button.focus({preventScroll:true});
+    });
+  }
+  const st = { cur: opts.stream ? "__deploy" : opts.focus || "all", scope:opts.scope||"", q: "", level: "all", range: "tail", live: true, wrap: true, time: true, tail: 1000,
     data: { containers: [], lines: [] }, deploy: null, open: new Set(), hit: 0, stick: true, fresh: 0, loading: true, error: "", at: null };
   let timer = null, request = 0, stopped = false;
   const alive = () => !stopped && root.isConnected && (!opts.alive || opts.alive());
@@ -1129,7 +1177,7 @@ function mountLogView(root, opts) {
 
   const prepare = (lines) => {
     // Info: (20261219 - Luphia) 接續行併到上一行的堆疊追蹤
-    const out = [], last = {};
+    const out = [], last = Object.create(null);
     for (const l of lines) {
       const prev = last[l.service];
       if (prev && (STACK_CONT.test(l.line) || (prev.stack.length && STACK_END.test(l.line))) && l.at - prev.at < 2000 && (prev.p.level !== "info" || prev.stack.length || /traceback|exception|error/i.test(prev.line))) {
@@ -1161,6 +1209,7 @@ function mountLogView(root, opts) {
   function follow() {
     st.stick = true;
     st.fresh = 0;
+    if(buffered){st.deploy=buffered;buffered=null}
     if (pending.length) {
       st.data.lines = st.data.lines.concat(pending).slice(-5000);
       pending = [];
@@ -1229,10 +1278,59 @@ function mountLogView(root, opts) {
   }
   function schedule() {
     clearTimeout(timer);
-    if (alive() && st.live && st.cur !== "__deploy") timer = setTimeout(poll, 3000);
+    if (alive() && st.live && !opts.stream) timer = setTimeout(st.cur==="__deploy" ? loadDeployment : poll, 3000);
   }
 
-  const visible = (l) => (st.cur === "all" || l.service === st.cur) && (st.level === "all" || (st.level === "error" ? l.p.level === "error" : l.p.level === "error" || l.p.level === "warn"));
+  const source=()=>st.cur==="__deploy" ? st.deploy||[] : st.data.lines;
+  const inScope=l=>st.cur==="__deploy" ? !st.scope||l.scope===st.scope : st.cur==="all"||l.service===st.cur;
+  const visible=l=>inScope(l)&&(st.level==="all"||l.p.level==="error"||(st.level==="warn"&&l.p.level==="warn"));
+  function filtered(){
+    const q=st.only?st.q.trim().toLowerCase():"";
+    return source().filter(l=>visible(l)&&(!q||l.line.toLowerCase().includes(q)||l.stack.some(s=>s.toLowerCase().includes(q))));
+  }
+
+  // Info: (20261225 - Luphia) FR-UI-20 發布、報告與時段使用完整快照，僅替換已改變的行。
+  function update(lines,{error="",finished=false,truncated=false}={}){
+    if(!alive()||st.cur!=="__deploy")return;
+    st.loading=false;
+    st.error=error;
+    if(error){updateStatus();return}
+    st.at=new Date();
+    st.finished=finished;
+    st.truncated=truncated;
+    const previous=new Map((st.deploy||[]).map(l=>[l.key,l]));
+    const next=lines.map((l,i)=>{
+      const key=l.key??String(l.id??i),old=previous.get(key);
+      const service=l.service||l.stage||"部署";
+      if(old&&old.at===l.at&&old.line===l.line&&old.service===service)return old;
+      return {...l,service,scope:String(l.group??service),key,p:parseLogLine(l.line),stack:[]};
+    });
+    if(st.deploy && selectingLog(scroller()))st.stick=false;
+    if(st.deploy && (!st.live||!st.stick)){
+      buffered=next;
+      st.fresh=next.filter(l=>previous.get(l.key)!==l&&visible(l)).length;
+      updateStatus();
+      return;
+    }
+    const first=!st.deploy;
+    st.deploy=next;
+    draw(!first);
+  }
+  async function loadDeployment(){
+    if(!alive()||st.cur!=="__deploy")return;
+    const ticket=++request;
+    try{
+      const data=await opts.deployLog();
+      if(ticket===request)update(data.map(l=>({...l,at:l.at?l.at*1000:null})));
+    }catch(err){if(ticket===request)update([],{error:err.message})}
+    if(ticket===request)schedule();
+  }
+  function setScope(value){
+    st.scope=value;
+    st.hit=0;
+    draw();
+    if(st.q.trim())updateHits(true);
+  }
 
   /** Info: (20261219 - Luphia) 內容：字串中的搜尋字標示 */
   const mark = (text, q) => {
@@ -1247,18 +1345,14 @@ function mountLogView(root, opts) {
   let rendered = [], multiDay = false;
   function rowsHtml(lines, start = 0) {
     const q = st.q.trim().toLowerCase();
-    if (st.cur === "__deploy") {
-      if (!st.deploy) return `<p class="c-logview__empty">載入中…</p>`;
-      if (!st.deploy.length) return `<p class="c-logview__empty">還沒有部署輸出。</p>`;
-      return st.deploy.map((l) => { const p = parseLogLine(l.line); return `<div class="c-logview__line${p.level === "error" ? " c-logview__line--error" : ""}"><span class="c-logview__svc">${esc(l.stage)}</span><span class="c-logview__msg">${mark(l.line, q)}</span></div>`; }).join("");
-    }
+    if (st.cur === "__deploy" && !st.deploy && !st.error) return '<p class="c-logview__empty">載入中…</p>';
     if (!lines.length) return `<p class="c-logview__empty">${st.loading ? "載入中…" : st.error ? esc(st.error) : st.level !== "all" ? "沒有符合篩選的 log。" : "還沒有 log。"}</p>`;
     // Info: (20261219 - Luphia) FR-APP-19：同一次重啟只在第一筆對應的 log 前標記。
-    const restarts = {};
-    for (const c of st.data.containers) if (c.restarts > 0 && c.started_at && (st.cur === "all" || st.cur === c.service)) restarts[c.service] = c;
-    const merged = st.cur === "all";
+    const restarts = Object.create(null);
+    for (const c of st.cur==="__deploy"?[]:st.data.containers) if (c.restarts > 0 && c.started_at && (st.cur === "all" || st.cur === c.service)) restarts[c.service] = c;
+    const merged = st.cur === "all" || st.cur === "__deploy";
     const out = [];
-    if (!start && st.data.truncated && st.tail < 5000) out.push(`<button class="c-logview__more" type="button" data-lv="more">載入更早的 log</button>`);
+    if (!start && st.cur!=="__deploy" && st.data.truncated && st.tail < 5000) out.push(`<button class="c-logview__more" type="button" data-lv="more">載入更早的 log</button>`);
     for (let i = 0; i < lines.length; i++) {
       const l = lines[i];
       const rc = restarts[l.service];
@@ -1268,10 +1362,10 @@ function mountLogView(root, opts) {
       }
       if (i < start) continue;
       const lv = l.p.level;
-      const fields = l.p.fields.map(([k, v]) => `<span class="c-logview__key">${esc(k)}=</span><span class="c-logview__val">${mark(v, q)}</span>`).join("");
-      const open = st.open.has(l.key);
+      const fields = l.p.fields.map(([k, v]) => `<span class="c-logview__key">${mark(k,q)}=</span><span class="c-logview__val">${mark(v, q)}</span>`).join("");
+      const open = st.open.has(l.key) || (q && l.stack.some(s=>s.toLowerCase().includes(q)));
       const stack = l.stack.length ? `<button class="c-logview__stack-toggle" type="button" data-lv="stack" data-key="${esc(l.key)}" aria-expanded="${open}">${open ? "▾ 收合堆疊追蹤" : `▸ 展開堆疊追蹤（${l.stack.length} 行）`}</button>${open ? `<span class="c-logview__stack">${mark(l.stack.join("\n"), q)}</span>` : ""}` : "";
-      out.push(`<div class="c-logview__line${lv === "error" ? " c-logview__line--error" : ""}"><span class="c-logview__time" title="${esc(timestamp.format(l.at))}">${esc(logTime(l.at, multiDay))}</span>${merged ? `<span class="c-logview__svc ${svcClass(l.service)}">${esc(l.service)}</span>` : ""}<span class="c-logview__level${lv === "error" ? " c-logview__level--error" : lv === "warn" ? " c-logview__level--warn" : ""}">${lv === "error" ? "ERROR" : lv === "warn" ? "WARN" : lv}</span><span class="c-logview__msg">${mark(l.p.msg, q)}${fields}${stack}</span></div>`);
+      out.push(`<div class="c-logview__line${lv === "error" ? " c-logview__line--error" : ""}">${l.at?`<span class="c-logview__time" title="${esc(timestamp.format(l.at))}">${esc(logTime(l.at, multiDay))}</span>`:""}${merged ? `<span class="c-logview__svc ${st.cur==="__deploy"?"":svcClass(l.service)}" title="${esc(l.service)}">${esc(l.service)}</span>` : ""}<span class="c-logview__level${lv === "error" ? " c-logview__level--error" : lv === "warn" ? " c-logview__level--warn" : ""}">${lv === "error" ? "ERROR" : lv === "warn" ? "WARN" : lv}</span><span class="c-logview__msg">${mark(l.p.msg, q)}${fields}${stack}</span></div>`);
     }
     return out.join("");
   }
@@ -1279,10 +1373,11 @@ function mountLogView(root, opts) {
   // Info: (20261219 - Luphia) FR-APP-19：輪詢重用重疊區間的 DOM，只有移出視窗的行才移除。
   function renderLines(lines, incremental, jump = false) {
     const sc = scroller();
-    const dates = st.cur !== "__deploy" && lines.length > 0 && new Date(lines[0].at).toDateString() !== new Date(lines.at(-1).at).toDateString();
-    if (incremental && (!st.stick || st.cur === "__deploy")) return;
-    if (incremental && lines.length && lines.length === rendered.length && lines[0] === rendered[0] && lines.at(-1) === rendered.at(-1)) return;
-    const drop = incremental && dates === multiDay && lines.length ? rendered.indexOf(lines[0]) : -1;
+    const dates = lines.length > 0 && new Date(lines[0].at).toDateString() !== new Date(lines.at(-1).at).toDateString();
+    if (incremental && !st.stick) return;
+    if (incremental && lines.length && lines.length === rendered.length && lines.every((l,i)=>l===rendered[i])) return;
+    let drop = incremental && dates === multiDay && lines.length ? rendered.indexOf(lines[0]) : -1;
+    if(drop>=0 && st.cur==="__deploy" && !rendered.slice(drop).every((l,i)=>lines[i]===l))drop=-1;
     multiDay = dates;
     if (drop < 0) {
       const html = rowsHtml(lines);
@@ -1325,82 +1420,108 @@ function mountLogView(root, opts) {
 
   function updateStatus() {
     const deploy = st.cur === "__deploy";
-    const status = deploy ? "" : st.loading ? "載入中…" : !st.live ? "已暫停" : st.error ? "同步失敗，將自動重試" : st.stick ? "跟隨最新" : "閱讀中";
-    const at = !deploy && st.at && st.stick && st.live ? st.at.toLocaleTimeString("zh-TW", { hour12: false }) : "";
+    const status = !st.live ? "已暫停" : st.error ? "讀取失敗" : st.loading ? "載入中…" : !st.stick ? "閱讀中" : opts.fixed ? "固定時段" : st.finished ? "已結束" : "跟隨最新";
+    const at = st.at && st.stick && st.live ? st.at.toLocaleTimeString("zh-TW", { hour12: false }) : "";
     const foot = $(".c-logview__foot", root);
-    const count = deploy ? (st.deploy || []).length : rendered.length;
-    setChangedHtml(foot.firstElementChild, `${count.toLocaleString()} 行${!deploy && st.level !== "all" ? "（已篩選）" : ""}`);
-    const detail = st.error && !deploy ? st.error : at;
+    const count = rendered.length;
+    setChangedHtml(foot.firstElementChild, `${count.toLocaleString()} 行${st.level !== "all" ? "（已篩選）" : ""}`);
+    const detail = st.error || (deploy && st.truncated ? "較早紀錄可能已截斷" : at);
     setChangedHtml(foot.lastElementChild, esc([status, detail].filter(Boolean).join(" · ")));
     const bottom = $("[data-lv=bottom]", root);
-    if (bottom.hidden !== (deploy || st.stick)) bottom.hidden = deploy || st.stick;
+    bottom.hidden = st.stick && !st.fresh;
     setChangedHtml(bottom, `↓ ${st.fresh ? `${st.fresh.toLocaleString()} 行新紀錄 · ` : ""}回到最新`);
   }
 
   function draw(incremental = false) {
-    const items = opts.drawer ? null : itemsHtml();
+    const items = opts.drawer || opts.stream ? null : itemsHtml();
     const cur = st.cur, c = contOf(cur)[0];
-    const title = cur === "all" ? "全部容器" : cur === "__deploy" ? "最近一次部署輸出" : cur;
+    const title = cur === "all" ? "全部容器" : cur === "__deploy" ? opts.title || "最近一次部署輸出" : cur;
     const bad = st.data.containers.filter((x) => x.state !== "running").length;
     const pill = cur === "all" ? (!st.data.containers.length ? "" : bad ? tag("alert", "warning", `${bad} 個異常`) : statusPill("app", "running"))
       : cur === "__deploy" || !c ? "" : c.state === "running" ? statusPill("app", "running") : c.state === "restarting" ? tag("refresh", "warning", "重啟中") : tag("stop", "", "已停止");
     const meta = cur === "all" ? (bad ? `${bad} 個異常` : `${st.data.containers.length} 個運作中`) : c ? `${c.name}${c.started_at ? ` · 啟動於 ${relTimeText(Math.floor(c.started_at / 1000))}` : ""}` : "";
-    const lines = cur === "__deploy" ? (st.deploy || []) : st.data.lines.filter(visible);
-    const lvCount = (f) => (cur === "__deploy" ? 0 : st.data.lines.filter((l) => (cur === "all" || l.service === cur) && f(l.p.level)).length);
+    const lines = filtered();
+    const lvCount = f => source().filter(l=>inScope(l)&&f(l.p.level)).length;
     const nWarn = lvCount((v) => v === "warn" || v === "error"), nErr = lvCount((v) => v === "error");
     const tabs = opts.drawer ? ["all", ...services(), ...(opts.deployLog ? ["__deploy"] : [])].map((s) => { if (s === "__deploy") return `<button class="c-logview__tab${st.cur === s ? " is-active" : ""}" type="button" data-lv="pick" data-svc="__deploy" aria-pressed="${st.cur === s}"><span class="c-logview__name">部署輸出</span></button>`; const n = s === "all" ? st.data.lines.filter((l) => l.p.level === "error").length : errorsOf(s); const cc = contOf(s)[0]; const dot = s === "all" ? "muted" : cc?.state === "restarting" || cc?.restarts ? "warning" : cc?.state !== "running" ? "danger" : ""; return `<button class="c-logview__tab${st.cur === s ? " is-active" : ""}" type="button" data-lv="pick" data-svc="${esc(s)}" aria-pressed="${st.cur === s}"><span class="c-logview__dot${dot ? ` c-logview__dot--${dot}` : ""}" aria-hidden="true"></span><span class="c-logview__name">${s === "all" ? "全部" : esc(s)}</span>${n ? `<span class="c-logview__count">${n}</span>` : ""}</button>`; }).join("") : "";
     const options = ["all", ...services(), ...(opts.deployLog ? ["__deploy"] : [])].map((s) => `<option value="${esc(s)}" ${s === cur ? "selected" : ""}>${s === "all" ? "全部容器" : s === "__deploy" ? "最近一次部署輸出" : `${esc(s)}${errorsOf(s) ? ` · ${errorsOf(s)} 個錯誤` : ""}`}</option>`).join("");
-    if (!root.firstChild || root.dataset.mode !== (cur === "__deploy" ? "deploy" : "logs")) {
-      root.dataset.mode = cur === "__deploy" ? "deploy" : "logs";
-      root.className = `c-logview${opts.drawer ? " c-logview--drawer" : ""}`;
-      root.innerHTML = `${opts.drawer ? "" : `<aside class="c-logview__list" aria-label="容器"><div class="c-logview__list-head"></div><div class="c-logview__items"></div>
-        ${opts.deployLog ? `<div class="c-logview__items"><button class="c-logview__item${cur === "__deploy" ? " is-active" : ""}" type="button" data-lv="pick" data-svc="__deploy">${icon("inbox")}<span class="c-logview__text"><span class="c-logview__sub">最近一次部署輸出</span></span></button></div>` : ""}</aside>`}
+    if (!panel) {
+      panel=document.createElement("dialog");
+      panel.open=true;
+      panel.className=`c-logview${opts.drawer?" c-logview--drawer":""}`;
+      panel.setAttribute("aria-label",opts.title||"Log Viewer");
+      root.replaceChildren(panel);
+      panel.innerHTML=`${opts.drawer||opts.stream?"":`<aside class="c-logview__list" aria-label="容器"><div class="c-logview__list-head"></div><div class="c-logview__items"></div>
+        ${opts.deployLog?`<div class="c-logview__items"><button class="c-logview__item" type="button" data-lv="pick" data-svc="__deploy">${icon("inbox")} 最近一次部署輸出</button></div>`:""}</aside>`}
       <section class="c-logview__main" aria-label="log">
         <div class="c-logview__head">
           ${opts.drawer ? `<div class="c-logview__tabs" role="group" aria-label="容器"></div>` : ""}
-          <label class="c-field c-logview__select"><span class="c-field__label">容器</span><select class="c-select u-mono" data-lv="select"></select></label>
+          ${opts.stream?"":`<label class="c-field c-logview__select"><span class="c-field__label">容器</span><select class="c-select u-mono" data-lv="select"></select></label>`}
           <div class="c-logview__row"><h2 class="c-logview__title"></h2><span data-lv="pill"></span><span class="c-logview__meta"></span><span class="l-spacer"></span>
-            ${cur === "__deploy" ? "" : `<button class="c-btn c-btn--sm c-logview__live" type="button" data-lv="live"></button>`}
+            <button class="c-btn c-btn--sm c-logview__live" type="button" data-lv="live" data-pause></button>
             <button class="c-btn c-btn--sm" type="button" aria-label="複製" title="複製" data-lv="copy">${icon("copy")}<span>複製</span></button>
-            <button class="c-btn c-btn--sm" type="button" aria-label="下載" title="下載" data-lv="download">${icon("download")}<span>下載</span></button></div>
+            <button class="c-btn c-btn--sm" type="button" aria-label="下載" title="下載" data-lv="download">${icon("download")}<span>下載</span></button>
+            <button class="c-btn c-btn--sm" type="button" data-lv="wide" data-expand aria-expanded="false">展開</button></div>
           <div class="c-logview__row">
             <label class="c-logview__search">${icon("search")}<input class="c-input" type="search" data-lv="q" placeholder="搜尋 log" aria-label="搜尋 log" value="${esc(st.q)}" autocomplete="off" spellcheck="false"><span class="c-logview__hits"><span data-lv="hits"></span><button class="c-btn c-btn--ghost" type="button" data-lv="prev" aria-label="上一筆">▲</button><button class="c-btn c-btn--ghost" type="button" data-lv="next" aria-label="下一筆">▼</button></span></label>
-            ${cur === "__deploy" ? "" : `<div class="c-segmented" role="group" aria-label="等級">${[["all", "全部", ""], ["warn", "警告以上", nWarn], ["error", "錯誤", nErr]].map(([k, l, n]) => `<button class="c-segmented__item${st.level === k ? " is-active" : ""}" type="button" data-lv="level" data-v="${k}" aria-pressed="${st.level === k}">${l}${n !== "" ? ` <span class="u-small">${n}</span>` : ""}</button>`).join("")}</div>
-            <select class="c-select" data-lv="range" aria-label="時間範圍">${[["tail", `最近 ${st.tail.toLocaleString()} 行`], ["900", "最近 15 分鐘"], ["3600", "最近 1 小時"], ["86400", "最近 24 小時"]].map(([v, l]) => `<option value="${v}" ${st.range === v ? "selected" : ""}>${l}</option>`).join("")}</select>`}
+            <button class="c-btn c-btn--sm c-logview__toggle" type="button" data-lv="only" aria-pressed="false" hidden>只看符合</button>
+            <div class="c-segmented" role="group" aria-label="等級">${[["all", "全部", ""], ["warn", "警告以上", nWarn], ["error", "錯誤", nErr]].map(([k, l, n]) => `<button class="c-segmented__item${st.level === k ? " is-active" : ""}" type="button" data-lv="level" data-v="${k}" aria-pressed="${st.level === k}">${l}${n !== "" ? ` <span class="u-small">${n}</span>` : ""}</button>`).join("")}</div>
+            <select class="c-select" data-lv="range" aria-label="時間範圍">${[["tail", `最近 ${st.tail.toLocaleString()} 行`], ["900", "最近 15 分鐘"], ["3600", "最近 1 小時"], ["86400", "最近 24 小時"]].map(([v, l]) => `<option value="${v}" ${st.range === v ? "selected" : ""}>${l}</option>`).join("")}</select>
+            <select class="c-select" data-lv="scope" aria-label="${opts.scopeLabel|| (opts.fixed?"篩選服務":"篩選階段")}"></select>
             <span class="l-spacer"></span>
+            <div class="c-logview__zoom" role="group" aria-label="日誌字級">
+              <button class="c-btn c-btn--sm" data-lv="smaller" aria-label="縮小字體">A−</button>
+              <button class="c-btn c-btn--sm" data-lv="reset" title="還原字級" aria-label="還原字級"></button>
+              <button class="c-btn c-btn--sm" data-lv="larger" aria-label="放大字體">A+</button>
+            </div>
             <button class="c-btn c-btn--sm c-logview__toggle${st.wrap ? " is-active" : ""}" type="button" data-lv="wrap" aria-pressed="${st.wrap}">換行</button>
             <button class="c-btn c-btn--sm c-logview__toggle${st.time ? " is-active" : ""}" type="button" data-lv="time" aria-pressed="${st.time}">時間</button>
           </div>
         </div>
+        <div data-build-summary class="u-small u-muted"></div>
         <div data-lv="alert"></div>
-        <div class="c-logview__body"><div class="c-logview__scroll" role="log" aria-label="log 內容" tabindex="0" aria-live="off"></div></div>
+        <div class="c-logview__body"><div class="c-logview__scroll" data-lines role="log" aria-label="log 內容" tabindex="0" aria-live="off"></div></div>
         <div class="c-logview__foot"><span></span>
           <button class="c-btn c-btn--sm c-btn--primary c-logview__new" type="button" data-lv="bottom" hidden></button>
           <span></span></div>
       </section>`;
+      panel.addEventListener("cancel", e=>{e.preventDefault();toggleWide()});
+      setZoom(zoom);
       scroller().addEventListener("scroll", () => {
+        if(reflowing)return;
         const sc = scroller();
-        const atBottom = sc.scrollHeight - sc.scrollTop - sc.clientHeight < 4;
+        const atBottom = atLogEnd(sc);
         if (!atBottom && st.stick) { st.stick = false; updateStatus(); }
-        else if (atBottom && !st.stick && !st.q.trim() && window.getSelection()?.isCollapsed) {
+        else if (atBottom && st.live && !st.stick && !st.q.trim() && window.getSelection()?.isCollapsed) {
           follow(); draw(true);
         }
       });
     }
-    root.classList.toggle("is-nowrap", !st.wrap);
-    root.classList.toggle("is-notime", !st.time);
+    panel.classList.toggle("is-nowrap", !st.wrap);
+    panel.classList.toggle("is-notime", !st.time);
     const set = (selector, html) => setChangedHtml($(selector, root), html);
     const focused = root.contains(document.activeElement) ? document.activeElement : null;
     if (opts.drawer) set(".c-logview__tabs", tabs);
-    else {
+    else if(!opts.stream) {
       set(".c-logview__list-head", items.head);
       set(".c-logview__items", items.rows);
     }
     if (focused?.dataset.lv === "pick" && !focused.isConnected) {
       $$("[data-lv=pick]", root).find((b) => b.dataset.svc === focused.dataset.svc)?.focus({ preventScroll: true });
     }
-    set("[data-lv=select]", options);
+    if(!opts.stream)set("[data-lv=select]", options);
+    const scope=$("[data-lv=scope]",root);
+    scope.hidden=cur!=="__deploy";
+    if(!scope.hidden){
+      const choices=opts.groups||[...new Set(source().map(l=>l.service))].map(s=>[s,s]);
+      set("[data-lv=scope]",`<option value="">${opts.allLabel||(opts.fixed?"全部服務":"全部階段")}</option>`+choices.map(([v,t])=>`<option value="${esc(v)}">${esc(t)}</option>`).join(""));
+      if(st.scope&&!Array.from(scope.options).some(o=>o.value===st.scope))scope.add(new Option(st.scope,st.scope));
+      scope.value=st.scope;
+      opts.onScope?.(st.scope);
+    }
+    set("[data-build-summary]",cur==="__deploy"&&!opts.fixed?esc(buildSummary(lines)):"");
     const range = $("[data-lv=range]", root);
+    range.hidden=cur==="__deploy";
     if (range) setChangedHtml(range.options[0], `最近 ${st.tail.toLocaleString()} 行`);
     set(".c-logview__title", esc(title));
     set("[data-lv=pill]", pill);
@@ -1418,7 +1539,7 @@ function mountLogView(root, opts) {
       if (!b) continue;
       b.classList.toggle("is-active", st[key]);
       if (key !== "live" && b.ariaPressed !== String(st[key])) b.setAttribute("aria-pressed", String(st[key]));
-      if (key === "live") setChangedHtml(b, st.live ? "暫停更新" : "繼續更新");
+      if (key === "live") setChangedHtml(b, st.live ? "暫停" : "繼續");
     }
     renderLines(lines, incremental);
     updateStatus();
@@ -1439,21 +1560,32 @@ function mountLogView(root, opts) {
   }
 
   function text() {
-    if (st.cur === "__deploy") return (st.deploy || []).map((l) => `[${l.stage}] ${l.line}`).join("\n");
-    return st.data.lines.filter(visible).map((l) => [new Date(l.at).toISOString(), st.cur === "all" ? l.service : null, l.line, ...l.stack].filter((x) => x != null).join(" ")).join("\n");
+    return filtered().map(l=>[l.at?new Date(l.at).toISOString():null,st.cur==="__deploy"?`[${l.stage||l.service}]`:l.service,l.line,...l.stack].filter(x=>x!=null).join(" ")).join("\n");
   }
 
   root.addEventListener("click", async (e) => {
     const b = e.target.closest("button[data-lv]"); if (!b) return;
     const a = b.dataset.lv;
+    if(a==="only"){
+      st.only=!st.only;
+      st.hit=0;
+      b.classList.toggle("is-active",st.only);
+      b.setAttribute("aria-pressed",String(st.only));
+      draw();updateHits(true);return;
+    }
+    if(a==="wide")return toggleWide();
+    if(["smaller","reset","larger"].includes(a))return reflow(()=>setZoom(a==="reset"?2:zoom+(a==="larger"?1:-1)));
     if (a === "pick") return pick(b.dataset.svc);
-    if (a === "level") { st.level = b.dataset.v; follow(); st.hit = 0; }
+    if (a === "level") { st.level = b.dataset.v; st.hit = 0; draw(); if(st.q.trim())updateHits(true); return; }
     else if (a === "wrap") st.wrap = !st.wrap;
     else if (a === "time") st.time = !st.time;
     else if (a === "live") {
       st.live = !st.live;
       clearTimeout(timer);
-      if (st.live) poll();
+      if(st.live){
+        if(st.stick)follow();
+        if(!opts.stream)st.cur==="__deploy"?loadDeployment():poll();
+      }
       else if (!st.loading) request++;
       return draw(true);
     }
@@ -1477,39 +1609,46 @@ function mountLogView(root, opts) {
     else if (a === "copy") { try { await navigator.clipboard.writeText(text()); toast("已複製"); } catch { toast("無法存取剪貼簿", "danger"); } return; }
     else if (a === "download") {
       const url = URL.createObjectURL(new Blob([text() + "\n"], { type: "text/plain" }));
-      const link = document.createElement("a"); link.href = url; link.download = `${opts.name || "logs"}-${st.cur === "all" ? "all" : st.cur === "__deploy" ? "deploy" : st.cur}.log`; link.click();
+      const link = document.createElement("a"); link.href = url; link.download = `${opts.name || "logs"}${opts.stream?"":"-"+(st.cur==="__deploy"?"deploy":st.cur)}.log`; link.click();
       setTimeout(() => URL.revokeObjectURL(url), 1000); return;
     }
-    if (a === "wrap" || a === "time") {
-      draw(true);
-      if (st.stick) scroller().scrollTop = scroller().scrollHeight;
-    } else draw();
+    if (a === "wrap" || a === "time") reflow(()=>draw(true));
+    else draw();
   });
   root.addEventListener("input", (e) => {
     if (e.target.dataset.lv !== "q") return;
     st.q = e.target.value; st.hit = 0;
+    $("[data-lv=only]",root).hidden=!st.q.trim();
     if (st.q.trim()) st.stick = false;
-    renderLines(st.cur === "__deploy" ? (st.deploy || []) : st.data.lines.filter(visible), false, true);
+    draw();updateHits(true);
     updateStatus();
   });
   root.addEventListener("change", (e) => {
     const a = e.target.dataset.lv;
     if (a === "range") { st.range = e.target.value; st.hit = 0; fetchAll(); }
     else if (a === "select") pick(e.target.value);
+    else if(a==="scope")setScope(e.target.value);
   });
-  async function pick(s) {
+  function pick(s) {
     clearTimeout(timer);
-    if (!st.loading) request++;
-    st.cur = s; follow(); st.hit = 0; draw(); schedule();
-    if (s === "__deploy" && !st.deploy) {
-      try { st.deploy = await opts.deployLog(); }
-      catch (err) { st.deploy = [{ stage: "error", line: err.message }]; }
-      if (alive() && st.cur === s) draw();
-    }
+    if(!st.loading)request++;
+    st.cur=s;st.scope="";st.hit=0;st.error="";buffered=null;
+    follow();draw();
+    if(s==="__deploy")loadDeployment();
+    else if(!st.at)fetchAll();
+    else schedule();
   }
-  fetchAll();
-  if (st.cur === "__deploy") pick("__deploy");
-  return { stop: () => { stopped = true; clearTimeout(timer); } };
+  root.addEventListener("keydown",e=>{
+    if(e.key==="Escape"&&panel.matches(":modal")){e.preventDefault();e.stopPropagation();toggleWide()}
+    if(e.target.dataset.lv==="q"&&e.key==="Enter"){
+      e.preventDefault();
+      $(e.shiftKey?"[data-lv=prev]":"[data-lv=next]",root).click();
+    }
+  });
+  if(opts.stream)draw();
+  else if(st.cur==="__deploy")fetchAll().then(()=>{if(st.live)loadDeployment()});
+  else fetchAll();
+  return {update,setScope,stop:()=>{stopped=true;request++;clearTimeout(timer)}};
 }
 
 /** Info: (20261219 - Luphia) 專案「Logs」分頁 */
@@ -1528,7 +1667,7 @@ function drawRuntime(id, box) {
     focus: pjLogFocus, alive: () => stillHere(id, "logs") && $("#lg-root") !== null,
     settingsHref: `#projects/${esc(id)}/settings`,
     load: ({ service, tail, since }) => api(`/api/projects/${enc}/logs?env=${env}&tail=${tail}${service ? `&service=${encodeURIComponent(service)}` : ""}${since ? `&since=${since}` : ""}`),
-    deployLog: async () => ((env === "staging" ? sg : d).logs || []).map((l) => ({ stage: l.stage, line: l.line })),
+    deployLog: async () => (env === "staging" ? pj.data.staging : pj.data.deployment)?.logs || [],
   });
   pjLogFocus = null;
 }
@@ -1927,80 +2066,43 @@ function buildSummary(lines){
   }
   return [activity?.line,detail,stats&&(!activity||stats.at>=activity.at)?stats.line.slice(2):""].filter(Boolean).join("　");
 }
+// Info: (20261225 - Luphia) FR-UI-20 只轉換資料格式。階段選擇與時間軸同步，保留執行 ID。
 function mountReleaseStream(root,rail){
-  root.innerHTML=`<div class="c-card__header"><h2 class="c-card__title">${icon("inbox")} 即時 log</h2><span class="l-spacer"></span><button class="c-btn c-btn--sm" data-pause>暫停</button><button class="c-btn c-btn--sm" data-expand>展開</button></div>
-  <div data-tools><select class="c-select" aria-label="篩選階段"><option value="">全部階段</option>${opLabels.map((l,i)=>`<option value="${i}">${l}</option>`).join("")}</select><input class="c-input" type="search" placeholder="搜尋 log" aria-label="搜尋發布紀錄"><select class="c-select" aria-label="篩選等級"><option value="">全部等級</option><option value="warn">警告以上</option><option value="error">錯誤</option></select></div>
-  <div data-build-summary class="u-small u-muted"></div><div tabindex="0" data-lines aria-label="執行輸出"></div><footer><small role="status"></small><button class="c-btn c-btn--sm" data-latest>回到最新 ↓</button></footer>`;
-  const [stage,severity]=$$("select",root), query=$("input",root), log=$("[data-lines]",root), pause=$("[data-pause]",root), latest=$("[data-latest]",root), expand=$("[data-expand]",root);
-  let paused=false, shown=[], incoming=[], seq=0, problem="", last="", identity="", nextId="";
-  if(rail){stage.value=stepFocus||ServiceOps.initialStage(ServiceOps.selected());stepFocus="";}
-  function sync(){
-    if(rail)$("h2",root).textContent=(stage.value?opLabels[+stage.value]+" · ":"")+"發布 log";
-    if(rail)$$("[data-step]",rail).forEach(b=>b.setAttribute("aria-pressed",b.dataset.step===stage.value));
-  }
-  function matches(x){
-    return (!stage.value||String(x.group)===stage.value)&&(!severity.value||x.level===severity.value||x.level==="error")&&x.line.toLowerCase().includes(query.value.toLowerCase());
-  }
-  function paint(force=false,filter=false){
-    const follow=force||(!paused&&atLogEnd(log)&&!selectingLog(log));
-    if(follow){shown=incoming;identity=nextId;}
-    if(follow||filter){
-      const summary=$("[data-build-summary]",root);
-      const text=buildSummary(shown.filter(x=>!stage.value||String(x.group)===stage.value));
-      if(summary.textContent!==text)summary.textContent=text;
+  let seq=0;
+  const scope=rail?stepFocus||ServiceOps.initialStage(ServiceOps.selected()):"";
+  if(rail)stepFocus="";
+  const view=mountLogView(root,{
+    stream:true,title:"發布 log",name:pj.data.project.name+"-release",scope,
+    groups:opLabels.map((name,i)=>[String(i),name]),
+    onScope(value){
+      if(rail)$$("[data-step]",rail).forEach(b=>b.setAttribute("aria-pressed",String(b.dataset.step===value)));
     }
-    const rows=shown.filter(matches);
-    if(filter)log.replaceChildren();
-    if(follow||filter){
-      const ids=new Set(rows.map(x=>x.key));
-      while(log.firstChild&&!ids.has(log.firstChild.dataset.key))log.firstChild.remove();
-      const existing=new Set(Array.from(log.children,n=>n.dataset.key));
-      const fragment=document.createDocumentFragment();
-      for(const x of rows){
-        if(existing.has(x.key))continue;
-        const el=document.createElement("div");
-        el.dataset.key=x.key;el.dataset.level=x.level;
-        el.innerHTML=`<time>${clockAt(x.at)}</time><b>${opLabels[x.group]}</b><span>${esc(x.line)}</span>`;
-        fragment.append(el);
-      }
-      if(fragment.childNodes.length)log.append(fragment);
-      log.dataset.empty=shown.length?"沒有符合篩選的紀錄":"尚無可用輸出";
-      if(follow)log.scrollTop=log.scrollHeight;
-    }
-    const seen=new Set(shown.map(x=>x.key)), n=incoming.filter(x=>!seen.has(x.key)&&matches(x)).length;
-    latest.textContent=(n?n+" 行新紀錄 · ":"")+"回到最新 ↓";
-    const info=problem||(identity!==nextId?"已有新版執行，畫面保留原紀錄":paused?"已暫停":!follow?"閱讀中":"更新於 "+last);
-    $("small",root).textContent=`${info} · ${rows.length} 行 · 警告 ${rows.filter(x=>x.level==="warn").length} · 錯誤 ${rows.filter(x=>x.level==="error").length}`;
-    sync();
-  }
-  function resume(){paused=false;pause.textContent="暫停";paint(true);}
-  pause.onclick=()=>{if(paused)return resume();paused=true;pause.textContent="繼續";paint();};
-  latest.onclick=resume;
-  log.onscroll=()=>{if(!paused&&atLogEnd(log)&&!selectingLog(log)&&shown!==incoming)paint();};
-  expand.onclick=()=>{const follow=!paused&&atLogEnd(log)&&!selectingLog(log);root.toggleAttribute("data-wide");if(follow)log.scrollTop=log.scrollHeight;expand.textContent=root.hasAttribute("data-wide")?"收合":"展開";};
-  root.onkeydown=e=>{if(e.key==="Escape"&&root.hasAttribute("data-wide"))expand.click();};
-  const selectStage=()=>{if(rail)ServiceOps.saveStage(ServiceOps.selected()?.id,stage.value);paint(!paused,true)};
-  severity.onchange=query.oninput=()=>paint(!paused,true);
-  stage.onchange=selectStage;
+  });
   if(rail)rail.onclick=e=>{
-    const b=e.target.closest("[data-step]");if(!b)return;
-    stage.value=b.dataset.step;
-    selectStage();
+    const b=e.target.closest("[data-step]");
+    if(b){
+      view.setScope(b.dataset.step);
+      ServiceOps.saveStage(ServiceOps.selected()?.id,b.dataset.step);
+    }
   };
+  if(rail)root.addEventListener("change",e=>{
+    if(e.target.dataset.lv==="scope")ServiceOps.saveStage(ServiceOps.selected()?.id,e.target.value);
+  });
   return async (v,d)=>{
     const ticket=++seq;
     const read=async (run,deploy)=>{
       if(!run)return [];
       const path=deploy?`/api/projects/${encodeURIComponent(pj.id)}/deployments/${encodeURIComponent(run.id)}/logs`:`/api/verifications/${encodeURIComponent(run.id)}`;
       const data=await api(path);
-      return (deploy?data:data.logs).map(x=>({...x,key:run.id+":"+x.id,group:groupOf(x.stage,deploy),level:parseLogLine(x.line).level}));
+      return (deploy?data:data.logs).map(x=>{
+        const group=groupOf(x.stage,deploy);
+        return {...x,at:x.at*1000,key:run.id+":"+x.id,group,service:opLabels[group]};
+      });
     };
     try{
       const data=await Promise.all([read(v,false),read(d,true)]);
-      if(ticket!==seq||!root.isConnected)return;
-      incoming=data.flat();nextId=v?.id||d?.id||"";problem="";last=clockAt(Date.now()/1000);
-    }catch(err){if(ticket!==seq||!root.isConnected)return;problem="讀取失敗 · "+err.message;}
-    paint();
+      if(ticket===seq)view.update(data.flat(),{finished:!activeRun(d||v),truncated:data.some(lines=>lines.length>=500)});
+    }catch(err){if(ticket===seq)view.update([],{error:err.message})}
   };
 }
 function drawRelease(id,box){
@@ -2032,7 +2134,7 @@ function drawRelease(id,box){
     let b=rail.children[i];
     if(!b){b=document.createElement("button");b.dataset.step=i;rail.append(b);}
     b.dataset.tone=s.tone;b.setAttribute("aria-current",s.ongoing?"step":"false");
-    b.setAttribute("aria-pressed",String($(".c-ops-stream select",box).value===String(i)));
+    b.setAttribute("aria-pressed",String($(".c-ops-stream [data-lv=scope]",box).value===String(i)));
     b.setAttribute("aria-label",s.label+" · "+s.word+" · "+s.elapsed);
     setChangedHtml(b,`<b>${s.word==="完成"?"✓":s.word==="失敗"?"×":i+1}</b><strong>${s.label}</strong><span>${s.word}</span><code>${s.elapsed}</code>`);
   });
@@ -2055,7 +2157,24 @@ function drawLogsTab(id,box){
     if(!box.source||(!$("#lg-root")&&pj.data.deployment?.subdomain))drawRuntime(id,pane);
     box.source=mode;return;
   }
-  if(mode==="events"){if(box.source!==mode)renderedHtml.delete(pane);setChangedHtml(pane,eventCard());box.source=mode;return;}
+  if(mode==="events"){
+    if(box.source!==mode){
+      pane.innerHTML="<div></div>";
+      box.eventLog=mountLogView(pane.firstChild,{stream:true,title:"系統事件",name:"events-"+id,scopeLabel:"篩選來源",allLabel:"全部來源"});
+      box.source=mode;
+    }
+    const monitor=pj.monitor;
+    const entries=[
+      ...(monitor?.events||[]).map(e=>({...e,service:"專案",revision:e.commit,reason:e.previous?healthNames[e.previous]+" →":""})),
+      ...(monitor?.matrix||[]).filter(r=>r.service).flatMap(r=>(r.transitions||[]).map(t=>({...t,service:r.service}))),
+      ...(monitor?.actions||[]).map(([at,reason])=>({service:"操作",at,reason}))
+    ].sort((a,b)=>a.at-b.at);
+    box.eventLog.update(entries.map(e=>({
+      at:e.at*1000,service:e.service,
+      line:[e.health==="down"?"ERROR":e.health==="degraded"?"WARN":"",e.reason,healthNames[e.health],short(e.revision)].filter(Boolean).join(" ")
+    })),{error:pj.sampleError?"監控讀取失敗":""});
+    return;
+  }
   const deploy=mode==="deploy",jobs=deploy?[...pj.deps,...pj.stagingDeps]:pj.runs;
   const old=job.value;
   setChangedHtml(job,jobs.map(x=>`<option value="${esc(x.id)}">${esc(x.kind||triggerLabel(x))} · ${esc(short(x.commit))} · ${opDate(x.created_at)} · ${esc(short(x.id))}</option>`).join(""));
@@ -2521,7 +2640,7 @@ function drawHistoryTab(id, box) {
 }
 const STATUS_TEXT = { queued: "排隊中", running: "驗證中", passed: "通過", failed: "未通過", canceled: "已取消", error: "錯誤" };
 
-const atLogEnd = (el) => el.scrollHeight - el.clientHeight - el.scrollTop <= 8;
+const atLogEnd = (el) => el.scrollHeight - el.clientHeight - el.scrollTop <= 4;
 const selectingLog = (el) => {
   const sel = window.getSelection();
   return sel && !sel.isCollapsed && sel.containsNode(el, true);
@@ -2558,11 +2677,7 @@ async function renderReport(pid, vid) {
        <div class="c-segmented" role="group" aria-label="變化篩選" id="rp-filter">${[["all", "全部"], ["new", "新增"], ["existing", "仍存在"], ["fixed", "已修正"]].map(([k, l], i) => `<button class="c-segmented__item ${i ? "" : "is-active"}" data-v="${k}" aria-pressed="${!i}">${l}</button>`).join("")}</div></div>
        <div class="c-card__body c-card__body--flush"><div class="c-table-wrap"><table class="c-table">
        <thead><tr><th>等級</th><th>階段</th><th>問題</th><th>位置</th></tr></thead><tbody id="rp-issues"></tbody></table></div></div></section>
-     <section class="c-card"><div class="c-card__header"><h2 class="c-card__title">驗證 log</h2><span class="u-small u-muted">最近 500 行</span>
-       <span class="l-spacer"></span><button id="rp-live" class="c-btn c-btn--sm">暫停更新</button></div>
-       <div class="c-card__body l-stack"><pre class="c-log c-log--report" tabindex="0" aria-label="驗證 log" id="rp-log"></pre>
-       <div class="l-row"><span class="u-muted u-small" role="status" id="rp-state"></span><span class="l-spacer"></span>
-       <button class="c-btn c-btn--sm" id="rp-latest">回到最新</button></div></div></section>`;
+     <div id="rp-log"></div>`;
   let filter = "all", issueSnapshot;
   const draw = (f) => {
     const snapshot = JSON.stringify([f, !!d.previous, d.issues, d.fixed]);
@@ -2594,36 +2709,9 @@ async function renderReport(pid, vid) {
     $$("#rp-filter .c-segmented__item").forEach((x) => { x.classList.toggle("is-active", x === b); x.setAttribute("aria-pressed", x === b); });
     draw(b.dataset.v);
   });
-  const log = $("#rp-log"), live = $("#rp-live"), latest = $("#rp-latest");
-  let paused = false, disconnected = false, last = 0;
+  const viewer=mountLogView($("#rp-log"),{stream:true,name:"verify-"+vid,title:"驗證 log · 最近 500 行"});
+  let disconnected=false;
   const running = () => ["queued", "running"].includes(d.verification.status);
-  const updateLog = (jump = false) => {
-    const lines = d.logs;
-    const fresh = lines.filter((l) => l.id > last);
-    const follow = jump || (!paused && atLogEnd(log) && !selectingLog(log));
-    if (follow && fresh.length) {
-      while (log.firstChild && Number(log.firstChild.dataset.id) < lines[0].id) log.firstChild.remove();
-      const fragment = document.createDocumentFragment();
-      for (const l of fresh) {
-        const row = document.createElement("span");
-        row.dataset.id = l.id;
-        row.textContent = `[${l.stage}] ${l.line}\n`;
-        fragment.append(row);
-        last = l.id;
-      }
-      log.append(fragment);
-    }
-    if (jump || (follow && fresh.length)) log.scrollTop = log.scrollHeight;
-    const pending = follow ? 0 : fresh.length;
-    latest.classList.toggle("u-hidden", !pending && atLogEnd(log));
-    setChangedHtml(latest, pending ? `↓ ${pending === 500 ? "至少 " : ""}${pending} 行新紀錄 · 回到最新` : "回到最新");
-    live.classList.toggle("u-hidden", !running() && !paused);
-    setChangedHtml(live, paused ? "繼續更新" : "暫停更新");
-    setChangedHtml($("#rp-state"), disconnected ? "連線中斷，正在重試" : paused ? "已暫停" : !lines.length ? "尚無紀錄" : !running() ? "驗證已結束" : follow ? "即時更新中" : "閱讀中");
-  };
-  log.addEventListener("scroll", () => updateLog());
-  live.addEventListener("click", () => { paused = !paused; updateLog(!paused); });
-  latest.addEventListener("click", () => { paused = false; updateLog(true); log.focus({ preventScroll: true }); });
   const update = () => {
     const run = d.verification;
     setChangedHtml($("#rp-status"), statusPill("verify", run.status));
@@ -2633,7 +2721,7 @@ async function renderReport(pid, vid) {
     setChangedHtml($("#rp-error"), esc(run.error || ""));
     setChangedHtml($("#rp-compare"), d.previous ? `與同分支前次驗證比較：新增 ${d.issues.filter((i) => i.change === "new").length}、仍存在 ${d.issues.filter((i) => i.change === "existing").length}、已修正 ${d.fixed.length}。` : running() ? "驗證進行中" : "這是這個分支第一次完成的驗證。");
     draw(filter);
-    updateLog();
+    viewer.update(d.logs.map(l=>({...l,at:l.at*1000})),{finished:!running(),error:disconnected?"連線中斷，正在重試":""});
     if (running()) verifyTimer = setTimeout(poll, 3000);
   };
   async function poll() {

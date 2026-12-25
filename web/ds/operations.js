@@ -220,15 +220,15 @@ const ServiceOps=(()=>{
   if(a.hash.endsWith("/events"))local.period=a.hasAttribute("data-period");
  });
  async function period(area,pin){
-  area.innerHTML=card(esc(pin.title)+" · "+esc(pin.time),`<p>僅查詢現存正式容器，最多最近 5,000 行，已移除的容器無法回查。</p><pre class="c-period-log">查詢中…</pre>`,button("關閉","data-close-period"));
-  const pre=$("pre",area);
+  area.innerHTML=card(esc(pin.title)+" · "+esc(pin.time),`<p>僅查詢現存正式容器，最多最近 5,000 行，已移除的容器無法回查。</p><div class="c-period-log"></div>`,button("關閉","data-close-period"));
+  const viewer=mountLogView($(".c-period-log",area),{stream:true,fixed:true,name:"history-"+pin.start,title:pin.title+" · "+pin.time});
   try{
    const q=new URLSearchParams({env:"production",tail:5000,since:pin.start});
    if(pin.service)q.set("service",pin.service);
    const data=await api(path()+"/logs?"+q);
    const lines=data.lines.filter(x=>x.at>pin.start*1000&&x.at<=pin.end*1000&&(!pin.service||x.service===pin.service));
-   pre.textContent=(data.truncated||data.lines.length>=5000?"部分紀錄已截斷\n":"")+(lines.map(x=>new Date(x.at).toLocaleTimeString("zh-TW",{timeZone:"Asia/Taipei",hour12:false})+" "+x.service+" "+x.line).join("\n")||"該時段無可讀取紀錄");
-  }catch(err){pre.textContent=err.message}
+   viewer.update(lines,{truncated:data.truncated||data.lines.length>=5000});
+  }catch(err){viewer.update([],{error:err.message})}
  }
  function events(id,box){
   if(!$("#op-feed",box))box.innerHTML='<div id="op-period"></div><div id="op-feed"></div>';

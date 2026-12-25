@@ -233,7 +233,6 @@ a.c-stat:hover, button.c-stat:hover { border-color: var(--color-border-strong); 
 .c-code { font-family: var(--font-mono); font-size: 0.92em; padding: 1px var(--space-1); border-radius: 4px; background: var(--color-surface-sunken); overflow-wrap: anywhere; }
 .c-log { margin: 0; padding: var(--space-3) var(--space-4); max-height: 420px; overflow: auto; font-family: var(--font-mono); font-size: var(--text-xs); line-height: 1.6; background: var(--color-surface-sunken); border: var(--border); border-radius: var(--radius-card); white-space: pre-wrap; word-break: break-all; }
 /* Info: (20261219 - Luphia) FR-RPT-05：固定閱讀區，避免新行推移周圍控制項。 */
-.c-log--report { height: min(45vh, 420px); overflow-anchor: none; scrollbar-gutter: stable; }
 .c-log--detail { white-space: pre-wrap; overflow-wrap: anywhere; }
 .c-copy { display: flex; align-items: center; gap: var(--space-2); padding: var(--space-1) var(--space-1) var(--space-1) var(--space-3); background: var(--color-surface-sunken); border: var(--border); border-radius: var(--radius-control); min-width: 0; }
 .c-copy__value { flex: 1; min-width: 0; font-family: var(--font-mono); font-size: var(--text-sm); overflow-x: auto; white-space: nowrap; }
@@ -596,8 +595,8 @@ a.c-stat:hover, button.c-stat:hover { border-color: var(--color-border-strong); 
 .c-logview__msg { flex: 1; min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 .c-logview.is-nowrap .c-logview__msg { white-space: pre; overflow-wrap: normal; }
 .c-logview.is-notime .c-logview__time { display: none; }
-.c-logview__msg mark { background: var(--color-term-warning); color: var(--color-term-bg); border-radius: 2px; }
-.c-logview__msg mark.is-current { outline: 2px solid var(--color-term-text); }
+.c-logview__line mark { background: var(--color-term-warning); color: var(--color-term-bg); border-radius: 2px; }
+.c-logview__line mark.is-current { outline: 2px solid var(--color-term-text); }
 .c-logview__key { margin-left: var(--space-3); color: var(--color-term-muted); }
 .c-logview__val { color: var(--color-term-accent); }
 .c-logview__stack-toggle { display: block; padding: 0; border: 0; background: none; font: inherit; font-family: var(--font-ui); color: var(--color-term-accent); cursor: pointer; }
@@ -741,20 +740,37 @@ a.c-stat:hover, button.c-stat:hover { border-color: var(--color-border-strong); 
 .c-ops-rail button:hover, .c-ops-rail button[aria-current=step] { background: var(--color-surface-sunken); }
 .c-ops-rail button[aria-pressed=true] { box-shadow: inset 0 0 0 1px var(--color-accent); background: var(--color-accent-subtle); }
 .c-ops-rail code { text-align: right; }
-.c-ops-stream { display: flex; flex-direction: column; min-height: 32rem; }
-.c-ops-stream[data-wide] { position: fixed; inset: var(--space-3); z-index: 100; min-height: 0; }
-.c-ops-stream [data-tools], .c-ops-stream footer { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); padding: var(--space-3); justify-content: space-between; }
-.c-ops-stream [data-tools] input { flex: 1; min-width: 7rem; }
-.c-ops-stream [data-tools] select, #op-source, #op-job { width: auto; max-width: 100%; min-width: 0; }
-.c-ops-stream [data-build-summary]:not(:empty) { padding: var(--space-2) var(--space-3); background: var(--color-surface-sunken); overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
-.c-ops-stream [data-lines] { background: var(--color-term-bg); color: var(--color-term-text); padding: var(--space-3); overflow: auto; flex: 1 1 0; height: 0; contain: size; font: var(--text-sm)/1.65 var(--font-mono); scrollbar-gutter: stable; overscroll-behavior: contain; }
-.c-ops-stream [data-lines]:empty::before { content: attr(data-empty); color: var(--color-term-muted); }
-.c-ops-stream [data-level] { display: grid; grid-template-columns: auto 5em 1fr; gap: var(--space-2); white-space: pre-wrap; overflow-wrap: anywhere; padding-block: var(--space-1); }
-.c-ops-stream time { color: var(--color-term-muted); }
-.c-ops-stream b { color: var(--color-term-accent); }
-.c-ops-stream [data-level=warn] { color: var(--color-term-warning); }
-.c-ops-stream [data-level=error] { color: var(--color-term-error); background: var(--color-term-error-bg); }
-.c-ops-stream footer { color: var(--color-text-muted); }
+/* Info: (20261225 - Luphia) FR-UI-20 同一份日誌在原位置與放大模式共用捲動區。 */
+#op-source, #op-job { width:auto; max-width:100%; min-width:0; }
+.c-ops-stream { min-width:0; }
+.c-ops-stream > .c-logview { border:0; box-shadow:none; height:100%; min-height:34rem; }
+.c-logview [data-build-summary]:not(:empty) { padding:var(--space-2) var(--space-3); background:var(--color-surface-sunken); overflow-wrap:anywhere; max-height:10vh; overflow:auto; }
+dialog.c-logview { position:relative; width:100%; max-width:none; max-height:none; margin:0; padding:0; color:var(--color-text); }
+dialog.c-logview:modal { position:fixed; inset:0; margin:auto; width:calc(100vw - var(--space-6)); height:calc(100dvh - var(--space-6)); min-height:0; box-shadow:var(--shadow-overlay); }
+dialog.c-logview::backdrop { background:var(--color-overlay); }
+body:has(.c-logview:modal) { overflow:hidden; }
+.c-logview [hidden] { display:none; }
+.c-logview__head { max-height:48%; overflow:auto; }
+.c-logview__zoom { display:flex; align-items:center; }
+.c-logview__zoom button { font-variant-numeric:tabular-nums; }
+.c-logview__zoom button:not(:first-child) { margin-left:-1px; border-top-left-radius:0; border-bottom-left-radius:0; }
+.c-logview__zoom button:not(:last-child) { border-top-right-radius:0; border-bottom-right-radius:0; }
+.c-logview__scroll { overflow-anchor:none; }
+.c-logview[data-size="13"] .c-logview__scroll { font-size:var(--text-sm); }
+.c-logview[data-size="14"] .c-logview__scroll { font-size:var(--text-md); }
+.c-logview[data-size="16"] .c-logview__scroll { font-size:var(--text-lg); }
+.c-logview[data-size="20"] .c-logview__scroll { font-size:var(--text-xl); }
+.c-logview[data-size="24"] .c-logview__scroll { font-size:var(--text-2xl); }
+.c-logview [data-lv=only].is-active { color:var(--color-accent); background:var(--color-accent-subtle); }
+.c-logview__row > .c-select { max-width:100%; }
+@container (max-width: 480px) {
+  .c-logview:has(.c-logview__select) .c-logview__row .c-logview__title { display:none; }
+  .c-logview__row .c-logview__title { flex-basis:100%; }
+  .c-logview__row > [data-lv=range] { flex:1 1 100%; }
+  .c-logview__zoom { margin-right:auto; }
+  .c-logview__row .c-logview__search { flex-basis:100%; }
+  .c-logview__time, .c-logview__svc { max-width:100%; overflow:hidden; text-overflow:ellipsis; }
+}
 
 @media (max-width: 1150px) {
   .c-ops-grid, #op-launch { grid-template-columns: minmax(0,1fr); }
@@ -767,10 +783,6 @@ a.c-stat:hover, button.c-stat:hover { border-color: var(--color-border-strong); 
   .c-ops-metrics, [data-estimate], [data-steps] { gap: var(--space-1); font-size: var(--text-xs); }
   .c-ops-metrics strong, [data-estimate] b { font-size: var(--text-md); }
   [data-estimate] { flex-wrap: wrap; }
-  .c-ops-stream [data-tools] input { flex-basis: 100%; order: 1; }
-  .c-ops-stream [data-level] { grid-template-columns: auto 1fr; gap: var(--space-1); }
-  .c-ops-stream [data-level] span { grid-column: 1/-1; }
-  .c-ops-stream .c-card__header { gap: var(--space-1); }
 }
 .c-ops td .c-ops-spark { display: inline-block; vertical-align: middle; margin-inline-start: var(--space-2); width: var(--space-16); height: var(--space-6); }
 @media (max-width: 768px) {
@@ -795,7 +807,7 @@ a.c-stat:hover, button.c-stat:hover { border-color: var(--color-border-strong); 
 .c-release-tools [aria-current] { background:var(--color-accent-subtle); }
 .c-release-tools .c-segmented { display:grid; width:100%; grid-template-columns:repeat(4,1fr); }
 .c-release-tools .c-segmented__item { min-height:var(--space-10); }
-.c-period-log { white-space:pre-wrap; max-height:50vh; overflow:auto; padding:var(--space-3); margin:0; background:var(--color-surface-sunken); }
+.c-period-log { min-width:0; }
 .c-service-map { position:relative; font-size:var(--text-sm); }
 .c-service-map [data-service] { display:grid; grid-template-columns: minmax(8em,1fr) 6em 5fr 5em 5em; gap:var(--space-2); align-items:center; padding-block:var(--space-2); }
 .c-service-map [data-service]>:nth-last-child(-n+2) { text-align:right; }
