@@ -303,12 +303,8 @@ impl EnvRunner {
             .await
         {
             for img in list.split_whitespace() {
-                let id = img
-                    .strip_prefix(build::IMAGE_PREFIX)
-                    .and_then(|r| r.split('/').next())
-                    .unwrap_or_default();
-                if valid_env_id(id) && !known(id) {
-                    let _ = self.docker(&["rmi", "-f", img], Duration::from_secs(120)).await;
+                if let Some(id) = image_owner(img).filter(|id| !known(id)) {
+                    let _ = self.docker(&["rmi", img], Duration::from_secs(120)).await;
                     if !gone.iter().any(|g| g == id) {
                         gone.push(id.to_string());
                     }
@@ -506,8 +502,8 @@ impl EnvRunner {
         };
         match res {
             Ok(services) => {
-                if env.source.is_some() {
-                    self.prune_images(&env.id).await;
+                if let Some(source) = &env.source {
+                    self.trim_images(&env.id, Some(&source.commit)).await;
                 }
                 status(&env.id, "running", None, services)
             }
@@ -630,17 +626,17 @@ impl EnvRunner {
                         }
                     }
                 }
-                if verify.is_none() {
-                    log.line(&format!(
-                        "▶ {} · {}，執行建置",
-                        j.service,
-                        if authorized.is_some() {
-                            "輸入變更或映像不可用"
-                        } else {
-                            "本節點無可用驗證授權"
-                        }
-                    ));
-                }
+                let reason = match authorized {
+                    None => "本節點無可用驗證授權",
+                    Some(c) if c.run.is_none() => "尚無核准的驗證紀錄",
+                    _ if approved.images.is_empty() => "本機無驗證索引或索引已過期",
+                    _ if key.is_none() => "無法取得建置指紋",
+                    _ if prior.is_none() => "輸入指紋未命中",
+                    _ if verify.is_none() && approved.commit != src.commit => "驗證版本不符",
+                    _ if verify.is_some() && !crate::artifacts::pinned(j) => "需核對可變基底",
+                    _ => "本機映像不存在或重新標記失敗",
+                };
+                log.line(&format!("▶ {} · {reason}，進入建置流程", j.service));
                 // Info: (20261219 - Luphia) ADR 0018 補充：空間不足時先說清楚，不讓 apt 等工具在建置中途報錯
                 self.check_disk(&work).await?;
                 log.line(&format!("▶ 建置 {} → {}", j.service, j.tag));
@@ -769,7 +765,7 @@ impl EnvRunner {
     }
 
     /// Info: (20261219 - Luphia) 每個服務只保留最近的映像（ADR 0018）
-    async fn prune_images(&self, env_id: &str) {
+    async fn trim_images(&self, env_id: &str, current: Option<&str>) {
         let filter = format!("reference={}{env_id}/*", build::IMAGE_PREFIX);
         let Ok(out) = self
             .docker(
@@ -781,11 +777,21 @@ impl EnvRunner {
             return;
         };
         let mut seen: HashMap<String, usize> = HashMap::new();
-        for img in out.lines().map(str::trim).filter(|l| !l.is_empty()) {
+        let mut tags: Vec<_> = out.lines().map(str::trim).filter(|l| image_owner(l) == Some(env_id)).collect();
+        // Info: (20261226 - Luphia) FR-CI-09 晉升或回退後，目前版本的映像建立時間可能較早。
+        let keep = if let Some(commit) = current {
+            let tag = build::image_tag(env_id, "svc", commit);
+            let suffix = &tag[tag.rfind(':').expect("image tag")..];
+            tags.sort_by_key(|name| !name.ends_with(suffix));
+            build::KEEP_IMAGES
+        } else {
+            0
+        };
+        for img in tags {
             let repo = img.rsplit_once(':').map(|(r, _)| r).unwrap_or(img).to_string();
             let n = seen.entry(repo).or_default();
             *n += 1;
-            if *n > build::KEEP_IMAGES {
+            if *n > keep {
                 let _ = self.docker(&["rmi", img], Duration::from_secs(60)).await;
             }
         }
@@ -1216,18 +1222,8 @@ impl EnvRunner {
                 }
                 let _ = tokio::fs::remove_dir_all(&dir).await;
                 let _ = tokio::fs::remove_dir_all(self.builds_dir(env_id)).await;
-                // Info: (20261219 - Luphia) 平臺建置的映像與建置快取（ADR 0018）
-                let filter = format!("reference={}{env_id}/*", build::IMAGE_PREFIX);
-                if let Ok(ids) = self
-                    .docker(&["image", "ls", "-q", "--filter", &filter], Duration::from_secs(30))
-                    .await
-                {
-                    let mut args = vec!["rmi", "-f"];
-                    args.extend(ids.split_whitespace());
-                    if args.len() > 2 {
-                        let _ = self.docker(&args, Duration::from_secs(120)).await;
-                    }
-                }
+                // Info: (20261226 - Luphia) FR-CI-09 禁止按 ID 強制刪除，避免一併清掉已驗證與正式標籤。
+                self.trim_images(env_id, None).await;
                 self.remove_cache(env_id).await;
                 status(env_id, "destroyed", None, vec![])
             }
@@ -1260,6 +1256,17 @@ async fn set_mode(p: &std::path::Path, mode: u32) {
     let _ = (p, mode);
 }
 
+// Info: (20261226 - Luphia) FR-CI-09 只接受平臺產生的環境標籤，拒絕 ID、快取與其他命名空間。
+fn image_owner(reference: &str) -> Option<&str> {
+    let (owner, rest) = reference.strip_prefix(build::IMAGE_PREFIX)?.split_once('/')?;
+    let (service, tag) = rest.split_once(':')?;
+    (valid_env_id(owner)
+        && !service.is_empty()
+        && service.bytes().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == b'-')
+        && (tag == "latest" || (1..=12).contains(&tag.len()) && tag.bytes().all(|c| c.is_ascii_hexdigit())))
+    .then_some(owner)
+}
+
 /// Info: (20261219 - Luphia) GPU 服務分到的卡與配置量（FR-ENV-21，ADR 0047）
 fn gpu_of(env: &EnvSpec, service: &str) -> Option<(u32, u64)> {
     env.gpus.iter().find(|g| g.service == service).map(|g| (g.index, g.memory_mb))
@@ -1268,6 +1275,68 @@ fn gpu_of(env: &EnvSpec, service: &str) -> Option<(u32, u64)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Info: (20261226 - Luphia) FR-CI-09 即使 Docker 回傳超出篩選範圍的資料也不可跨環境刪除。
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn cleanup_only_removes_owned_tags() {
+        let base = std::env::temp_dir().join(format!("caloud-tags-{}", std::process::id()));
+        let script = r#"case "$*" in 'image ls'*) printf '%s\n' sha256:abcd caloud-env/verify123/web:abc caloud-env/verify1234/web:abc caloud-env/verify123/db:abc caloud-env/verify123/web:def caloud-env/verify123/web:123 caloud-env/cache-test/web:abc 'caloud-env/verify123/web:<none>'; esac"#;
+        let runner = EnvRunner::new(fake_docker(&base, script), base.join("state"), vec![]);
+        runner.trim_images("verify123", Some("123")).await;
+        runner.trim_images("verify123", None).await;
+        let log = std::fs::read_to_string(base.join("docker.log")).unwrap();
+        std::fs::remove_dir_all(base).unwrap();
+        assert_eq!(
+            log.lines().filter(|l| l.starts_with("rmi")).collect::<Vec<_>>(),
+            [
+                "rmi caloud-env/verify123/web:def",
+                "rmi caloud-env/verify123/web:abc",
+                "rmi caloud-env/verify123/db:abc",
+                "rmi caloud-env/verify123/web:def",
+                "rmi caloud-env/verify123/web:123"
+            ]
+        );
+    }
+
+    // Info: (20261226 - Luphia) FR-CI-09 真實 Docker 共用同一映像，驗證環境銷毀後仍可晉升。
+    #[tokio::test]
+    #[ignore = "requires a local Docker daemon"]
+    async fn docker_verified_image_survives_destroy() {
+        let env = format!(
+            "verify{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        );
+        let base = std::env::temp_dir().join(&env);
+        std::fs::create_dir(&base).unwrap();
+        std::fs::write(base.join("Dockerfile"), format!("FROM scratch\nLABEL test={env}\n")).unwrap();
+        let r = EnvRunner::new("docker".into(), base.join("state"), vec![]);
+        let tags = [
+            format!("caloud-env/{env}/web:abc"),
+            format!("caloud-env/{env}/worker:abc"),
+            format!("caloud-env/cache-{env}/run:abc"),
+            format!("caloud-env/live{env}/web:abc"),
+        ];
+        let timeout = Duration::from_secs(90);
+        r.docker(&["build", "-t", &tags[0], base.to_str().unwrap()], timeout).await.unwrap();
+        let id = r.image_id(&tags[0]).await.unwrap();
+        let saved = r.retag(&id, &tags[1]).await && r.retag(&id, &tags[2]).await;
+        let destroyed = matches!(r.destroy(&env).await, AgentMsg::EnvStatus {status,..} if status=="destroyed");
+        let retained =
+            r.image_id(&tags[0]).await.is_none() && r.image_id(&tags[1]).await.is_none() && r.image_id(&tags[2]).await == Some(id.clone());
+        let promoted = r.retag(&id, &tags[3]).await;
+        for tag in tags {
+            let _ = r.docker(&["rmi", &tag], timeout).await;
+        }
+        std::fs::remove_dir_all(base).unwrap();
+        assert!(
+            saved && destroyed && retained && promoted,
+            "{saved} {destroyed} {retained} {promoted}"
+        );
+    }
 
     /// Info: (20261219 - Luphia) 替身 docker：記錄參數；compose 的 up 在 compose.yml 含 fail 時失敗
     #[cfg(unix)]
@@ -1337,11 +1406,11 @@ mod tests {
         assert!(log.contains("compose -p caloud-env-verify12345678ab down -v"), "{log}");
         assert!(log.contains("volume rm -f caloud-bkcache-verify12345678ab"), "{log}");
         assert!(
-            log.contains("volume rm -f caloud-bkcache-gone5678") && log.contains("rmi -f caloud-env/gone5678/web:1"),
+            log.contains("volume rm -f caloud-bkcache-gone5678") && log.contains("rmi caloud-env/gone5678/web:1"),
             "{log}"
         );
         assert!(
-            !log.contains("caloud-bkcache-live1234 ") && !log.contains("rmi -f caloud-env/live1234"),
+            !log.contains("caloud-bkcache-live1234 ") && !log.contains("rmi caloud-env/live1234"),
             "{log}"
         );
 
