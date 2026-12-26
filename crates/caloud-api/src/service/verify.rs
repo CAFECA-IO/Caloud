@@ -182,6 +182,46 @@ async fn cancel_run(s: &AppState, v: &Verification, why: &str) -> ApiResult<()> 
     Ok(())
 }
 
+/// Info: (20261226 - Luphia) FR-CI-04：只序列化同專案的 GPU 排程，Runner 的完成通知不需要這把鎖。
+async fn gpu_start_guard(project: &str) -> tokio::sync::OwnedMutexGuard<()> {
+    use std::{
+        collections::HashMap,
+        sync::{Arc, LazyLock, Mutex, Weak},
+    };
+    type Gates = HashMap<String, Weak<tokio::sync::Mutex<()>>>;
+    static GATES: LazyLock<Mutex<Gates>> = LazyLock::new(Mutex::default);
+    let gate = {
+        let mut gates = GATES.lock().unwrap_or_else(|e| e.into_inner());
+        gates.retain(|_, v| v.strong_count() > 0);
+        let gate = gates.get(project).and_then(Weak::upgrade).unwrap_or_default();
+        gates.insert(project.to_owned(), Arc::downgrade(&gate));
+        gate
+    };
+    gate.lock_owned().await
+}
+
+/// Info: (20261226 - Luphia) FR-CI-04、FR-ENV-21：取消狀態早於容器清理，配置由 release_env 在 Runner 回覆後釋放。
+async fn await_gpu_cleanup(s: &AppState, project: &str, branch: &str) -> ApiResult<()> {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+    loop {
+        let pending: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM verifications v JOIN environments e ON e.subdomain=v.env
+             WHERE v.project=? AND v.branch=? AND v.status='canceled' AND e.kind='verify' AND e.gpus!='[]')",
+        )
+        .bind(project)
+        .bind(branch)
+        .fetch_one(&s.db)
+        .await?;
+        if !pending {
+            return Ok(());
+        }
+        if tokio::time::Instant::now() >= deadline {
+            return Err(conflict("上一次驗證的 GPU 資源仍在清理，請稍後重試。"));
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+}
+
 /// Info: (20261219 - Luphia) 開始一次驗證；`via`：稽核來源（`via=web`、`via=github`…）
 #[allow(clippy::too_many_arguments)] // Info: (20261219 - Luphia) 觸發來源各自需要的參數；PR 另帶 (number, head)
 pub(crate) async fn start(
@@ -219,16 +259,36 @@ pub(crate) async fn start(
     };
     let deploy_after = deploy_after && pr.is_none();
     // Info: (20261219 - Luphia) FR-CI-04：同分支的舊執行取消
+    let _guard = if t.gpu.is_empty() {
+        None
+    } else {
+        Some(gpu_start_guard(&p.id).await)
+    };
     let running: Vec<Verification> =
         sqlx::query_as("SELECT * FROM verifications WHERE project = ? AND branch = ? AND status IN ('queued', 'running')")
             .bind(&p.id)
             .bind(&branch)
             .fetch_all(&s.db)
             .await?;
+    if !t.gpu.is_empty() {
+        if let Some(v) = running.iter().find(|v| {
+            v.commit_sha == t.commit
+                && v.analysis == t.analysis
+                && v.settings.as_ref() == Some(&t.settings)
+                && v.pr_number == pr_number
+                && v.keep == keep
+                && (!deploy_after || v.deploy_after)
+        }) {
+            return Ok(v.clone());
+        }
+    }
     for v in &running {
         cancel_run(s, v, "同分支有新的驗證").await?;
     }
 
+    if !t.gpu.is_empty() {
+        await_gpu_cleanup(s, &p.id, &branch).await?;
+    }
     let need = t.need;
     // Info: (20261219 - Luphia) ADR 0047：驗證略過同專案 production／staging 的 GPU 配置
     let preferred = if pr.is_none() {

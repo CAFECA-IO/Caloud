@@ -5931,9 +5931,18 @@ async fn gpu_projects_only_go_to_gpu_ready_nodes() {
         .execute(&env.db)
         .await
         .unwrap();
+    // Info: (20261226 - Luphia) FR-CI-04、FR-ENV-21：同一張卡重複驗證沿用，改為部署時必須等候舊工作清理。
+    let verify = format!("/api/projects/{id}/verify");
+    std::fs::write(env.dir.join("docker.slow"), "").unwrap();
+    let (_, first) = env.call("POST", &verify, &member, None).await;
+    let (_, second) = env.call("POST", &verify, &member, None).await;
+    assert!(first["id"].is_string(), "{first}");
+    assert_eq!(first["id"], second["id"]);
+    std::fs::remove_file(env.dir.join("docker.slow")).unwrap();
     let (st, d) = env.call("POST", &deploy, &member, None).await;
     assert_eq!(st, StatusCode::ACCEPTED, "{d}");
     let vid = d["verification"]["id"].as_str().unwrap().to_string();
+    assert_ne!(first["id"], vid);
     let r = wait_verification(&env, &member, &vid).await;
     assert_eq!(r["verification"]["status"], "passed", "{r}");
     let d = wait_deploy(&env, &member, &id, |d| d["stage"] == "done").await;
