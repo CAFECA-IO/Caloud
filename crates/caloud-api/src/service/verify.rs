@@ -28,7 +28,7 @@ pub const KEEP_RUNS: i64 = 50;
 /// Info: (20261219 - Luphia) 每次執行保留的 log 行數
 const MAX_LOGS: i64 = 2000;
 /// Info: (20261219 - Luphia) 報告與專案頁顯示的 log 行數
-const SHOW_LOGS: i64 = 500;
+const SHOW_LOGS: i64 = MAX_LOGS;
 
 fn conflict(m: impl Into<String>) -> ApiError {
     ApiError::Conflict(m.into())
@@ -482,8 +482,17 @@ async fn append_log(db: &caloud_core::db::Db, id: &str, stage: &str, line: &str)
         .bind(now())
         .execute(&mut *tx)
         .await?;
-    sqlx::query("DELETE FROM verification_logs WHERE verification = ?1 AND id <= (SELECT id FROM verification_logs WHERE verification = ?1 ORDER BY id DESC LIMIT 1 OFFSET ?2)")
-        .bind(id).bind(MAX_LOGS).execute(&mut *tx).await?;
+    // Info: (20261226 - Luphia) FR-CI-11 僅在超出上限時，刪除仍有超過 30 行的階段中最舊的一行。
+    sqlx::query(
+        "DELETE FROM verification_logs WHERE id = CASE WHEN EXISTS (
+        SELECT 1 FROM verification_logs WHERE verification=?1 LIMIT 1 OFFSET ?2
+    ) THEN (SELECT MIN(id) FROM verification_logs WHERE verification=?1 GROUP BY stage
+        HAVING COUNT(*)>30 ORDER BY MIN(id) LIMIT 1) END",
+    )
+    .bind(id)
+    .bind(MAX_LOGS)
+    .execute(&mut *tx)
+    .await?;
     tx.commit().await
 }
 
@@ -930,6 +939,16 @@ mod tests {
         assert_eq!(rows.len(), 2000);
         assert_eq!(rows[0], "2");
         assert_eq!(rows[1999], "network error");
+        sqlx::query("UPDATE verification_logs SET stage='fetch' WHERE verification='v' AND line='2'")
+            .execute(&db)
+            .await
+            .unwrap();
+        append_log(&db, "v", "test", "summary").await.unwrap();
+        let oldest: String = sqlx::query_scalar("SELECT line FROM verification_logs WHERE verification='v' ORDER BY id LIMIT 1")
+            .fetch_one(&db)
+            .await
+            .unwrap();
+        assert_eq!(oldest, "2");
         assert_eq!(
             sqlx::query_scalar::<_, String>("SELECT line FROM verification_logs WHERE verification='other'")
                 .fetch_one(&db)

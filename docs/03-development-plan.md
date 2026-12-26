@@ -265,6 +265,7 @@
 | M9-25 | 閱讀定位與參數工作台 | FR-UI-20、FR-UI-21、FR-OPS-40、FR-ENV-02、FR-ENV-12 | ✅ |
 | M9-26 | B 方案雲中之鯨、深淺色標誌與分頁圖示 | FR-UI-04 | ✅ |
 | M9-27 | [大型專案驗證與首次部署](adr/0059-first-release.md) | FR-CI-10 | ✅ |
+| M9-28 | [首次部署與驗證環境一致性](adr/0060-release-jobs.md) | FR-CI-11 | ✅ |
 
 ## 3. 完成定義（Definition of Done）
 

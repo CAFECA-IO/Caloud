@@ -281,6 +281,22 @@ pub fn service_ips(compose: &ValidatedCompose, net: &EnvNet) -> Vec<(String, Ipv
         .collect()
 }
 
+/// Info: (20261226 - Luphia) FR-CI-11 僅移除一次性任務自己的固定位址。保留網路隔離與相依服務的位址。
+pub fn release_override(overlay: &str, service: &str) -> Result<String, String> {
+    let mut doc: Value = serde_yaml::from_str(overlay).map_err(|e| e.to_string())?;
+    let addr = doc
+        .get_mut("services")
+        .and_then(|v| v.get_mut(service))
+        .and_then(|v| v.get_mut("networks"))
+        .and_then(|v| v.get_mut(NET_KEY))
+        .and_then(Value::as_mapping_mut)
+        .ok_or_else(|| format!("找不到發布服務 {service} 的環境網路"))?;
+    if addr.remove("ipv4_address").is_none() {
+        return Err("缺少原始服務位址".into());
+    }
+    serde_yaml::to_string(&doc).map_err(|e| e.to_string())
+}
+
 fn overriding(v: Value) -> Value {
     Value::Tagged(Box::new(TaggedValue {
         tag: Tag::new("override"),
@@ -557,6 +573,11 @@ mod tests {
         let c = validate_with(y, Policy::platform(0)).unwrap();
         let o = env_override("k2m9xq7a4tz1", &c, &EnvNet::new(5).unwrap(), Limits::default()).unwrap();
         // Info: (20261219 - Luphia) ADR 0019：只有指定的服務加上變數名稱，不含值
+        // Info: (20261226 - Luphia) FR-CI-11 臨時容器沿用隔離策略，不重用服務 IP。
+        let job = release_override(&o, &c.services[0]).unwrap();
+        assert!(job.contains("!override") && job.contains("runsc"));
+        assert_eq!(job.matches("ipv4_address").count() + 1, o.matches("ipv4_address").count());
+        assert!(release_override(&o, "not-a-service").is_err());
         let inj = env_override_with(
             "k2m9xq7a4tz1",
             &c,

@@ -725,6 +725,7 @@ a.c-stat:hover, button.c-stat:hover { border-color: var(--color-border-strong); 
 [data-estimate] { padding: var(--space-3); background: var(--color-surface-sunken); border-radius: var(--radius-card); font-variant-numeric: tabular-nums; }
 [data-estimate] b { display: block; color: var(--color-text); font-size: var(--text-lg); margin-top: var(--space-1); }
 [data-estimate] div:nth-child(2) b { color: var(--color-accent); }
+[data-steps] { flex-wrap: wrap; }
 [data-steps] a { display: grid; justify-items: center; gap: var(--space-1); text-decoration: none; position: relative; }
 [data-tone] { --step: var(--color-text-muted); }
 [data-tone=accent] { --step: var(--color-accent); }

@@ -628,7 +628,7 @@ const opsLink = (tab,text) => `<a href="#projects/${esc(pj.id)}${tab?"/"+tab:""}
 function remaining(r) {
   if (!activeRun(r)) return "—";
   if (r.status==="queued") return "待分配";
-  if (!r.eta?.high) return "樣本不足";
+  if (!r.eta?.high) return `累積樣本 ${r.eta?.samples||0}/5`;
   const now=Date.now()/1000, minutes=t=>Math.max(0,Math.ceil((t-now)/60));
   if (r.eta.high<now) return "超出預估";
   return `${minutes(r.eta.low)}–${minutes(r.eta.high)} 分鐘`;
@@ -1057,7 +1057,7 @@ function drawHead(id) {
       <nav class="c-breadcrumb" aria-label="位置"><a href="#projects">專案</a> / ${esc(p.name)}</nav>
       <h1 class="c-page-header__title">${esc(heading)} · ${esc(p.name)}</h1>
       <p class="c-page-header__desc">${esc(`${repoShort(p.repo_url)} · ${p.git_ref || p.branch || "預設分支"}${p.root ? ` · 根目錄 ${p.root}/` : ""}${p.installation_id ? " · GitHub App" : ""}`)}</p></div>
-    <div class="c-toolbar"><div class="c-toolbar__actions" role="toolbar" aria-label="專案操作">${tools.filter((_,i)=>settings||![1,3].includes(i)).join("")}${settings?"":`<a class="c-toolbar__btn" href="#projects/${esc(id)}/settings" aria-label="專案設定">${icon("key")}</a>`}
+    <div class="c-toolbar"><div class="c-toolbar__actions" role="toolbar" aria-label="專案操作">${tools.filter((_,i)=>settings||i!==3).join("")}${settings?"":`<a class="c-toolbar__btn" href="#projects/${esc(id)}/settings" aria-label="專案設定">${icon("key")}</a>`}
       ${settings?`
       <span class="c-toolbar__divider" aria-hidden="true"></span>
       <div class="c-toolbar__risk" role="group" aria-label="高風險操作（需確認）">${risk.join("")}</div>
@@ -1730,10 +1730,18 @@ function bindToolbar(id) {
   const head = $("#pj-head"); if (!head) return;
   head.addEventListener("click", async (e) => {
     const b = e.target.closest("button[data-act]"); if (!b || b.disabled) return;
+    return projectAction(id,b,b.dataset.act);
+  });
+}
+
+// Info: (20261226 - Luphia) FR-CI-11 共用操作不依賴其他頁面是否已渲染工具列。
+async function projectAction(id,b,act) {
+    if (b.disabled || pj.id!==id) return;
     const s = projectState();
     const enc = encodeURIComponent(id);
+    if (act==="verify" && (!s.ready || s.running || s.deploying)) return toast("請先確認設定或等候執行完成","warning");
     try {
-      switch (b.dataset.act) {
+      switch (act) {
         case "verify": await toolBusy(b, api(`/api/projects/${enc}/verify`, { method: "POST", body: {} })); toast("已開始驗證"); break;
         case "deploy": return deployProject(id, null);
         case "deploy-commit": return deployCommit(id, null, s.waiting.commit, false);
@@ -1747,9 +1755,9 @@ function bindToolbar(id) {
         case "delete": return deleteProject(id);
         default: return;
       }
-      if (["verify","force"].includes(b.dataset.act)) location.hash=`projects/${id}/release`; else renderProject(id);
+      if (pj.id!==id) return;
+      if (["verify","force"].includes(act) && projectTab()!=="release") location.hash=`projects/${id}/release`; else renderProject(id);
     } catch (err) { toast(err.message, "danger"); }
-  });
 }
 
 /** Info: (20261219 - Luphia) 刪除專案：需輸入專案名稱（ADR 0029） */
@@ -1966,15 +1974,19 @@ async function deleteStaging(id) {
 }
 
 // Info: (20261220 - Luphia) FR-UI-17、FR-OPS-39 各階段保留原始執行的起訖時間。
-const opLabels=["取得","建置","檢查","測試","部署","健康確認"];
-const groupOf=(stage,deploy)=>deploy?(stage==="health"?5:4):(["fetch","analyze"].includes(stage)?0:stage==="build"?1:stage==="static"?2:3);
+const opLabels=["取得","建置","檢查","啟動","測試","探測","清理","部署","健康確認"];
+function issueReasons(i){
+  if(!i)return "";
+  return i.causes?.map(c=>opLabels[groupOf(c.stage,false)]+" · "+c.title+" ("+c.rule+")").join(" ／ ")||i.rule;
+}
+const groupOf=(stage,deploy)=>deploy?(stage==="health"?8:7):({fetch:0,analyze:0,build:1,static:2,start:3,test:4,smoke:5,logs:5,destroy:6,report:6}[stage]??0);
 const opDate=t=>t?new Date(t*1000).toLocaleString("zh-TW",{hour12:false}):"—";
 function releaseState(r=pj.data.operations?.release){
   if(!r)return {};
   const d=r.deploy?pj.deps.find(x=>x.id===r.id):null;
   const v=branchRuns().find(x=>r.deploy?x.deploy_after&&x.status==="passed"&&x.commit===r.commit&&x.finished_at<=r.started&&r.started-x.finished_at<=120:x.id===r.id);
   const active=activeRun(r), failed=["error","failed","failure"].includes(r.status);
-  const tone=failed?"danger":r.eta?.delayed?"warning":active?"accent":r.status==="canceled"?"":"success";
+  const tone=failed?"danger":v?.stages?.test==="skipped"?"warning":r.eta?.delayed?"warning":active?"accent":r.status==="canceled"?"":"success";
   const stage=r.stage||(r.deploy?(active?pj.data.deployment?.stage:null):Object.keys(v?.stages||{}).find(k=>v.stages[k]==="failed")||v?.stage);
   const current=groupOf(stage||"fetch",r.deploy);
   const now=Math.floor(Date.now()/1000), end=active?now:(d||v)?.finished_at;
@@ -1986,15 +1998,16 @@ function releaseState(r=pj.data.operations?.release){
   const phases=Object.entries(d?.phase_times||{}).sort((a,b)=>a[1]-b[1]);
   phases.forEach(([k,t],i)=>times[groupOf(k,true)].push([t,phases[i+1]?.[1]||end]));
   const steps=opLabels.map((label,i)=>{
-    const list=times[i], skipped=(r.deploy&&!v&&i<4)||(!r.auto&&!r.deploy&&i>=4&&!list.length);
+    const list=times[i], skipped=(r.deploy&&!v&&i<7)||(!r.auto&&!r.deploy&&i>=7&&!list.length);
     const results=Object.entries(v?.stages||{}).filter(([k])=>groupOf(k,false)===i).map(([,status])=>status);
+    const omitted=results.length>0&&results.every(x=>x==="skipped");
     const rejected=results.includes("failed");
     const success=results.includes("passed")&&results.every(x=>["passed","skipped"].includes(x));
-    const done=!skipped&&!rejected&&(success||i<current||r.status==="success"||r.status==="passed"&&i<4);
-    const ongoing=!done&&i===current&&r.status!=="queued"&&!skipped;
-    const word=skipped?"不適用":rejected?"失敗":done?"完成":ongoing?(failed?"失敗":active?(r.eta?.delayed?"延遲":"進行中"):"中止"):active?"等待":"未執行";
+    const done=!skipped&&!omitted&&!rejected&&(results.length?success:i<current||r.status==="success"||r.status==="passed"&&i<7);
+    const ongoing=!done&&!omitted&&i===current&&r.status!=="queued"&&!skipped;
+    const word=skipped?"不適用":omitted?"略過":rejected?"失敗":done?"完成":ongoing?(failed?"失敗":active?(r.eta?.delayed?"延遲":"進行中"):"中止"):active?"等待":"未執行";
     const elapsed=list.length?Math.max(...list.map(x=>x[1]))-Math.min(...list.map(x=>x[0])):null;
-    return {label:i===3&&stage==="start"&&!r.deploy?"測試啟動":label,word,elapsed:dur(elapsed)||"—",tone:rejected?"danger":done?"success":ongoing?tone:"",ongoing};
+    return {label,word,elapsed:dur(elapsed)||"—",tone:rejected?"danger":done?"success":ongoing?tone:"",ongoing};
   });
   return {r,d,v,steps,tone,start,elapsed:end?dur(end-start):"—",end,active,stage};
 }
@@ -2010,8 +2023,8 @@ function opsNotice(){
     h==="unknown"?"尚未取得有效的最新探測與容器資料。":"請檢查 HTTP 探測、錯誤率與容器狀態。",opsLink(projectTab()==="monitor"?"logs":"monitor",projectTab()==="monitor"?"運行紀錄":"查看監控")));
   if(i||["failed","error","failure"].includes(r?.status)||r?.eta?.delayed){
     const link=i?opsLink("verifications/"+i.id,"查看異常報告"):projectTab()==="release"?"":opsLink("release","查看發布");
-    const reason=i?.rule==="infra/network_pool_overlap"?"平台網段重疊，請由管理員確認 Runner 可用網段後重試":i?.rule;
-    const detail=i?`${i.stage} / ${reason} · 共 ${i.count} 次 · 首次 ${opDate(i.first)} · 最近 ${opDate(i.last)}`:r.eta?.delayed?"已超過歷史 P90，請確認 Runner 與階段輸出。":(r.deploy?pj.deps:pj.runs).find(x=>x.id===r.id)?.error||"請查閱該次執行紀錄。";
+    const reason=i?.rule==="infra/network_pool_overlap"?"平台網段重疊，請由管理員確認 Runner 可用網段後重試":issueReasons(i);
+    const detail=i?`${reason} · 共 ${i.count} 次 · 首次 ${opDate(i.first)} · 最近 ${opDate(i.last)}`:r.eta?.delayed?"已超過歷史 P90，請確認 Runner 與階段輸出。":(r.deploy?pj.deps:pj.runs).find(x=>x.id===r.id)?.error||"請查閱該次執行紀錄。";
     out.push(banner(activeRun(r)?"warning":"danger","alert",`${esc(short(r.commit))} · ${runLabel(r)}${h==="healthy"?"，線上服務正常":""}`,esc(detail),link));
   }
   return out.join("");
@@ -2055,7 +2068,7 @@ function drawMonitor(id,box){
 function releaseSummary(){
   const state=releaseState(),{r,steps,tone}=state;
   return card("新版本發布",r?`<div class="l-row"><code>${esc(short(r.commit))}</code> ${opsBadge(tone,runLabel(r))} ${esc((r.deploy?DEPLOY_STAGES:VERIFY_STAGES).find(x=>x[0]===state.stage)?.[1]||"")}${state.active&&!r.deploy?(r.auto?" · 通過後自動部署":" · 僅驗證"):""}</div>
-    <div data-steps>${steps.map((s,i)=>`<a href="#projects/${esc(pj.id)}/release" data-focus-step="${i}" data-tone="${s.tone}" title="${s.word}"><b>${s.word==="完成"?"✓":i+1}</b>${s.label}</a>`).join("")}</div>${releaseTime(state)}`:"尚無發布紀錄",opsLink("release","查看發布 →"));
+    <div data-steps>${steps.map((s,i)=>`<a href="#projects/${esc(pj.id)}/release" data-focus-step="${i}" data-tone="${s.tone}" aria-label="${s.label} · ${s.word}" title="${s.word}"><b>${s.word==="完成"?"✓":s.word==="失敗"?"×":s.word==="略過"?"–":i+1}</b>${s.label}</a>`).join("")}</div>${releaseTime(state)}`:"尚無發布紀錄",opsLink("release","查看發布 →"));
 }
 let stepFocus="";
 document.addEventListener("click",e=>{
@@ -2703,7 +2716,7 @@ async function renderReport(pid, vid) {
     $$("#rp-filter .c-segmented__item").forEach((x) => { x.classList.toggle("is-active", x === b); x.setAttribute("aria-pressed", x === b); });
     draw(b.dataset.v);
   });
-  const viewer=mountLogView($("#rp-log"),{stream:true,name:"verify-"+vid,title:"驗證 log · 最近 500 行"});
+  const viewer=mountLogView($("#rp-log"),{stream:true,name:"verify-"+vid,title:"驗證 log · 各階段最多合計 2,000 行"});
   let disconnected=false;
   const running = () => ["queued", "running"].includes(d.verification.status);
   const update = () => {
