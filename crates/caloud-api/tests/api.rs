@@ -4084,6 +4084,7 @@ async fn settings_carry_over_rollback_vars_and_volume() {
     // Info: (20261219 - Luphia) 用戶在 compose 提供 DATA_DIR
     let mut doc: serde_yaml::Value = serde_yaml::from_str(v["analysis"]["result"]["compose"].as_str().unwrap()).unwrap();
     doc["services"]["web"]["environment"]["DATA_DIR"] = "/app/.data".into();
+    doc["volumes"]["archive"] = serde_yaml::Mapping::new().into();
     let edited = serde_yaml::to_string(&doc).unwrap();
     let (st, e) = env
         .call(
@@ -4106,6 +4107,9 @@ async fn settings_carry_over_rollback_vars_and_volume() {
     );
     let (_, v) = env.call("GET", &format!("/api/projects/{id}"), &member, None).await;
     assert_eq!(v["confirmed"]["confirmed_via"], "user");
+    // Info: (20261226 - Luphia) FR-CI-11 首次部署前即依目前確認的掛載判斷資料卷。
+    assert!(v["deployment"].is_null());
+    assert_eq!(v["failover"]["has_volumes"], true);
     let (st, l) = env.call("PUT", &vars, &member, Some(json!({ "ignore": ["API_KEY"] }))).await;
     assert_eq!(st, StatusCode::OK, "{l}");
     assert_eq!(item(&l, "API_KEY")["ignored"], true);

@@ -233,7 +233,12 @@ pub async fn get(s: &AppState, me: &CurrentUser, id: &str) -> ApiResult<Value> {
         .bind(id)
         .fetch_optional(&s.db)
         .await?;
-    let failover = super::failover::project_view(&p, env_compose.as_deref());
+    // Info: (20261226 - Luphia) FR-CI-11 尚未部署時，以已確認的有效設定判斷資料卷。
+    let failover_compose = env_compose.or_else(|| {
+        let c = confirmed.as_ref()?;
+        effective_compose(c, &serde_json::from_str(&c.result).ok()?)
+    });
+    let failover = super::failover::project_view(&p, failover_compose.as_deref());
     let staging = super::staging::info(s, &p).await?;
     let verification = super::verify::summary(s, &p).await?;
     let build_usage = json!({

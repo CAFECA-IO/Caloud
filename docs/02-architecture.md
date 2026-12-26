@@ -391,3 +391,7 @@ Runner 主機以 `scripts/runner-setup.sh install` 準備：安裝 gVisor、在 
 ### FR-CI-10 首次部署與驗證
 
 沿用 Analysis JSON。新增 verify_revision，舊資料預設為 0，重新解析升至 1。驗證指紋納入版本及完整 VerifyPlan。
+
+### FR-CI-11 首次發布
+
+驗證與正式發布均使用 ADR 0060 的一次性任務，沿用既有隔離和快取權限。

@@ -269,7 +269,15 @@ async fn progress(s: &AppState, p: &Project, env: &str) -> ApiResult<Value> {
         .fetch_optional(&s.db)
         .await?;
         if let Some((id, stage, rule, first, last, count)) = issue {
-            result["issue"] = json!({"id":id,"stage":stage,"rule":rule,"last":last,"first":first,"count":count});
+            // Info: (20261226 - Luphia) FR-CI-11 同一執行的一個議題列出所有不同的阻擋原因。
+            let causes:Vec<(String,String,String)>=sqlx::query_as(
+                "SELECT DISTINCT stage,rule,title FROM verification_issues WHERE verification=? AND severity IN ('blocker','high') ORDER BY stage,rule,title"
+            ).bind(&id).fetch_all(&s.db).await?;
+            let causes: Vec<_> = causes
+                .into_iter()
+                .map(|(stage, rule, title)| json!({"stage":stage,"rule":rule,"title":title}))
+                .collect();
+            result["issue"] = json!({"id":id,"stage":stage,"rule":rule,"last":last,"first":first,"count":count,"causes":causes});
         }
     }
     if !matches!(a.status.as_str(), "running" | "in_progress") {

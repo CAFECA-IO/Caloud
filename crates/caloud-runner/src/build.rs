@@ -87,6 +87,7 @@ pub struct Log<'a> {
     verify: bool,
     /// Info: (20261219 - Luphia) 最後幾行，失敗時當作錯誤訊息
     pub tail: Vec<String>,
+    browser_error: Option<String>,
 }
 
 impl<'a> Log<'a> {
@@ -99,6 +100,7 @@ impl<'a> Log<'a> {
             secrets: Vec::new(),
             verify: false,
             tail: Vec::new(),
+            browser_error: None,
         }
     }
 
@@ -121,6 +123,13 @@ impl<'a> Log<'a> {
         let line: String = mask(raw.trim_end(), &self.secrets).chars().take(MAX_LINE).collect();
         if line.is_empty() {
             return;
+        }
+        // Info: (20261226 - Luphia) FR-CI-11 測試摘要可能把瀏覽器啟動錯誤擠出最後八行。
+        if self.stage == "test"
+            && (line.contains("error while loading shared libraries")
+                || (self.browser_error.is_none() && line.contains("Failed to launch the browser process")))
+        {
+            self.browser_error = Some(line.clone());
         }
         self.tail.push(line.clone());
         if self.tail.len() > 8 {
@@ -208,6 +217,9 @@ pub(crate) async fn run_progress(mut cmd: Command, log: &mut Log<'_>, progress: 
     }
     let st = child.wait().await?;
     if !st.success() {
+        if let Some(reason) = &log.browser_error {
+            anyhow::bail!("{reason}\n{}", log.tail.join("\n"));
+        }
         anyhow::bail!("{}", log.tail.join("\n"));
     }
     if let Some((service, _)) = progress.filter(|_| hits + completed > 0) {

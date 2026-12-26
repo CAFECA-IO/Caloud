@@ -52,8 +52,8 @@ const ServiceOps=(()=>{
   if(slowEntry()&&h==="healthy")add(1,"slow-"+m.live,"warning","入口回應緩慢",`近 ${m.hours} 小時 · ${m.summary.requests} 次 HTTP 請求 · P95 回應標頭超過 5 秒`,opsLink("monitor","監控趨勢")+"　"+opsLink("parameters","資源與診斷"));
   if(m?.recovery?.state==="failed")add(1,"repair-"+m.recovery.attempted,"danger","單次復原未成功","請檢查退出紀錄與依賴。已停止重試。",opsLink("logs","查看紀錄"));
   if(fault(r)||r?.eta?.delayed||r?.issue){
-   const i=r.issue,reason=i?.rule==="infra/network_pool_overlap"?"Docker 網段重疊，請檢查 Runner 可用網段":i?.rule||(r.deploy?pj.deps:pj.runs).find(x=>x.id===r.id)?.error;
-   add(2,"run-"+(i?.rule||r.id)+r.commit,activeRun(r)?"warning":"danger",short(r.commit)+" · "+runLabel(r),[reason||"查閱該次發布階段與輸出",i?`累計 ${i.count} 次 · 首次 ${opDate(i.first)} · 最近 ${opDate(i.last)}`:""].filter(Boolean).join(" · "),runLink(i||r,i||fault(r)?"查看失敗步驟":"查看發布階段")+(i?"　"+opsLink("verifications/"+i.id,"異常報告"):""));
+   const i=r.issue,reason=i?.rule==="infra/network_pool_overlap"?"Docker 網段重疊，請檢查 Runner 可用網段":issueReasons(i)||(r.deploy?pj.deps:pj.runs).find(x=>x.id===r.id)?.error;
+   add(2,"run-"+(i?.rule||r.id)+r.commit,activeRun(r)?"warning":"danger",short(r.commit)+" · "+runLabel(r),[reason||"查閱該次發布階段與輸出",i?`累計 ${i.count} 次 · 首次 ${opDate(i.first)} · 最近 ${opDate(i.last)}`:""].filter(Boolean).join(" · "),runLink(i||r,i||fault(r)?"查看失敗步驟":"查看發布階段")+(i?"　"+opsLink("verifications/"+i.id,"異常報告"):"")+(fault(r)&&projectState().ready&&!activeRun(r)?button("重新驗證","data-verify-only"):""));
   }
   // Info: (20261226 - Luphia) FR-CI-10 待處理、概況及選單共用同一份發布事項。
   const s=projectState(),d=s.d,missing=missingVars(pj.vars);
@@ -219,7 +219,7 @@ const ServiceOps=(()=>{
    if(b.matches("[data-redeploy]"))return deployProject(id,b);
    if(b.matches("[data-resume],[data-reanalyze],[data-verify-only]")){
     const act=b.hasAttribute("data-resume")?"resume":b.hasAttribute("data-reanalyze")?"reanalyze":"verify";
-    return $(`#pj-head [data-act="${act}"]`)?.click();
+    return projectAction(id,b,act);
    }
    if(b.dataset.scope){local.scope=+b.dataset.scope;issues(id,box)}
    if(b.dataset.trackItem){
@@ -461,10 +461,7 @@ const ServiceOps=(()=>{
    const b=e.target.closest("button");if(!b)return;
    if(b.dataset.tool){local.tool=+b.dataset.tool;release(box,{r,steps,elapsed});$("[data-tool][aria-pressed=true]",area).focus({preventScroll:true})}
    if(b.hasAttribute("data-revert"))deployCommit(pj.id,b,target.commit,true);
-   if(b.hasAttribute("data-recheck")){
-    try{await busy(b,api(path()+"/verify",{method:"POST",body:{}}));toast("已開始驗證");location.hash="projects/"+pj.id+"/release";refreshProject(pj.id,"release")}
-    catch(err){toast(err.message,"danger")}
-   }
+   if(b.hasAttribute("data-recheck"))return projectAction(pj.id,b,"verify");
   };
  }
  document.addEventListener("keydown",e=>{

@@ -143,9 +143,24 @@ function verifyViewer() {
     pj.data.verification.verified=false;
     drawRelease();
     check(!projectState().waiting && $("[data-verify-only]"),"invalidate old verification");
+    // Info: (20261226 - Luphia) FR-CI-11 待處理頁無工具列，動作仍送到共用處理函式。
+    const calls=[];
+    const original=projectAction;
+    projectAction=(id,b,act)=>calls.push([id,act].join("/"));
+    $("[data-verify-only]").click();
+    check(releaseState().steps[4].word==="略過","skipped is not success");
+    Object.assign(pj.runs[0],{status:"failed",stage:"start",stages:{start:"failed",test:"failed",smoke:"skipped"},issue:{id:"v",count:1,first:1,last:2,rule:"release/failed",causes:[{stage:"start",title:"migration",rule:"release/failed"},{stage:"test",title:"chromium",rule:"test/browser"}]}});
+    drawRelease();
+    check(releaseState().steps.slice(3,6).map(x=>x.word).join()==="失敗,失敗,略過","two failed stages");
+    check($("#pj-tab").textContent.includes("migration") && $("#pj-tab").textContent.includes("chromium"),"all causes");
+    $("[data-verify-only]").click();
+    pj.data.operations.release=null;
     delete a.result.verify_revision;
     drawRelease();
     check($("[data-reanalyze]") && !$("[data-redeploy]"),"legacy analysis");
+    $("[data-reanalyze]").click();
+    projectAction=original;
+    check(calls.join()==="fixture/verify,fixture/verify,fixture/reanalyze","shared project actions");
     document.body.textContent = "LOG_VIEWER_OK";
   } catch (error) {
     document.body.textContent = "LOG_VIEWER_FAILED " + error.message;

@@ -473,32 +473,34 @@ impl EnvRunner {
                 rep.stage("start", "running");
                 let names = crate::envs::inject_names(env);
                 let inject: Vec<(String, Vec<String>)> = built.iter().map(|s| (s.clone(), names.clone())).collect();
-                match self.deploy_with_subnet(env, yaml, &inject, Some(tx)).await {
+                // Info: (20261226 - Luphia) FR-CI-11 發布前任務成功才啟動常駐服務。保留 compose 供失敗時清理。
+                let mut log = Log::new(Some(tx), id, "start").for_verify(Some(id)).masking(&rep.secrets);
+                let mut releasing = !env.release.is_empty();
+                let result = async {
+                    if releasing {
+                        self.prepare(env, yaml, &inject, false).await?;
+                        self.run_release(env, false, &mut log).await?;
+                        releasing = false;
+                    }
+                    self.deploy_with_subnet(env, yaml, &inject, Some(tx)).await
+                }
+                .await;
+                match result {
                     Ok(s) => {
                         services = s;
-                        // Info: (20261219 - Luphia) ADR 0021：發布前任務（migration、seed），失敗為 Blocker
-                        let mut log = Log::new(Some(tx), id, "start").for_verify(Some(id)).masking(&rep.secrets);
-                        match self.run_release(env, false, &mut log).await {
-                            Ok(()) => {
-                                rep.stage("start", "passed");
-                                true
-                            }
-                            Err(e) => {
-                                rep.stage("start", "failed");
-                                rep.simple("blocker", "start", "release/failed", "發布前任務失敗", short(&e.to_string()));
-                                false
-                            }
-                        }
+                        rep.stage("start", "passed");
+                        true
                     }
                     Err(e) => {
                         rep.stage("start", "failed");
                         let detail = short(&e.to_string());
                         let (rule, title) = if detail.contains("infra/network_pool_overlap") {
                             ("infra/network_pool_overlap", "平台網段衝突，無法建立驗證環境")
+                        } else if releasing {
+                            ("release/failed", "發布前任務失敗")
                         } else {
                             ("start/failed", "服務無法啟動")
                         };
-                        let mut log = Log::new(Some(tx), id, "start").for_verify(Some(id)).masking(&rep.secrets);
                         for line in detail.lines() {
                             log.line(line);
                         }
@@ -521,7 +523,11 @@ impl EnvRunner {
                     Ok(()) => rep.stage("test", "passed"),
                     Err(e) => {
                         rep.stage("test", "failed");
-                        rep.simple("high", "test", "test/failed", format!("專案測試未通過（{}）", t.command), e);
+                        if e.contains("error while loading shared libraries") || e.contains("Failed to launch the browser process") {
+                            rep.simple("high", "test", "test/browser", "測試瀏覽器無法啟動", e);
+                        } else {
+                            rep.simple("high", "test", "test/failed", format!("專案測試未通過（{}）", t.command), e);
+                        }
                     }
                 }
             }
@@ -766,7 +772,7 @@ impl EnvRunner {
             .source
             .as_ref()
             .and_then(crate::artifacts::permission)
-            .filter(|_| kind == "test")
+            .filter(|_| matches!(kind, "test" | "lint"))
             .map(|scope| self.cache_home(&scope.scope).join("packages"));
         if let Some(path) = &cache {
             if tokio::fs::create_dir_all(path).await.is_ok() {
@@ -1164,7 +1170,13 @@ mod tests {
         r.smoke_target = Some(http_server().await);
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
 
-        r.verify(&spec("run1"), &tx).await;
+        // Info: (20261226 - Luphia) FR-CI-11 驗證也必須在常駐服務啟動前完成發布任務。
+        let mut first = spec("run1");
+        first.env.release.push(caloud_core::agent::ReleaseTask {
+            service: "web".into(),
+            command: Some("migrate".into()),
+        });
+        r.verify(&first, &tx).await;
         let (stages, issues, logs, done) = collect(&mut rx);
         assert_eq!(done, Some((None, false)));
         for (s, want) in [
@@ -1191,6 +1203,8 @@ mod tests {
             d.contains("--runtime runsc --network caloud-build") && d.contains("node:22-bookworm sh -c npm ci && npm test"),
             "{d}"
         );
+        assert!(d.find("run --rm -T web").unwrap() < d.find(" up -d --wait").unwrap());
+        assert_eq!(d.matches("run --rm -T web").count(), 1);
         assert!(d.contains("down -v"), "銷毀環境");
 
         // Info: (20261219 - Luphia) 測試失敗：High，但 smoke 與 logs 仍執行

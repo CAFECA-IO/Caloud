@@ -943,7 +943,12 @@ impl EnvRunner {
         let dir = self.dir.join(&env.id);
         let project = sandbox::project(&env.id);
         let (c, o) = self.files(&env.id, next);
+        // Info: (20261226 - Luphia) FR-CI-11 不修改正在服務或供銷毀使用的 override。
+        let original = tokio::fs::read_to_string(&o).await?;
+        let job = dir.join("caloud.release.yml");
         for t in &env.release {
+            let overlay = sandbox::release_override(&original, &t.service).map_err(anyhow::Error::msg)?;
+            tokio::fs::write(&job, overlay).await?;
             log.line(&format!(
                 "▶ {}{}",
                 t.service,
@@ -952,15 +957,18 @@ impl EnvRunner {
             let mut cmd = Command::new(&self.docker_bin);
             cmd.args(["compose", "-p", &project, "--project-directory"])
                 .arg(&dir)
-                .args(["-f", &c, "-f", &o, "run", "--rm", "-T", &t.service]);
+                .args(["-f", &c, "-f"])
+                .arg(&job)
+                .args(["run", "--rm", "-T", &t.service]);
             if let Some(command) = &t.command {
                 cmd.args(["sh", "-c", command]);
             }
             for v in proc_env(env) {
                 cmd.env(&v.name, &v.value);
             }
-            tokio::time::timeout(RELEASE_TIMEOUT, build::run_logged(cmd, log))
-                .await
+            let result = tokio::time::timeout(RELEASE_TIMEOUT, build::run_logged(cmd, log)).await;
+            let _ = tokio::fs::remove_file(&job).await;
+            result
                 .map_err(|_| anyhow::anyhow!("發布前任務 `{}` 超過 10 分鐘，已中止。", t.service))?
                 .map_err(|e| anyhow::anyhow!("發布前任務 `{}` 失敗：{e}", t.service))?;
         }
@@ -968,7 +976,7 @@ impl EnvRunner {
     }
 
     /// Info: (20261219 - Luphia) 檢查並寫入 compose、override、resolv.conf；`next` 時寫到 `*.next.yml`
-    async fn prepare(
+    pub(crate) async fn prepare(
         &self,
         env: &EnvSpec,
         compose_yaml: &str,
@@ -1663,6 +1671,45 @@ mod tests {
             m => panic!("{m:?}"),
         }
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    // Info: (20261226 - Luphia) FR-CI-11 真實 Docker Desktop 測試，僅替換測試檔的 runtime。
+    #[tokio::test]
+    #[ignore = "requires Docker Compose and node:24.22.1-bookworm-slim"]
+    async fn docker_release_address_isolation() {
+        let id = format!("job{}{}", std::process::id(), caloud_core::now());
+        let base = std::env::temp_dir().join(&id);
+        let runner = EnvRunner::new("docker".into(), base.clone(), vec![]);
+        let yaml="services:\n  db:\n    image: node:24.22.1-bookworm-slim\n    command: sleep 300\n  app:\n    image: node:24.22.1-bookworm-slim\n    command: sleep 300\n    depends_on: [db]\n";
+        let spec: EnvSpec = serde_json::from_value(serde_json::json!({
+            "id":id,"kind":"verify","compose":yaml,"subnet_index":3721,"public_service":"app",
+            "release":[{"service":"app","command":"getent hosts db && hostname -i"}]
+        }))
+        .unwrap();
+        let services = runner.prepare(&spec, yaml, &[], false).await.unwrap();
+        let (_, overlay) = runner.files(&id, false);
+        let source = std::fs::read_to_string(&overlay)
+            .unwrap()
+            .replace("runtime: runsc", "runtime: runc");
+        std::fs::write(&overlay, &source).unwrap();
+        let check = async {
+            let mut log = Log::new(None, &id, "release");
+            runner.run_release(&spec, false, &mut log).await?;
+            runner.compose(&id, &["up", "-d", "--wait"], DEPLOY_TIMEOUT).await?;
+            runner.run_release(&spec, false, &mut log).await?;
+            let ip = log.tail.last().ok_or_else(|| anyhow::anyhow!("missing job IP"))?;
+            let addr = ip.trim().parse::<std::net::Ipv4Addr>()?;
+            anyhow::ensure!(services.iter().all(|s| s.ip != addr.to_string()));
+            anyhow::ensure!(std::fs::read_to_string(&overlay)? == source);
+            Ok::<_, anyhow::Error>(())
+        }
+        .await;
+        runner
+            .compose(&id, &["down", "-v", "--remove-orphans"], DEPLOY_TIMEOUT)
+            .await
+            .unwrap();
+        std::fs::remove_dir_all(base).unwrap();
+        check.unwrap();
     }
 
     // Info: (20261219 - Luphia) ADR 0021：發布前任務以 next 設定執行，成功才 up；失敗時不動到正在執行的版本

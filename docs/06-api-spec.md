@@ -880,7 +880,7 @@ FR-OPS-39 · ADR 0056。下列唯讀操作沿用 projects::owned。專案列表�
 
 **GET /api/projects/{id}/deployments** → `200 [{ "id", "env", "commit", "trigger", "status", "stage", "error", "created_by", "created_at", "finished_at", "rollback", "strategy", "strategy_reason", "kind" }]`（新到舊，最多 20 筆，ADR 0023）；`strategy`：`blue_green` 或 `recreate`，`strategy_reason` 為改用先停後啟的原因（ADR 0031）；`kind`：`production` 或 `staging`（ADR 0032）；`rollback`：可「回到這個版本」（成功、有記錄設定、不是目前執行中的版本，ADR 0024）。`trigger`：`manual`、`forced`、`push`；`status`：`in_progress`、`success`、`failure`；失敗時 `stage` 為失敗的階段。
 
-**GET /api/verifications/{id}** → `200 { "verification": Verification, "issues": [Issue], "fixed": [Issue], "previous": "uuid" | null, "logs": [ { "id", "stage", "line", "at" } ] }`；依遞增 id 回傳最近 500 行（FR-RPT-05）。網段衝突的規則為 `infra/network_pool_overlap`，屬平台 Blocker。`Issue`：
+**GET /api/verifications/{id}** → `200 { "verification": Verification, "issues": [Issue], "fixed": [Issue], "previous": "uuid" | null, "logs": [ { "id", "stage", "line", "at" } ] }`；依遞增 id 回傳最多 2,000 行，優先保留各階段末尾 30 行（FR-RPT-05）。網段衝突的規則為 `infra/network_pool_overlap`，屬平台 Blocker。`Issue`：
 
 ```json
 { "fingerprint": "3fa9c0d1e2b4a5f6", "severity": "high", "stage": "static", "rule": "secret/aws-access-key",
@@ -1180,3 +1180,7 @@ REST 路徑（建立遷移、演練、比對、驗收清單、切換、回退）
 
 專案解析 result.verify_revision 為 1 時採用新版驗證關卡。verification.verified 僅承認目前設定與 commit 的最新非 PR 驗證。舊解析請重新解析，無效驗證設定或未確認的變更阻擋一般發布。
 列表 verify_status 排除 PR，operations.release.test 揭露測試階段狀態。
+
+### FR-CI-11 首次發布
+
+驗證報告按階段保留尾端輸出。operations.release 包含失敗原因清單。正式環境尚不存在時 failover 依已確認的 compose 判斷資料卷。
