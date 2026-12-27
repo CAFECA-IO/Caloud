@@ -167,6 +167,10 @@ pub(crate) fn target_for(p: &Project, c: &AnalysisRow, commit: String, pending_c
     if ca.verify.release.iter().any(|task| !v.services.contains(&task.service)) {
         return Err(conflict("發布前任務指定的服務不存在，請檢查 compose。"));
     }
+    let singletons = caloud_orchestrator::sandbox::singletons(&v, &public_service).map_err(conflict)?;
+    if ca.verify.release.iter().any(|task| singletons.contains(&task.service)) {
+        return Err(conflict("GPU 單例不能執行發布前任務"));
+    }
     let public_port = ca
         .services
         .iter()

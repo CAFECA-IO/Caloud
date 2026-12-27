@@ -93,18 +93,15 @@ pub(crate) async fn decide(s: &AppState, p: &Project, env: Option<&Environment>,
         Some(e) if e.status != "running" || e.running_commit.is_none() => return Ok(recreate(vec!["環境目前不是運作中".into()])),
         _ => {}
     }
-    let doc: Value = serde_yaml::from_str(&t.compose).unwrap_or(Value::Null);
-    let built = built_services(&doc);
+    let depth = t.compose_dir.split('/').filter(|x| !x.is_empty()).count();
+    let v = caloud_orchestrator::validate_with(&t.compose, caloud_orchestrator::Policy::platform(depth))
+        .map_err(|e| crate::error::ApiError::Conflict(e.to_string()))?;
+    let built = built_services(&v.doc);
     if built.is_empty() {
         return Ok(recreate(vec!["沒有從儲存庫建置的服務".into()]));
     }
-    // Info: (20261219 - Luphia) GPU：兩份同時執行會搶顯示記憶體
-    let depth = t.compose_dir.split('/').filter(|x| !x.is_empty()).count();
-    if let Ok(v) = caloud_orchestrator::validate_with(&t.compose, caloud_orchestrator::Policy::platform(depth)) {
-        let gpu: Vec<&String> = v.gpu_services.iter().filter(|g| built.contains(g)).collect();
-        if let Some(g) = gpu.first() {
-            reasons.push(format!("`{g}` 使用 GPU，兩個版本同時執行會搶顯示記憶體"));
-        }
+    if let Some(g) = v.gpu_services.iter().find(|g| built.contains(*g)) {
+        reasons.push(format!("`{g}` 使用 GPU，兩個版本同時執行會搶顯示記憶體"));
     }
     // Info: (20261219 - Luphia) 以檔案保存資料（SQLite、.data 等）：兩版同時寫入會衝突
     let result: Option<String> = sqlx::query_scalar("SELECT result FROM analyses WHERE id = ?")
@@ -124,7 +121,24 @@ pub(crate) async fn decide(s: &AppState, p: &Project, env: Option<&Environment>,
             ));
         }
     }
-    reasons.extend(depends_on_built(&doc, &built));
+    // Info: (20261227 - Luphia) FR-ENV-10 單例會在入口探測成功後搬到新槽位，舊版 Runner 維持先停後啟。
+    let mut moving = built.clone();
+    let solo = caloud_orchestrator::sandbox::singletons(&v, &t.public_service).map_err(crate::error::ApiError::Conflict)?;
+    if let Some(e) = env.filter(|_| !solo.is_empty()) {
+        let node = super::admin::get_node(s, &e.node).await?;
+        if !node
+            .specs
+            .capabilities
+            .iter()
+            .any(|c| c == caloud_orchestrator::sandbox::GPU_SINGLETON)
+            || !built.contains(&t.public_service)
+            || solo.iter().any(|name| !e.gpus.iter().any(|g| g.service == *name))
+        {
+            reasons.push("GPU 單例交接需要支援的 Runner、既有 GPU 服務及可探測的建置入口".into());
+        }
+        moving.extend(solo);
+    }
+    reasons.extend(depends_on_built(&v.doc, &moving));
     // Info: (20261219 - Luphia) 節點要能再執行一份建置的服務
     if let Some(e) = env {
         let node: Option<(i64, i64, i64, i64)> =

@@ -289,6 +289,18 @@ pub(crate) async fn start(
     if !t.gpu.is_empty() {
         await_gpu_cleanup(s, &p.id, &branch).await?;
     }
+    // Info: (20261227 - Luphia) FR-CI-04 保留原有排程鎖，只在驗證副本移除選用的 GPU 服務。
+    if !t.gpu.is_empty() {
+        use caloud_orchestrator::{sandbox, validate_with, Policy};
+        let depth = t.compose_dir.split('/').filter(|x| !x.is_empty()).count();
+        let v = validate_with(&t.compose, Policy::platform(depth)).map_err(|e| conflict(e.to_string()))?;
+        let skip = sandbox::singletons(&v, &t.public_service).map_err(conflict)?;
+        if !skip.is_empty() {
+            t.compose = sandbox::verification_compose(v, &skip).map_err(conflict)?;
+            t.gpu.retain(|g| !skip.contains(&g.service));
+            t.limits.retain(|l| !skip.contains(&l.service));
+        }
+    }
     let need = t.need;
     // Info: (20261219 - Luphia) ADR 0047：驗證略過同專案 production／staging 的 GPU 配置
     let preferred = if pr.is_none() {

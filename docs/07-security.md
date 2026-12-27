@@ -259,3 +259,7 @@ PR 驗證（[ADR 0021](adr/0021-checks-quota-release.md)）的程式碼可能來
 - `caloud-api::github`、`caloud-api::guard`
 - `deploy/`、`Dockerfile`
 - 本文件
+
+### 獨立 GPU 節點交接
+
+FR-ENV-21：僅允許非入口、非建置、無其他服務依賴的 GPU 映像服務以 x-caloud.gpu_singleton: true 選擇單例模式。驗證移除此服務，測試不得因此獲得 GPU。不得跳過建置或入口驗證。

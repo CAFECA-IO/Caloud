@@ -837,6 +837,16 @@ impl EnvRunner {
         }
     }
 
+    // Info: (20261227 - Luphia) FR-ENV-10 每次操作明確指向 A 或 B，切換前不改 active slot。
+    async fn slot_command(&self, id: &str, b: bool, args: &[&str], vars: &[EnvValue]) -> anyhow::Result<()> {
+        if b {
+            self.compose_b(id, args, DEPLOY_TIMEOUT, vars).await?;
+        } else {
+            self.compose_env(id, args, DEPLOY_TIMEOUT, vars).await?;
+        }
+        Ok(())
+    }
+
     /// Info: (20261219 - Luphia) 藍綠（ADR 0031）：建置的服務在另一個 slot 啟動、探測成功後回報（控制面隨即切換路由），
     /// Info: (20261219 - Luphia) 寬限後移除舊 slot。失敗時移除新 slot，舊版不受影響
     async fn blue_green(
@@ -856,19 +866,29 @@ impl EnvRunner {
         let vars = proc_env(env);
         let (main_c, main_o) = self.files(&env.id, false);
         let backup = (tokio::fs::read(&main_c).await.ok(), tokio::fs::read(&main_o).await.ok());
+        // Info: (20261227 - Luphia) FR-ENV-10 單例必須跟著新槽位的 extra_hosts，探測前不可啟動第二份。
+        let validated = validate_with(compose_yaml, Policy::platform(0)).map_err(|e| anyhow::anyhow!(e))?;
+        let solo = sandbox::singletons(&validated, &env.public_service).map_err(anyhow::Error::msg)?;
+        anyhow::ensure!(
+            solo.is_empty() || (env.public_port > 0 && built.contains(&env.public_service) && solo.iter().all(|s| !built.contains(s))),
+            "GPU 單例需要可探測的建置入口"
+        );
+        let mut moving = built.to_vec();
+        moving.extend(solo.iter().cloned());
+        let mut stopped = false;
         let started = async {
             let services = if to_b {
-                let s = self.prepare_slot(env, compose_yaml, inject, Some(built)).await?;
-                self.compose_b(&env.id, &["up", "-d", "--wait", "--remove-orphans"], DEPLOY_TIMEOUT, &vars)
-                    .await?;
-                s
+                self.prepare_slot(env, compose_yaml, inject, Some(&moving)).await?
             } else {
-                let s = self.prepare(env, compose_yaml, inject, false).await?;
-                let mut args = vec!["up", "-d", "--wait", "--no-deps"];
-                args.extend(built.iter().map(String::as_str));
-                self.compose_env(&env.id, &args, DEPLOY_TIMEOUT, &vars).await?;
-                s
+                self.prepare(env, compose_yaml, inject, false).await?
             };
+            let mut args = vec!["up", "-d", "--wait", "--no-deps"];
+            if to_b && solo.is_empty() {
+                args = vec!["up", "-d", "--wait", "--remove-orphans"];
+            } else {
+                args.extend(built.iter().map(String::as_str));
+            }
+            self.slot_command(&env.id, to_b, &args, &vars).await?;
             if env.public_port > 0 && built.contains(&env.public_service) {
                 let ip = services
                     .iter()
@@ -885,23 +905,45 @@ impl EnvRunner {
                     None => probe_tcp(&ip, env.public_port, self.switch_probe).await?,
                 }
             }
+            if !solo.is_empty() {
+                log.line("入口探測通過，交接單例 GPU 服務");
+                let mut stop = vec!["stop"];
+                stop.extend(solo.iter().map(String::as_str));
+                stopped = true;
+                self.slot_command(&env.id, !to_b, &stop, &vars).await?;
+                let mut up = vec!["up", "-d", "--wait", "--no-deps"];
+                up.extend(solo.iter().map(String::as_str));
+                self.slot_command(&env.id, to_b, &up, &vars).await?;
+            }
             anyhow::Ok(services)
         }
         .await;
         let mut services = match started {
             Ok(s) => s,
             Err(e) => {
-                log.line("✗ 新版沒有啟動，移除新 slot；舊版繼續執行");
-                if to_b {
-                    let _ = self.compose_b(&env.id, &["down", "--remove-orphans"], DEPLOY_TIMEOUT, &[]).await;
+                log.line("✗ 新版沒有啟動，清除候選槽位並保留舊入口");
+                let mut clean = if to_b {
+                    vec!["down", "--remove-orphans"]
                 } else {
-                    let mut args = vec!["rm", "-sf"];
-                    args.extend(built.iter().map(String::as_str));
-                    let _ = self.compose(&env.id, &args, DEPLOY_TIMEOUT).await;
+                    vec!["rm", "-sf"]
+                };
+                if !to_b {
+                    clean.extend(moving.iter().map(String::as_str));
+                }
+                let cleanup = self.slot_command(&env.id, to_b, &clean, &vars).await;
+                if !to_b {
                     if let (Some(c), Some(o)) = backup {
-                        let _ = tokio::fs::write(&main_c, c).await;
-                        let _ = tokio::fs::write(&main_o, o).await;
+                        tokio::fs::write(&main_c, c).await?;
+                        tokio::fs::write(&main_o, o).await?;
                     }
+                }
+                if stopped {
+                    cleanup.map_err(|err| anyhow::anyhow!("{e}；候選 GPU 容器清除失敗，避免重複啟動：{err}"))?;
+                    let mut restore = vec!["start"];
+                    restore.extend(solo.iter().map(String::as_str));
+                    self.slot_command(&env.id, !to_b, &restore, &vars)
+                        .await
+                        .map_err(|err| anyhow::anyhow!("{e}；原 GPU 服務恢復失敗：{err}"))?;
                 }
                 return Err(e);
             }
@@ -912,7 +954,7 @@ impl EnvRunner {
         // Info: (20261219 - Luphia) 回報後（路由切換）再移除舊 slot；排在這次部署的鎖之後，下一個操作之前
         let runner = self.clone();
         let id = env.id.clone();
-        let old: Vec<String> = built.to_vec();
+        let old = moving;
         let lock = self.lock(&env.id);
         tokio::spawn(async move {
             tokio::time::sleep(runner.switch_grace).await;
@@ -1445,6 +1487,43 @@ mod tests {
     }
 
     // Info: (20261219 - Luphia) FR-OPS-13、ADR 0015
+    // Info: (20261227 - Luphia) FR-ENV-10 入口探測失敗不碰原節點，交接失敗先清除候選，最後恢復舊節點。
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn fr_env_10_singleton_handoff() {
+        let base = std::env::temp_dir().join(format!("caloud-gpu-handoff-{}", std::process::id()));
+        let mut r = EnvRunner::new(fake_docker(&base, ""), base.join("state"), vec![]);
+        let spec=EnvSpec{
+          id:"k2m9xq7a".into(),kind:"production".into(),subnet_index:7,
+          compose:"services:\n  web: {image: w}\n  gpu:\n    image: g\n    depends_on: [web]\n    deploy: {resources: {reservations: {devices: [{capabilities: [gpu]}]}}}\n    x-caloud: {gpu_singleton: true}\n".into(),
+          public_service:"web".into(),public_port:80,source:None,build:None,release:vec![],vars:vec![],platform_vars:vec![],limits:vec![],
+          strategy:STRATEGY_BLUE_GREEN.into(),prebuilt:vec!["web".into()],gpus:vec![caloud_core::agent::GpuAssign{service:"gpu".into(),index:0,memory_mb:40960}]
+        };
+        r.prepare(&spec, &spec.compose, &[], false).await.unwrap();
+        r.switch_probe = Duration::from_millis(100);
+        r.smoke_target = Some("127.0.0.1:1".into());
+        let path = base.join("docker.log");
+        assert!(matches!(r.deploy_unchecked(&spec).await,AgentMsg::EnvStatus{status,..} if status=="failed"));
+        assert!(!std::fs::read_to_string(&path).unwrap().contains(" stop gpu"));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        r.smoke_target = Some(listener.local_addr().unwrap().to_string());
+        fake_docker(&base, "case \"$*\" in *'up -d --wait --no-deps gpu'*) exit 1;; esac");
+        assert!(matches!(r.deploy_unchecked(&spec).await,AgentMsg::EnvStatus{status,..} if status=="failed"));
+        let log = std::fs::read_to_string(&path).unwrap();
+        let mut events = log.as_str();
+        for cmd in [" stop gpu", " up -d --wait --no-deps gpu", " down --remove-orphans", " start gpu"] {
+            events = events.split_once(cmd).unwrap_or_else(|| panic!("{cmd}: {log}")).1;
+        }
+        assert!(!r.slot_b_active(&spec.id));
+        fake_docker(&base, "");
+        for b in [true, false] {
+            let result = r.deploy_unchecked(&spec).await;
+            assert!(matches!(&result,AgentMsg::EnvStatus{status,..} if status=="running"), "{result:?}");
+            assert_eq!(r.slot_b_active(&spec.id), b);
+        }
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
     #[cfg(unix)]
     #[tokio::test]
     async fn deploys_and_destroys_environment() {

@@ -346,3 +346,7 @@ Caloud 是自架的容器托管平台。管理者以 CAFECA 身分登入 Web 介
 | NFR-QA-01 | 品質 | `cargo fmt`、`cargo clippy -D warnings`、`cargo test`、`scripts/check-docs.sh` 於 CI 全數通過 |
 | NFR-QA-02 | 品質 | 權限矩陣測試（每種資源 × 每種角色）；每日在真實 Docker 與 gVisor 上執行政策逃逸案例與自我檢查（[ADR 0052](adr/0052-centralize-and-harden.md)） |
 | NFR-QA-03 | 可追溯性 | 自有程式、測試、腳本與設定的說明註解依 08 標示類型、日期及作者，保留需求編號。PR 依範本填寫關聯項目、變更統計及驗證結果。 |
+
+### 獨立 GPU 節點交接
+
+FR-ENV-10、FR-ENV-21、FR-CI-04：可選的獨立 GPU 節點不參與驗證，不重複扣顯存。正式環境保留入口至新版探測通過，節點單例交接，失敗復原。

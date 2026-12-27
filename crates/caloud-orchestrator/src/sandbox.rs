@@ -501,9 +501,75 @@ pub fn resolv_conf(dns: &[String]) -> String {
     s
 }
 
+/// Info: (20261227 - Luphia) FR-ENV-21 只有獨立的 GPU 映像服務可以不參與驗證並單例交接。
+pub const GPU_SINGLETON: &str = "gpu_singleton";
+
+/// Info: (20261227 - Luphia) FR-ENV-21 控制面與 Runner 共用相同的服務清單。
+pub fn singletons(c: &ValidatedCompose, public: &str) -> Result<Vec<String>, String> {
+    let services = &c.doc["services"];
+    let mut names = Vec::new();
+    for name in &c.services {
+        let svc = &services[name.as_str()];
+        let Some(flag) = svc.get("x-caloud").and_then(|x| x.get(GPU_SINGLETON)) else {
+            continue;
+        };
+        if flag.as_bool() == Some(false) {
+            continue;
+        }
+        let dependent = c.services.iter().any(|other| {
+            let spec = &services[other.as_str()];
+            let dep = &spec["depends_on"];
+            dep.get(name.as_str()).is_some()
+                || dep
+                    .as_sequence()
+                    .is_some_and(|a| a.iter().any(|v| v.as_str() == Some(name.as_str())))
+                || spec["links"].as_sequence().is_some_and(|a| {
+                    a.iter()
+                        .filter_map(Value::as_str)
+                        .any(|s| s.split(':').next() == Some(name.as_str()))
+                })
+        });
+        if flag.as_bool() != Some(true) || !c.gpu_services.contains(name) || name == public || svc.get("build").is_some() || dependent {
+            return Err(format!("{name} 的 gpu_singleton 僅適用於沒有其他服務依賴的非入口 GPU 映像服務"));
+        }
+        names.push(name.clone());
+    }
+    Ok(names)
+}
+
+/// Info: (20261227 - Luphia) FR-CI-04 先移除單例再生成驗證容器與測試沙箱，避免取得正式節點的顯卡。
+pub fn verification_compose(mut c: ValidatedCompose, names: &[String]) -> Result<String, String> {
+    let map = c.doc["services"].as_mapping_mut().ok_or("缺少 services")?;
+    for name in names {
+        map.remove(name.as_str());
+    }
+    serde_yaml::to_string(&c.doc).map_err(|e| e.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fr_env_21_singleton_excludes_only_optional_gpu() {
+        let y = "services:\n  web: {image: w}\n  node:\n    image: n\n    depends_on: [web]\n    deploy: {resources: {reservations: {devices: [{capabilities: [gpu]}]}}}\n    x-caloud: {gpu_singleton: true}\n";
+        let parse = |s: &str| crate::validate_with(s, crate::Policy::platform(0)).unwrap();
+        let c = parse(y);
+        assert!(singletons(&c, "node").is_err());
+        assert!(singletons(&parse(&y.replace("image: n", "build: .")), "web").is_err());
+        let names = singletons(&c, "web").unwrap();
+        assert_eq!(names, ["node"]);
+        let projected = parse(&verification_compose(c, &names).unwrap());
+        assert_eq!(projected.services, ["web"]);
+        assert!(projected.gpu_services.is_empty());
+        for dep in ["[node]", "{node: {condition: service_started}}"] {
+            let y = y
+                .replace("    depends_on: [web]\n", "")
+                .replace("image: w", &format!("image: w, depends_on: {dep}"));
+            assert!(singletons(&parse(&y), "web").is_err());
+        }
+    }
+
     use crate::policy::{validate_with, Policy};
 
     // Info: (20261219 - Luphia) FR-OPS-11、ADR 0015
