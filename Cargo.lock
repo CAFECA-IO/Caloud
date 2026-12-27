@@ -910,6 +910,7 @@ dependencies = [
  "tokio-rustls",
  "tokio-tungstenite",
  "tokio-yamux",
+ "toml",
  "tracing",
  "tracing-subscriber",
 ]

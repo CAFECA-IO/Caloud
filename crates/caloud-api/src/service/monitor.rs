@@ -221,6 +221,28 @@ struct Active {
     settings: Option<String>,
     times: String,
 }
+// Info: (20261227 - Luphia) FR-CI-12 依保留的輸出區分重新建置與晉升，未知路徑不推算。
+const DEPLOY_SAMPLES: &str = "
+SELECT finished_at-COALESCE(json_extract(phase_times,?1),created_at) FROM deployments
+ WHERE project=?2 AND env=?3 AND strategy IS ?4 AND status='success' AND finished_at IS NOT NULL
+ AND image_route>0 AND image_route=(SELECT image_route FROM deployments WHERE id=?6)
+ AND (?5='fetch' OR json_extract(phase_times,?1) IS NOT NULL) ORDER BY created_at DESC LIMIT 20";
+
+// Info: (20261227 - Luphia) FR-CI-12 同節點同版已通過才算重驗，排除 PR 與不同的發布方式。
+const VERIFY_SAMPLES: &str = "
+WITH cohort AS (
+ SELECT v.*, EXISTS(SELECT 1 FROM verifications prev WHERE prev.project=v.project AND prev.node IS v.node
+ AND prev.settings IS v.settings AND prev.commit_sha=v.commit_sha AND prev.status='passed' AND prev.trigger!='pr'
+ AND prev.finished_at<=v.created_at AND prev.id!=v.id) retry
+ FROM verifications v WHERE project=?5 AND settings IS ?6 AND trigger!='pr' AND deploy_after=?1
+ AND node IS (SELECT node FROM verifications WHERE id=?7) AND (status='passed' OR id=?7)
+)
+SELECT (CASE WHEN ?1 THEN (SELECT d.finished_at FROM deployments d WHERE d.project=v.project AND d.commit_sha=v.commit_sha
+ AND d.env=?2 AND d.strategy IS ?3 AND d.status='success' AND d.created_at BETWEEN v.finished_at AND v.finished_at+120
+ ORDER BY d.created_at LIMIT 1) ELSE v.finished_at END) - json_extract(stage_times,?4) AS duration
+ FROM cohort v WHERE status='passed' AND retry=(SELECT retry FROM cohort WHERE id=?7)
+ AND duration IS NOT NULL ORDER BY created_at DESC LIMIT 20";
+
 async fn progress(s: &AppState, p: &Project, env: &str) -> ApiResult<Value> {
     let dep: Option<Active> = sqlx::query_as(
         "SELECT id,status,CASE WHEN status='in_progress' THEN
@@ -292,22 +314,26 @@ async fn progress(s: &AppState, p: &Project, env: &str) -> ApiResult<Value> {
     }
     .unwrap_or(a.started);
     let values: Vec<i64> = if deploying {
-        sqlx::query_scalar(
-            "SELECT finished_at-COALESCE(json_extract(phase_times,?1),created_at) FROM deployments
- WHERE project=?2 AND env=?3 AND strategy IS ?4 AND status='success' AND finished_at IS NOT NULL
- AND (?5='fetch' OR json_extract(phase_times,?1) IS NOT NULL) ORDER BY created_at DESC LIMIT 20",
-        )
-        .bind(format!("$.{stage}"))
-        .bind(&p.id)
-        .bind(env)
-        .bind(strategy)
-        .bind(stage)
-        .fetch_all(&s.db)
-        .await?
+        sqlx::query_scalar(DEPLOY_SAMPLES)
+            .bind(format!("$.{stage}"))
+            .bind(&p.id)
+            .bind(env)
+            .bind(strategy)
+            .bind(stage)
+            .bind(&a.id)
+            .fetch_all(&s.db)
+            .await?
     } else {
-        sqlx::query_scalar("SELECT (CASE WHEN ?1 THEN (SELECT d.finished_at FROM deployments d WHERE d.project=v.project AND d.commit_sha=v.commit_sha AND d.env=?2 AND d.strategy IS ?3 AND d.status='success' AND d.created_at BETWEEN v.finished_at AND v.finished_at+120 ORDER BY d.created_at LIMIT 1) ELSE v.finished_at END) - json_extract(stage_times,?4) AS duration
- FROM verifications v WHERE project=?5 AND settings IS ?6 AND status='passed' AND trigger!='pr' AND (NOT ?1 OR deploy_after) AND duration IS NOT NULL ORDER BY created_at DESC LIMIT 20")
- .bind(a.deploy_after).bind(env).bind(strategy).bind(format!("$.{stage}[0]")).bind(&p.id).bind(&a.settings).fetch_all(&s.db).await?
+        sqlx::query_scalar(VERIFY_SAMPLES)
+            .bind(a.deploy_after)
+            .bind(env)
+            .bind(strategy)
+            .bind(format!("$.{stage}[0]"))
+            .bind(&p.id)
+            .bind(&a.settings)
+            .bind(&a.id)
+            .fetch_all(&s.db)
+            .await?
     };
     result["eta"] = eta(values, start, now());
     Ok(result)
@@ -522,5 +548,53 @@ mod tests {
         assert_eq!(v["low"], 106);
         assert_eq!(v["high"], 109);
         assert_eq!(v["delayed"], true);
+    }
+
+    // Info: (20261227 - Luphia) FR-CI-12 重驗不混入首次驗證，晉升不混入重新建置。
+    #[tokio::test]
+    async fn release_cohorts() {
+        let db = sqlx::SqlitePool::connect("sqlite::memory:").await.unwrap();
+        sqlx::raw_sql(r#"
+        CREATE TABLE deployments(id,project,env,strategy,status,created_at,finished_at,phase_times,commit_sha);
+        CREATE TABLE release_output(run,stage,line);
+        CREATE TABLE verifications(id,project,node,settings,commit_sha,status,trigger,deploy_after,created_at,finished_at,stage_times);
+        INSERT INTO deployments VALUES ('a','p','prod',NULL,'success',1,101,'{}','x'),('b','p','prod',NULL,'success',2,7,'{}','x');
+        INSERT INTO release_output VALUES ('a','build','▶ 建置 web → img'),('b','build','▶ web · 晉升已驗證映像 sha256:b'),('c','build','▶ web · 晉升已驗證映像 sha256:c');
+        INSERT INTO deployments VALUES ('c','p','prod',NULL,'in_progress',3,NULL,'{}','x');
+        INSERT INTO verifications VALUES ('a','p','n',NULL,'x','passed','push',0,1,101,'{"build":[1]}'),
+        ('b','p','n',NULL,'x','passed','manual',0,102,110,'{"build":[102]}'),
+        ('c','p','n',NULL,'x','running','manual',0,111,NULL,'{}');
+        "#).execute(&db).await.unwrap();
+        sqlx::raw_sql(include_str!("../../../caloud-core/migrations/0039_image_route.sql"))
+            .execute(&db)
+            .await
+            .unwrap();
+        sqlx::raw_sql("DELETE FROM release_output; INSERT INTO release_output VALUES ('a','build','▶ web · 晉升已驗證映像 sha256:x');")
+            .execute(&db)
+            .await
+            .unwrap();
+        let deploy: Vec<i64> = sqlx::query_scalar(DEPLOY_SAMPLES)
+            .bind("$.fetch")
+            .bind("p")
+            .bind("prod")
+            .bind(None::<String>)
+            .bind("fetch")
+            .bind("c")
+            .fetch_all(&db)
+            .await
+            .unwrap();
+        assert_eq!(deploy, [5]);
+        let verify: Vec<i64> = sqlx::query_scalar(VERIFY_SAMPLES)
+            .bind(false)
+            .bind("prod")
+            .bind(None::<String>)
+            .bind("$.build[0]")
+            .bind("p")
+            .bind(None::<String>)
+            .bind("c")
+            .fetch_all(&db)
+            .await
+            .unwrap();
+        assert_eq!(verify, [8]);
     }
 }

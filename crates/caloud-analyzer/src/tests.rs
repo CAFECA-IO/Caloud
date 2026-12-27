@@ -1194,3 +1194,13 @@ fn verification_before_scan_limit() {
     assert!(a.verify.custom && a.verify.test.is_some() && a.verify.lint.is_some());
     assert_eq!(a.verify.release.len(), 1);
 }
+
+// Info: (20261227 - Luphia) FR-CI-12 失敗不能解除鎖定或重跑測試。
+#[test]
+fn cargo_lock_decides_verification_once() {
+    let manifest = ("Cargo.toml", "[package]\nname='demo'\nversion='1.0.0'\n");
+    let locked = Repo::new("cargo-locked", &[manifest, ("Cargo.lock", "version = 4")]);
+    let unlocked = Repo::new("cargo-unlocked", &[manifest]);
+    assert_eq!(locked.analyze("").verify.test.unwrap().command, "cargo test --locked");
+    assert_eq!(unlocked.analyze("").verify.test.unwrap().command, "cargo test");
+}

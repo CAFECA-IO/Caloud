@@ -135,6 +135,13 @@ fn tag(scope: &str, run: &str, key: &str) -> String {
     format!("caloud-env/cache-{scope}/{run}:{key}")
 }
 
+// Info: (20261227 - Luphia) FR-CI-12 僅接受 Runner 產生的完整驗證標籤。
+fn managed_tag(name: &str) -> Option<(&str, &str)> {
+    let (scope, tail) = name.strip_prefix("caloud-env/cache-")?.split_once('/')?;
+    let (run, key) = tail.split_once(':')?;
+    (valid_hash(scope) && valid_run(run) && valid_hash(key)).then_some((scope, run))
+}
+
 impl EnvRunner {
     pub(crate) fn cache_home(&self, scope: &str) -> PathBuf {
         self.builds_dir("").parent().expect("build directory").join("verified").join(scope)
@@ -155,6 +162,14 @@ impl EnvRunner {
             return Manifest::default();
         };
         let path = self.cache_home(&c.scope).join(run);
+        let age = tokio::fs::metadata(&path)
+            .await
+            .ok()
+            .and_then(|m| m.modified().ok())
+            .and_then(|t| t.elapsed().ok());
+        if age.is_none_or(|a| a.as_secs() >= 7 * DAY) {
+            return Manifest::default();
+        }
         tokio::fs::read(path)
             .await
             .ok()
@@ -223,8 +238,37 @@ impl EnvRunner {
         }
     }
 
+    // Info: (20261227 - Luphia) FR-CI-12 回收中斷保存或移除失敗留下的標籤，絕不依映像 ID 刪除。
+    async fn reap_tags(&self) {
+        let Ok(list) = self
+            .docker(
+                &[
+                    "image",
+                    "ls",
+                    "--filter",
+                    "reference=caloud-env/cache-*/*",
+                    "--format",
+                    "{{.Repository}}:{{.Tag}}",
+                ],
+                IO,
+            )
+            .await
+        else {
+            return;
+        };
+        for name in list.lines() {
+            let Some((scope, run)) = managed_tag(name) else { continue };
+            let lock = self.lock(scope);
+            let Ok(_guard) = lock.try_lock() else { continue };
+            if matches!(tokio::fs::try_exists(self.cache_home(scope).join(run)).await, Ok(false)) {
+                let _ = self.docker(&["rmi", name], IO).await;
+            }
+        }
+    }
+
     // Info: (20261220 - Luphia) FR-CI-09 快取目錄與不可信的建置、測試掛載分離。回收時不碰執行中專案。
     pub(crate) async fn reap_caches(&self) {
+        self.reap_tags().await;
         let Ok(mut list) = tokio::fs::read_dir(self.cache_home("")).await else {
             return;
         };
@@ -245,6 +289,7 @@ impl EnvRunner {
             self.trim_runs(&key, None).await;
             if age.as_secs() >= 7 * DAY {
                 self.remove_cache(&format!("trusted-{key}")).await;
+                self.remove_cache(&format!("trusted-{key}-sub")).await;
                 let _ = tokio::fs::remove_dir_all(dir.path()).await;
             }
         }
@@ -258,17 +303,43 @@ pub(crate) fn pinned(job: &BuildJob) -> bool {
         None => job.inline.clone().unwrap_or_default(),
     };
     let mut found = false;
+    let mut stages = std::collections::BTreeSet::new();
+    let mut current = None;
     for line in text.lines().map(str::trim) {
         let l = line.to_ascii_lowercase();
         if l.starts_with('#') && l.contains("syntax")
-            || l.contains("--from")
+            || l.contains("--from") && !l.starts_with("copy --from=")
             || l.contains("--mount")
             || l.starts_with("add")
             || l.ends_with(['\\', '\x60'])
         {
             return false;
         }
+        // Info: (20261227 - Luphia) FR-CI-12 只接受固定基底的先前階段，禁止外部來源與多重旗標。
+        if let Some(copy) = l.strip_prefix("copy --from=") {
+            let Some(stage) = copy.split_whitespace().next() else {
+                return false;
+            };
+            if !stages.contains(stage) || copy.contains("--from") {
+                return false;
+            }
+        }
         if l.starts_with("from") {
+            if let Some(name) = current.take() {
+                stages.insert(name);
+            }
+            let fields: Vec<_> = l.split_whitespace().collect();
+            match fields.as_slice() {
+                ["from", _] => (),
+                ["from", _, "as", name]
+                    if name.starts_with(|c: char| c.is_ascii_alphabetic())
+                        && name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-')
+                        && !stages.contains(*name) =>
+                {
+                    current = Some(name.to_string())
+                }
+                _ => return false,
+            }
             let base = l.split_whitespace().nth(1).unwrap_or_default();
             if base != "scratch" && !base.rsplit_once("@sha256:").is_some_and(|(_, h)| valid_hash(h)) {
                 return false;
@@ -310,6 +381,22 @@ pub(crate) async fn resolved(docker: &str, args: &[String], out: &Path, id: &str
 #[cfg(test)]
 mod tests {
     use super::*;
+    // Info: (20261227 - Luphia) FR-CI-12 排除正式、空標籤與其他儲存庫。
+    #[test]
+    fn managed_references_only() {
+        let scope = "b".repeat(64);
+        let run = "12345678-1234-1234-1234-123456789abc";
+        let name = tag(&scope, run, &"a".repeat(64));
+        assert_eq!(managed_tag(&name), Some((scope.as_str(), run)));
+        for other in [
+            name.replace("cache-", ""),
+            name.replace(run, "../outside"),
+            tag(&scope, run, "<none>"),
+            format!("other/{name}"),
+        ] {
+            assert!(managed_tag(&other).is_none());
+        }
+    }
 
     // Info: (20261220 - Luphia) FR-CI-09 可變基底必須由 BuildKit 核對，缺少或不同的 digest 不得命中。
     #[cfg(unix)]
@@ -385,6 +472,16 @@ mod tests {
         let custom = key(&job, "a");
         job.args[1].1 = "verify".into();
         assert_ne!(custom, key(&job, "a"));
+        // Info: (20261227 - Luphia) FR-CI-12 內部階段可重用，外部映像仍需解析。
+        job.inline = Some(format!(
+            "FROM python@sha256:{} AS codecs\nFROM scratch\nCOPY --from=codecs /w /w",
+            "a".repeat(64)
+        ));
+        assert!(pinned(&job));
+        job.inline = Some("FROM scratch\nCOPY --from=other /w /w".into());
+        assert!(!pinned(&job));
+        job.inline = Some("FROM scratch\nCOPY --from=0 /w /w".into());
+        assert!(!pinned(&job));
         job.context = root.clone();
         assert_ne!(key(&job, "b"), key(&job, "a"));
         fs::remove_dir_all(base).unwrap();

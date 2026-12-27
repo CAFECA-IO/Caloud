@@ -404,6 +404,12 @@ Runner 主機以 `scripts/runner-setup.sh install` 準備：安裝 gVisor、在 
 
 Runner 銷毀、回收及版本整理只解除符合環境命名規則的完整 repository:tag，禁止用映像 ID 強制刪除。驗證索引的標籤由既有期限機制管理。部署未命中時區分授權、索引、輸入與本機映像問題，回退建置。獨立子目錄採固定摘要基底時可沿用同專案已核准的相同輸入，仍須驗證標記後的 ID。
 
+### FR-CI-12 快取與估時
+
+Runner 分離根與子目錄 BuildKit 快取。驗證與正式部署沿用授權及內容 ID，命中與失效分流。 見 [ADR 0061](adr/0061-cache-lifecycle.md)。
+
+FR-CI-12：0039 在 deployments.image_route 持久化建置路徑（0 未知、1 晉升、2 含重建），由 release_output 新增時更新，避免 500 行輪替遺失訊號。既有資料從保留輸出回填。僅供估時。
+
 ### 獨立 GPU 節點交接
 
 FR-ENV-10：Runner 宣告 gpu_singleton 能力。只在已存在相同單例且入口為建置服務時使用雙槽，先啟動與探測新入口，再停止舊節點、啟動新節點。失敗清除候選再重啟舊節點。舊 Runner 維持原策略。

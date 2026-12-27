@@ -113,7 +113,13 @@ fn detect(fs: &RepoFs) -> VerifyPlan {
         plan.test = Some(VerifyCmd {
             image: "rust:1-bookworm".into(),
             setup: String::new(),
-            command: "cargo test --locked || cargo test".into(),
+            // Info: (20261227 - Luphia) FR-CI-12 由鎖檔決定指令，不在測試失敗時切換依賴。
+            command: if fs.is_file("Cargo.lock") {
+                "cargo test --locked"
+            } else {
+                "cargo test"
+            }
+            .into(),
         });
     } else if let Some(gomod) = fs.read("go.mod") {
         let v = gomod

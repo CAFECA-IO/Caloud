@@ -16,6 +16,67 @@ use tokio::sync::mpsc::UnboundedSender;
 
 /// Info: (20261219 - Luphia) osv-scanner v2.3.0（以 digest 固定）
 pub const OSV_IMAGE: &str = "ghcr.io/google/osv-scanner@sha256:6421cdd773a54fad5fd991895b4f3840beba55a2f30a8182185919e13979a2c8";
+// Info: (20261227 - Luphia) FR-CI-12 相容已確認的舊版預設；不改寫其他自訂命令。
+fn test_command(cmd: &VerifyCmd, locked: bool) -> &str {
+    if cmd.image.starts_with("rust:") && cmd.command.trim() == "cargo test --locked || cargo test" {
+        if locked {
+            "cargo test --locked"
+        } else {
+            "cargo test"
+        }
+    } else {
+        &cmd.command
+    }
+}
+
+async fn size_kib(path: &Path) -> Option<u64> {
+    let mut du = Command::new("du");
+    du.arg("-sk").arg(path).kill_on_drop(true);
+    let out = tokio::time::timeout(Duration::from_secs(15), du.output()).await.ok()?.ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    String::from_utf8_lossy(&out.stdout).split_whitespace().next()?.parse().ok()
+}
+
+// Info: (20261227 - Luphia) FR-CI-12 整組回收舊產物，保留套件索引到最後，不遞迴進入指向快取外的連結。
+async fn trim_packages(path: &Path, limit: u64) -> Option<(u64, u64)> {
+    let before = size_kib(path).await?;
+    if before <= limit {
+        return Some((before, before));
+    }
+    let mut items = Vec::new();
+    let mut roots = vec![path.to_owned()];
+    while let Some(root) = roots.pop() {
+        let mut dirs = tokio::fs::read_dir(&root).await.ok()?;
+        while let Some(item) = dirs.next_entry().await.ok()? {
+            let meta = tokio::fs::symlink_metadata(item.path()).await.ok()?;
+            if root == path && item.file_name() == "target" && meta.is_dir() {
+                roots.push(item.path());
+                continue;
+            }
+            let downloads = matches!(item.file_name().to_str(), Some("cargo" | "npm" | "pnpm"));
+            items.push((downloads, meta.modified().ok(), item.path(), meta.is_dir()));
+        }
+    }
+    items.sort_unstable();
+    let mut remaining = before;
+    for (_, _, entry, dir) in items {
+        if remaining <= limit {
+            break;
+        }
+        let removed = if dir {
+            tokio::fs::remove_dir_all(&entry).await
+        } else {
+            tokio::fs::remove_file(&entry).await
+        };
+        if removed.is_ok() {
+            remaining = size_kib(path).await?;
+        }
+    }
+    Some((before, remaining))
+}
+
 /// Info: (20261219 - Luphia) 測試、lint 的逾時
 pub const TEST_TIMEOUT: Duration = Duration::from_secs(15 * 60);
 /// Info: (20261219 - Luphia) 漏洞掃描的逾時
@@ -145,6 +206,42 @@ pub fn cvss_severity(score: &str) -> &'static str {
 
 /// Info: (20261219 - Luphia) osv-scanner `--format json` → 問題
 pub fn parse_osv(json: &str) -> Vec<Issue> {
+    osv_issues(json, &Default::default())
+}
+
+type PackageSet = std::collections::BTreeSet<(String, String)>;
+
+// Info: (20261227 - Luphia) FR-CI-12 本機套件不屬於 crates.io，同名同版若也有外部來源仍保留告警。
+fn local_packages(lock: &str) -> PackageSet {
+    #[derive(serde::Deserialize)]
+    struct Lock {
+        package: Vec<Package>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Package {
+        name: String,
+        version: String,
+        source: Option<String>,
+        checksum: Option<String>,
+    }
+    let Ok(lock) = toml::from_str::<Lock>(lock) else {
+        return PackageSet::new();
+    };
+    let mut local = PackageSet::new();
+    let mut external = PackageSet::new();
+    for p in lock.package {
+        let dest = if p.source.is_some() || p.checksum.is_some() {
+            &mut external
+        } else {
+            &mut local
+        };
+        dest.insert((p.name, p.version));
+    }
+    local.retain(|k| !external.contains(k));
+    local
+}
+
+fn osv_issues(json: &str, local: &PackageSet) -> Vec<Issue> {
     let Ok(v) = serde_json::from_str::<serde_json::Value>(json) else {
         return vec![];
     };
@@ -155,6 +252,9 @@ pub fn parse_osv(json: &str) -> Vec<Issue> {
         for p in r["packages"].as_array().into_iter().flatten() {
             let name = p["package"]["name"].as_str().unwrap_or("?");
             let version = p["package"]["version"].as_str().unwrap_or("?");
+            if file == "Cargo.lock" && p["package"]["ecosystem"] == "crates.io" && local.contains(&(name.to_owned(), version.to_owned())) {
+                continue;
+            }
             for g in p["groups"].as_array().into_iter().flatten() {
                 let ids: Vec<&str> = g["ids"].as_array().into_iter().flatten().filter_map(|x| x.as_str()).collect();
                 let Some(id) = ids.first() else { continue };
@@ -698,7 +798,17 @@ impl EnvRunner {
             Ok(Ok(out)) => {
                 // Info: (20261219 - Luphia) 0：沒有漏洞；1：有漏洞；128：沒有可掃描的套件
                 let code = out.status.code().unwrap_or(-1);
-                let found = parse_osv(&String::from_utf8_lossy(&out.stdout));
+                // Info: (20261227 - Luphia) FR-CI-12 只讀取有界、非符號連結的根鎖檔。
+                let lock = repo.join("Cargo.lock");
+                let local = if tokio::fs::symlink_metadata(&lock)
+                    .await
+                    .is_ok_and(|m| m.is_file() && m.len() <= 4 * 1024 * 1024)
+                {
+                    local_packages(&tokio::fs::read_to_string(lock).await.unwrap_or_default())
+                } else {
+                    PackageSet::new()
+                };
+                let found = osv_issues(&String::from_utf8_lossy(&out.stdout), &local);
                 if code == 0 || code == 1 || code == 128 {
                     log.line(&format!("相依套件漏洞掃描：{} 項", found.len()));
                 } else {
@@ -753,10 +863,11 @@ impl EnvRunner {
         let name = format!("caloud-test-{env_id}-{kind}");
         let limits = spec.env.build.unwrap_or_default();
         let (cpus, mem) = (limits.cpus.to_string(), format!("{}m", limits.memory_mb));
+        let command = test_command(cmd, copy.join("Cargo.lock").is_file());
         let script = if cmd.setup.trim().is_empty() {
-            cmd.command.clone()
+            command.to_owned()
         } else {
-            format!("{} && {}", cmd.setup, cmd.command)
+            format!("{} && {}", cmd.setup, command)
         };
         // Info: (20261219 - Luphia) ADR 0022：專案有 GPU 服務時，測試與 lint 沙箱也可用 GPU
         let gpu = sandbox::declares_gpu(&spec.env.compose);
@@ -767,13 +878,14 @@ impl EnvRunner {
             c.args(["--device", sandbox::GPU_DEVICE]);
         }
         // Info: (20261220 - Luphia) FR-CI-09 測試快取只掛在同專案受信任的測試沙箱，PR 保持一次性。
+        let rust = cmd.image.starts_with("rust:");
         let cache = spec
             .env
             .source
             .as_ref()
             .and_then(crate::artifacts::permission)
             .filter(|_| matches!(kind, "test" | "lint"))
-            .map(|scope| self.cache_home(&scope.scope).join("packages"));
+            .map(|scope| self.cache_home(&scope.scope).join(if rust { "packages-rust" } else { "packages" }));
         if let Some(path) = &cache {
             if tokio::fs::create_dir_all(path).await.is_ok() {
                 c.args(["-v", &format!("{}:/caloud-cache", path.display())]);
@@ -823,20 +935,11 @@ impl EnvRunner {
         let res = tokio::time::timeout(TEST_TIMEOUT, build::run_logged(c, &mut log)).await;
         self.add_usage(env_id, started.elapsed());
         let _ = tokio::fs::remove_dir_all(&copy).await;
-        if let Some(path) = cache {
-            if res.is_ok() {
-                let mut du = Command::new("du");
-                du.arg("-sk").arg(&path).kill_on_drop(true);
-                if let Ok(Ok(out)) = tokio::time::timeout(Duration::from_secs(15), du.output()).await {
-                    let kib = String::from_utf8_lossy(&out.stdout)
-                        .split_whitespace()
-                        .next()
-                        .and_then(|v| v.parse::<u64>().ok());
-                    if kib.is_some_and(|size| size > 4 * 1024 * 1024) {
-                        let _ = tokio::fs::remove_dir_all(path).await;
-                        log.line("▶ 測試快取超過 4 GiB，已執行清理");
-                    }
-                }
+        if let Some(path) = cache.filter(|_| res.is_ok()) {
+            let gib = if rust { 12 } else { 4 };
+            match tokio::time::timeout(Duration::from_secs(40), trim_packages(&path, gib * 1024 * 1024)).await {
+                Ok(Some((before, after))) => log.line(&format!("▶ 測試快取 {} → {} MiB，上限 {gib} GiB", before / 1024, after / 1024)),
+                _ => log.line("⚠ 測試快取無法計量或回收"),
             }
         }
         match res {
@@ -853,7 +956,53 @@ impl EnvRunner {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Info: (20261227 - Luphia) FR-CI-12 先回收建置產物，保留下載快取及連結外資料。
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn package_budget_keeps_registry_and_never_follows_links() {
+        let base = std::env::temp_dir().join(format!("caloud-trim-{}", std::process::id()));
+        let cache = base.join("cache");
+        std::fs::create_dir_all(cache.join("cargo")).unwrap();
+        std::fs::create_dir_all(cache.join("target")).unwrap();
+        std::fs::write(base.join("keep"), "ok").unwrap();
+        std::os::unix::fs::symlink(&base, cache.join("target/link")).unwrap();
+        std::fs::write(cache.join("target/bin"), vec![7; 512 * 1024]).unwrap();
+        let (before, after) = trim_packages(&cache, 128).await.unwrap();
+        assert!(before > 128 && after <= 128 && cache.join("cargo").exists() && base.join("keep").exists());
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    // Info: (20261227 - Luphia) FR-CI-12 舊版設定只執行一次測試。
+    #[test]
+    fn old_plan_never_retries_unlocked() {
+        let cmd = VerifyCmd {
+            image: "rust:1-bookworm".into(),
+            setup: String::new(),
+            command: "cargo test --locked || cargo test".into(),
+        };
+        assert_eq!(test_command(&cmd, true), "cargo test --locked");
+        assert_eq!(test_command(&cmd, false), "cargo test");
+    }
     use caloud_core::agent::{EnvSource, EnvSpec, EnvValue};
+
+    // Info: (20261227 - Luphia) FR-CI-12 檢查鎖檔、來源及生態，不以名稱忽略告警。
+    #[test]
+    fn osv_requires_unambiguous_local_source() {
+        let report = r#"{"results":[{"source":{"path":"/src/Cargo.lock"},"packages":[{"package":{"name":"clock","version":"1","ecosystem":"crates.io"},"groups":[{"ids":["example"]}]}]}]}"#;
+        let lock = "[[package]]\nname='clock'\nversion='1'\n";
+        let local = local_packages(lock);
+        assert!(osv_issues(report, &local).is_empty());
+        assert_eq!(osv_issues(&report.replace("crates.io", "PyPI"), &local).len(), 1);
+        assert_eq!(osv_issues(&report.replace("/src/", "/src/nested/"), &local).len(), 1);
+        for other in [
+            format!("{lock}{lock}source='registry+x'"),
+            format!("{lock}checksum='abc'"),
+            "invalid".into(),
+        ] {
+            assert_eq!(osv_issues(report, &local_packages(&other)).len(), 1);
+        }
+    }
 
     const OSV_JSON: &str = r#"{"results":[{"source":{"path":"/src/package-lock.json","type":"lockfile"},"packages":[{"package":{"name":"lodash","version":"4.17.20","ecosystem":"npm"},"vulnerabilities":[{"id":"GHSA-35jh-r3h4-6jhm","summary":"Command Injection in lodash"}],"groups":[{"ids":["GHSA-35jh-r3h4-6jhm"],"aliases":["CVE-2021-23337"],"max_severity":"7.2"}]},{"package":{"name":"x","version":"1"},"vulnerabilities":[],"groups":[{"ids":["GHSA-crit"],"aliases":[],"max_severity":"9.8"},{"ids":["GHSA-low"],"aliases":[],"max_severity":""}]}]}]}"#;
 
@@ -1118,7 +1267,7 @@ mod tests {
             "case \"$*\" in",
             &format!("case \"$*\" in\n'image inspect --format'*) echo sha256:{};;", "a".repeat(64)),
         );
-        std::fs::write(docker, script).unwrap();
+        std::fs::write(&docker, &script).unwrap();
         let mut v = spec("12345678-1234-1234-1234-123456789abc");
         v.env.compose.push_str("  worker:\n    build: ./app\n");
         v.env.source.as_mut().unwrap().cache = Some(caloud_core::agent::BuildCache {
@@ -1156,6 +1305,18 @@ mod tests {
         remote.git_bin = r.git_bin.clone();
         remote.build_source_with(&v.env, &src, None, &|_| {}, None).await.unwrap();
         assert_eq!(exports(), 2);
+        let history = std::fs::read_to_string(&log).unwrap();
+        assert!(history.contains(&format!("trusted-{}-sub", "b".repeat(64))));
+        assert!(history.contains("17180"));
+        let missing = script.replace(
+            "case \"$*\" in",
+            "case \"$*\" in\n'image inspect --format {{.Id}} sha256:'*) exit 1;;",
+        );
+        std::fs::write(&docker, missing).unwrap();
+        v.env.kind = "verification".into();
+        r.build_source_with(&v.env, &src, None, &|_| {}, Some(&v.id)).await.unwrap();
+        assert_eq!(exports(), 3);
+        assert!(!std::fs::read_to_string(&log).unwrap()[history.len()..].contains("type=image,store=false"));
         std::fs::remove_dir_all(base).unwrap();
     }
 
