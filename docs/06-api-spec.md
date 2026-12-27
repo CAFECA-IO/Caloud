@@ -1192,3 +1192,7 @@ REST 路徑（建立遷移、演練、比對、驗收清單、切換、回退）
 ### FR-CI-12 快取與估時
 
 operations.release.eta 沿用 samples、low、high、delayed。依同版重驗、節點與部署路徑篩選樣本，未滿五筆只回傳 samples。 見 [ADR 0061](adr/0061-cache-lifecycle.md)。
+
+### 獨立 GPU 節點交接
+
+FR-ENV-10：節點 specs.capabilities 的 gpu_singleton 表示支援單例交接。FR-CI-04 驗證排除明示的獨立 GPU 節點，正式部署仍檢查 GPU。

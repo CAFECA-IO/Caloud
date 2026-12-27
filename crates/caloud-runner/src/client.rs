@@ -110,7 +110,10 @@ pub async fn run_session(opts: &Options, reports: &mut Reports) -> anyhow::Resul
             s.gpu_ready = opts.check.gpu_ready;
             s.gpu_check = opts.check.gpu_check.clone();
             // Info: (20261219 - Luphia) ADR 0051
-            s.capabilities = vec![caloud_core::agent::CAP_UPGRADE.to_string()];
+            s.capabilities = vec![
+                caloud_core::agent::CAP_UPGRADE.to_string(),
+                caloud_orchestrator::sandbox::GPU_SINGLETON.into(),
+            ];
             s.upgrade = crate::upgrade::report(&opts.state_dir).map(Box::new);
             s
         },
