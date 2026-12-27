@@ -862,13 +862,16 @@ pub(crate) async fn push_nodes(s: &AppState) {
     }
 }
 
-/// Info: (20261219 - Luphia) agent 回報套用結果：只更新這個節點所屬群組的 IP
+/// Info: (20261227 - Luphia) FR-OPS-19 僅更新當下仍由回報節點負責的 IP，收回後的舊回報不得覆蓋 pending。
 pub(crate) async fn on_status(s: &AppState, node: &str, reports: Vec<caloud_core::agent::IpReport>) -> ApiResult<()> {
     for r in reports {
         let error = r.error.map(|e| e.chars().take(300).collect::<String>());
         sqlx::query(
             "UPDATE ip_addresses SET status = ?, error = ?, checked_at = ? \
-             WHERE address = ? AND location != 'edge' AND location = (SELECT segment FROM nodes WHERE id = ?)",
+             WHERE address = ? AND location != 'edge' AND EXISTS ( \
+             SELECT 1 FROM ip_assignments a JOIN environments e ON e.subdomain = a.target JOIN nodes n ON n.id = e.node \
+             WHERE a.address = ip_addresses.address AND a.target_kind = 'environment' \
+             AND n.segment = ip_addresses.location AND e.node = ?)",
         )
         .bind(if r.ok { "ready" } else { "unreachable" })
         .bind(if r.ok { None } else { error })

@@ -206,6 +206,42 @@ pub fn cvss_severity(score: &str) -> &'static str {
 
 /// Info: (20261219 - Luphia) osv-scanner `--format json` → 問題
 pub fn parse_osv(json: &str) -> Vec<Issue> {
+    osv_issues(json, &Default::default())
+}
+
+type PackageSet = std::collections::BTreeSet<(String, String)>;
+
+// Info: (20261227 - Luphia) FR-CI-12 本機套件不屬於 crates.io，同名同版若也有外部來源仍保留告警。
+fn local_packages(lock: &str) -> PackageSet {
+    #[derive(serde::Deserialize)]
+    struct Lock {
+        package: Vec<Package>,
+    }
+    #[derive(serde::Deserialize)]
+    struct Package {
+        name: String,
+        version: String,
+        source: Option<String>,
+        checksum: Option<String>,
+    }
+    let Ok(lock) = toml::from_str::<Lock>(lock) else {
+        return PackageSet::new();
+    };
+    let mut local = PackageSet::new();
+    let mut external = PackageSet::new();
+    for p in lock.package {
+        let dest = if p.source.is_some() || p.checksum.is_some() {
+            &mut external
+        } else {
+            &mut local
+        };
+        dest.insert((p.name, p.version));
+    }
+    local.retain(|k| !external.contains(k));
+    local
+}
+
+fn osv_issues(json: &str, local: &PackageSet) -> Vec<Issue> {
     let Ok(v) = serde_json::from_str::<serde_json::Value>(json) else {
         return vec![];
     };
@@ -216,6 +252,9 @@ pub fn parse_osv(json: &str) -> Vec<Issue> {
         for p in r["packages"].as_array().into_iter().flatten() {
             let name = p["package"]["name"].as_str().unwrap_or("?");
             let version = p["package"]["version"].as_str().unwrap_or("?");
+            if file == "Cargo.lock" && p["package"]["ecosystem"] == "crates.io" && local.contains(&(name.to_owned(), version.to_owned())) {
+                continue;
+            }
             for g in p["groups"].as_array().into_iter().flatten() {
                 let ids: Vec<&str> = g["ids"].as_array().into_iter().flatten().filter_map(|x| x.as_str()).collect();
                 let Some(id) = ids.first() else { continue };
@@ -759,7 +798,17 @@ impl EnvRunner {
             Ok(Ok(out)) => {
                 // Info: (20261219 - Luphia) 0：沒有漏洞；1：有漏洞；128：沒有可掃描的套件
                 let code = out.status.code().unwrap_or(-1);
-                let found = parse_osv(&String::from_utf8_lossy(&out.stdout));
+                // Info: (20261227 - Luphia) FR-CI-12 只讀取有界、非符號連結的根鎖檔。
+                let lock = repo.join("Cargo.lock");
+                let local = if tokio::fs::symlink_metadata(&lock)
+                    .await
+                    .is_ok_and(|m| m.is_file() && m.len() <= 4 * 1024 * 1024)
+                {
+                    local_packages(&tokio::fs::read_to_string(lock).await.unwrap_or_default())
+                } else {
+                    PackageSet::new()
+                };
+                let found = osv_issues(&String::from_utf8_lossy(&out.stdout), &local);
                 if code == 0 || code == 1 || code == 128 {
                     log.line(&format!("相依套件漏洞掃描：{} 項", found.len()));
                 } else {
@@ -936,6 +985,24 @@ mod tests {
         assert_eq!(test_command(&cmd, false), "cargo test");
     }
     use caloud_core::agent::{EnvSource, EnvSpec, EnvValue};
+
+    // Info: (20261227 - Luphia) FR-CI-12 檢查鎖檔、來源及生態，不以名稱忽略告警。
+    #[test]
+    fn osv_requires_unambiguous_local_source() {
+        let report = r#"{"results":[{"source":{"path":"/src/Cargo.lock"},"packages":[{"package":{"name":"clock","version":"1","ecosystem":"crates.io"},"groups":[{"ids":["example"]}]}]}]}"#;
+        let lock = "[[package]]\nname='clock'\nversion='1'\n";
+        let local = local_packages(lock);
+        assert!(osv_issues(report, &local).is_empty());
+        assert_eq!(osv_issues(&report.replace("crates.io", "PyPI"), &local).len(), 1);
+        assert_eq!(osv_issues(&report.replace("/src/", "/src/nested/"), &local).len(), 1);
+        for other in [
+            format!("{lock}{lock}source='registry+x'"),
+            format!("{lock}checksum='abc'"),
+            "invalid".into(),
+        ] {
+            assert_eq!(osv_issues(report, &local_packages(&other)).len(), 1);
+        }
+    }
 
     const OSV_JSON: &str = r#"{"results":[{"source":{"path":"/src/package-lock.json","type":"lockfile"},"packages":[{"package":{"name":"lodash","version":"4.17.20","ecosystem":"npm"},"vulnerabilities":[{"id":"GHSA-35jh-r3h4-6jhm","summary":"Command Injection in lodash"}],"groups":[{"ids":["GHSA-35jh-r3h4-6jhm"],"aliases":["CVE-2021-23337"],"max_severity":"7.2"}]},{"package":{"name":"x","version":"1"},"vulnerabilities":[],"groups":[{"ids":["GHSA-crit"],"aliases":[],"max_severity":"9.8"},{"ids":["GHSA-low"],"aliases":[],"max_severity":""}]}]}]}"#;
 

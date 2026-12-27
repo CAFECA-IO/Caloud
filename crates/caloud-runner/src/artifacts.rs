@@ -303,17 +303,43 @@ pub(crate) fn pinned(job: &BuildJob) -> bool {
         None => job.inline.clone().unwrap_or_default(),
     };
     let mut found = false;
+    let mut stages = std::collections::BTreeSet::new();
+    let mut current = None;
     for line in text.lines().map(str::trim) {
         let l = line.to_ascii_lowercase();
         if l.starts_with('#') && l.contains("syntax")
-            || l.contains("--from")
+            || l.contains("--from") && !l.starts_with("copy --from=")
             || l.contains("--mount")
             || l.starts_with("add")
             || l.ends_with(['\\', '\x60'])
         {
             return false;
         }
+        // Info: (20261227 - Luphia) FR-CI-12 只接受固定基底的先前階段，禁止外部來源與多重旗標。
+        if let Some(copy) = l.strip_prefix("copy --from=") {
+            let Some(stage) = copy.split_whitespace().next() else {
+                return false;
+            };
+            if !stages.contains(stage) || copy.contains("--from") {
+                return false;
+            }
+        }
         if l.starts_with("from") {
+            if let Some(name) = current.take() {
+                stages.insert(name);
+            }
+            let fields: Vec<_> = l.split_whitespace().collect();
+            match fields.as_slice() {
+                ["from", _] => (),
+                ["from", _, "as", name]
+                    if name.starts_with(|c: char| c.is_ascii_alphabetic())
+                        && name.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-')
+                        && !stages.contains(*name) =>
+                {
+                    current = Some(name.to_string())
+                }
+                _ => return false,
+            }
             let base = l.split_whitespace().nth(1).unwrap_or_default();
             if base != "scratch" && !base.rsplit_once("@sha256:").is_some_and(|(_, h)| valid_hash(h)) {
                 return false;
@@ -446,6 +472,16 @@ mod tests {
         let custom = key(&job, "a");
         job.args[1].1 = "verify".into();
         assert_ne!(custom, key(&job, "a"));
+        // Info: (20261227 - Luphia) FR-CI-12 內部階段可重用，外部映像仍需解析。
+        job.inline = Some(format!(
+            "FROM python@sha256:{} AS codecs\nFROM scratch\nCOPY --from=codecs /w /w",
+            "a".repeat(64)
+        ));
+        assert!(pinned(&job));
+        job.inline = Some("FROM scratch\nCOPY --from=other /w /w".into());
+        assert!(!pinned(&job));
+        job.inline = Some("FROM scratch\nCOPY --from=0 /w /w".into());
+        assert!(!pinned(&job));
         job.context = root.clone();
         assert_ne!(key(&job, "b"), key(&job, "a"));
         fs::remove_dir_all(base).unwrap();

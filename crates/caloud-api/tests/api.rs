@@ -7549,10 +7549,16 @@ async fn runner_direct_ip_is_bound_by_the_agent() {
     assert!(env.routes.forward_listeners().is_empty(), "直連的轉發不經 Edge");
 
     // Info: (20261219 - Luphia) agent 套用：加位址、DNAT（TCP 與 UDP）、其餘丟棄、出站 SNAT；回報後狀態為可用
+    // Info: (20261227 - Luphia) FR-OPS-19 macOS 逐次啟動替身命令時保留排程餘裕，仍逐項核對所有轉發。
     let mut ready = false;
-    for _ in 0..100 {
+    for _ in 0..500 {
         let (_, list) = env.call("GET", "/api/admin/ips", &admin, None).await;
-        if list[0]["status"] == "ready" && cmds().contains("--dport 80 ") {
+        let applied = cmds();
+        if list[0]["status"] == "ready"
+            && applied.contains("--dport 80 ")
+            && applied.contains("-p udp --dport 7842 ")
+            && applied.contains("-p tcp --dport 7842 ")
+        {
             ready = true;
             break;
         }
@@ -7625,7 +7631,7 @@ async fn runner_direct_ip_is_bound_by_the_agent() {
         "{ip}"
     );
     let mut gone = false;
-    for _ in 0..100 {
+    for _ in 0..500 {
         if cmds().contains("addr del 211.22.118.147/32 dev eno1") {
             gone = true;
             break;
@@ -7634,7 +7640,7 @@ async fn runner_direct_ip_is_bound_by_the_agent() {
     }
     assert!(gone, "{}", cmds());
     // Info: (20261219 - Luphia) 替身 ip 先記下指令才改寫位址檔：等檔案更新，避免在負載高時讀到舊內容
-    for _ in 0..100 {
+    for _ in 0..500 {
         if !std::fs::read_to_string(&addrs).unwrap().contains("211.22.118.147") {
             break;
         }
