@@ -629,9 +629,10 @@ function remaining(r) {
   if (!activeRun(r)) return "—";
   if (r.status==="queued") return "待分配";
   if (!r.eta?.high) return `累積樣本 ${r.eta?.samples||0}/5`;
-  const now=Date.now()/1000, minutes=t=>Math.max(0,Math.ceil((t-now)/60));
+  const now=Date.now()/1000, unit=r.eta.high-now<120?1:60;
   if (r.eta.high<now) return "超出預估";
-  return `${minutes(r.eta.low)}–${minutes(r.eta.high)} 分鐘`;
+  const [low,high]=[r.eta.low,r.eta.high].map(t=>Math.max(0,Math.ceil((t-now)/unit)));
+  return (low===high?`約 ${high}`:`${low}–${high}`)+(unit===1?" 秒":" 分鐘");
 }
 const opsPrefs = (id,key) => "ops."+state.me.account+"."+id+"."+key;
 function notifyOps(id,name,m) {
@@ -2013,7 +2014,7 @@ function releaseState(r=pj.data.operations?.release){
 }
 function releaseTime({r,elapsed,end,active}){
   const estimate=r.eta, finish=estimate?.high&&!estimate.delayed&&!pj.failed?
-    [estimate.low,estimate.high].map(t=>clockAt(t).slice(0,5)).join("–"):"—";
+    [...new Set([estimate.low,estimate.high].map(t=>clockAt(Math.max(t,Date.now()/1000))))].join("–"):"—";
   return `<div data-estimate><div>${r.status==="queued"?"已排隊":"已耗時"}<b>${elapsed}</b></div><div>預估剩餘<b>${pj.failed?"—":remaining(r)}</b></div><div>${active?(r.auto?"預計上線":"預計驗證完成"):"結束時間"}<b>${active?finish:clockAt(end)}</b></div></div>`;
 }
 function opsNotice(){
@@ -2171,7 +2172,7 @@ function drawRelease(id,box){
   });
   setChangedHtml($("#op-actions"),(v?opsLink("verifications/"+v.id,"驗證報告"):"")+(activeRun(v)?`<button class="c-btn c-btn--sm" data-cancel-run="${esc(v.id)}">取消驗證</button>`:"")+(r?.eta?`<button class="c-btn c-btn--sm" data-eta>估算方式 · ${r.eta.samples} 筆</button>`:""));
   const estimate=$("[data-eta]",box);
-  if(estimate)estimate.onclick=()=>{const dr=drawer({title:"估算方式"});dr.body.textContent="使用同設定或策略最近 20 次成功紀錄，計算從目前階段到完成的 P50 至 P90，扣除已耗時間。少於 5 筆不估算，超過 P90 標為延遲。排隊另計。";};
+  if(estimate)estimate.onclick=()=>{const dr=drawer({title:"估算方式"});dr.body.textContent="驗證依節點、設定、自動部署與同版重驗分組。部署依環境、策略及晉升或重建分組。取最近最多 20 筆同類成功紀錄，計算從目前階段到完成的 P50 至 P90，扣除已耗時間。少於 5 筆不估算，超過 P90 標為延遲。排隊另計。";};
   box.updateOutput(v||(!r?.deploy?r:null),d||(r?.deploy?r:null));
   const older=[...branchRuns().filter(x=>x.id!==v?.id),...pj.deps.filter(x=>x.id!==d?.id).map(x=>({...x,deploy:true}))].filter(x=>x.id!==r?.id).sort((a,b)=>b.created_at-a.created_at);
   setChangedHtml($("#op-past"),card("歷次發布",older.slice(0,6).map(x=>`<div class="l-row"><time class="u-small u-muted">${opDate(x.created_at)}</time><code>${esc(short(x.commit))}</code> ${runLabel(x)}<span class="l-spacer"></span>${opsLink("release/"+x.id,"查看階段")} ${x.deploy?`<button class="c-btn c-btn--sm" data-archive="${esc(x.id)}">部署紀錄</button>`:opsLink("verifications/"+x.id,"驗證報告")}</div>`).join("")||"沒有更早的發布",opsLink("history","全部紀錄與回滾 →")));

@@ -1188,3 +1188,7 @@ REST 路徑（建立遷移、演練、比對、驗收清單、切換、回退）
 ### GPU 驗證重複觸發（FR-CI-04）
 
 專案驗證及部署前驗證可回傳相同進行中驗證的 ID，沿用原有發布意圖。等待已取消的同分支 GPU 驗證清理逾時回 409，可稍後重試。
+
+### FR-CI-12 快取與估時
+
+operations.release.eta 沿用 samples、low、high、delayed。依同版重驗、節點與部署路徑篩選樣本，未滿五筆只回傳 samples。 見 [ADR 0061](adr/0061-cache-lifecycle.md)。

@@ -259,3 +259,7 @@ PR 驗證（[ADR 0021](adr/0021-checks-quota-release.md)）的程式碼可能來
 - `caloud-api::github`、`caloud-api::guard`
 - `deploy/`、`Dockerfile`
 - 本文件
+
+### FR-CI-12 快取與估時
+
+只對受信任專案保存建置與測試快取。回收不跟隨符號連結，不改變 PR 隔離及映像晉升權限；舊版 Cargo 驗證不得以失敗觸發未鎖定重試。 見 [ADR 0061](adr/0061-cache-lifecycle.md)。

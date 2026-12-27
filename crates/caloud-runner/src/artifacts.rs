@@ -135,6 +135,13 @@ fn tag(scope: &str, run: &str, key: &str) -> String {
     format!("caloud-env/cache-{scope}/{run}:{key}")
 }
 
+// Info: (20261227 - Luphia) FR-CI-12 僅接受 Runner 產生的完整驗證標籤。
+fn managed_tag(name: &str) -> Option<(&str, &str)> {
+    let (scope, tail) = name.strip_prefix("caloud-env/cache-")?.split_once('/')?;
+    let (run, key) = tail.split_once(':')?;
+    (valid_hash(scope) && valid_run(run) && valid_hash(key)).then_some((scope, run))
+}
+
 impl EnvRunner {
     pub(crate) fn cache_home(&self, scope: &str) -> PathBuf {
         self.builds_dir("").parent().expect("build directory").join("verified").join(scope)
@@ -155,6 +162,14 @@ impl EnvRunner {
             return Manifest::default();
         };
         let path = self.cache_home(&c.scope).join(run);
+        let age = tokio::fs::metadata(&path)
+            .await
+            .ok()
+            .and_then(|m| m.modified().ok())
+            .and_then(|t| t.elapsed().ok());
+        if age.is_none_or(|a| a.as_secs() >= 7 * DAY) {
+            return Manifest::default();
+        }
         tokio::fs::read(path)
             .await
             .ok()
@@ -223,8 +238,37 @@ impl EnvRunner {
         }
     }
 
+    // Info: (20261227 - Luphia) FR-CI-12 回收中斷保存或移除失敗留下的標籤，絕不依映像 ID 刪除。
+    async fn reap_tags(&self) {
+        let Ok(list) = self
+            .docker(
+                &[
+                    "image",
+                    "ls",
+                    "--filter",
+                    "reference=caloud-env/cache-*/*",
+                    "--format",
+                    "{{.Repository}}:{{.Tag}}",
+                ],
+                IO,
+            )
+            .await
+        else {
+            return;
+        };
+        for name in list.lines() {
+            let Some((scope, run)) = managed_tag(name) else { continue };
+            let lock = self.lock(scope);
+            let Ok(_guard) = lock.try_lock() else { continue };
+            if matches!(tokio::fs::try_exists(self.cache_home(scope).join(run)).await, Ok(false)) {
+                let _ = self.docker(&["rmi", name], IO).await;
+            }
+        }
+    }
+
     // Info: (20261220 - Luphia) FR-CI-09 快取目錄與不可信的建置、測試掛載分離。回收時不碰執行中專案。
     pub(crate) async fn reap_caches(&self) {
+        self.reap_tags().await;
         let Ok(mut list) = tokio::fs::read_dir(self.cache_home("")).await else {
             return;
         };
@@ -245,6 +289,7 @@ impl EnvRunner {
             self.trim_runs(&key, None).await;
             if age.as_secs() >= 7 * DAY {
                 self.remove_cache(&format!("trusted-{key}")).await;
+                self.remove_cache(&format!("trusted-{key}-sub")).await;
                 let _ = tokio::fs::remove_dir_all(dir.path()).await;
             }
         }
@@ -310,6 +355,22 @@ pub(crate) async fn resolved(docker: &str, args: &[String], out: &Path, id: &str
 #[cfg(test)]
 mod tests {
     use super::*;
+    // Info: (20261227 - Luphia) FR-CI-12 排除正式、空標籤與其他儲存庫。
+    #[test]
+    fn managed_references_only() {
+        let scope = "b".repeat(64);
+        let run = "12345678-1234-1234-1234-123456789abc";
+        let name = tag(&scope, run, &"a".repeat(64));
+        assert_eq!(managed_tag(&name), Some((scope.as_str(), run)));
+        for other in [
+            name.replace("cache-", ""),
+            name.replace(run, "../outside"),
+            tag(&scope, run, "<none>"),
+            format!("other/{name}"),
+        ] {
+            assert!(managed_tag(&other).is_none());
+        }
+    }
 
     // Info: (20261220 - Luphia) FR-CI-09 可變基底必須由 BuildKit 核對，缺少或不同的 digest 不得命中。
     #[cfg(unix)]

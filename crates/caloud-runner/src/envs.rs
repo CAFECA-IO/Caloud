@@ -582,7 +582,8 @@ impl EnvRunner {
             ..Default::default()
         };
         let mut local = HashMap::<String, String>::new();
-        let mut used_builder = false;
+        let root_context = repo.canonicalize().map_err(|e| ("build", anyhow::Error::from(e)))?;
+        let mut used_caches = std::collections::BTreeSet::new();
         let built: Vec<String> = jobs.iter().map(|j| j.service.clone()).collect();
         let limits = env.build.unwrap_or_default();
         let started = std::time::Instant::now();
@@ -604,26 +605,25 @@ impl EnvRunner {
                             continue;
                         }
                     }
-                    if let Some(id) = prior {
-                        let allowed = if verify.is_some() {
-                            crate::artifacts::pinned(j)
+                }
+                // Info: (20261227 - Luphia) FR-CI-12 只核對本機存在且基底可變的候選，遺失時直接建置一次。
+                let mut resolve = None;
+                let mut missing = false;
+                if let (Some(k), Some(id)) = (&key, prior) {
+                    let verifying = verify.is_some();
+                    if (verifying || approved.commit == src.commit) && self.image_id(id).await.as_deref() != Some(id) {
+                        missing = true;
+                    } else if verifying && !crate::artifacts::pinned(j) {
+                        resolve = Some(id);
+                    } else if (verifying || approved.commit == src.commit) && self.retag(id, &j.tag).await {
+                        let action = if verifying {
+                            "沿用固定基底映像"
                         } else {
-                            approved.commit == src.commit
+                            "晉升已驗證映像"
                         };
-                        if allowed && self.retag(id, &j.tag).await {
-                            log.line(&format!(
-                                "▶ {} · {} {id} → {}",
-                                j.service,
-                                if verify.is_some() {
-                                    "沿用固定基底映像"
-                                } else {
-                                    "晉升已驗證映像"
-                                },
-                                j.tag
-                            ));
-                            local.insert(k.clone(), id.clone());
-                            continue;
-                        }
+                        log.line(&format!("▶ {} · {action} {id} → {}", j.service, j.tag));
+                        local.insert(k.clone(), id.clone());
+                        continue;
                     }
                 }
                 let reason = match authorized {
@@ -633,8 +633,9 @@ impl EnvRunner {
                     _ if key.is_none() => "無法取得建置指紋",
                     _ if prior.is_none() => "輸入指紋未命中",
                     _ if verify.is_none() && approved.commit != src.commit => "驗證版本不符",
-                    _ if verify.is_some() && !crate::artifacts::pinned(j) => "需核對可變基底",
-                    _ => "本機映像不存在或重新標記失敗",
+                    _ if missing => "本機映像已遺失，略過摘要核對",
+                    _ if resolve.is_some() => "需核對可變基底",
+                    _ => "映像重新標記失敗",
                 };
                 log.line(&format!("▶ {} · {reason}，進入建置流程", j.service));
                 // Info: (20261219 - Luphia) ADR 0018 補充：空間不足時先說清楚，不讓 apt 等工具在建置中途報錯
@@ -654,11 +655,17 @@ impl EnvRunner {
                     (None, Some((d, f))) => (d.clone(), f.clone()),
                     (None, None) => anyhow::bail!("service `{}` 沒有 Dockerfile", j.service),
                 };
-                used_builder = true;
+                // Info: (20261227 - Luphia) FR-CI-12 大型子目錄映像不得擠出主程式的編譯快取。
+                let cache_id = if trusted.is_some() && j.context != root_context {
+                    format!("{cache_id}-sub")
+                } else {
+                    cache_id.clone()
+                };
+                used_caches.insert(cache_id.clone());
                 self.prepare_cache(&cache_id).await?;
                 let cache = self.cache_source(&cache_id);
                 let args = build::build_command(limits, j, &env.id, &cache, &self.buildkit_image, &resolv, &df_dir, &df_name, &out);
-                if let (Some(_), Some(id), Some(k)) = (trusted, prior, &key) {
+                if let (Some(_), Some(id), Some(k)) = (trusted, resolve, &key) {
                     log.line(&format!("▶ {} · 核對可變基底與建置結果", j.service));
                     let same = crate::artifacts::resolved(&self.docker_bin, &args, &out, id, &mut log).await;
                     tokio::fs::remove_dir_all(&out).await?;
@@ -714,9 +721,11 @@ impl EnvRunner {
             let _ = tokio::fs::remove_dir_all(work.join("inline")).await;
         }
         // Info: (20261220 - Luphia) FR-CI-09 未動用 BuildKit 時不需整理。
-        if used_builder && (verify.is_none() || trusted.is_some()) {
-            log.line(&format!("▶ 整理建置快取（每個環境最多 {} GB）", build::CACHE_KEEP_MB / 1024));
-            let args = build::prune_command(&self.cache_source(&cache_id), &self.buildkit_image, build::CACHE_KEEP_MB);
+        for cache_id in used_caches.into_iter().filter(|_| verify.is_none() || trusted.is_some()) {
+            let keep = if trusted.is_some() { 17180 } else { build::CACHE_KEEP_MB };
+            let pool = if cache_id.ends_with("-sub") { "子目錄" } else { "主要" };
+            log.line(&format!("▶ 整理{pool}建置快取（保留 {keep} MB）"));
+            let args = build::prune_command(&self.cache_source(&cache_id), &self.buildkit_image, keep);
             let refs: Vec<&str> = args.iter().map(String::as_str).collect();
             if let Err(e) = self.docker(&refs, Duration::from_secs(300)).await {
                 log.line(&format!("⚠ 整理建置快取失敗：{}", short(&e.to_string())));
