@@ -2,7 +2,7 @@ use serde_yaml::{Mapping, Value};
 
 #[derive(Debug, thiserror::Error)]
 pub enum PolicyError {
-    #[error("TPM 需要頂層 x-caloud-tpm: required、單一服務及固定映像，禁止建置或 GPU 共用")]
+    #[error("TPM 需要頂層 x-caloud-tpm: required、單一服務、獨立卷及固定映像（@sha256: 後接 64 位小寫十六進位）。請先產生完整發布設定，禁止必填插值、建置或 GPU 共用")]
     Tpm,
     #[error("YAML 解析失敗：{0}")]
     Yaml(#[from] serde_yaml::Error),
@@ -212,12 +212,27 @@ pub fn validate_with(yaml: &str, policy: Policy) -> Result<ValidatedCompose, Pol
     if services.values().any(|svc| svc.get("x-caloud-tpm").is_some()) {
         return Err(PolicyError::Tpm);
     }
+    // Info: (20261228 - Luphia) FR-OPS-42
     if let Some(req) = doc.get("x-caloud-tpm") {
         if req.as_str() != Some("required")
             || services.len() != 1
             || !gpu_services.is_empty()
+            || doc
+                .get("volumes")
+                .and_then(Value::as_mapping)
+                .is_some_and(|vols| vols.values().any(|v| v.get("name").is_some()))
+            || required_variable(&doc)
             || services.values().any(|svc| {
-                svc.get("build").is_some() || !svc.get("image").and_then(Value::as_str).is_some_and(|img| img.contains("@sha256:"))
+                svc.get("build").is_some()
+                    || !svc.get("image").and_then(Value::as_str).is_some_and(|img| {
+                        img.split_once("@sha256:").is_some_and(|(name, hash)| {
+                            !name.is_empty()
+                                && !name.contains(['$', '@'])
+                                && !name.contains(char::is_whitespace)
+                                && hash.len() == 64
+                                && hash.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+                        })
+                    })
             })
         {
             return Err(PolicyError::Tpm);
@@ -228,6 +243,19 @@ pub fn validate_with(yaml: &str, policy: Policy) -> Result<ValidatedCompose, Pol
         services: names,
         gpu_services,
     })
+}
+
+// Info: (20261228 - Luphia) FR-OPS-42 Check decoded values, including YAML escapes and nested defaults.
+fn required_variable(value: &Value) -> bool {
+    match value {
+        Value::String(s) => s.split("${").skip(1).any(|part| {
+            let tail = part.trim_start_matches(|c: char| c.is_ascii_alphanumeric() || c == '_');
+            tail.starts_with('?') || tail.starts_with(":?")
+        }),
+        Value::Sequence(items) => items.iter().any(required_variable),
+        Value::Mapping(map) => map.values().any(required_variable),
+        _ => false,
+    }
 }
 
 /// Info: (20261219 - Luphia) 找出文件中的第一個 YAML tag（`!reset`、`!override` 會改變型別而繞過檢查）
@@ -619,10 +647,21 @@ fn tpm_contract() {
     let base = format!("services:\n  node:\n    image: borg@sha256:{}\n", "a".repeat(64));
     let yaml = format!("x-caloud-tpm: required\n{base}");
     assert!(requires_tpm(&yaml).unwrap());
+    assert!(validate_with(
+        &format!("{yaml}    environment: [\"ENV=${{CALOUD_ENV:-}}\"]\n"),
+        Policy::platform(0)
+    )
+    .is_ok());
     assert!(!requires_tpm(&base).unwrap());
     assert!(validate_with(&yaml, Policy::platform(0)).is_ok());
     for invalid in [
         yaml.replace("required", "optional"),
+        yaml.replace(&"a".repeat(64), "${BORG_IMAGE_SHA256:?render}"),
+        yaml.replace(&"a".repeat(64), &"A".repeat(64)),
+        yaml.replace(&"a".repeat(64), "123"),
+        yaml.replace("borg@", "${IMAGE}@"),
+        format!("{yaml}    environment: [\"LOCK=${{LOCK:?render}}\"]\n"),
+        format!("{yaml}volumes: {{data: {{name: shared}}}}\n"),
         yaml.replace("@sha256:", ":"),
         format!("{yaml}  rogue: {{image: a}}"),
         format!("{base}    x-caloud-tpm: required\n"),

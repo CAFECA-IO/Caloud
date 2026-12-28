@@ -417,3 +417,5 @@ FR-ENV-10：Runner 宣告 gpu_singleton 能力。只在已存在相同單例且�
 ## TPM 封存（FR-OPS-41）
 
 控制面使用節點能力篩選。Runner 重查正式環境授權，以獨立 runsc-tpm 執行單一服務。主機透過 systemd-creds TPM2 後端處理秘密。
+
+FR-OPS-42 由共用 Compose 政策檢查 TPM 發布輸入。Runner 銷毀舊草稿時從單一服務和靜態卷宣告建立僅供 down 的設定，套用平台網路覆寫。確認專案卷與網路移除後才清理工作目錄。主機授權檔仍由管理員獨立撤銷及管理。

@@ -270,6 +270,7 @@
 | M9-29 | [環境標籤清理與驗證映像留存](adr/0057-verified-images.md) | FR-CI-09 | ✅ |
 | M9-30 | [建置與測試快取、映像核對、發布估時](adr/0061-cache-lifecycle.md) | FR-CI-12、FR-CI-09、FR-OPS-39 | ✅ |
 | M9-31 | [TPM 受控封存與排程](adr/0062-tpm.md) | FR-OPS-41 | ✅ |
+| M9-32 | TPM 發布預檢與隔離環境清理 | FR-OPS-42 | ✅ |
 
 ## 3. 完成定義（Definition of Done）
 

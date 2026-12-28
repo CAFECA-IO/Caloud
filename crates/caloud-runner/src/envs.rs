@@ -1249,6 +1249,37 @@ impl EnvRunner {
         }
     }
 
+    // Info: (20261228 - Luphia) FR-OPS-42 Old drafts cannot be interpolated even for down.
+    async fn destroy_compose(&self, env_id: &str) -> anyhow::Result<String> {
+        let dir = self.dir.join(env_id);
+        let raw = tokio::fs::read_to_string(dir.join("compose.yml")).await?;
+        let down = ["down", "-v", "--remove-orphans"];
+        if let Some(plan) = teardown_plan(&raw)? {
+            let file = dir.join("teardown.yml");
+            tokio::fs::write(&file, plan).await?;
+            let (_, overlay) = self.files(env_id, false);
+            let project = sandbox::project(env_id);
+            let mut args = vec![
+                "compose",
+                "-p",
+                &project,
+                "-f",
+                file.to_str().ok_or_else(|| anyhow::anyhow!("invalid teardown path"))?,
+                "-f",
+                &overlay,
+            ];
+            args.extend(down);
+            let result = self.docker(&args, DEPLOY_TIMEOUT).await?;
+            let filter = format!("label=com.docker.compose.project={project}");
+            let remaining = self
+                .docker(&["volume", "ls", "-q", "--filter", &filter], Duration::from_secs(10))
+                .await?;
+            anyhow::ensure!(remaining.trim().is_empty(), "TPM 環境仍有未移除的資料卷");
+            return Ok(result);
+        }
+        self.compose(env_id, &down, DEPLOY_TIMEOUT).await
+    }
+
     pub async fn destroy(&self, env_id: &str) -> AgentMsg {
         if !valid_env_id(env_id) {
             return status(env_id, "failed", Some("環境 ID 格式錯誤。".into()), vec![]);
@@ -1260,20 +1291,27 @@ impl EnvRunner {
         if self.has_slot_b(env_id) {
             let _ = self.compose_b(env_id, &["down", "--remove-orphans"], DEPLOY_TIMEOUT, &[]).await;
         }
-        let res = if tokio::fs::try_exists(dir.join("compose.yml")).await.unwrap_or(false) {
-            self.compose(env_id, &["down", "-v", "--remove-orphans"], DEPLOY_TIMEOUT).await
-        } else {
-            let p = sandbox::project(env_id);
-            self.docker(&["compose", "-p", &p, "down", "-v", "--remove-orphans"], DEPLOY_TIMEOUT)
-                .await
+        let res = match tokio::fs::try_exists(dir.join("compose.yml")).await {
+            Err(e) => Err(e.into()),
+            Ok(true) => self.destroy_compose(env_id).await,
+            Ok(false) => {
+                let p = sandbox::project(env_id);
+                self.docker(&["compose", "-p", &p, "down", "-v", "--remove-orphans"], DEPLOY_TIMEOUT)
+                    .await
+            }
         };
         match res {
             Ok(_) => {
                 if let Err(e) = self.confirm_network_removed(env_id).await {
                     return status(env_id, "failed", Some(short(&e.to_string())), vec![]);
                 }
-                let _ = tokio::fs::remove_dir_all(&dir).await;
-                let _ = tokio::fs::remove_dir_all(self.builds_dir(env_id)).await;
+                for path in [self.builds_dir(env_id), dir] {
+                    if let Err(e) = tokio::fs::remove_dir_all(path).await {
+                        if e.kind() != std::io::ErrorKind::NotFound {
+                            return status(env_id, "failed", Some(short(&e.to_string())), vec![]);
+                        }
+                    }
+                }
                 // Info: (20261226 - Luphia) FR-CI-09 禁止按 ID 強制刪除，避免一併清掉已驗證與正式標籤。
                 self.trim_images(env_id, None).await;
                 self.remove_cache(env_id).await;
@@ -1282,6 +1320,47 @@ impl EnvRunner {
             Err(e) => status(env_id, "failed", Some(short(&e.to_string())), vec![]),
         }
     }
+}
+
+// Info: (20261228 - Luphia) FR-OPS-42 Only retain static, project-scoped volume references.
+fn teardown_plan(raw: &str) -> anyhow::Result<Option<String>> {
+    use serde_yaml::Value;
+    if !caloud_orchestrator::policy::requires_tpm(raw)? {
+        return Ok(None);
+    }
+    let mut doc: Value = serde_yaml::from_str(raw)?;
+    doc.apply_merge()?;
+    let services = doc["services"].as_mapping().ok_or_else(|| anyhow::anyhow!("missing services"))?;
+    anyhow::ensure!(services.len() == 1, "invalid TPM service count");
+    let (name, service) = services.iter().next().unwrap();
+    let mut plan = Value::Mapping(Default::default());
+    plan["services"][name.clone()]["image"] = "scratch".into();
+    if let Some(mounts) = service.get("volumes") {
+        plan["services"][name.clone()]["volumes"] = mounts.clone();
+    }
+    if let Some(volumes) = doc.get("volumes") {
+        for (key, config) in volumes.as_mapping().ok_or_else(|| anyhow::anyhow!("invalid volumes"))? {
+            anyhow::ensure!(
+                config.get("name").is_none() && config.get("external").is_none(),
+                "non-local TPM volume"
+            );
+            plan["volumes"][key.clone()] = Value::Mapping(Default::default());
+        }
+    }
+    let yaml = serde_yaml::to_string(&plan)?;
+    anyhow::ensure!(!yaml.contains('$'), "dynamic TPM resource name");
+    Ok(Some(yaml))
+}
+
+#[test]
+fn draft_teardown_is_scoped() {
+    // Info: (20261228 - Luphia) FR-OPS-42
+    let draft = "x-caloud-tpm: required\nservices:\n  node:\n    image: borg@sha256:${IMAGE:?render}\n    volumes: [data:/data]\nvolumes: {data: {}}";
+    let plan = teardown_plan(draft).unwrap().unwrap();
+    assert!(!plan.contains('$'));
+    assert!(plan.contains("data:/data"));
+    assert!(teardown_plan(&draft.replace("data: {}", "data: {name: shared}")).is_err());
+    assert!(teardown_plan(&draft.replace("x-caloud-tpm: required", "")).unwrap().is_none());
 }
 
 /// Info: (20261219 - Luphia) 藍綠：等新 slot 的服務接受 TCP 連線（ADR 0031）
@@ -1348,6 +1427,56 @@ mod tests {
                 "rmi caloud-env/verify123/web:def",
                 "rmi caloud-env/verify123/web:123"
             ]
+        );
+    }
+
+    // Info: (20261228 - Luphia) FR-OPS-42
+    #[tokio::test]
+    #[ignore = "requires Docker Compose"]
+    async fn docker_destroy_unrendered_tpm() {
+        let id = format!(
+            "draft{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        );
+        let base = std::env::temp_dir().join(&id);
+        let r = EnvRunner::new("docker".into(), base.clone(), vec![]);
+        let dir = r.dir.join(&id);
+        std::fs::create_dir_all(&dir).unwrap();
+        let project = sandbox::project(&id);
+        let vol = format!("{project}_data");
+        std::fs::write(dir.join("compose.yml"), "x-caloud-tpm: required\nservices:\n  node:\n    image: borg@sha256:${MISSING:?render}\n    volumes: [data:/data]\nvolumes: {data: {}}").unwrap();
+        std::fs::write(
+            dir.join("caloud.override.yml"),
+            format!("services:\n  node:\n    networks: [caloud_env]\nnetworks:\n  caloud_env:\n    name: {project}\n"),
+        )
+        .unwrap();
+        let filter = format!("com.docker.compose.project={project}");
+        r.docker(
+            &[
+                "volume",
+                "create",
+                "--label",
+                &filter,
+                "--label",
+                "com.docker.compose.volume=data",
+                &vol,
+            ],
+            DEPLOY_TIMEOUT,
+        )
+        .await
+        .unwrap();
+        let result = r.destroy(&id).await;
+        let leftover = r.docker(&["volume", "inspect", &vol], DEPLOY_TIMEOUT).await.is_ok();
+        if leftover {
+            let _ = r.docker(&["volume", "rm", &vol], DEPLOY_TIMEOUT).await;
+        }
+        let _ = std::fs::remove_dir_all(base);
+        assert!(
+            !leftover && matches!(&result, AgentMsg::EnvStatus {status,..} if status=="destroyed"),
+            "{result:?}"
         );
     }
 
