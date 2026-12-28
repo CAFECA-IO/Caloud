@@ -1200,3 +1200,5 @@ FR-ENV-10：節點 specs.capabilities 的 gpu_singleton 表示支援單例交接
 ## TPM 封存（FR-OPS-41）
 
 節點註冊 capabilities 新增 tpm-seal-v1，舊節點預設不支援。Compose 頂層 x-caloud-tpm: required 只對正式部署授權。
+
+FR-OPS-42 沿用 Compose 政策錯誤與驗證報告格式。TPM 草稿或非固定映像於設定檢查退回。銷毀失敗回報 destroy/failed（blocker）、保留環境供重試，禁止自動部署。

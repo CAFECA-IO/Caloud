@@ -452,9 +452,15 @@ impl EnvRunner {
                 return done(err, false);
             }
             rep.stage("destroy", "failed");
-            rep.simple("low", "destroy", "destroy/failed", "驗證環境銷毀失敗", error.unwrap_or_default());
+            rep.simple(
+                "blocker",
+                "destroy",
+                "destroy/failed",
+                "驗證環境銷毀失敗",
+                error.unwrap_or_default(),
+            );
         }
-        done(err, true);
+        done(err.or_else(|| Some("驗證環境銷毀失敗".into())), true);
     }
 
     /// Info: (20261219 - Luphia) 建置與測試容器（逾時或取消時 CLI 已終止，容器要另外移除）
@@ -1077,6 +1083,7 @@ mod tests {
             format!(
                 "#!/bin/sh\necho \"$*\" >> '{log}'\n\
                  case \"$*\" in\n\
+                 *'down -v'*) if [ -f '{b}/DOWN_FAIL' ]; then exit 1; fi;;\n\
                  *buildctl-daemonless*) [ -f '{b}/BUILD_FAIL' ] && {{ echo 'error: failed to solve' >&2; exit 1; }}; echo '#1 done';;\n\
                  *osv-scanner*) printf '%s' '{osv}'; exit 1;;\n\
                  *caloud-test-*-test*) [ -f '{b}/SLOW' ] && sleep 30; [ -f '{b}/TEST_FAIL' ] && {{ echo '1 failing'; exit 1; }}; echo 'ok 3 tests';;\n\
@@ -1415,6 +1422,13 @@ mod tests {
         );
         let o = std::fs::read_to_string(base.join("state/envs/v1v2v3v4v5v6v7v8/caloud.override.yml")).unwrap_or_default();
         assert!(o.is_empty() || o.contains("runtime: runsc-gpu"), "{o}");
+        // Info: (20261228 - Luphia) FR-OPS-42
+        std::fs::write(base.join("DOWN_FAIL"), "").unwrap();
+        r.verify(&spec("run5"), &tx).await;
+        let (stages, issues, _, done) = collect(&mut rx);
+        assert_eq!(final_status(&stages, "destroy"), "failed");
+        assert!(issues.iter().any(|i| i.rule == "destroy/failed" && i.severity == "blocker"));
+        assert!(matches!(done, Some((Some(_), true))));
         let _ = std::fs::remove_dir_all(&base);
     }
 
