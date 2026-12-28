@@ -1097,6 +1097,7 @@ impl EnvRunner {
         }
         let overlay =
             sandbox::env_override_slot(&env.id, &compose, &net, Limits::default(), &per, inject, slot_b).map_err(|e| anyhow::anyhow!(e))?;
+        let overlay = crate::tpm::overlay(env, &compose, overlay).await?;
         let dir = self.dir.join(&env.id);
         tokio::fs::create_dir_all(&dir).await?;
         let (c, o) = match slot_b {

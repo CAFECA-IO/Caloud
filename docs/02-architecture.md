@@ -413,3 +413,7 @@ FR-CI-12：0039 在 deployments.image_route 持久化建置路徑（0 未知、1
 ### 獨立 GPU 節點交接
 
 FR-ENV-10：Runner 宣告 gpu_singleton 能力。只在已存在相同單例且入口為建置服務時使用雙槽，先啟動與探測新入口，再停止舊節點、啟動新節點。失敗清除候選再重啟舊節點。舊 Runner 維持原策略。
+
+## TPM 封存（FR-OPS-41）
+
+控制面使用節點能力篩選。Runner 重查正式環境授權，以獨立 runsc-tpm 執行單一服務。主機透過 systemd-creds TPM2 後端處理秘密。

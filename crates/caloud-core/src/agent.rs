@@ -57,6 +57,8 @@ pub struct NodeSpecs {
     pub upgrade: Option<Box<UpgradeReport>>,
 }
 
+/// Info: (20261228 - Luphia) FR-OPS-41 主機端 TPM 封存。
+pub const CAP_TPM: &str = "tpm-seal-v1";
 /// Info: (20261219 - Luphia) agent 支援遠端更新（ADR 0051）
 pub const CAP_UPGRADE: &str = "upgrade";
 

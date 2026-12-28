@@ -105,6 +105,8 @@ async fn main() -> anyhow::Result<()> {
         }
     }
     if self_check_only {
+        let tpm_ready = check.isolation && caloud_runner::tpm::ready(&envs).await;
+        println!("tpm_ready={tpm_ready} buildkit={}", check.buildkit);
         println!(
             "gvisor={} isolation={} gpu_ready={}",
             check.gvisor, check.isolation, check.gpu_ready

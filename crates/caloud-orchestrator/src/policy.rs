@@ -2,6 +2,8 @@ use serde_yaml::{Mapping, Value};
 
 #[derive(Debug, thiserror::Error)]
 pub enum PolicyError {
+    #[error("TPM 需要頂層 x-caloud-tpm: required、單一服務及固定映像，禁止建置或 GPU 共用")]
+    Tpm,
     #[error("YAML 解析失敗：{0}")]
     Yaml(#[from] serde_yaml::Error),
     #[error("compose 檔沒有 services，請至少定義一個 service。")]
@@ -149,6 +151,13 @@ pub fn prepare_platform(yaml: &str, repo_depth: usize) -> Result<PlatformCompose
     })
 }
 
+/// Info: (20261228 - Luphia) FR-OPS-41
+pub fn requires_tpm(yaml: &str) -> Result<bool, PolicyError> {
+    let mut doc: Value = serde_yaml::from_str(yaml)?;
+    doc.apply_merge()?;
+    Ok(doc.get("x-caloud-tpm").is_some())
+}
+
 /// Info: (20261219 - Luphia) FR-APP-02：一般 App 的規則，清單見 docs/07-security.md §3
 pub fn validate(yaml: &str) -> Result<ValidatedCompose, PolicyError> {
     validate_with(yaml, Policy::default())
@@ -199,6 +208,21 @@ pub fn validate_with(yaml: &str, policy: Policy) -> Result<ValidatedCompose, Pol
         return Err(PolicyError::HostFile("include".into()));
     }
 
+    // Info: (20261228 - Luphia) FR-OPS-41
+    if services.values().any(|svc| svc.get("x-caloud-tpm").is_some()) {
+        return Err(PolicyError::Tpm);
+    }
+    if let Some(req) = doc.get("x-caloud-tpm") {
+        if req.as_str() != Some("required")
+            || services.len() != 1
+            || !gpu_services.is_empty()
+            || services.values().any(|svc| {
+                svc.get("build").is_some() || !svc.get("image").and_then(Value::as_str).is_some_and(|img| img.contains("@sha256:"))
+            })
+        {
+            return Err(PolicyError::Tpm);
+        }
+    }
     Ok(ValidatedCompose {
         doc,
         services: names,
@@ -586,5 +610,24 @@ mod tests {
         assert!(validate("services: {a: {build: .}}").is_err());
         // Info: (20261219 - Luphia) 未轉換就直接以平臺政策檢查：ports 仍被拒
         assert!(validate_with("services: {a: {build: ., ports: ['80:80']}}", Policy::platform(0)).is_err());
+    }
+}
+
+#[test]
+fn tpm_contract() {
+    // Info: (20261228 - Luphia) FR-OPS-41
+    let base = format!("services:\n  node:\n    image: borg@sha256:{}\n", "a".repeat(64));
+    let yaml = format!("x-caloud-tpm: required\n{base}");
+    assert!(requires_tpm(&yaml).unwrap());
+    assert!(!requires_tpm(&base).unwrap());
+    assert!(validate_with(&yaml, Policy::platform(0)).is_ok());
+    for invalid in [
+        yaml.replace("required", "optional"),
+        yaml.replace("@sha256:", ":"),
+        format!("{yaml}  rogue: {{image: a}}"),
+        format!("{base}    x-caloud-tpm: required\n"),
+        format!("{yaml}    devices: [/dev/tpmrm0]\n"),
+    ] {
+        assert!(validate_with(&invalid, Policy::platform(0)).is_err());
     }
 }

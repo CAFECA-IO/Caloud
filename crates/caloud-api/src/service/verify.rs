@@ -309,7 +309,7 @@ pub(crate) async fn start(
         None
     };
     let envs::Placed { node, index, gpus } =
-        envs::place_near(s, need, preferred.as_deref(), &deploy::envs_gpu(&t.gpu, &p.id, true)).await?;
+        envs::place_near(s, need, preferred.as_deref(), &deploy::envs_gpu(&t.gpu, &p.id, true), false).await?;
     let cache = if pr.is_none() && trigger != "pr" {
         let previous: Option<String> = sqlx::query_scalar(
             "SELECT id FROM verifications WHERE project=? AND node=? AND settings=?

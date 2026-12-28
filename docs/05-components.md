@@ -341,3 +341,7 @@
 ### 獨立 GPU 節點交接
 
 FR-ENV-21：共用 sandbox 解析單例服務，驗證排程與 Runner 以同一規則處理。配置量只含實際排程的服務，不代表即時用量。
+
+## TPM 封存（FR-OPS-41）
+
+沿用 NodeSpecs.capabilities、policy::validate_with 與 sandbox 覆寫機制，不新增前端元件。

@@ -205,7 +205,21 @@ pub(crate) async fn place(s: &AppState, need: Resources, only: Option<&str>, bui
 }
 
 /// Info: (20261220 - Luphia) FR-CI-09 節點親和性不放寬容量、隔離或 GPU 條件。
-pub(crate) async fn place_near(s: &AppState, need: Resources, preferred: Option<&str>, gpu: &GpuReq<'_>) -> ApiResult<Placed> {
+pub(crate) async fn place_near(s: &AppState, need: Resources, preferred: Option<&str>, gpu: &GpuReq<'_>, tpm: bool) -> ApiResult<Placed> {
+    // Info: (20261228 - Luphia) FR-OPS-41
+    if tpm {
+        let mut nodes = candidates(s, None, true, false, None).await?;
+        nodes.sort_by_key(|(c, _)| Some(c.id.as_str()) != preferred);
+        for (c, n) in nodes {
+            if n.specs.capabilities.iter().any(|v| v == caloud_core::agent::CAP_TPM) {
+                match place(s, need, Some(&c.id), true, gpu).await {
+                    Err(ApiError::Conflict(_)) => continue,
+                    result => return result,
+                }
+            }
+        }
+        return Err(ApiError::Conflict("沒有具備 TPM 封存能力且容量足夠的節點。".into()));
+    }
     if let Some(node) = preferred {
         match place(s, need, Some(node), true, gpu).await {
             Err(ApiError::Conflict(_)) => {}
@@ -329,6 +343,9 @@ pub async fn create(s: &AppState, me: &CurrentUser, input: EnvInput) -> ApiResul
     let kind = EnvKind::parse(&input.kind).ok_or_else(|| bad("kind 需為 production、staging 或 verify。"))?;
     if input.compose_yaml.len() > 256 * 1024 {
         return Err(bad("compose 過長（上限 256 KB）。"));
+    }
+    if caloud_orchestrator::policy::requires_tpm(&input.compose_yaml).map_err(|e| bad(e.to_string()))? {
+        return Err(bad("TPM 限已核准的正式專案。"));
     }
     let compose = validate_with(&input.compose_yaml, Policy::platform(0)).map_err(|e| bad(e.to_string()))?;
     sandbox::check_image_only(&compose).map_err(bad)?;
