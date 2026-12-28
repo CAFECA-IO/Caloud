@@ -71,6 +71,9 @@ async fn plan(s: &AppState, sub: &str, node_id: &str) -> ApiResult<Plan> {
         .await?
         .unwrap_or_else(|| e.node.clone());
     let mut blockers = Vec::new();
+    if super::deploy::bound_tpm(s, sub).await? {
+        blockers.push(issue("tpm", "TPM 封存環境不可搬移。"));
+    }
     let mut warnings = Vec::new();
     let mut gpus = Vec::new();
 
@@ -154,6 +157,9 @@ async fn plan(s: &AppState, sub: &str, node_id: &str) -> ApiResult<Plan> {
                     gpus = a;
                 }
             }
+        }
+        if caloud_orchestrator::policy::requires_tpm(&t.compose).unwrap_or(true) {
+            blockers.push(issue("tpm_target", "禁止遷移至 TPM 身分。"));
         }
         if compose_uses_env_file(&t.compose) {
             blockers.push(issue("config", "compose 使用 env_file（儲存庫內的檔案），帶資料遷移目前不支援。"));

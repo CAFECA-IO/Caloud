@@ -23,6 +23,14 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 /// Info: (20261219 - Luphia) 專案頁顯示的 log 行數
 pub(crate) const SHOW_LOGS: i64 = 300;
 
+pub(crate) async fn bound_tpm(s: &AppState, id: &str) -> ApiResult<bool> {
+    let yaml: String = sqlx::query_scalar("SELECT compose FROM environments WHERE subdomain=?")
+        .bind(id)
+        .fetch_one(&s.db)
+        .await?;
+    caloud_orchestrator::policy::requires_tpm(&yaml).map_err(|e| conflict(e.to_string()))
+}
+
 fn conflict(m: impl Into<String>) -> ApiError {
     ApiError::Conflict(m.into())
 }
@@ -528,6 +536,11 @@ pub(crate) async fn start_target_kind(
     kind: EnvKind,
 ) -> ApiResult<Environment> {
     let staging = kind == EnvKind::Staging;
+    // Info: (20261228 - Luphia) FR-OPS-41
+    let tpm = caloud_orchestrator::policy::requires_tpm(&t.compose).map_err(|e| conflict(e.to_string()))?;
+    if tpm && (kind != EnvKind::Production || t.migrate || !t.verify.release.is_empty()) {
+        return Err(conflict("TPM 僅允許正式環境且不得執行遷移或發布前任務。"));
+    }
     // Info: (20261220 - Luphia) FR-CI-09 只有同設定、同提交的分支驗證可授權晉升。
     let approved: Option<(String, String)> = if trigger == "forced" || t.migrate {
         None
@@ -558,6 +571,20 @@ pub(crate) async fn start_target_kind(
     let mut moved: Option<String> = None;
     // Info: (20261219 - Luphia) ADR 0035：原節點已離線或移除時，改在其他節點重建（子網域不變）
     if let Some(e) = &existing {
+        if bound_tpm(s, &e.subdomain).await? && !tpm {
+            return Err(conflict("已綁定 TPM，不可取消封存要求。"));
+        }
+        if tpm
+            && (!s.agents.is_connected(&e.node)
+                || !super::admin::get_node(s, &e.node)
+                    .await?
+                    .specs
+                    .capabilities
+                    .iter()
+                    .any(|v| v == caloud_core::agent::CAP_TPM))
+        {
+            return Err(conflict("原 TPM 節點無法使用，已阻止異機啟動。"));
+        }
         if !s.agents.is_connected(&e.node) && !in_progress(e) && e.status != "destroying" {
             let st: Option<String> = sqlx::query_scalar("SELECT status FROM nodes WHERE id = ?")
                 .bind(&e.node)
@@ -571,7 +598,12 @@ pub(crate) async fn start_target_kind(
         }
     }
     // Info: (20261219 - Luphia) ADR 0031：藍綠或先停後啟；staging 一律先停後啟（ADR 0032）
-    let strat = if staging {
+    let strat = if tpm {
+        super::strategy::Strategy {
+            mode: caloud_core::agent::STRATEGY_RECREATE,
+            reasons: vec!["TPM 單一執行個體".into()],
+        }
+    } else if staging {
         super::strategy::Strategy {
             mode: caloud_core::agent::STRATEGY_RECREATE,
             reasons: vec!["staging 一律先停後啟".into()],
@@ -597,6 +629,7 @@ pub(crate) async fn start_target_kind(
             } else {
                 match fit_here(s, p, &e, &t).await? {
                     Ok(gpus) => gpus,
+                    Err(_) if tpm => return Err(conflict("TPM 節點容量不足，禁止自動搬移。")),
                     Err(short) if t.migrated => {
                         return Err(conflict(format!(
                             "環境已遷移，但新的節點仍放不下新的需求（{}）。請稍後再部署一次，或降低需求。",
@@ -628,7 +661,7 @@ pub(crate) async fn start_target_kind(
         None => {
             let gpu = envs_gpu(&t.gpu, &p.id, false);
             let envs::Placed { node, index, gpus } =
-                envs::place_near(s, need, approved.as_ref().map(|(_, node)| node.as_str()), &gpu).await?;
+                envs::place_near(s, need, approved.as_ref().map(|(_, node)| node.as_str()), &gpu, tpm).await?;
             let (subdomain, hostname) = super::admin::new_env_id(s, kind).await?;
             sqlx::query(
                 "INSERT INTO environments (subdomain, hostname, kind, node, subnet_index, compose, public_service, public_port, cpu_millis, memory_bytes, \

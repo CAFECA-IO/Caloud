@@ -269,6 +269,7 @@
 | M9-28 | [首次部署與驗證環境一致性](adr/0060-release-jobs.md) | FR-CI-11 | ✅ |
 | M9-29 | [環境標籤清理與驗證映像留存](adr/0057-verified-images.md) | FR-CI-09 | ✅ |
 | M9-30 | [建置與測試快取、映像核對、發布估時](adr/0061-cache-lifecycle.md) | FR-CI-12、FR-CI-09、FR-OPS-39 | ✅ |
+| M9-31 | [TPM 受控封存與排程](adr/0062-tpm.md) | FR-OPS-41 | ✅ |
 
 ## 3. 完成定義（Definition of Done）
 

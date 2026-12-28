@@ -11,6 +11,7 @@ pub mod secrets;
 pub mod selfcheck;
 pub mod specs;
 pub mod state;
+pub mod tpm;
 pub mod transfer;
 pub mod tunnel;
 pub mod upgrade;

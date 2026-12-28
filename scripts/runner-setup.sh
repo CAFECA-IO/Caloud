@@ -92,6 +92,8 @@ if os.path.exists(path):
 rt = cfg.setdefault("runtimes", {})
 if action == "add":
     rt["runsc"] = {"path": runsc}
+    if os.path.exists("/dev/tpmrm0"):
+        rt["runsc-tpm"] = {"path": runsc, "runtimeArgs": ["--host-uds=open"]}
 elif action == "add-gpu":
     # Info: (20261219 - Luphia) ADR 0022：同一個 runsc，帶 --nvproxy；只給宣告 GPU 的服務使用
     rt["runsc-gpu"] = {"path": runsc, "runtimeArgs": ["--nvproxy"]}
@@ -99,6 +101,7 @@ elif action == "remove-gpu":
     rt.pop("runsc-gpu", None)
 else:
     rt.pop("runsc", None)
+    rt.pop("runsc-tpm", None)
     rt.pop("runsc-gpu", None)
 tmp = path + ".caloud-tmp"
 with open(tmp, "w") as f:

@@ -114,6 +114,9 @@ pub async fn run_session(opts: &Options, reports: &mut Reports) -> anyhow::Resul
                 caloud_core::agent::CAP_UPGRADE.to_string(),
                 caloud_orchestrator::sandbox::GPU_SINGLETON.into(),
             ];
+            if s.isolation && crate::tpm::ready(&opts.envs).await {
+                s.capabilities.push(caloud_core::agent::CAP_TPM.into());
+            }
             s.upgrade = crate::upgrade::report(&opts.state_dir).map(Box::new);
             s
         },

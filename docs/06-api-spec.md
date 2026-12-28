@@ -1196,3 +1196,7 @@ operations.release.eta 沿用 samples、low、high、delayed。依同版重驗�
 ### 獨立 GPU 節點交接
 
 FR-ENV-10：節點 specs.capabilities 的 gpu_singleton 表示支援單例交接。FR-CI-04 驗證排除明示的獨立 GPU 節點，正式部署仍檢查 GPU。
+
+## TPM 封存（FR-OPS-41）
+
+節點註冊 capabilities 新增 tpm-seal-v1，舊節點預設不支援。Compose 頂層 x-caloud-tpm: required 只對正式部署授權。
