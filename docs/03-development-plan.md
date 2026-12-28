@@ -271,6 +271,7 @@
 | M9-30 | [建置與測試快取、映像核對、發布估時](adr/0061-cache-lifecycle.md) | FR-CI-12、FR-CI-09、FR-OPS-39 | ✅ |
 | M9-31 | [TPM 受控封存與排程](adr/0062-tpm.md) | FR-OPS-41 | ✅ |
 | M9-32 | TPM 發布預檢與隔離環境清理 | FR-OPS-42 | ✅ |
+| M9-33 | Runner 註冊連線就緒與回滾批次一致性 | FR-OPS-06、FR-OPS-28 | ✅ |
 
 ## 3. 完成定義（Definition of Done）
 
