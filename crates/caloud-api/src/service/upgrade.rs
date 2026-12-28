@@ -372,14 +372,17 @@ pub(crate) async fn latest_for(s: &AppState, node: &str) -> ApiResult<Option<Nod
 // Info: (20261219 - Luphia) ───────────────────────── 進行 ─────────────────────────
 
 async fn finish(s: &AppState, u: &NodeUpgrade, status: &str, error: Option<&str>) -> ApiResult<()> {
+    // Info: (20261228 - Luphia) FR-OPS-28 Never expose a rolled-back batch with dispatchable successors.
+    let mut tx = s.db.begin().await?;
     let r = sqlx::query("UPDATE node_upgrades SET status = ?, error = ?, finished_at = ? WHERE id = ? AND status = 'running'")
         .bind(status)
         .bind(error)
         .bind(now())
         .bind(&u.id)
-        .execute(&s.db)
+        .execute(&mut *tx)
         .await?;
     if r.rows_affected() == 0 {
+        tx.rollback().await?;
         return Ok(());
     }
     if status != "done" {
@@ -391,12 +394,13 @@ async fn finish(s: &AppState, u: &NodeUpgrade, status: &str, error: Option<&str>
             )
             .bind(now())
             .bind(b)
-            .execute(&s.db)
+            .execute(&mut *tx)
             .await?;
         }
     } else {
         tracing::info!(node = %u.node, upgrade = %u.id, "node upgrade done");
     }
+    tx.commit().await?;
     let detail = match error {
         Some(e) => format!("{status}: {e}"),
         None => status.to_string(),

@@ -2145,7 +2145,10 @@ fn test_specs() -> Value {
 async fn wait_node(env: &Env, admin: &str, name: &str, want: &str) -> Value {
     for _ in 0..100 {
         let (_, nodes) = env.call("GET", "/api/admin/nodes", admin, None).await;
-        if let Some(n) = nodes.as_array().unwrap().iter().find(|n| n["name"] == name && n["status"] == want) {
+        // Info: (20261228 - Luphia) FR-OPS-06 Registration persists before the agent channel is installed.
+        if let Some(n) = nodes.as_array().unwrap().iter().find(|n| {
+            n["name"] == name && n["status"] == want && (want != "active" || env.state.agents.is_connected(n["id"].as_str().unwrap()))
+        }) {
             return n.clone();
         }
         tokio::time::sleep(Duration::from_millis(30)).await;
@@ -4148,7 +4151,7 @@ async fn settings_carry_over_rollback_vars_and_volume() {
     // Info: (20261219 - Luphia) 1. 第一次部署：先驗證，通過後自動部署 c1
     let deploy = format!("/api/projects/{id}/deploy");
     let (_, g) = env.call("POST", &deploy, &member, None).await;
-    let vid = g["verification"]["id"].as_str().expect("先驗證").to_string();
+    let vid = g["verification"]["id"].as_str().unwrap_or_else(|| panic!("先驗證 {g}")).to_string();
     let d = wait_verification(&env, &member, &vid).await;
     assert_eq!(d["verification"]["status"], "passed", "{d}");
     assert!(
