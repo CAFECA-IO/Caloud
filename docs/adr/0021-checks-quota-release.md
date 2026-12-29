@@ -40,7 +40,7 @@ M6 核心（ADR 0020）上線後還缺三件事：
 
 ### 2. 建置資源與建置分鐘（FR-CI-06）
 
-- `build_settings`（單列）：`cpus` 1～16（預設 4）、`memory_mb` 1024～32768（預設 8192）、`minutes_monthly`（0 表示不限）。API 為 `GET`／`PUT /api/admin/build-settings`（admin+，寫入稽核）。
+- `build_settings`（單列）：`cpus` 1～16（預設 4）、`memory_mb` 1024～32768（預設 8192）、`minutes_monthly`（0 表示不限）。`cpus` 是上限：Runner 啟動建置、測試與掃描容器時取它與節點 CPU 數的較小者（Docker 拒絕比主機多的 `--cpus`；2026-12-29 補充，M9-38）。API 為 `GET`／`PUT /api/admin/build-settings`（admin+，寫入稽核）。
 - 建置資源以 `EnvSpec.build` 帶給 agent，用在 BuildKit 建置，以及測試、lint、漏洞掃描沙箱；執行期的資源上限不變。
 - 用量：
   - agent 以 `build_usage { kind, id, secs }` 訊息回報上述建置與沙箱的累計秒數：部署在切換前（或失敗時）送出，驗證在結束時送出；

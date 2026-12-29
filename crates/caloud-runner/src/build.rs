@@ -437,6 +437,11 @@ pub fn container_name(env_id: &str, service: &str) -> String {
 }
 
 /// Info: (20261219 - Luphia) `docker run … buildctl-daemonless.sh build …` 的參數（ADR 0018 §2）
+/// Info: (20261229 - Luphia) 節點可用的 CPU 數；建置與測試容器的 `--cpus` 不超過它（M9-38）
+pub fn host_cpus() -> u32 {
+    std::thread::available_parallelism().map_or(1, |n| u32::try_from(n.get()).unwrap_or(u32::MAX))
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn build_command(
     limits: caloud_core::agent::BuildLimits,

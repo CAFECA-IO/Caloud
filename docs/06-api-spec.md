@@ -893,7 +893,7 @@ FR-OPS-39 · ADR 0056。下列唯讀操作沿用 projects::owned。專案列表�
 
 - PR 驗證（ADR 0021）：`trigger` 為 `pr`、`pr_number` 為 PR 編號、`branch` 為 `pr/<n>`；不注入秘密變數、不部署、不算進部署關卡。以 GitHub 安裝匯入的專案會建立並更新 GitHub check run（`Caloud 驗證`），PR 另有一則更新式留言。
 
-**建置資源**（FR-CI-06，ADR 0021）：`GET /api/admin/build-settings` → `200 { "cpus": 4, "memory_mb": 8192, "minutes_monthly": 0, "usage": [ { "account": "0x…", "handle": "…", "minutes": 12 } ] }`；`PUT` `{ "cpus", "memory_mb", "minutes_monthly" }` → `200`（範圍：cpus 1–16、memory_mb 1024–32768、minutes_monthly ≥ 0，0 表示不限）。`GET /api/projects/{id}` 另回 `build_usage: { "minutes": 12, "limit": 0 }`（專案擁有者本月用量）。本月用量達上限時 `verify`、`deploy` 回 `409`。
+**建置資源**（FR-CI-06，ADR 0021）：`GET /api/admin/build-settings` → `200 { "cpus": 4, "memory_mb": 8192, "minutes_monthly": 0, "usage": [ { "account": "0x…", "handle": "…", "minutes": 12 } ] }`；`PUT` `{ "cpus", "memory_mb", "minutes_monthly" }` → `200`（範圍：cpus 1–16、memory_mb 1024–32768、minutes_monthly ≥ 0，0 表示不限）。`cpus` 是上限，Runner 在 CPU 較少的節點改用該節點的 CPU 數。`GET /api/projects/{id}` 另回 `build_usage: { "minutes": 12, "limit": 0 }`（專案擁有者本月用量）。本月用量達上限時 `verify`、`deploy` 回 `409`。
 
 **GET /api/verifications/{id}/report?format=json|md** → 報告檔（`content-disposition: attachment`）。
 

@@ -585,7 +585,7 @@ impl EnvRunner {
         let root_context = repo.canonicalize().map_err(|e| ("build", anyhow::Error::from(e)))?;
         let mut used_caches = std::collections::BTreeSet::new();
         let built: Vec<String> = jobs.iter().map(|j| j.service.clone()).collect();
-        let limits = env.build.unwrap_or_default();
+        let limits = env.build.unwrap_or_default().fit(build::host_cpus());
         let started = std::time::Instant::now();
         let job = async {
             let resolv = work.join("resolv.conf");
@@ -2064,7 +2064,11 @@ mod tests {
         let run_at = log.find("run --rm -T migrate").expect("release run");
         let up_at = log.find(" up -d --wait").expect("up");
         assert!(run_at < up_at, "先執行任務再切換：{log}");
-        assert!(log.contains("compose.next.yml") && log.contains("--cpus 2 --memory 3072m"), "{log}");
+        let cpus = 2.min(build::host_cpus());
+        assert!(
+            log.contains("compose.next.yml") && log.contains(&format!("--cpus {cpus} --memory 3072m")),
+            "{log}"
+        );
         let compose = std::fs::read_to_string(base.join("state/envs/r1r2r3r4/compose.yml")).unwrap();
         assert!(
             compose.contains("migrate:") && !compose.contains("debug:"),

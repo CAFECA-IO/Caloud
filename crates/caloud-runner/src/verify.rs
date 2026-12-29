@@ -769,7 +769,7 @@ impl EnvRunner {
         let resolv = work.join("resolv.conf");
         let _ = tokio::fs::write(&resolv, sandbox::resolv_conf(&self.dns)).await;
         let name = format!("caloud-osv-{}", spec.env.id);
-        let limits = spec.env.build.unwrap_or_default();
+        let limits = spec.env.build.unwrap_or_default().fit(build::host_cpus());
         let started = std::time::Instant::now();
         let args = [
             "run".to_string(),
@@ -867,7 +867,7 @@ impl EnvRunner {
         let resolv = work.join("resolv.conf");
         let _ = tokio::fs::write(&resolv, sandbox::resolv_conf(&self.dns)).await;
         let name = format!("caloud-test-{env_id}-{kind}");
-        let limits = spec.env.build.unwrap_or_default();
+        let limits = spec.env.build.unwrap_or_default().fit(build::host_cpus());
         let (cpus, mem) = (limits.cpus.to_string(), format!("{}m", limits.memory_mb));
         let command = test_command(cmd, copy.join("Cargo.lock").is_file());
         let script = if cmd.setup.trim().is_empty() {

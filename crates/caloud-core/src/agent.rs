@@ -244,6 +244,17 @@ impl Default for BuildLimits {
     }
 }
 
+impl BuildLimits {
+    /// Info: (20261229 - Luphia) 建置與測試容器的 CPU 不超過節點的 CPU 數（M9-38）：Docker 拒絕比主機多的 `--cpus`，
+    /// 後台設定的 CPU 是上限，CPU 較少的節點用它全部的 CPU
+    pub fn fit(self, host_cpus: u32) -> Self {
+        Self {
+            cpus: self.cpus.min(host_cpus).max(1),
+            ..self
+        }
+    }
+}
+
 /// Info: (20261219 - Luphia) 發布前任務（FR-ENV-08）
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReleaseTask {
@@ -762,6 +773,15 @@ mod tests {
     use super::*;
 
     // Info: (20261219 - Luphia) FR-APP-19：容器 log 查詢的請求行
+    #[test]
+    fn build_limits_fit_host_cpus() {
+        let l = BuildLimits { cpus: 4, memory_mb: 8192 };
+        assert_eq!(l.fit(2), BuildLimits { cpus: 2, memory_mb: 8192 });
+        assert_eq!(l.fit(8), l);
+        assert_eq!(l.fit(0).cpus, 1);
+        assert_eq!(BuildLimits { cpus: 0, memory_mb: 1024 }.fit(4).cpus, 1);
+    }
+
     #[test]
     fn logs_request_round_trips_and_rejects_bad_input() {
         let r = LogsRequest {
