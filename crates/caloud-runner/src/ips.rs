@@ -376,7 +376,13 @@ impl IpManager {
         if let Ok(iface) = self.iface().await {
             for a in saved.addresses.clone() {
                 // Info: (20261219 - Luphia) 已經不在介面上（例如主機重開機）也視為移除
-                let _ = run(&self.ip_bin, &["addr", "del", &format!("{a}/32"), "dev", &iface]).await;
+                // Info: (20261229 - Luphia) FR-OPS-19 保留未確認移除的位址供下次重試。
+                if let Err(error) = run(&self.ip_bin, &["addr", "del", &format!("{a}/32"), "dev", &iface]).await {
+                    if !self.present(&iface).await.is_ok_and(|ips| !ips.contains(&a)) {
+                        tracing::warn!(address = %a, %error, "dedicated IP release unconfirmed");
+                        continue;
+                    }
+                }
                 saved.addresses.remove(&a);
                 gone.push(a);
             }
@@ -447,7 +453,7 @@ mod tests {
             "ip",
             &format!(
                 "case \"$*\" in *'route show default') echo 'default via 211.22.118.145 dev eno1 proto static';; *'addr show dev eno1') cat '{a}';; \
-                 'addr add '*) echo \"2: eno1    inet $3 scope global eno1\" >> '{a}';; 'addr del '*) grep -v \" $3 \" '{a}' > '{a}.n'; mv '{a}.n' '{a}';; esac; exit 0",
+                 'addr add '*) echo \"2: eno1    inet $3 scope global eno1\" >> '{a}';; 'addr del '*) [ -f '{a}.busy' ] && exit 2; grep -v \" $3 \" '{a}' > '{a}.n'; mv '{a}.n' '{a}';; esac; exit 0",
                 a = dir.join("addrs").display()
             ),
         );
@@ -615,9 +621,16 @@ mod tests {
         assert!(m.release_if_stale(Duration::from_secs(9999)).await.is_empty());
         assert_eq!(log(&dir), "");
         // Info: (20261219 - Luphia) agent 重新啟動（沒有聯絡紀錄），啟動後 60 秒還在門檻內
-        let restarted = manager(&dir, &std::fs::read_to_string(dir.join("addrs")).unwrap());
+        // Info: (20261229 - Luphia) FR-OPS-19 模擬重啟時保留原指令與介面，僅重建程序狀態。
+        let mut restarted = IpManager::new(dir.clone(), m.ip_bin.clone(), m.iptables_bin.clone());
+        restarted.arping_bin = m.arping_bin.clone();
         assert!(restarted.release_if_stale(Duration::from_secs(60)).await.is_empty());
         // Info: (20261219 - Luphia) 超過門檻（清單帶來的 120 秒）：移除位址並清空規則
+        std::fs::write(dir.join("addrs.busy"), "").unwrap();
+        assert!(restarted.release_if_stale(Duration::from_secs(120)).await.is_empty());
+        assert!(restarted.load().addresses.contains("211.22.118.147"));
+        std::fs::remove_file(dir.join("addrs.busy")).unwrap();
+        log(&dir);
         assert_eq!(restarted.release_if_stale(Duration::from_secs(121)).await, ["211.22.118.147"]);
         let l = log(&dir);
         assert!(
