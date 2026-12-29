@@ -768,6 +768,7 @@ FR-OPS-39 · ADR 0056。下列唯讀操作沿用 projects::owned。專案列表�
 - ADR 0024：`env[].optional` 為程式中有預設值的變數（FR-AN-12）；`env[].image_value` 為 Dockerfile 最終階段 `ENV` 提供的值（沒有時省略）；`persistent_dir` 能確定容器內路徑時附 `volume: { service, target }`，可用 `volume-fix` 加上 volume。舊紀錄缺少時視為 false／無。
 - `confirmed_via`：`user`（用戶確認）或 `auto`（設定相同，沿用上一份確認，ADR 0024）。
 - 回應另有 `confirmed_diff`：最新解析未自動沿用確認時（設定有變動），最新與確認版本有效 compose 的差異 `{ "before", "after" }`；相同或沒有確認時為 null。
+- 回應另有 `analyzer: { "revision", "stale" }`（FR-AN-10，M9-43）：`revision` 是目前分析器的修訂（由分析器原始碼算出的指紋，也記在每筆解析的 `result.revision`）；`stale` 表示確認的解析（沒有確認時為最新一筆）是舊版分析器產生的，或沒有修訂（舊資料）。
 
 **PATCH /api/projects/{id}** `{ "name"?, "git_ref"?, "root"?, "commit_header"?, "deploy_strategy"?, "failover"? }` → `200 Project`；`failover`（FR-ENV-18）：`auto`｜`restore`｜`manual`，或 null 回到預設（沒有 volume 為 `auto`，有 volume 為 `restore`；還原式搬移完成前 `restore` 的行為等同 `manual`）。`GET /api/projects/{id}` 另回 `failover: { "mode": "auto" | "restore" | "manual" | null, "effective": "auto", "has_volumes": false }`；`deployment` 另有 `failover_at`、`failover_from`、`failover_note`（最近一次自動搬移或未搬移的說明）與 `moving`；`migration`（ADR 0049）為進行中或最近 7 天的 Admin 遷移 `{ status, phase, started_at, frozen_at, finished_at }`，沒有時為 null（不含節點資訊）。`deploy_strategy`：`auto`（預設藍綠，必要時改先停後啟）或 `recreate`（一律先停後啟，ADR 0031）；`commit_header`（布林，預設 true）控制專案環境的回應是否帶 `X-Caloud-Commit`（ADR 0023）；`git_ref` 或 `root` 改變時重新解析（`git_ref` 給空字串表示預設分支）。
 
@@ -783,6 +784,8 @@ FR-OPS-39 · ADR 0056。下列唯讀操作沿用 projects::owned。專案列表�
 - 解析中或沒有解析結果回 `409`。
 
 **POST /api/projects/{id}/deploy** → `202 Deployment`（FR-ENV-12，ADR 0018）：專案必須已確認（否則 `409`）；第一次部署時配置 production 環境（8 字元子網域，之後固定）；部署中再呼叫回 `409`；沒有可用節點回 `409`。環境所在的節點已離線（`offline`）或已移除時，改在其他可用節點重建，子網域不變，volume 資料不搬移（ADR 0035，staging 同理）；節點仍為 active 但暫時斷線時回 `409`。請求內容 `{ "force"?: false, "commit"?: "40 碼 sha", "confirm_migration"?: false }`。
+
+**解析規則更新後自動重新解析**（FR-AN-10，M9-43）：`POST /api/projects/{id}/deploy`（未帶 `commit`）與 `POST /api/projects/{id}/verify` 開始前，若確認的解析 `stale` 且最新一筆也是舊版分析器產生的，先同步重新取得儲存庫並解析（稽核 `project_analyze`，`via=auto`）。結果與確認的設定相同時依 ADR 0024 沿用確認並繼續；不同時回 `409`「解析規則已更新，已自動重新解析，結果與先前確認的設定不同…」，專案變為 `needs_review`，確認後再試；重新解析失敗回 `409` 並附原因。帶 `commit` 部署指定版本、PR 驗證不重跑。
 
 原節點放不下新的需求時（FR-ENV-24，[ADR 0053](adr/0053-migrate-on-insufficient-node.md)，staging 同理）：既有環境部署前檢查原節點的 GPU 分卡，以及需求比目前配置多時的 CPU 與記憶體；放不下而其他節點放得下時，系統先以帶資料遷移（FR-OPS-23）把上線中的版本搬到放得下的節點，再部署新的設定，照常回 `202`。
 

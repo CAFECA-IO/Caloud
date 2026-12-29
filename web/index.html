@@ -1727,6 +1727,20 @@ async function toolBusy(b, promise) {
   try { return await promise; } finally { b.classList.remove("is-loading"); b.disabled = false; const s = b.querySelector(".c-icon"); if (s && html) s.outerHTML = html; }
 }
 
+/** Info: (20261229 - Luphia) M9-43：確認的解析是舊版分析器產生的 → 提示重新解析（下次部署或驗證前也會自動重跑） */
+function staleNotice() {
+  const d = pj.data;
+  if (!d?.analyzer?.stale || d.project.status === "analyzing") return "";
+  return banner("warning", "refresh", "解析規則已更新",
+    "目前確認的設定是舊版解析規則產生的，結果可能已經不同。下次部署或驗證前會自動重新解析：結果相同就沿用確認，不同會請你確認新設定。也可以現在就重新解析。",
+    `<button class="c-btn c-btn--sm" data-pj-act="reanalyze">${icon("refresh")}<span>重新解析</span></button>`);
+}
+// Info: (20261229 - Luphia) 工具列以外的專案操作入口（提示、驗證報告）
+document.addEventListener("click", (e) => {
+  const b = e.target.closest("button[data-pj-act]"); if (!b || b.disabled || !pj?.id) return;
+  projectAction(pj.id, b, b.dataset.pjAct);
+});
+
 function bindToolbar(id) {
   const head = $("#pj-head"); if (!head) return;
   head.addEventListener("click", async (e) => {
@@ -1821,7 +1835,11 @@ async function deployProject(id, btn, body) {
     if (r === MIGRATION_CANCELLED) return;
     toast(r?.verification ? "已開始驗證，通過後自動部署" : "已開始部署");
     if (projectTab() !== "release") location.hash = `projects/${id}/release`; else refreshProject(id,"release");
-  } catch (err) { toast(err.message, "danger"); }
+  } catch (err) {
+    toast(err.message, "danger");
+    // Info: (20261229 - Luphia) M9-43：自動重新解析後設定有變動 → 帶到解析結果確認
+    if (/解析規則已更新/.test(err.message)) { if (projectTab() !== "settings") location.hash = `projects/${id}/settings`; else refreshProject(id, "settings"); }
+  }
 }
 async function deployCommit(id, btn, commit, rollback) {
   const ok = await confirmDialog({
@@ -1907,7 +1925,7 @@ function drawOverview(id, box) {
     <div id="op-progress"></div>
     <details class="c-card"><summary class="c-card__header">網址與資源配置</summary><div class="c-card__body" id="pj-summary"></div></details>
     ${card("最近版本",'<div id="pj-activity"></div>',opsLink("history","全部紀錄"))}`;
-  setChangedHtml($("#op-notice"),alerts);
+  setChangedHtml($("#op-notice"),staleNotice()+alerts);
   setChangedHtml($("#op-health"),healthCard(false));
   setChangedHtml($("#op-progress"),releaseSummary());
   ServiceOps.overview(id);
@@ -2157,7 +2175,7 @@ function drawRelease(id,box){
     };
   }
   ServiceOps.release(box,state);
-  setChangedHtml($("#op-notice"),r?.id===pj.data.operations?.release?.id?opsNotice():"");
+  setChangedHtml($("#op-notice"),staleNotice()+(r?.id===pj.data.operations?.release?.id?opsNotice():""));
   setChangedHtml($("#op-version"),r?`<h2 class="c-card__title">${icon("upload")} <code>${esc(short(r.commit))}</code></h2><small>執行 ${esc(short(r.id))}</small><span class="l-spacer"></span>${opsBadge(tone,runLabel(r))}`:"尚無發布紀錄");
   setChangedHtml($("#op-time"),r?releaseTime(state):"確認設定後即可驗證或部署。");
   const rail=$(".c-ops-rail",box);
@@ -2280,6 +2298,7 @@ function drawSettings(id, box) {
     `目前使用 ${esc(short(c.commit))} 確認的設定。檢查下方的差異、服務與判斷後，按頁面底部的「確認新設定」才會改用；之前通過驗證的版本仍可在「紀錄」部署。`) + (diff ? card("compose 差異", `${UI.diffLines(diff.before, diff.after)}<p class="u-small u-muted">左側 − 為目前確認的版本，+ 為最新解析產生的版本。</p>`) : ""));
   else if (!c && r) out.push(banner("warning", "info", "確認解析結果", "檢查下方的服務與判斷，再按頁面底部的「確認設定」；確認後可選擇僅驗證或驗證並部署。"));
   if (r && r.verify_revision!==1) out.push(banner("warning","alert","請重新解析","舊版可能漏讀驗證計畫，請按頁首的重新解析。"));
+  else if (staleNotice()) out.push(staleNotice());
   else if(r?.verify){
     const v=r.verify;
     out.push(card(v.custom?"驗證計畫 · .caloud/verify.yml":"驗證計畫 · 自動偵測",
@@ -2678,7 +2697,7 @@ async function renderReport(pid, vid) {
   const base = path + "/report";
   $("#page").innerHTML = pageHeader(`驗證報告：${p.name}`, `${v.commit.slice(0, 7)}（${v.branch}）· ${triggerLabel(v)} · ${new Date(v.created_at * 1000).toLocaleString("zh-TW", { hour12: false })}`,
     `<a class="c-btn" href="#projects/${esc(pid)}">回到專案</a><a class="c-btn" href="${base}?format=md" download>${icon("upload")}<span>匯出 Markdown</span></a><a class="c-btn" href="${base}?format=json" download>${icon("upload")}<span>匯出 JSON</span></a>`) +
-    `<section class="c-card"><div class="c-card__header"><h2 class="c-card__title">摘要</h2><span id="rp-status"></span></div>
+    `<div class="l-stack" id="rp-notice"></div><section class="c-card"><div class="c-card__header"><h2 class="c-card__title">摘要</h2><span id="rp-status"></span></div>
        <div class="c-card__body l-stack"><div id="rp-stages"></div><div class="l-row" id="rp-counts"></div>
        <p class="u-small c-log--detail" id="rp-error" hidden></p><p class="u-small u-muted" id="rp-compare"></p></div></section>
      <section class="c-card"><div class="c-card__header"><h2 class="c-card__title">問題</h2>
@@ -2686,6 +2705,17 @@ async function renderReport(pid, vid) {
        <div class="c-card__body c-card__body--flush"><div class="c-table-wrap"><table class="c-table">
        <thead><tr><th>等級</th><th>階段</th><th>問題</th><th>位置</th></tr></thead><tbody id="rp-issues"></tbody></table></div></div></section>
      <div id="rp-log"></div>`;
+  // Info: (20261229 - Luphia) M9-43：驗證失敗時提供重新解析的入口；解析規則更新過時說明原因
+  if (["failed", "error"].includes(v.status) && p.status !== "analyzing") {
+    const stale = project.analyzer?.stale;
+    $("#rp-notice").innerHTML = banner(stale ? "warning" : "", stale ? "refresh" : "info", stale ? "解析規則已更新" : "設定不符合儲存庫現況？",
+      stale ? "這次驗證使用的設定是舊版解析規則產生的。重新解析後，啟動方式、連接埠等判斷可能不同。" : "啟動指令、連接埠或服務判斷有誤時，可以重新解析儲存庫，再到專案頁確認新設定。",
+      `<button class="c-btn c-btn--sm" id="rp-reanalyze">${icon("refresh")}<span>重新解析</span></button>`);
+    $("#rp-reanalyze").addEventListener("click", async (e) => {
+      try { await busy(e.currentTarget, api(`/api/projects/${encodeURIComponent(pid)}/analysis`, { method: "POST" })); toast("已開始重新解析"); location.hash = `projects/${pid}/settings`; }
+      catch (err) { toast(err.message, "danger"); }
+    });
+  }
   let filter = "all", issueSnapshot;
   const draw = (f) => {
     const snapshot = JSON.stringify([f, !!d.previous, d.issues, d.fixed]);

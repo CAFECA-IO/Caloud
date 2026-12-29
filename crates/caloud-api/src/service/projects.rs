@@ -249,6 +249,8 @@ pub async fn get(s: &AppState, me: &CurrentUser, id: &str) -> ApiResult<Value> {
         "project": p,
         "analysis": last.as_ref().map(analysis_json),
         "confirmed": confirmed.as_ref().map(analysis_json),
+        // Info: (20261229 - Luphia) M9-43：目前的分析器修訂，以及確認的解析是否由舊版分析器產生
+        "analyzer": json!({ "revision": caloud_analyzer::REVISION, "stale": confirmed.as_ref().or(last.as_ref()).is_some_and(stale) }),
         "confirmed_diff": confirmed_diff,
         "limits": limits,
         "gpu": gpu,
@@ -400,35 +402,95 @@ pub(crate) fn spawn_analysis(s: AppState, p: Project, deploy_after: bool) {
     tokio::spawn(async move {
         let out = run_analysis(&s, &p).await;
         let deploy = deploy_after && out.is_ok();
-        let t = now();
-        let res = match out {
-            Ok(()) => {
-                sqlx::query(
-                    "UPDATE projects SET status = CASE WHEN confirmed_analysis = (SELECT id FROM analyses WHERE project=projects.id ORDER BY created_at DESC,rowid DESC LIMIT 1) THEN 'confirmed' ELSE 'needs_review' END, \
-                     error = NULL, updated_at = ? WHERE id = ?",
-                )
-                .bind(t)
-                .bind(&p.id)
-                .execute(&s.db)
-                .await
-            }
-            Err(msg) => {
-                tracing::warn!(project = %p.id, error = %msg, "analysis failed");
-                sqlx::query("UPDATE projects SET status = 'error', error = ?, updated_at = ? WHERE id = ?")
-                    .bind(&msg)
-                    .bind(t)
-                    .bind(&p.id)
-                    .execute(&s.db)
-                    .await
-            }
-        };
-        if let Err(e) = res {
-            tracing::error!(project = %p.id, error = %e, "failed to record analysis");
-        }
+        finish_analysis(&s, &p.id, &out).await;
         if deploy {
             super::deploy::verify_after_push(&s, &p.id).await;
         }
     });
+}
+
+/// Info: (20261219 - Luphia) 解析結束後更新專案狀態：最新一筆就是確認的那筆 → confirmed，否則 needs_review；失敗 → error
+async fn finish_analysis(s: &AppState, project: &str, out: &Result<(), String>) {
+    let t = now();
+    let res = match out {
+        Ok(()) => {
+            sqlx::query(
+                "UPDATE projects SET status = CASE WHEN confirmed_analysis = (SELECT id FROM analyses WHERE project=projects.id ORDER BY created_at DESC,rowid DESC LIMIT 1) THEN 'confirmed' ELSE 'needs_review' END, \
+                 error = NULL, updated_at = ? WHERE id = ?",
+            )
+            .bind(t)
+            .bind(project)
+            .execute(&s.db)
+            .await
+        }
+        Err(msg) => {
+            tracing::warn!(project = %project, error = %msg, "analysis failed");
+            sqlx::query("UPDATE projects SET status = 'error', error = ?, updated_at = ? WHERE id = ?")
+                .bind(msg)
+                .bind(t)
+                .bind(project)
+                .execute(&s.db)
+                .await
+        }
+    };
+    if let Err(e) = res {
+        tracing::error!(project = %project, error = %e, "failed to record analysis");
+    }
+}
+
+/// Info: (20261229 - Luphia) 這筆解析是舊版分析器產生的（M9-43）：修訂與目前的 [`caloud_analyzer::REVISION`] 不同，或沒有修訂（舊資料）
+pub(crate) fn stale(a: &AnalysisRow) -> bool {
+    serde_json::from_str::<Value>(&a.result)
+        .ok()
+        .and_then(|v| v.get("revision").and_then(|r| r.as_str()).map(str::to_string))
+        .is_none_or(|r| r != caloud_analyzer::REVISION)
+}
+
+/// Info: (20261229 - Luphia) M9-43（FR-AN-10）：部署或驗證前，已確認的解析若是舊版分析器產生的，先以目前的分析器重新解析。
+/// 結果相同時沿用確認（ADR 0024）並回傳更新後的專案；設定有變動或解析失敗時回 409，由用戶確認或修正。
+/// 分析器的修正因此在下一次部署就套用到既有專案，不必靠人記得按「重新解析」。
+pub(crate) async fn refresh_stale(s: &AppState, p: &Project) -> ApiResult<Project> {
+    let Some(cid) = p.confirmed_analysis.as_deref() else {
+        return Ok(p.clone());
+    };
+    let confirmed: Option<AnalysisRow> = sqlx::query_as("SELECT * FROM analyses WHERE id = ?")
+        .bind(cid)
+        .fetch_optional(&s.db)
+        .await?;
+    // Info: (20261229 - Luphia) 最新一筆已是目前的分析器產生（等待確認中）就不必重跑
+    let newest_stale = latest(s, &p.id).await?.as_ref().is_none_or(stale);
+    if !confirmed.as_ref().is_some_and(stale) || !newest_stale {
+        return Ok(p.clone());
+    }
+    let n = sqlx::query("UPDATE projects SET status = 'analyzing', error = NULL, updated_at = ? WHERE id = ? AND status != 'analyzing'")
+        .bind(now())
+        .bind(&p.id)
+        .execute(&s.db)
+        .await?
+        .rows_affected();
+    if n == 0 {
+        return Err(ApiError::Conflict("正在解析，請稍候。".into()));
+    }
+    let out = run_analysis(s, p).await;
+    finish_analysis(s, &p.id, &out).await;
+    audit(
+        &s.db,
+        None,
+        "project_analyze",
+        Some(&p.id),
+        Some("via=auto; 解析規則已更新，自動重新解析"),
+    )
+    .await;
+    if let Err(msg) = out {
+        return Err(ApiError::Conflict(format!("解析規則已更新，但自動重新解析失敗：{msg}")));
+    }
+    let fresh = get_project(s, &p.id).await?;
+    if fresh.status != "confirmed" {
+        return Err(ApiError::Conflict(
+            "解析規則已更新，已自動重新解析，結果與先前確認的設定不同：請到專案頁確認新的解析設定後再試一次。".into(),
+        ));
+    }
+    Ok(fresh)
 }
 
 /// Info: (20261219 - Luphia) 失敗時回傳給用戶看的訊息（NFR-SEC-03：不含主機路徑等內部細節）

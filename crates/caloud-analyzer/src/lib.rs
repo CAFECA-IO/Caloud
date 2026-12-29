@@ -129,6 +129,9 @@ pub struct EnvVar {
 pub struct Analysis {
     #[serde(default)]
     pub verify_revision: u8,
+    /// Info: (20261229 - Luphia) 產生這筆解析的分析器修訂（[`REVISION`]）；舊資料沒有這個欄位（空字串）
+    #[serde(default)]
+    pub revision: String,
     pub source: Source,
     /// Info: (20261219 - Luphia) 分析根目錄（儲存庫相對路徑）
     pub root: String,
@@ -196,11 +199,16 @@ fn image_role(image: &str) -> Role {
     }
 }
 
+/// Info: (20261229 - Luphia) 分析器修訂：由 `build.rs` 從分析器原始碼算出的指紋（M9-43，FR-AN-10）。
+/// 已確認的解析修訂與此不同，表示解析規則在那之後改過：部署或驗證前先重新解析。
+pub const REVISION: &str = env!("CALOUD_ANALYZER_REVISION");
+
 /// Info: (20261219 - Luphia) 解析儲存庫（FR-AN-01～06）
 pub fn analyze(repo: &Path, opts: &Options) -> Analysis {
     let Some(fs) = RepoFs::new(repo, &opts.root) else {
         return Analysis {
             verify_revision: 1,
+            revision: REVISION.to_string(),
             source: Source::None,
             root: opts.root.clone(),
             compose_dir: String::new(),
@@ -331,6 +339,7 @@ pub fn analyze(repo: &Path, opts: &Options) -> Analysis {
     let needs_confirmation = !cx.errors.is_empty() || cx.findings.iter().any(|f| f.confidence == Confidence::Low);
     Analysis {
         verify_revision: 1,
+        revision: REVISION.to_string(),
         source,
         root: fs.root().to_string(),
         compose_dir,

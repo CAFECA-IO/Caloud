@@ -148,6 +148,8 @@ pub(crate) async fn passed(s: &AppState, project: &str, commit: &str, settings: 
 /// Info: (20261219 - Luphia) `POST /api/projects/{id}/verify`
 pub async fn manual(s: &AppState, me: &CurrentUser, id: &str, keep: bool) -> ApiResult<Verification> {
     let p = owned(s, me, id).await?;
+    // Info: (20261229 - Luphia) M9-43：確認的解析是舊版分析器產生的 → 先自動重新解析
+    let p = super::projects::refresh_stale(s, &p).await?;
     start(
         s,
         &p,

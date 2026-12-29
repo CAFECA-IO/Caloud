@@ -440,6 +440,12 @@ pub(crate) async fn analysis_for_commit(s: &AppState, project: &str, commit: &st
 pub async fn deploy(s: &AppState, me: &CurrentUser, id: &str, input: DeployInput) -> ApiResult<Value> {
     let p = owned(s, me, id).await?;
     ensure_not_paused(s, &p.id).await?;
+    // Info: (20261229 - Luphia) M9-43：確認的解析是舊版分析器產生的 → 先自動重新解析（指定舊版本時用當時的解析，不重跑）
+    let p = if input.commit.is_none() {
+        super::projects::refresh_stale(s, &p).await?
+    } else {
+        p
+    };
     if let Some(commit) = input.commit.as_deref() {
         if input.force {
             return Err(ApiError::BadRequest("指定版本時不能同時強制部署。".into()));

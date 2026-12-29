@@ -3697,6 +3697,90 @@ async fn analysis_blocks_missing_node_entrypoint() {
     assert_eq!(st, StatusCode::OK, "{e}");
 }
 
+// Info: (20261229 - Luphia) M9-43：確認的解析是舊版分析器產生的 → 部署前自動重新解析；結果相同沿用確認，不同則要求確認
+#[tokio::test]
+async fn stale_analysis_is_refreshed_before_deploy() {
+    let env = Env::new().await;
+    let (_admin, member) = admin_and_member(&env).await;
+    set_repo(&env, &[("index.html", "<h1>hi</h1>")]);
+    let (_, p) = env
+        .call(
+            "POST",
+            "/api/projects",
+            &member,
+            Some(json!({ "repo_url": "https://github.com/CAFECA-IO/SwarmStorage" })),
+        )
+        .await;
+    let id = p["id"].as_str().unwrap().to_string();
+    let v = wait_project(&env, &member, &id).await;
+    assert_eq!(v["analysis"]["result"]["revision"], v["analyzer"]["revision"], "{v}");
+    let url = format!("/api/projects/{id}");
+    let (st, e) = env
+        .call("PUT", &format!("{url}/analysis"), &member, Some(json!({ "public_service": "web" })))
+        .await;
+    assert_eq!(st, StatusCode::OK, "{e}");
+    let (_, v) = env.call("GET", &url, &member, None).await;
+    assert_eq!(v["analyzer"]["stale"], false);
+    let first = v["confirmed"]["id"].as_str().unwrap().to_string();
+    let count = |env: &Env| {
+        let (db, id) = (env.db.clone(), id.clone());
+        async move {
+            sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM analyses WHERE project = ?")
+                .bind(id)
+                .fetch_one(&db)
+                .await
+                .unwrap()
+        }
+    };
+    let age = |env: &Env| {
+        let (db, id) = (env.db.clone(), id.clone());
+        async move {
+            sqlx::query("UPDATE analyses SET result = json_set(result, '$.revision', 'old') WHERE project = ?")
+                .bind(id)
+                .execute(&db)
+                .await
+                .unwrap();
+        }
+    };
+
+    // 1. 分析器更新、解析結果相同：部署前自動重新解析並沿用確認
+    age(&env).await;
+    let (_, v) = env.call("GET", &url, &member, None).await;
+    assert_eq!(v["analyzer"]["stale"], true, "{v}");
+    let (_, d) = env.call("POST", &format!("{url}/deploy"), &member, None).await;
+    assert!(!d["error"].as_str().unwrap_or_default().contains("解析規則"), "{d}");
+    let (_, v) = env.call("GET", &url, &member, None).await;
+    assert_eq!(count(&env).await, 2, "{v}");
+    assert_ne!(v["confirmed"]["id"].as_str(), Some(first.as_str()));
+    assert_eq!(v["confirmed"]["id"], v["analysis"]["id"]);
+    assert_eq!(v["confirmed"]["confirmed_via"], "auto");
+    assert_eq!(v["analyzer"]["stale"], false);
+    let audit: String = sqlx::query_scalar("SELECT detail FROM audit_log WHERE action = 'project_analyze' ORDER BY rowid DESC LIMIT 1")
+        .fetch_one(&env.db)
+        .await
+        .unwrap();
+    assert!(audit.contains("via=auto"), "{audit}");
+    // 修訂相同：不再重跑
+    env.call("POST", &format!("{url}/verify"), &member, None).await;
+    assert_eq!(count(&env).await, 2);
+
+    // 2. 分析器更新、解析結果不同：停下來要求確認，舊設定不會被部署
+    age(&env).await;
+    set_repo(&env, &[("public/index.html", "<h1>hi</h1>")]);
+    let (st, d) = env.call("POST", &format!("{url}/deploy"), &member, None).await;
+    assert_eq!(st, StatusCode::CONFLICT, "{d}");
+    assert!(d["error"].as_str().unwrap().contains("解析規則已更新"), "{d}");
+    let (_, v) = env.call("GET", &url, &member, None).await;
+    assert_eq!(v["project"]["status"], "needs_review");
+    assert_ne!(v["confirmed"]["id"], v["analysis"]["id"]);
+    assert!(v["analysis"]["result"]["compose"].as_str().unwrap().contains("COPY public/"));
+    // 最新一筆已是新分析器產生：不重跑，照一般流程要求確認
+    let (st, d) = env.call("POST", &format!("{url}/verify"), &member, None).await;
+    assert_eq!(st, StatusCode::CONFLICT, "{d}");
+    assert!(d["error"].as_str().unwrap().contains("請先確認最新解析設定"), "{d}");
+    assert_eq!(count(&env).await, 3);
+}
+
 // Info: (20261219 - Luphia) FR-CI-01～04、FR-RPT-01～03、FR-ENV-12（ADR 0020）：驗證、報告、與前次比較、取消、部署關卡、稽核來源
 #[tokio::test]
 #[allow(clippy::async_yields_async)]

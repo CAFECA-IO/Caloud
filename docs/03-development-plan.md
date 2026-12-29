@@ -281,6 +281,7 @@
 | M9-40 | 驗證看得到容器當掉的原因：`logs` 階段對重啟或以非 0 結束的容器，在問題說明附上最後 20 行輸出、階段紀錄寫入最後 50 行（沒有輸出時提示檢查啟動指令）；smoke 無回應時註明對外服務容器的重啟次數與結束碼（[ADR 0020](adr/0020-verification.md)） | FR-CI-03 | ✅ |
 | M9-41 | 純靜態網站判斷容許只用於測試或工具的 `package.json`：沒有 start／build／serve／dev 指令、沒有伺服器或建置套件、`main`（預設 index.js）與 server.js 不存在且找得到 index.html 時改用 nginx（修正純前端專案被當成 Node、以 `node index.js` 啟動而不斷重啟） | FR-AN-14 | ✅ |
 | M9-42 | 解析階段攔下 Node 範本找不到進入點：沒有 start／build 指令且 `main`（預設 index.js）不存在時列為阻擋項；有阻擋項時不能直接確認產生的 compose（需修正儲存庫重新解析，或編輯 compose），前端「確認」按鈕同步停用 | FR-AN-01 | ✅ |
+| M9-43 | 解析規則更新後既有專案自動套用：分析器修訂（`build.rs` 由原始碼算出指紋，記在 `result.revision`）；部署或驗證前，確認的解析是舊版分析器產生時自動重新解析（結果相同沿用確認，不同回 409 要求確認）；專案 `analyzer.stale`，總覽、發布、解析結果與失敗的驗證報告提示並提供重新解析 | FR-AN-10 | ✅ |
 
 ## 3. 完成定義（Definition of Done）
 
