@@ -277,6 +277,7 @@
 | M9-36 | TPM 指定節點與拒絕改派 | FR-OPS-45 | ✅ |
 | M9-37 | AWS EIP 私址轉送、跨區 QUIC 與雙閘道隔離驗證（[ADR 0063](adr/0063-aws-eip.md)，正式控制面發布後另驗 Borg） | FR-OPS-46 | ✅ |
 | M9-38 | 建置與測試容器的 CPU 不超過節點 CPU 數：後台建置 CPU 為上限，Runner 以 `BuildLimits::fit` 取與節點 CPU 數的較小者（修正 2 核節點上 `--cpus 4` 被 Docker 拒絕、建置與測試直接失敗） | FR-CI-06 | ✅ |
+| M9-39 | 指定節點驗證與閘道故障恢復 | FR-OPS-47 | ✅ |
 
 ## 3. 完成定義（Definition of Done）
 

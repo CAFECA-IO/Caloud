@@ -47,7 +47,7 @@ def block(data):
     return pair
 
 
-def select(urls, pin):
+def select(urls, pin, checkpoint=None):
     hosts = [urlsplit(url) for url in urls]
     require(len(hosts) == 2 and hosts[0].hostname != hosts[1].hostname, "需要兩個不同的主機")
     live = []
@@ -66,26 +66,64 @@ def select(urls, pin):
             live.append((url.netloc, data))
     require(live, "沒有可用的閘道")
     at = min(data["height"] for _, data in live)
+    # Info: (20261229 - Luphia) FR-OPS-47 Recheck the previous finalized checkpoint on a handover.
+    available = []
     states = set()
     for host, data in live:
-        result = request(host, at)
-        require(int(result["number"], 16) == at, "閘道回傳錯誤高度")
-        state = block(result)
-        if data["height"] == at:
-            require(state == (data["blockHash"], data["stateRoot"]), "就緒資料與 RPC 不符")
+        if checkpoint and data["height"] < checkpoint[0]:
+            continue
+        try:
+            def checked(height):
+                result = request(host, height)
+                require(int(result["number"], 16) == height, "閘道回傳錯誤高度")
+                return block(result)
+            state = checked(at)
+            if checkpoint:
+                prior = state if checkpoint[0] == at else checked(checkpoint[0])
+                require(prior == checkpoint[1], "歷史確定區塊不符")
+            if data["height"] == at:
+                require(state == (data["blockHash"], data["stateRoot"]), "就緒資料與 RPC 不符")
+            elif checkpoint is not None:
+                require(checked(data["height"]) == (data["blockHash"], data["stateRoot"]), "閘道最新區塊不符")
+        except (OSError, http.client.HTTPException) as error:
+            print(host, error, file=sys.stderr)
+            continue
         states.add(state)
+        available.append((host, data))
+    require(available, "沒有可用的閘道")
     require(len(states) == 1, "閘道的共同確定區塊或狀態根分歧")
+    live = available
     if len(live) == 1:
         print("僅一個閘道可用，須另外核對獨立觀測者。", file=sys.stderr)
-    return "https://" + max(live, key=lambda item: item[1]["height"])[0]
+    host, selected = max(live, key=lambda item: item[1]["height"])
+    if checkpoint is not None:
+        checkpoint[:] = [selected["height"], (selected["blockHash"], selected["stateRoot"])]
+    return "https://" + host
+
+
+def watch(urls, pin, interval):
+    checkpoint = []
+    while True:
+        try:
+            yield select(urls, pin, checkpoint)
+        except (OSError, ValueError, KeyError, TypeError, http.client.HTTPException) as exc:
+            print(exc, file=sys.stderr)
+            yield None
+        time.sleep(interval)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("--pin", required=True, type=Path)
     parser.add_argument("urls", nargs=2)
+    parser.add_argument("--watch", type=int, choices=range(1, 61), metavar="SECONDS")
     args = parser.parse_args()
     try:
-        print(select(args.urls, json.loads(args.pin.read_bytes())))
+        pin = json.loads(args.pin.read_bytes())
+        if args.watch:
+            for target in watch(args.urls, pin, args.watch):
+                print(json.dumps(dict(target=target, time=int(time.time()))), flush=True)
+        else:
+            print(select(args.urls, pin))
     except (OSError, ValueError, KeyError, TypeError, http.client.HTTPException) as exc:
         sys.exit(str(exc))

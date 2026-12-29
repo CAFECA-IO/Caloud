@@ -10485,3 +10485,72 @@ async fn verification_uses_live_runner_subnet_inventory() {
         assert_eq!(created["subnet_index"], expected);
     }
 }
+
+// Info: (20261229 - Luphia) FR-OPS-47 Verify an approved private image on the pinned node only.
+#[tokio::test]
+async fn verification_respects_private_image_placement() {
+    let env = Env::new().await;
+    let (admin, _) = admin_and_member(&env).await;
+    env.call(
+        "POST",
+        "/api/admin/domain-pools",
+        &admin,
+        Some(json!({"root":"caloud.tw","purposes":["verify"]})),
+    )
+    .await;
+    let (_other, _, _) = join_fake(&env, &admin, "unrelated", "test001", false).await;
+    let (_, jt) = env.call("POST", "/api/admin/nodes/join-tokens", &admin, Some(json!({}))).await;
+    let mut specs = agent_specs("test001", false);
+    specs["capabilities"] = json!([caloud_core::agent::CAP_TPM]);
+    let (mut ws, ack) = fake_agent(
+        &env,
+        json!({"type":"register","join_token":jt["token"],"name":"pinned","specs":specs}),
+    )
+    .await;
+    let node = ack["node_id"].as_str().unwrap();
+    let compose=format!("x-caloud-runner: {node}\nx-caloud-tpm: required\nx-caloud-http: private\nservices:\n  node:\n    image: ghcr.io/example/private@sha256:{}\n    mem_limit: 1g\n    cpus: 0.75\n    expose: ['8080']\n    volumes: ['chain:/data']\nvolumes:\n  chain: {{}}\n","a".repeat(64));
+    set_repo(&env, &[(".caloud/compose.yml", &compose)]);
+    let (_, p) = env
+        .call(
+            "POST",
+            "/api/projects",
+            &admin,
+            Some(json!({"repo_url":"https://github.com/CAFECA-IO/SwarmStorage"})),
+        )
+        .await;
+    let id = p["id"].as_str().unwrap();
+    let v = wait_project(&env, &admin, id).await;
+    let lows: Vec<usize> = v["analysis"]["result"]["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .enumerate()
+        .filter(|(_, f)| f["confidence"] == "low")
+        .map(|(i, _)| i)
+        .collect();
+    let (status, body) = env
+        .call(
+            "PUT",
+            &format!("/api/projects/{id}/analysis"),
+            &admin,
+            Some(json!({"public_service":"node","acknowledged":lows})),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    sqlx::query("UPDATE nodes SET status='offline' WHERE id=?")
+        .bind(node)
+        .execute(&env.db)
+        .await
+        .unwrap();
+    let (status, body) = env.call("POST", &format!("/api/projects/{id}/verify"), &admin, None).await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    sqlx::query("UPDATE nodes SET status='active' WHERE id=?")
+        .bind(node)
+        .execute(&env.db)
+        .await
+        .unwrap();
+    let (status, body) = env.call("POST", &format!("/api/projects/{id}/verify"), &admin, None).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{body}");
+    let run = next_of(&mut ws, "verify").await;
+    assert_eq!(run["run"]["env"]["kind"], "verify", "{run}");
+}

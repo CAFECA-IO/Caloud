@@ -38,6 +38,20 @@ class Gateways(unittest.TestCase):
         self.assertEqual(self.choose(self.a, OSError(), self.state), self.urls[0])
         self.assertEqual(self.choose(OSError(), dict(self.b, height=11), self.state), self.urls[1])
 
+    def test_rpc_failure_during_handover(self):
+        self.assertEqual(self.choose(self.a, self.b, self.state, OSError()), self.urls[0])
+
+    def test_watch_rejects_rollback_and_recovers(self):
+        b = dict(self.b, height=11)
+        with patch.object(gw.time, "sleep"), patch.object(gw, "request", side_effect=[
+            self.a, OSError(), self.state,
+            OSError(), dict(b, height=10),
+            OSError(), b, dict(self.state, hash="0x"+"4"*64),
+            OSError(), b, self.state,
+        ]):
+            stream = gw.watch(self.urls, self.pin, 2)
+            self.assertEqual([next(stream) for _ in range(4)], [self.urls[0], None, None, self.urls[1]])
+
     def test_reject_conflicts(self):
         for args in [(self.a, dict(self.b, chainId=1)), (self.a, dict(self.b, role="gw-a")),
                      (self.a, self.b, self.state, dict(self.state, stateRoot="0x" + "4"*64)),
