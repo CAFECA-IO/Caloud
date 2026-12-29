@@ -618,6 +618,9 @@ pub struct VerifySpec {
 pub struct NodeIp {
     /// Info: (20261219 - Luphia) IPv4 位址
     pub address: String,
+    /// Info: (20261229 - Luphia) FR-OPS-46 已由 AWS 設定在 ENI 的私址，不由 agent 管理。
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bind_address: Option<String>,
     pub env_id: String,
     /// Info: (20261219 - Luphia) 有值時，這個網段往外的流量改用這個 IP（出站 SNAT）
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -678,6 +681,11 @@ pub enum ServerMsg {
     },
     Status {
         status: String,
+    },
+    /// Info: (20261229 - Luphia) FR-OPS-46 含 AWS ENI 映射的直連 IP 完整清單。
+    MappedIps {
+        release_after_secs: u64,
+        ips: Vec<NodeIp>,
     },
     /// Info: (20261219 - Luphia) 這個節點應該有的直連 IP 完整清單（FR-OPS-19，ADR 0042）
     Ips {

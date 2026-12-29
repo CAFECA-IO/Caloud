@@ -31,6 +31,9 @@ const REFUSE_EXISTING: &str = "這個位址已經在主機的網卡上，不是 
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct Saved {
     addresses: BTreeSet<String>,
+    // Info: (20261229 - Luphia) FR-OPS-46 EIP 只擁有規則，不擁有網卡位址。
+    #[serde(default)]
+    mapped: BTreeSet<String>,
     #[serde(default)]
     release_after_secs: u64,
 }
@@ -86,6 +89,23 @@ fn check(ip: &NodeIp) -> Result<(), String> {
             return Err("出站網段格式錯誤。".into());
         }
     }
+    if let Some(bind) = &ip.bind_address {
+        if !bind.parse::<Ipv4Addr>().is_ok_and(|a| a.is_private())
+            || ip.egress_subnet.is_some()
+            || ip.ports.len() > 1
+            || ip.ports.iter().any(|p| {
+                p.protocol != "udp"
+                    || p.port != 4720
+                    || p.target_port != 4720
+                    || !p
+                        .target_ip
+                        .parse::<Ipv4Addr>()
+                        .is_ok_and(|a| matches!(a.octets(), [10, 240..=255, _, 2..=254]))
+            })
+        {
+            return Err("EIP 僅支援私有 IPv4 與環境 UDP 4720。".into());
+        }
+    }
     for p in &ip.ports {
         if !matches!(p.protocol.as_str(), "tcp" | "udp") || p.target_ip.parse::<Ipv4Addr>().is_err() || p.port == 0 || p.target_port == 0 {
             return Err("轉發表格式錯誤。".into());
@@ -95,10 +115,57 @@ fn check(ip: &NodeIp) -> Result<(), String> {
 }
 
 /// Info: (20261219 - Luphia) 產生 iptables 規則（不含 `-w`）；每一項是一條指令的參數
-pub fn rules(ips: &[NodeIp]) -> Vec<Vec<String>> {
+pub fn rules(ips: &[NodeIp], iface: &str) -> Vec<Vec<String>> {
     let v = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
     let mut out = Vec::new();
     for ip in ips {
+        // Info: (20261229 - Luphia) FR-OPS-46 AWS 已將 EIP 轉成 ENI 私址，禁止加整址 INPUT 或 SNAT。
+        if let Some(bind) = &ip.bind_address {
+            for p in &ip.ports {
+                let to = format!("{}:4720", p.target_ip);
+                out.push(v(&[
+                    "-t",
+                    "nat",
+                    "-A",
+                    "CALOUD-IP-DNAT",
+                    "-i",
+                    iface,
+                    "-d",
+                    bind,
+                    "-p",
+                    "udp",
+                    "--dport",
+                    "4720",
+                    "-j",
+                    "DNAT",
+                    "--to-destination",
+                    &to,
+                ]));
+                out.push(v(&[
+                    "-A",
+                    "CALOUD-IP-FWD",
+                    "-i",
+                    iface,
+                    "-d",
+                    &p.target_ip,
+                    "-p",
+                    "udp",
+                    "--dport",
+                    "4720",
+                    "-m",
+                    "conntrack",
+                    "--ctstate",
+                    "DNAT",
+                    "--ctorigdst",
+                    bind,
+                    "--ctorigdstport",
+                    "4720",
+                    "-j",
+                    "ACCEPT",
+                ]));
+            }
+            continue;
+        }
         let a = ip.address.as_str();
         for p in &ip.ports {
             let (port, tport) = (p.port.to_string(), p.target_port.to_string());
@@ -265,15 +332,20 @@ impl IpManager {
         let _busy = self.busy.lock().await;
         self.touch();
         if let Some((last, reports)) = &self.lock().last {
-            if *last == desired {
+            if *last == desired && !desired.iter().any(|d| d.bind_address.is_some()) {
                 return reports.clone();
             }
         }
         let mut saved = self.load();
         saved.release_after_secs = release_after_secs;
         // Info: (20261219 - Luphia) 沒有直連 IP、也從來沒有加過：不碰主機的網路設定
-        if desired.is_empty() && saved.addresses.is_empty() {
+        if desired.is_empty() && saved.addresses.is_empty() && saved.mapped.is_empty() {
             self.lock().last = Some((desired, Vec::new()));
+            return Vec::new();
+        }
+        // Info: (20261229 - Luphia) FR-OPS-46 即使預設路由已消失，也要能撤銷只含映射的清單。
+        if desired.is_empty() && saved.addresses.is_empty() {
+            self.release_locked(saved).await;
             return Vec::new();
         }
         let fail_all = |e: String| -> Vec<IpReport> {
@@ -295,7 +367,11 @@ impl IpManager {
             Err(e) => return fail_all(format!("讀取網路介面 {iface} 失敗：{e}")),
         };
         // Info: (20261219 - Luphia) 移除自己加過、清單裡已經沒有的位址
-        let wanted: BTreeSet<&str> = desired.iter().map(|d| d.address.as_str()).collect();
+        let wanted: BTreeSet<&str> = desired
+            .iter()
+            .filter(|d| d.bind_address.is_none())
+            .map(|d| d.address.as_str())
+            .collect();
         for a in saved.addresses.clone() {
             if wanted.contains(a.as_str()) {
                 continue;
@@ -314,6 +390,16 @@ impl IpManager {
         for d in &desired {
             let result = async {
                 check(d)?;
+                if let Some(bind) = &d.bind_address {
+                    if !present.contains(bind)
+                        || saved.addresses.contains(bind)
+                        || wanted.contains(bind.as_str())
+                        || present.contains(&d.address)
+                    {
+                        return Err(format!("EIP 必須對應 {iface} 既有且未受管理的私址 {bind}。"));
+                    }
+                    return Ok(());
+                }
                 if present.contains(&d.address) {
                     if !saved.addresses.contains(&d.address) {
                         return Err(REFUSE_EXISTING.to_string());
@@ -339,16 +425,26 @@ impl IpManager {
                 }),
             }
         }
+        let mapped: BTreeSet<_> = active
+            .iter()
+            .filter(|d| d.bind_address.is_some())
+            .map(|d| d.address.clone())
+            .collect();
+        saved.mapped.extend(mapped.iter().cloned());
         self.save(&saved);
         let fw = async {
             self.reset_chains().await?;
-            for r in rules(&active) {
+            for r in rules(&active, &iface) {
                 let args: Vec<&str> = r.iter().map(String::as_str).collect();
                 self.iptables(&args).await?;
             }
             Ok::<(), String>(())
         }
         .await;
+        if fw.is_ok() {
+            saved.mapped = mapped;
+            self.save(&saved);
+        }
         for d in &active {
             reports.push(IpReport {
                 address: d.address.clone(),
@@ -357,7 +453,7 @@ impl IpManager {
             });
         }
         // Info: (20261219 - Luphia) 只有全部成功才記住，否則下次收到同一份清單時重試
-        if reports.iter().all(|r| r.ok) {
+        if fw.is_ok() && reports.iter().all(|r| r.ok) && saved.addresses.iter().all(|a| wanted.contains(a.as_str())) {
             self.lock().last = Some((desired, reports.clone()));
         } else {
             self.lock().last = None;
@@ -368,8 +464,11 @@ impl IpManager {
     /// Info: (20261219 - Luphia) 移除自己加過的位址並清空規則；回傳移除的位址
     pub async fn release_all(&self) -> Vec<String> {
         let _busy = self.busy.lock().await;
-        let mut saved = self.load();
-        if saved.addresses.is_empty() {
+        self.release_locked(self.load()).await
+    }
+
+    async fn release_locked(&self, mut saved: Saved) -> Vec<String> {
+        if saved.addresses.is_empty() && saved.mapped.is_empty() {
             return Vec::new();
         }
         let mut gone = Vec::new();
@@ -387,8 +486,14 @@ impl IpManager {
                 gone.push(a);
             }
         }
+        let mut cleared = true;
         for (table, chain, _) in CHAINS {
-            let _ = self.iptables(&["-t", table, "-F", chain]).await;
+            if self.iptables(&["-t", table, "-F", chain]).await.is_err() {
+                cleared = false;
+            }
+        }
+        if cleared {
+            gone.extend(std::mem::take(&mut saved.mapped));
         }
         self.save(&saved);
         self.lock().last = None;
@@ -399,7 +504,7 @@ impl IpManager {
     /// Info: (20261219 - Luphia) 啟動後還沒有連上過控制面時以它計算
     pub async fn release_if_stale(&self, since_start: Duration) -> Vec<String> {
         let saved = self.load();
-        if saved.addresses.is_empty() {
+        if saved.addresses.is_empty() && saved.mapped.is_empty() {
             return Vec::new();
         }
         let limit = Duration::from_secs(match saved.release_after_secs {
@@ -478,6 +583,7 @@ mod tests {
     fn sample() -> NodeIp {
         NodeIp {
             address: "211.22.118.147".into(),
+            bind_address: None,
             env_id: "abcdef12".into(),
             egress_subnet: Some("10.240.3.0/24".into()),
             ports: vec![
@@ -502,7 +608,7 @@ mod tests {
     // Info: (20261219 - Luphia) FR-OPS-19：DNAT、只放行 DNAT 過的連線、其餘 port 丟棄、出站 SNAT
     #[test]
     fn generates_rules() {
-        let r: Vec<String> = rules(&[sample()]).iter().map(|x| x.join(" ")).collect();
+        let r: Vec<String> = rules(&[sample()], "eno1").iter().map(|x| x.join(" ")).collect();
         assert_eq!(
             r,
             [
@@ -518,7 +624,7 @@ mod tests {
         let mut plain = sample();
         plain.egress_subnet = None;
         plain.ports.clear();
-        assert_eq!(rules(&[plain]).len(), 2, "沒有轉發也沒有出站：只剩丟棄規則");
+        assert_eq!(rules(&[plain], "eno1").len(), 2, "沒有轉發也沒有出站：只剩丟棄規則");
     }
 
     // Info: (20261219 - Luphia) FR-OPS-19：加位址、建立 chain 與規則；清單不變不重跑；清單變空時移除位址並清空規則
@@ -643,5 +749,41 @@ mod tests {
         assert!(restarted.apply(120, vec![sample()]).await[0].ok);
         assert!(log(&dir).contains("addr add 211.22.118.147/32"));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // Info: (20261229 - Luphia) FR-OPS-46 驗證既有 ENI、限定轉送、重啟失聯釋放與一般收回。
+    #[tokio::test]
+    async fn eip_never_owns_host_addresses() {
+        let dir = std::env::temp_dir().join(format!("caloud-eip-{}", std::process::id()));
+        let eni = "2: eno1 inet 10.171.0.197/24 scope global eno1";
+        let m = manager(&dir, eni);
+        let mut ip = sample();
+        ip.bind_address = Some("10.171.0.197".into());
+        assert!(check(&ip).is_err());
+        ip.egress_subnet = None;
+        ip.ports.remove(0);
+        assert!(check(&ip).is_err());
+        ip.ports[0].port = 4720;
+        ip.ports[0].target_port = 4720;
+        assert!(m.apply(60, vec![ip.clone()]).await[0].ok);
+        let cmds = log(&dir);
+        assert!(cmds.contains("CALOUD-IP-DNAT -i eno1 -d 10.171.0.197 -p udp --dport 4720 -j DNAT --to-destination 10.240.3.10:4720"));
+        assert!(cmds.contains("--ctorigdst 10.171.0.197 --ctorigdstport 4720"));
+        for bad in ["addr add", "addr del", "-A CALOUD-IP-IN", "-A CALOUD-IP-SNAT", "211.22.118.147"] {
+            assert!(!cmds.contains(bad));
+        }
+        let m = manager(&dir, eni);
+        assert_eq!(m.release_if_stale(Duration::from_secs(61)).await, vec![ip.address.clone()]);
+        let cmds = log(&dir);
+        assert!(cmds.contains("-F CALOUD-IP-DNAT") && !cmds.contains("addr del"));
+        assert!(m.apply(60, vec![ip.clone()]).await[0].ok);
+        let mut offline = m.clone();
+        offline.ip_bin = "/nonexistent/ip".into();
+        offline.apply(60, vec![]).await;
+        assert!(m.load().mapped.is_empty());
+        std::fs::write(dir.join("addrs"), HOST).unwrap();
+        assert!(!m.apply(60, vec![ip]).await[0].ok);
+        assert!(!log(&dir).contains("addr del"));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

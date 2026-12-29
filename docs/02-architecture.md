@@ -202,6 +202,7 @@ MCP 用戶端 ──POST /mcp (Bearer cld_…)──► mcp.rs ──► service
 - 增減 IP 不需要重啟：轉接容器監聽萬用位址，IP 掛上主機網卡後就收得到。
 - **TCP port 轉發**（M7-44，[ADR 0041](adr/0041-ip-port-forwards.md)）：`ip_forwards` 記錄「專屬 IP 的 port → 分配對象的 service:port」。本體多一個內部 port（`CALOUD_RELAY_TCP_ADDR`）：轉接容器每 3 秒來取要監聽的位址清單（PROXY 標頭的目的位址為 `127.0.0.1:0` 表示查詢），只在 `<專屬 IP>:<port>` 上監聽並回報綁不上的位址；訪客連線進來後，本體以目的 IP 與 port 查表（`RouteTable::lookup_forward`，`db::load_ip_forwards` 隨 `reload` 更新），經節點通道（環境）或 Docker 網路別名（系統服務）原封轉送，可選擇先對服務送出 PROXY protocol v2。收回或改派時轉發表一併清除。
 - **Runner 直連**（M7-45，[ADR 0042](adr/0042-runner-direct-ip.md)）：IP 的 `location` 是節點的網段群組（`nodes.segment`）時，IP 掛在環境所在的節點上。控制面送宣告式清單 `ips` 給節點（`service::ips::push_nodes`，在 agent 連線後、分配或轉發表變更後、路由重新載入時送出）；agent（`caloud-runner::ips`）在對外介面加位址，以 `CALOUD-IP-DNAT`／`CALOUD-IP-FWD` 把轉發表的 TCP／UDP port 轉進環境、`CALOUD-IP-IN` 丟棄其餘 port、`CALOUD-IP-SNAT` 處理出站，並回報 `ip_status`。與控制面失聯超過自動搬移門檻時 agent 自行移除位址與規則。有直連 IP 的環境搬移時只選同群組的節點。
+- **AWS EIP**（FR-OPS-46，[ADR 0063](adr/0063-aws-eip.md)）以分區獨立群組和指定節點部署。EIP 對應 ENI 私址，由 AWS 雙向轉換。兩個獨立閘道各自透過 Edge 檢查 /ready，驗證席僅私有 HTTP。
 - 每個專屬 IP 另記一個**主要網域**（清單的第一個：環境的平臺子網域、單一網域本身、系統服務最早綁定的網域）。連到專屬 IP 的 TLS 連線沒有 SNI 時當作連到主要網域：直通就整條轉發，否則以主要網域的憑證終結 TLS。共用 IP 上沒有 SNI 的連線維持關閉。
 - 系統服務取得專屬 IP 後，下一次部署的 override 把沒有指定位址的主機 port 改綁到該 IP（每個 IP 各一筆），並注入 `CALOUD_BIND_IP`／`CALOUD_BIND_IPS` 給 host 網路的服務。部署成功後把套用的位址寫入 `apps.bind_ips`；與目前的分配不同時，後台標示「重新部署後生效」。分配與收回不會自動重新部署。
 - 環境取得專屬 IP、IP 檢查通過、而且平臺子網域所屬的網域池有 Cloudflare 權杖時，`service::ips` 建立 `<子網域>.<池>` 的 A／AAAA 記錄（不經代理），收回或改派時先刪除記錄再變更分配。狀態在 `ip_assignments.dns_status`。

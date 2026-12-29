@@ -275,6 +275,7 @@
 | M9-34 | TPM 代理就緒通知與孤立驗證環境回收 | FR-OPS-43 | ✅ |
 | M9-35 | TPM 路由隔離與部署探測 | FR-OPS-44 | ✅ |
 | M9-36 | TPM 指定節點與拒絕改派 | FR-OPS-45 | ✅ |
+| M9-37 | AWS EIP 私址轉送、跨區 QUIC 與雙閘道隔離驗證（[ADR 0063](adr/0063-aws-eip.md)，正式控制面發布後另驗 Borg） | FR-OPS-46 | ✅ |
 
 ## 3. 完成定義（Definition of Done）
 

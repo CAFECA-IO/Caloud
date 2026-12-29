@@ -3489,7 +3489,7 @@ async function drawIps() {
     const target = i.usage === "shared" ? '<span class="u-muted">所有網域</span>'
       : !i.target ? '<span class="u-muted">尚未分配（不服務任何網域）</span>'
       : `${esc(i.target_label || "對象已不存在")}<div class="c-table__secondary">${esc(IP_KIND[i.target_kind] || i.target_kind)}</div>${ipNotes(i)}`;
-    return `<tr data-ip="${esc(i.address)}"><td><div class="c-table__primary u-mono">${esc(i.address)}</div><div class="c-table__secondary">${i.location === "edge" ? "Edge" : `Runner 直連 · ${esc(i.location)}${i.node_name ? `（${esc(i.node_name)}）` : ""}`}</div>${i.note ? `<div class="c-table__secondary">${esc(i.note)}</div>` : ""}</td>
+    return `<tr data-ip="${esc(i.address)}"><td><div class="c-table__primary u-mono">${esc(i.address)}</div><div class="c-table__secondary">${i.location === "edge" ? "Edge" : `Runner 直連 · ${esc(i.location)}${i.bind_address ? ` · ENI ${esc(i.bind_address)}` : ""}${i.node_name ? `（${esc(i.node_name)}）` : ""}`}</div>${i.note ? `<div class="c-table__secondary">${esc(i.note)}</div>` : ""}</td>
       <td>${i.usage === "shared" ? "共用" : "專屬"}</td><td>${statusPill("ip", i.status)}</td><td>${target}</td>
       <td><div class="c-table__actions"><button class="c-btn c-btn--sm" data-ip-act="check">${icon("refresh")}<span>檢查</span></button>
         ${i.usage === "dedicated" ? `<button class="c-btn c-btn--sm" data-ip-act="assign">${icon("link")}<span>${i.target ? "改派" : "分配"}</span></button>` : ""}
@@ -3533,27 +3533,38 @@ function ipNotes(i) {
 }
 /** Info: (20261219 - Luphia) 登記或編輯固定 IP */
 async function openIp(ip) {
-  const dr = drawer({ title: ip ? ip.address : "登記固定 IP", subtitle: "Edge：主控台所在主機網卡上的 IP。Runner 直連：節點網段群組裡的 IP，分配後由節點自己綁定，不要先手動加到網卡上。", onClose: () => currentPage() === "ips" && drawIps() });
+  const dr = drawer({ title: ip ? ip.address : "登記固定 IP", subtitle: "Edge：主控台所在主機網卡上的 IP。Runner 直連：一般直連由節點綁定 IP。使用 AWS EIP 時，請填寫已關聯的 ENI 私有位址。", onClose: () => currentPage() === "ips" && drawIps() });
   const usage = ip?.usage || "shared";
   // Info: (20261219 - Luphia) Runner 直連的位置：有節點的網段群組（ADR 0042）
   let segments = [];
   if (!ip) { try { segments = [...new Set((await api("/api/admin/nodes")).map((n) => n.segment).filter(Boolean))].sort(); } catch { /* Info: (20261219 - Luphia) 沒有群組時只顯示 Edge */ } }
   dr.body.innerHTML = `<div class="l-stack">
     ${ip ? "" : `<label class="c-field"><span class="c-field__label">IP 位址</span><input class="c-input u-mono" id="ip-addr" placeholder="203.0.113.10" autocomplete="off" spellcheck="false"></label>
-    <label class="c-field"><span class="c-field__label">位置</span><select class="c-select" id="ip-loc"><option value="edge">Edge（經平臺轉發）</option>${segments.map((g) => `<option value="${esc(g)}">Runner 直連 · ${esc(g)}</option>`).join("")}</select><span class="c-field__hint">Runner 直連只能是專屬 IP、只支援 IPv4；群組在「Runner 節點」頁設定。</span></label>`}
+    <label class="c-field"><span class="c-field__label">位置</span><select class="c-select" id="ip-loc"><option value="edge">Edge（經平臺轉發）</option>${segments.map((g) => `<option value="${esc(g)}">Runner 直連 · ${esc(g)}</option>`).join("")}</select><span class="c-field__hint">Runner 直連只能是專屬 IP、只支援 IPv4；群組在「Runner 節點」頁設定。</span></label>
+    <label class="c-field u-hidden" id="eni-field"><span class="c-field__label">AWS ENI 私有 IPv4（選填）</span><input id="ip-eni" class="c-input u-mono" placeholder="10.0.0.10" autocomplete="off"><span class="c-field__hint">僅 AWS EIP 填寫。只轉送 UDP 4720，請先限制安全群組的來源。</span></label>`}
     <div class="c-field"><span class="c-field__label">用途</span>
       <label class="c-check"><input type="radio" name="ip-usage" value="shared" ${usage === "shared" ? "checked" : ""}><span>共用：沒有專屬 IP 的網域都指到這裡</span></label>
       <label class="c-check"><input type="radio" name="ip-usage" value="dedicated" ${usage === "dedicated" ? "checked" : ""}><span>專屬：分配給一個對象，只服務它的網域</span></label></div>
     <label class="c-field"><span class="c-field__label">備註</span><input class="c-input" id="ip-note" maxlength="200" value="${esc(ip?.note || "")}"></label>
     <span class="c-field__error" id="ip-err" role="alert"></span>
     <div><button class="c-btn c-btn--primary" id="ip-save">${icon("check")}<span>${ip ? "儲存" : "登記"}</span></button></div></div>`;
+  // Info: (20261229 - Luphia) FR-OPS-46 切回 Edge 不送出私址。
+  if (!ip) {
+    const location = $("#ip-loc", dr.el);
+    location.addEventListener("change", () => {
+      const direct = location.value !== "edge";
+      $("#eni-field", dr.el).classList.toggle("u-hidden", !direct);
+      $("[name=ip-usage][value=shared]", dr.el).disabled = direct;
+      if (direct) $("[name=ip-usage][value=dedicated]", dr.el).checked = true;
+    });
+  }
   $("#ip-addr", dr.el)?.focus();
   $("#ip-save", dr.el).addEventListener("click", async (e) => {
     showMsg($("#ip-err", dr.el), null);
     const body = { usage: $("[name='ip-usage']:checked", dr.el).value, note: $("#ip-note", dr.el).value };
     try {
       if (ip) await busy(e.currentTarget, api(`/api/admin/ips/${encodeURIComponent(ip.address)}`, { method: "PUT", body }));
-      else await busy(e.currentTarget, api("/api/admin/ips", { method: "POST", body: { address: $("#ip-addr", dr.el).value, location: $("#ip-loc", dr.el).value, ...body } }));
+      else await busy(e.currentTarget, api("/api/admin/ips", { method: "POST", body: { address: $("#ip-addr", dr.el).value, location: $("#ip-loc", dr.el).value, bind_address: $("#ip-loc", dr.el).value === "edge" ? null : $("#ip-eni", dr.el).value.trim() || null, ...body } }));
       toast(ip ? "已儲存" : "已登記"); dr.close();
     } catch (err) { showMsg($("#ip-err", dr.el), err); }
   });
@@ -3561,7 +3572,7 @@ async function openIp(ip) {
 /** Info: (20261219 - Luphia) 分配或改派專屬 IP（FR-OPS-17） */
 async function openIpAssign(ip) {
   const direct = ip.location !== "edge";
-  const dr = drawer({ title: `分配 ${ip.address}`, subtitle: direct ? "這個 IP 會掛在環境所在的節點上。要開哪些 port 由「轉發」決定，其餘 port 一律不通；網域與 HTTPS 仍經 Edge，不受影響。" : "這個 IP 的 80／443 只會服務分配對象的網域，其他網域回 404。", onClose: () => currentPage() === "ips" && drawIps() });
+  const dr = drawer({ title: `分配 ${ip.address}`, subtitle: direct && ip.bind_address ? `AWS 將流量送至 ${ip.bind_address}。請選取該節點的環境，再設定 UDP 4720 轉發。` : direct ? "這個 IP 會掛在環境所在的節點上。要開哪些 port 由「轉發」決定，其餘 port 一律不通；網域與 HTTPS 仍經 Edge，不受影響。" : "這個 IP 的 80／443 只會服務分配對象的網域，其他網域回 404。", onClose: () => currentPage() === "ips" && drawIps() });
   dr.body.innerHTML = `<p class="u-muted">載入中…</p>`;
   let opts;
   try {
@@ -3577,7 +3588,7 @@ async function openIpAssign(ip) {
     ${ip.forwards ? `<div class="c-banner c-banner--warning">${icon("alert")}<div class="c-banner__body"><span class="u-small">改派到另一個對象時，這個 IP 的 ${ip.forwards} 筆 TCP port 轉發會清除。</span></div></div>` : ""}
     <label class="c-field"><span class="c-field__label">對象種類</span><select class="c-select" id="ia-kind">${Object.entries(IP_KIND).filter(([k]) => !direct || k === "environment").map(([k, v]) => `<option value="${k}" ${k === kind0 ? "selected" : ""}>${v}</option>`).join("")}</select></label>
     <label class="c-field"><span class="c-field__label">對象</span><select class="c-select" id="ia-target"></select><span class="c-field__hint" id="ia-hint"></span></label>
-    ${direct ? UI.switchHtml({ id: "ia-egress", label: "出站也用這個 IP", hint: "環境往外連線時，對方看到的來源是這個 IP。關閉時是節點自己的 IP。", checked: !!ip.egress }) : ""}
+    ${direct && !ip.bind_address ? UI.switchHtml({ id: "ia-egress", label: "出站也用這個 IP", hint: "環境往外連線時，對方看到的來源是這個 IP。關閉時是節點自己的 IP。", checked: !!ip.egress }) : ""}
     <span class="c-field__error" id="ia-err" role="alert"></span>
     <div><button class="c-btn c-btn--primary" id="ia-save">${icon("link")}<span>${ip.target ? "改派" : "分配"}</span></button></div></div>`;
   const kind = $("#ia-kind", dr.el), target = $("#ia-target", dr.el);
@@ -3599,7 +3610,8 @@ async function openIpAssign(ip) {
 async function openIpForwards(ip) {
   const base = `/api/admin/ips/${encodeURIComponent(ip.address)}/forwards`;
   const direct = ip.location !== "edge";
-  const dr = drawer({ title: `${ip.address} 的 port 轉發`, subtitle: direct ? `把這個 IP 的 TCP／UDP port 直接轉給 ${ip.target_label || "分配對象"} 的服務，不經 Edge。沒有列出的 port 一律不通。` : `把這個 IP 的 TCP port 原封轉給 ${ip.target_label || "分配對象"} 的服務。80 與 443 由網域處理，不在這裡設定。`, onClose: () => currentPage() === "ips" && drawIps() });
+  const mapped = direct && !!ip.bind_address;
+  const dr = drawer({ title: `${ip.address} 的 port 轉發`, subtitle: mapped ? `AWS EIP → ${ip.bind_address} → 容器 UDP 4720。HTTP 閘道仍經 Edge。` : direct ? `把這個 IP 的 TCP／UDP port 直接轉給 ${ip.target_label || "分配對象"} 的服務，不經 Edge。沒有列出的 port 一律不通。` : `把這個 IP 的 TCP port 原封轉給 ${ip.target_label || "分配對象"} 的服務。80 與 443 由網域處理，不在這裡設定。`, onClose: () => currentPage() === "ips" && drawIps() });
   dr.body.innerHTML = `<p class="u-muted">載入中…</p>`;
   const draw = (v) => {
     const rows = v.forwards.map((f) => `<tr data-port="${f.port}" data-protocol="${esc(f.protocol)}"><td class="u-mono">${f.port}${direct ? `／${esc(f.protocol)}` : ""}</td><td><span class="u-mono">${esc(f.service)}:${f.target_port}</span>${f.proxy_protocol ? '<div class="c-table__secondary">送出 PROXY protocol 標頭</div>' : ""}</td>
@@ -3610,14 +3622,21 @@ async function openIpForwards(ip) {
       <div class="c-table-wrap"><table class="c-table"><thead><tr><th>對外 port</th><th>轉給</th><th>狀態</th><th><span class="u-sr-only">操作</span></th></tr></thead><tbody>${rows}</tbody></table></div>
       <p class="u-small u-muted">${direct ? "狀態是這個 IP 在節點上的狀態；變更後幾秒內由節點套用。" : "「監聽失敗」表示這個 IP 沒有掛在主機網卡上，或 port 已被主機上其他程式使用。「未知」表示轉接容器沒有回報：還沒啟動，或剛變更還沒同步（約 3 秒）。"}</p>
       <h3 class="c-card__title">新增轉發</h3>
-      <label class="c-field"><span class="c-field__label">對外 port</span><input class="c-input u-mono" id="fw-port" inputmode="numeric" placeholder="5432" autocomplete="off"><span class="c-field__hint">${direct ? "1–65535，不可使用 25" : "1–65535。不可使用 25、80、443 與 Caloud 自己的 port"}；填已有的 port 會更新那一筆。</span></label>
+      <label class="c-field"><span class="c-field__label">對外 port</span><input class="c-input u-mono" id="fw-port" inputmode="numeric" placeholder="5432" autocomplete="off"><span class="c-field__hint">${mapped ? "AWS EIP 限 UDP 4720" : direct ? "1–65535，不可使用 25" : "1–65535。不可使用 25、80、443 與 Caloud 自己的 port"}；填已有的 port 會更新那一筆。</span></label>
       ${direct ? `<label class="c-field"><span class="c-field__label">協定</span><select class="c-select" id="fw-proto"><option value="tcp">TCP</option><option value="udp">UDP</option></select></label>` : ""}
       <label class="c-field"><span class="c-field__label">服務</span><select class="c-select" id="fw-service">${v.services.map((x) => `<option>${esc(x)}</option>`).join("")}</select></label>
       <label class="c-field"><span class="c-field__label">服務的 port</span><input class="c-input u-mono" id="fw-target" inputmode="numeric" placeholder="5432" autocomplete="off"></label>
       ${direct ? "" : UI.switchHtml({ id: "fw-proxy", label: "送出 PROXY protocol 標頭", hint: "讓服務看得到訪客的 IP。服務必須支援 PROXY protocol v2，否則連線會失敗。" })}
-      <div class="c-banner c-banner--warning">${icon("alert")}<div class="c-banner__body"><span class="u-small">轉發後這個 port 對整個網際網路開放，存取控制（密碼、來源限制）由服務自己負責。</span></div></div>
+      <div class="c-banner c-banner--warning">${icon("alert")}<div class="c-banner__body"><span class="u-small">${mapped ? "請在 AWS 安全群組中只允許指定同儕的固定 IP。" : "轉發後這個 port 對整個網際網路開放，存取控制（密碼、來源限制）由服務自己負責。"}</span></div></div>
       <span class="c-field__error" id="fw-err" role="alert"></span>
       <div><button class="c-btn c-btn--primary" id="fw-save" ${v.services.length ? "" : "disabled"}>${icon("plus")}<span>新增轉發</span></button></div></div>`;
+    if (mapped) {
+      for (const id of ["#fw-port", "#fw-target", "#fw-proto"]) {
+        const field = $(id, dr.el);
+        field.value = id === "#fw-proto" ? "udp" : "4720";
+        field.disabled = true;
+      }
+    }
     $("#fw-save", dr.el).addEventListener("click", async (e) => {
       showMsg($("#fw-err", dr.el), null);
       const port = Number($("#fw-port", dr.el).value), target = Number($("#fw-target", dr.el).value || port);

@@ -7654,6 +7654,58 @@ async fn runner_direct_ip_is_bound_by_the_agent() {
         "2: eno1    inet 211.22.118.146/29 scope global eno1\n",
         "主機原本的位址不動"
     );
+    // Info: (20261229 - Luphia) FR-OPS-46 透過 WebSocket 核對既有私址轉送，拒絕改寫主機與其他連接埠。
+    std::fs::write(&addrs, "2: eno1 inet 10.171.0.197/24 scope global eno1\n").unwrap();
+    let eip = |addr: &str, bind: &str| json!({"address":addr,"usage":"dedicated","location":"office","bind_address":bind});
+    for (addr, bind, status) in [
+        ("203.0.113.11", "203.0.113.12", StatusCode::BAD_REQUEST),
+        ("203.0.113.11", "10.171.0.197", StatusCode::CREATED),
+        ("203.0.113.12", "10.171.0.197", StatusCode::CONFLICT),
+    ] {
+        assert_eq!(env.call("POST", "/api/admin/ips", &admin, Some(eip(addr, bind))).await.0, status);
+    }
+    let path = "/api/admin/ips/203.0.113.11/assignment";
+    for (egress, status) in [(true, StatusCode::BAD_REQUEST), (false, StatusCode::OK)] {
+        assert_eq!(
+            env.call(
+                "PUT",
+                path,
+                &admin,
+                Some(json!({"kind":"environment","target":"drenv001","egress":egress}))
+            )
+            .await
+            .0,
+            status
+        );
+    }
+    for (proto, port, target, status) in [
+        ("tcp", 4720, 4720, StatusCode::BAD_REQUEST),
+        ("udp", 443, 4720, StatusCode::BAD_REQUEST),
+        ("udp", 4720, 22, StatusCode::BAD_REQUEST),
+        ("udp", 4720, 4720, StatusCode::OK),
+    ] {
+        let body = json!({"service":"web","target_port":target,"protocol":proto});
+        assert_eq!(
+            env.call("PUT", &format!("/api/admin/ips/203.0.113.11/forwards/{port}"), &admin, Some(body))
+                .await
+                .0,
+            status
+        );
+    }
+    let rule = "-i eno1 -d 10.171.0.197 -p udp --dport 4720 -j DNAT --to-destination 10.240.13.10:4720";
+    for _ in 0..500 {
+        if cmds().contains(rule) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(30)).await;
+    }
+    assert!(cmds().contains(rule));
+    assert!(!cmds().contains("addr add 203.0.113.11"));
+    let invalid = json!({"kind":"environment","target":"drenv002"});
+    assert_eq!(env.call("PUT", path, &admin, Some(invalid)).await.0, StatusCode::CONFLICT);
+    let (_, table) = env.call("GET", "/api/admin/ips/203.0.113.11/forwards", &admin, None).await;
+    assert_eq!(table["forwards"].as_array().unwrap().len(), 1);
+    assert_eq!(env.call("DELETE", path, &admin, None).await.0, StatusCode::OK);
     let (st, n) = env.call("PUT", &seg, &admin, Some(json!({ "segment": null }))).await;
     assert_eq!((st, &n["segment"]), (StatusCode::OK, &Value::Null));
     agent.abort();
