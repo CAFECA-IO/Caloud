@@ -1,3 +1,4 @@
+pub use caloud_core::db::HttpMode;
 use serde_yaml::{Mapping, Value};
 
 #[derive(Debug, thiserror::Error)]
@@ -209,7 +210,13 @@ pub fn validate_with(yaml: &str, policy: Policy) -> Result<ValidatedCompose, Pol
     }
 
     // Info: (20261228 - Luphia) FR-OPS-41
-    if services.values().any(|svc| svc.get("x-caloud-tpm").is_some()) {
+    if (doc.get("x-caloud-runner").is_some()
+        && (doc.get("x-caloud-tpm").is_none() || doc["x-caloud-runner"].as_str().is_none_or(str::is_empty)))
+        || HttpMode::from_doc(&doc).is_none()
+        || services
+            .values()
+            .any(|svc| svc.get("x-caloud-tpm").is_some() || svc.get("x-caloud-http").is_some() || svc.get("x-caloud-runner").is_some())
+    {
         return Err(PolicyError::Tpm);
     }
     // Info: (20261228 - Luphia) FR-OPS-42
@@ -655,6 +662,8 @@ fn tpm_contract() {
     assert!(!requires_tpm(&base).unwrap());
     assert!(validate_with(&yaml, Policy::platform(0)).is_ok());
     for invalid in [
+        format!("x-caloud-runner: x\n{base}"),
+        format!("x-caloud-runner: null\n{yaml}"),
         yaml.replace("required", "optional"),
         yaml.replace(&"a".repeat(64), "${BORG_IMAGE_SHA256:?render}"),
         yaml.replace(&"a".repeat(64), &"A".repeat(64)),

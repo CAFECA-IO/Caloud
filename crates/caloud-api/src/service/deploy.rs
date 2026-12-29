@@ -11,7 +11,7 @@ use crate::error::{ApiError, ApiResult};
 use crate::{AppState, CurrentUser};
 use caloud_analyzer::Analysis;
 use caloud_core::agent::{EnvSource, EnvSpec, PlatformVar, ServerMsg};
-use caloud_core::db::audit;
+use caloud_core::db::{audit, HttpMode};
 use caloud_core::model::{AnalysisRow, Project};
 use caloud_core::now;
 use caloud_core::subdomain::EnvKind;
@@ -29,6 +29,31 @@ pub(crate) async fn bound_tpm(s: &AppState, id: &str) -> ApiResult<bool> {
         .fetch_one(&s.db)
         .await?;
     caloud_orchestrator::policy::requires_tpm(&yaml).map_err(|e| conflict(e.to_string()))
+}
+
+// Info: (20261229 - Luphia) FR-OPS-45
+fn pinned_runner(value: &serde_yaml::Value, role: &str, existing: Option<&str>) -> ApiResult<String> {
+    if !caloud_core::model::Role::parse(role).is_some_and(|r| r.is_admin()) {
+        return Err(conflict("僅管理者專案可指定 TPM 節點。"));
+    }
+    let id = value
+        .as_str()
+        .and_then(|s| uuid::Uuid::parse_str(s).ok())
+        .ok_or_else(|| conflict("TPM 節點須為 UUID。"))?
+        .to_string();
+    if existing.is_some_and(|old| old != id) {
+        return Err(conflict("指定節點與原 TPM 節點不符。"));
+    }
+    Ok(id)
+}
+
+#[test]
+fn pin_rejects_replacement() {
+    let id = "f713fb29-eec9-4b12-8d4d-fb14051cec11";
+    let v = serde_yaml::Value::String(id.into());
+    assert!(pinned_runner(&v, "admin", Some("other")).is_err());
+    assert!(pinned_runner(&v, "member", None).is_err());
+    assert_eq!(pinned_runner(&v, "admin", Some(id)).unwrap(), id);
 }
 
 fn conflict(m: impl Into<String>) -> ApiError {
@@ -568,6 +593,22 @@ pub(crate) async fn start_target_kind(
     let need = t.need;
     let ts = now();
     let mut existing = env_of(s, &p.id, kind).await?;
+    // Info: (20261229 - Luphia) FR-OPS-45
+    let required = if tpm {
+        let mut doc: serde_yaml::Value = serde_yaml::from_str(&t.compose).map_err(|e| conflict(e.to_string()))?;
+        doc.apply_merge().map_err(|e| conflict(e.to_string()))?;
+        if let Some(value) = doc.get("x-caloud-runner") {
+            let role: String = sqlx::query_scalar("SELECT role FROM users WHERE account=?")
+                .bind(&p.owner)
+                .fetch_one(&s.db)
+                .await?;
+            Some(pinned_runner(value, &role, existing.as_ref().map(|e| e.node.as_str()))?)
+        } else {
+            None
+        }
+    } else {
+        None
+    };
     let mut moved: Option<String> = None;
     // Info: (20261219 - Luphia) ADR 0035：原節點已離線或移除時，改在其他節點重建（子網域不變）
     if let Some(e) = &existing {
@@ -660,8 +701,15 @@ pub(crate) async fn start_target_kind(
         }
         None => {
             let gpu = envs_gpu(&t.gpu, &p.id, false);
-            let envs::Placed { node, index, gpus } =
-                envs::place_near(s, need, approved.as_ref().map(|(_, node)| node.as_str()), &gpu, tpm).await?;
+            let envs::Placed { node, index, gpus } = envs::place_near(
+                s,
+                need,
+                approved.as_ref().map(|(_, node)| node.as_str()),
+                &gpu,
+                tpm,
+                required.as_deref(),
+            )
+            .await?;
             let (subdomain, hostname) = super::admin::new_env_id(s, kind).await?;
             sqlx::query(
                 "INSERT INTO environments (subdomain, hostname, kind, node, subnet_index, compose, public_service, public_port, cpu_millis, memory_bytes, \
@@ -1116,14 +1164,35 @@ pub async fn history(s: &AppState, me: &CurrentUser, id: &str) -> ApiResult<Vec<
 
 /// Info: (20261219 - Luphia) 經通道對 `target` 發一次 `GET /`；收到任何 HTTP 回應即通過
 pub async fn probe(tunnels: &caloud_proxy::TunnelRegistry, node: Option<&str>, target: &str, host: &str) -> bool {
+    probe_mode(tunnels, node, target, host, HttpMode::Default).await
+}
+
+// Info: (20261229 - Luphia) FR-OPS-44
+pub(super) async fn probe_mode(
+    tunnels: &caloud_proxy::TunnelRegistry,
+    node: Option<&str>,
+    target: &str,
+    host: &str,
+    mode: HttpMode,
+) -> bool {
+    let path = match mode {
+        HttpMode::Default => "/",
+        HttpMode::Private => "/live",
+        HttpMode::Ready => "/ready",
+    };
     let job = async {
         let mut c = tunnels.dial(node, target).await.ok()?;
-        c.write_all(format!("GET / HTTP/1.1\r\nHost: {host}\r\nUser-Agent: Caloud-Health\r\nConnection: close\r\n\r\n").as_bytes())
+        c.write_all(format!("GET {path} HTTP/1.1\r\nHost: {host}\r\nUser-Agent: Caloud-Health\r\nConnection: close\r\n\r\n").as_bytes())
             .await
             .ok()?;
         let mut buf = [0u8; 5];
         c.read_exact(&mut buf).await.ok()?;
-        Some(&buf == b"HTTP/")
+        if mode == HttpMode::Default || &buf != b"HTTP/" {
+            return Some(&buf == b"HTTP/");
+        }
+        let mut rest = [0u8; 8];
+        c.read_exact(&mut rest).await.ok()?;
+        Some(&rest == b"1.1 200 " || &rest == b"1.0 200 ")
     };
     tokio::time::timeout(Duration::from_secs(10), job)
         .await
@@ -1174,22 +1243,32 @@ pub(crate) fn spawn_health(s: AppState, env: Environment, target: String) {
                 let _ = envs::add_log(&s, None, &id, "health", &line).await;
             }
         };
-        let ok = if secs == 0 {
-            true
-        } else {
-            log(format!("等待 {} 回應 HTTP（最多 {secs} 秒）", env.public_service)).await;
-            loop {
-                if probe(&s.tunnels, Some(&env.node), &target, &env.hostname).await {
-                    break true;
+        let mode = sqlx::query_scalar::<_, String>("SELECT compose FROM environments WHERE subdomain=?")
+            .bind(&env.subdomain)
+            .fetch_one(&s.db)
+            .await
+            .ok()
+            .and_then(|yaml| HttpMode::parse(&yaml));
+        let ok = if let Some(mode) = mode {
+            if secs == 0 && mode == HttpMode::Default {
+                true
+            } else {
+                log(format!("等待 {} 回應 HTTP（最多 {secs} 秒）", env.public_service)).await;
+                loop {
+                    if probe_mode(&s.tunnels, Some(&env.node), &target, &env.hostname, mode).await {
+                        break true;
+                    }
+                    if tokio::time::Instant::now() >= deadline {
+                        break false;
+                    }
+                    tokio::time::sleep(Duration::from_secs(2)).await;
                 }
-                if tokio::time::Instant::now() >= deadline {
-                    break false;
-                }
-                tokio::time::sleep(Duration::from_secs(2)).await;
             }
+        } else {
+            false
         };
         let res = if ok {
-            log("健康檢查通過，網址已開放".into()).await;
+            log("部署健康檢查通過".into()).await;
             // Info: (20261219 - Luphia) ADR 0023：執行中的版本只在這裡更新
             sqlx::query(
                 "UPDATE environments SET status = 'running', stage = 'done', running_commit = commit_sha, deployed_at = ?1, updated_at = ?1, last_request_at = ?1 \
@@ -1228,7 +1307,7 @@ pub(crate) fn spawn_health(s: AppState, env: Environment, target: String) {
 
 #[cfg(test)]
 mod tests {
-    use super::{image_commit, platform_vars, probe};
+    use super::{image_commit, platform_vars, probe, probe_mode, HttpMode};
 
     // Info: (20261219 - Luphia) ADR 0023
     #[test]
@@ -1287,6 +1366,13 @@ mod tests {
         let t = caloud_proxy::TunnelRegistry::default();
         let a = serve(b"HTTP/1.1 500 Internal Server Error\r\n\r\n").await;
         assert!(probe(&t, None, &a, "abc.caloud.tw").await);
+        // Info: (20261229 - Luphia) FR-OPS-44
+        let unavailable = serve(b"HTTP/1.1 503 Unavailable\r\n\r\n").await;
+        let ready = serve(b"HTTP/1.0 200 OK\r\n\r\n").await;
+        for mode in [HttpMode::Private, HttpMode::Ready] {
+            assert!(!probe_mode(&t, None, &unavailable, "abc.caloud.tw", mode).await);
+            assert!(probe_mode(&t, None, &ready, "abc.caloud.tw", mode).await);
+        }
         let b = serve(b"SSH-2.0-OpenSSH\r\n").await;
         assert!(!probe(&t, None, &b, "abc.caloud.tw").await);
         assert!(!probe(&t, None, "127.0.0.1:1", "abc.caloud.tw").await);

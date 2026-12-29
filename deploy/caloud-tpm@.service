@@ -3,7 +3,8 @@ Description=Caloud TPM seal broker for %i
 After=dev-tpmrm0.device
 Before=docker.service
 [Service]
-Type=exec
+Type=notify
+TimeoutStartSec=30
 ExecStart=/usr/local/lib/caloud/tpm-broker.py %i
 Restart=on-failure
 RestartSec=5

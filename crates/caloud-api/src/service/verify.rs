@@ -309,7 +309,7 @@ pub(crate) async fn start(
         None
     };
     let envs::Placed { node, index, gpus } =
-        envs::place_near(s, need, preferred.as_deref(), &deploy::envs_gpu(&t.gpu, &p.id, true), false).await?;
+        envs::place_near(s, need, preferred.as_deref(), &deploy::envs_gpu(&t.gpu, &p.id, true), false, None).await?;
     let cache = if pr.is_none() && trigger != "pr" {
         let previous: Option<String> = sqlx::query_scalar(
             "SELECT id FROM verifications WHERE project=? AND node=? AND settings=?
@@ -930,6 +930,11 @@ pub fn spawn_sweeper(s: AppState) {
     });
 }
 
+// Info: (20261229 - Luphia) FR-OPS-43 專案刪除可能連帶移除驗證紀錄。
+const ORPHANS: &str = "SELECT subdomain, node FROM environments e
+    WHERE kind = 'verify' AND project IS NULL AND updated_at < ?
+    AND NOT EXISTS (SELECT 1 FROM verifications v WHERE v.env = e.subdomain)";
+
 /// Info: (20261219 - Luphia) 逾時或節點離線 → error；到期的保留環境 → destroy；每個專案保留最近 50 次
 pub async fn sweep(s: &AppState) -> ApiResult<()> {
     let t = now();
@@ -948,6 +953,15 @@ pub async fn sweep(s: &AppState) -> ApiResult<()> {
             }
             if let Some(node) = v.node.as_deref().filter(|n| s.agents.is_connected(n)) {
                 s.agents.send(node, ServerMsg::CancelVerify { id: v.id.clone() });
+            }
+        }
+    }
+    let orphans: Vec<(String, String)> = sqlx::query_as(ORPHANS).bind(t - KEEP_SECS).fetch_all(&s.db).await?;
+    for (sub, node) in orphans {
+        if s.agents.is_connected(&node) {
+            let env = envs::get(s, &sub).await?;
+            if env.kind == "verify" && env.project.is_none() && env.node == node {
+                envs::request_destroy(s, &env).await?;
             }
         }
     }
@@ -988,6 +1002,28 @@ pub async fn sweep(s: &AppState) -> ApiResult<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Info: (20261229 - Luphia) FR-OPS-43
+    #[tokio::test]
+    async fn only_stale_unreferenced_verifications_are_reclaimed() {
+        let db = sqlx::sqlite::SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        sqlx::raw_sql(
+            "CREATE TABLE environments(subdomain, node, kind, project, updated_at);
+            CREATE TABLE verifications(env);
+            INSERT INTO verifications VALUES ('kept'),(NULL);
+            INSERT INTO environments VALUES ('old','a','verify',NULL,1),('new','b','verify',NULL,2),
+            ('kept','a','verify',NULL,1),('prod','a','production',NULL,1),('linked','a','verify','p',1);",
+        )
+        .execute(&db)
+        .await
+        .unwrap();
+        let rows: Vec<(String, String)> = sqlx::query_as(ORPHANS).bind(2).fetch_all(&db).await.unwrap();
+        assert_eq!(rows, vec![("old".into(), "a".into())]);
+    }
 
     // Info: (20261219 - Luphia) FR-RPT-05：不同驗證交錯寫入，最後一筆啟動錯誤仍可讀取。
     #[tokio::test]

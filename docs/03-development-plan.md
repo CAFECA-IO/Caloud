@@ -272,6 +272,9 @@
 | M9-31 | [TPM 受控封存與排程](adr/0062-tpm.md) | FR-OPS-41 | ✅ |
 | M9-32 | TPM 發布預檢與隔離環境清理 | FR-OPS-42 | ✅ |
 | M9-33 | Runner 註冊連線就緒與回滾批次一致性 | FR-OPS-06、FR-OPS-28 | ✅ |
+| M9-34 | TPM 代理就緒通知與孤立驗證環境回收 | FR-OPS-43 | ✅ |
+| M9-35 | TPM 路由隔離與部署探測 | FR-OPS-44 | ✅ |
+| M9-36 | TPM 指定節點與拒絕改派 | FR-OPS-45 | ✅ |
 
 ## 3. 完成定義（Definition of Done）
 

@@ -43,6 +43,14 @@ def check():
         raise ValueError()
 
 
+# Info: (20261229 - Luphia) FR-OPS-43. Support filesystem and abstract systemd sockets.
+def notify_ready():
+    address = os.environ.get("NOTIFY_SOCKET")
+    if address:
+        with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as client:
+            client.sendto(b"READY=1", "\0" + address[1:] if address.startswith("@") else address)
+
+
 def serve(env):
     if not re.fullmatch("[a-z0-9]{6,32}", env):
         raise ValueError()
@@ -66,6 +74,7 @@ def serve(env):
         os.chown(path, 65532, 65532)
         path.chmod(0o600)
         server.listen(4)
+        notify_ready()
         while True:
             conn, _ = server.accept()
             with conn:

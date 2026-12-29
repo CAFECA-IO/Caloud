@@ -6,6 +6,46 @@ use std::str::FromStr;
 
 pub type Db = SqlitePool;
 
+// Info: (20261229 - Luphia) FR-OPS-44
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HttpMode {
+    Default,
+    Private,
+    Ready,
+}
+
+impl HttpMode {
+    pub fn parse(yaml: &str) -> Option<Self> {
+        let mut doc: serde_yaml::Value = serde_yaml::from_str(yaml).ok()?;
+        doc.apply_merge().ok()?;
+        Self::from_doc(&doc)
+    }
+
+    pub fn from_doc(doc: &serde_yaml::Value) -> Option<Self> {
+        match doc.get("x-caloud-http") {
+            None => Some(Self::Default),
+            Some(_) if doc.get("x-caloud-tpm")?.as_str()? != "required" => None,
+            Some(v) => match v.as_str()? {
+                "private" => Some(Self::Private),
+                "ready" => Some(Self::Ready),
+                _ => None,
+            },
+        }
+    }
+
+    fn published(yaml: &str) -> bool {
+        matches!(Self::parse(yaml), Some(Self::Default | Self::Ready))
+    }
+}
+
+#[test]
+fn tpm_route_visibility() {
+    assert!(!HttpMode::published("x-caloud-tpm: required\nx-caloud-http: private"));
+    assert!(!HttpMode::published("x-caloud-http: ready"));
+    assert!(HttpMode::published("x-caloud-tpm: required\nx-caloud-http: ready"));
+    assert!(HttpMode::published("services: {}"));
+}
+
 pub async fn connect(data_dir: &Path) -> anyhow::Result<Db> {
     tokio::fs::create_dir_all(data_dir).await?;
     let url = format!("sqlite://{}", data_dir.join("caloud.db").display());
@@ -99,6 +139,7 @@ async fn load_user_routes(db: &Db) -> anyhow::Result<Vec<Route>> {
         tls_mode: String,
         tls_port: Option<i64>,
         public_service: String,
+        compose: String,
         public_ip: Option<String>,
         public_port: i64,
         services: String,
@@ -109,7 +150,7 @@ async fn load_user_routes(db: &Db) -> anyhow::Result<Vec<Route>> {
         moving_progress: Option<String>,
     }
     let rows: Vec<Row> = sqlx::query_as(
-        "SELECT d.hostname, d.service, d.port, d.tls_mode, d.tls_port, e.public_service, e.public_ip, e.public_port, e.services, e.node, \
+        "SELECT d.hostname, d.service, d.port, d.tls_mode, d.tls_port, e.public_service, e.compose, e.public_ip, e.public_port, e.services, e.node, \
                 CASE WHEN p.commit_header = 1 THEN e.running_commit END AS \"commit\", e.status, \
                 (e.moving = 1 AND e.status = 'deploying') AS moving, e.moving_progress \
          FROM domains d \
@@ -126,6 +167,7 @@ async fn load_user_routes(db: &Db) -> anyhow::Result<Vec<Route>> {
     .await?;
     Ok(rows
         .into_iter()
+        .filter(|r| HttpMode::published(&r.compose))
         .filter_map(|r| {
             // Info: (20261219 - Luphia) ADR 0039：搬移中還沒有服務 IP，只保留路由讓 Edge 回 503
             let ip = match r.service.as_deref() {
@@ -175,6 +217,7 @@ async fn load_env_routes(db: &Db) -> anyhow::Result<Vec<Route>> {
     #[derive(sqlx::FromRow)]
     struct Row {
         hostname: String,
+        compose: String,
         public_ip: Option<String>,
         public_port: i64,
         node: String,
@@ -184,7 +227,7 @@ async fn load_env_routes(db: &Db) -> anyhow::Result<Vec<Route>> {
         moving_progress: Option<String>,
     }
     let rows: Vec<Row> = sqlx::query_as(
-        "SELECT e.hostname, e.public_ip, e.public_port, e.node, CASE WHEN p.commit_header = 1 THEN e.running_commit END AS \"commit\", e.status, \
+        "SELECT e.hostname, e.compose, e.public_ip, e.public_port, e.node, CASE WHEN p.commit_header = 1 THEN e.running_commit END AS \"commit\", e.status, \
                 (e.moving = 1 AND e.status = 'deploying') AS moving, e.moving_progress \
          FROM environments e LEFT JOIN projects p ON p.id = e.project \
          WHERE (e.status IN ('running', 'paused', 'resuming', 'sleeping', 'waking') AND e.public_ip IS NOT NULL) \
@@ -194,6 +237,7 @@ async fn load_env_routes(db: &Db) -> anyhow::Result<Vec<Route>> {
     .await?;
     Ok(rows
         .into_iter()
+        .filter(|r| HttpMode::published(&r.compose))
         .map(|r| Route {
             hostname: r.hostname,
             upstream: format!("http://{}:{}", r.public_ip.unwrap_or_default(), r.public_port),

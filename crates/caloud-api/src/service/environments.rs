@@ -205,10 +205,17 @@ pub(crate) async fn place(s: &AppState, need: Resources, only: Option<&str>, bui
 }
 
 /// Info: (20261220 - Luphia) FR-CI-09 節點親和性不放寬容量、隔離或 GPU 條件。
-pub(crate) async fn place_near(s: &AppState, need: Resources, preferred: Option<&str>, gpu: &GpuReq<'_>, tpm: bool) -> ApiResult<Placed> {
+pub(crate) async fn place_near(
+    s: &AppState,
+    need: Resources,
+    preferred: Option<&str>,
+    gpu: &GpuReq<'_>,
+    tpm: bool,
+    required: Option<&str>,
+) -> ApiResult<Placed> {
     // Info: (20261228 - Luphia) FR-OPS-41
     if tpm {
-        let mut nodes = candidates(s, None, true, false, None).await?;
+        let mut nodes = candidates(s, required, true, false, None).await?;
         nodes.sort_by_key(|(c, _)| Some(c.id.as_str()) != preferred);
         for (c, n) in nodes {
             if n.specs.capabilities.iter().any(|v| v == caloud_core::agent::CAP_TPM) {

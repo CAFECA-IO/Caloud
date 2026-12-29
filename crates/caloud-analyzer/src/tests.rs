@@ -1204,3 +1204,14 @@ fn cargo_lock_decides_verification_once() {
     assert_eq!(locked.analyze("").verify.test.unwrap().command, "cargo test --locked");
     assert_eq!(unlocked.analyze("").verify.test.unwrap().command, "cargo test");
 }
+
+// Info: (20261229 - Luphia) FR-OPS-44
+#[test]
+fn private_probe_has_no_website() {
+    let yaml = format!(
+        "x-caloud-tpm: required\nx-caloud-http: private\nservices:\n  node:\n    image: borg@sha256:{}\n    expose: ['8080']\n",
+        "a".repeat(64)
+    );
+    let a = Repo::new("private-probe", &[(".caloud/compose.yml", &yaml)]).analyze("");
+    assert!(a.findings.iter().any(|f| f.message.contains("不公開網站")));
+}
