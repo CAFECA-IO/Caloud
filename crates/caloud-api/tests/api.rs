@@ -3643,6 +3643,60 @@ async fn wait_verification(env: &Env, cookie: &str, vid: &str) -> Value {
     panic!("verification {vid} never finished");
 }
 
+// Info: (20261229 - Luphia) M9-42：Node 專案沒有 start、進入點也不存在 → 解析阻擋項；不能直接確認產生的 compose
+#[tokio::test]
+async fn analysis_blocks_missing_node_entrypoint() {
+    let env = Env::new().await;
+    let (_admin, member) = admin_and_member(&env).await;
+    set_repo(
+        &env,
+        &[
+            ("package.json", "{\n  \"scripts\": { \"test\": \"node --test\" }\n}\n"),
+            ("src/app.js", "x"),
+        ],
+    );
+    let (_, p) = env
+        .call(
+            "POST",
+            "/api/projects",
+            &member,
+            Some(json!({ "repo_url": "https://github.com/CAFECA-IO/SwarmStorage" })),
+        )
+        .await;
+    let id = p["id"].as_str().unwrap().to_string();
+    let v = wait_project(&env, &member, &id).await;
+    let errors = v["analysis"]["result"]["errors"].to_string();
+    assert!(errors.contains("index.js"), "{v}");
+    let url = format!("/api/projects/{id}/analysis");
+    let ack: Vec<usize> = v["analysis"]["result"]["findings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .enumerate()
+        .filter(|(_, f)| f["confidence"] == "low")
+        .map(|(i, _)| i)
+        .collect();
+    let (st, e) = env
+        .call("PUT", &url, &member, Some(json!({ "public_service": "web", "acknowledged": ack })))
+        .await;
+    assert_eq!(st, StatusCode::BAD_REQUEST, "{e}");
+    assert!(e["error"].as_str().unwrap().contains("阻擋項"), "{e}");
+    // 編輯 compose（例如改啟動指令）後可以確認
+    let compose = v["analysis"]["result"]["compose"]
+        .as_str()
+        .unwrap()
+        .replace("index.js", "src/app.js");
+    let (st, e) = env
+        .call(
+            "PUT",
+            &url,
+            &member,
+            Some(json!({ "public_service": "web", "compose": compose, "acknowledged": ack })),
+        )
+        .await;
+    assert_eq!(st, StatusCode::OK, "{e}");
+}
+
 // Info: (20261219 - Luphia) FR-CI-01～04、FR-RPT-01～03、FR-ENV-12（ADR 0020）：驗證、報告、與前次比較、取消、部署關卡、稽核來源
 #[tokio::test]
 #[allow(clippy::async_yields_async)]

@@ -227,6 +227,7 @@ fn has_build(doc: &Value) -> bool {
 /// Info: (20261219 - Luphia) 加入範本產生的 App 服務與其依賴的資料庫；回傳平臺提供的變數名稱
 fn add_app(cx: &mut Ctx, doc: &mut Value, det: Detected, context: &str) -> Vec<String> {
     cx.findings.extend(det.findings.iter().cloned());
+    cx.errors.extend(det.errors.iter().cloned());
     let Some(services) = doc.get_mut("services").and_then(Value::as_mapping_mut) else {
         return vec![];
     };

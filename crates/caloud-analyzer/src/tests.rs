@@ -1187,6 +1187,24 @@ fn static_site_rules() {
         assert_ne!(Repo::new(name, &files).analyze("").source, Source::Static, "{name}");
     }
 
+    // M9-42：沒有 start、進入點也不存在 → 解析錯誤（不等部署後重啟）
+    let no_entry = Repo::new(
+        "node-no-entry",
+        &[("package.json", r#"{"scripts":{"test":"node --test"}}"#), ("src/app.js", "x")],
+    );
+    let a = no_entry.analyze("");
+    assert!(a.errors.iter().any(|e| e.contains("`index.js` 也不存在")), "{:?}", a.errors);
+    assert!(a.needs_confirmation);
+    let main_missing = Repo::new("node-main-missing", &[("package.json", r#"{"main":"./srv.js"}"#)]);
+    assert!(main_missing.analyze("").errors.iter().any(|e| e.contains("`./srv.js`")));
+    let with_entry = Repo::new("node-entry", &[("package.json", r#"{"main":"./srv.js"}"#), ("srv.js", "x")]);
+    assert!(with_entry.analyze("").errors.is_empty());
+    let built = Repo::new(
+        "node-built-entry",
+        &[("package.json", r#"{"main":"dist/index.js","scripts":{"build":"tsc"}}"#)],
+    );
+    assert!(built.analyze("").errors.is_empty(), "建置後才產生的進入點不算錯");
+
     // 找不到：建議含 index.html 的子目錄
     let other = Repo::new("static-elsewhere", &[("web/index.html", "i")]);
     let a = other.analyze("");

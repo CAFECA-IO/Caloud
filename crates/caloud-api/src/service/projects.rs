@@ -646,6 +646,10 @@ pub async fn confirm(s: &AppState, me: &CurrentUser, id: &str, input: ConfirmInp
             return Err(bad("compose 過長（上限 256 KB）。"));
         }
     }
+    // Info: (20261229 - Luphia) M9-42：有阻擋項時不能直接確認產生的 compose（例：找不到進入點），要修正儲存庫或編輯 compose
+    if edited.is_none() && !analysis.errors.is_empty() {
+        return Err(bad("解析有阻擋項，請先修正儲存庫後重新解析，或編輯 compose 解決後再確認。"));
+    }
     let yaml = edited
         .clone()
         .or_else(|| analysis.compose.clone())

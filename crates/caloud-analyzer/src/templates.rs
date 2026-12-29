@@ -16,6 +16,8 @@ pub(crate) struct Detected {
     pub persist: Vec<Persist>,
     /// Info: (20261219 - Luphia) 以 build args 傳入的建置時變數（FR-AN-09）
     pub build_args: Vec<String>,
+    /// Info: (20261229 - Luphia) 範本確定無法啟動的原因（例：找不到進入點），列為解析錯誤（M9-42）
+    pub errors: Vec<String>,
 }
 
 struct Out<'a, 'b> {
@@ -25,6 +27,7 @@ struct Out<'a, 'b> {
     /// Info: (20261219 - Luphia) Prisma SQLite 的連線變數（範本改指向 volume）
     sqlite_env: Option<(String, Evidence)>,
     build_args: Vec<String>,
+    errors: Vec<String>,
 }
 
 impl Out<'_, '_> {
@@ -96,6 +99,7 @@ impl Out<'_, '_> {
             findings,
             persist,
             build_args: self.build_args,
+            errors: self.errors,
         }
     }
 }
@@ -117,6 +121,7 @@ pub(crate) fn detect(cx: &Ctx) -> Option<Detected> {
         databases: vec![],
         sqlite_env: None,
         build_args: vec![],
+        errors: vec![],
     };
     if let Some(t) = cx.fs.read("package.json") {
         if let Some(why) = node_only_tooling(cx, &t) {
@@ -489,6 +494,12 @@ fn node(o: &mut Out, text: &str) -> Option<Tpl> {
         _ => {
             let main = pkg.get("main").and_then(|v| v.as_str()).unwrap_or("index.js");
             let ev = o.cx.ev("package.json", None);
+            // Info: (20261229 - Luphia) M9-42：進入點不存在就一定啟動失敗，解析時就攔下，不等部署後重啟
+            if !fs.is_file(main.trim_start_matches("./")) && build.is_none() {
+                o.errors.push(format!(
+                    "package.json 沒有 start 指令，預設的進入點 `{main}` 也不存在，服務無法啟動。請在 package.json 加上 start 指令（例如 \"start\": \"node server.js\"），或設定 main；若是純靜態網站，把網頁放到 public/ 等資料夾（且不需要伺服器套件），或把專案根目錄設為網站資料夾。"
+                ));
+            }
             o.note(
                 "start",
                 Confidence::Low,

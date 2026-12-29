@@ -2399,7 +2399,7 @@ function drawSettings(id, box) {
   const refreshConfirm = () => {
     const btn = $("#pj-confirm"); if (!btn) return;
     const missing = lows.length - ackSet().length;
-    const noCompose = !compose && !r.compose;
+    const noCompose = !compose && (!r.compose || r.errors?.length > 0);
     const noPublic = !$("[name='pj-public']:checked");
     const unchanged = isConfirmedLatest && initial() === start;
     btn.disabled = missing > 0 || noCompose || noPublic || analyzing || unchanged;
