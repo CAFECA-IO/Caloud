@@ -17,6 +17,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 #[derive(sqlx::FromRow)]
 struct Target {
     project: String,
+    compose: String,
     subdomain: String,
     node: String,
     hostname: String,
@@ -41,7 +42,7 @@ pub fn spawn(s: AppState) {
 pub async fn sample(s: &AppState) -> ApiResult<()> {
     let mut traffic = s.routes.take_traffic();
     let targets: Vec<Target> = sqlx::query_as(
-        "SELECT project,subdomain,node,hostname,public_ip,public_port,running_commit,services,gpus FROM environments
+        "SELECT project,compose,subdomain,node,hostname,public_ip,public_port,running_commit,services,gpus FROM environments
  WHERE kind='production' AND project IS NOT NULL AND status='running' AND public_ip IS NOT NULL",
     )
     .fetch_all(&s.db)
@@ -75,6 +76,12 @@ async fn stats(s: &AppState, t: &Target) -> anyhow::Result<Value> {
 }
 // Info: (20261220 - Luphia) FR-OPS-39 沿用 Edge 所使用的通道，只讀 HTTP 狀態碼。
 async fn probe(s: &AppState, t: &Target, addr: &str) -> bool {
+    // Info: (20261229 - Luphia) FR-OPS-44
+    match caloud_core::db::HttpMode::parse(&t.compose) {
+        None => return false,
+        Some(caloud_core::db::HttpMode::Default) => {}
+        Some(mode) => return super::deploy::probe_mode(&s.tunnels, Some(&t.node), addr, &t.hostname, mode).await,
+    }
     let job = async {
         let mut io = s.tunnels.dial(Some(&t.node), addr).await.ok()?;
         io.write_all(

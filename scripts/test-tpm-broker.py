@@ -24,6 +24,13 @@ class BrokerTest(unittest.TestCase):
             self.assertEqual(broker.exchange(wire, "a", b"a" * 32), b"\x01")
             crypt.assert_called_once_with("decrypt", "a", b"opaque")
 
+    # Info: (20261229 - Luphia) FR-OPS-43.
+    def test_ready_notification(self):
+        for address, target in [("@test", "\0test"), ("/run/test", "/run/test")]:
+            with patch.dict(broker.os.environ, NOTIFY_SOCKET=address), patch.object(broker.socket, "socket") as sock:
+                broker.notify_ready()
+                sock.return_value.__enter__.return_value.sendto.assert_called_once_with(b"READY=1", target)
+
     def test_invalid_frames(self):
         with patch.object(broker, "crypt") as crypt:
             for frame in [b"", b"x 01\n", b"S \n", b"S 0\n", b"U aa\n", b"U 00\nX", b"S 01", b"S " + b"ff"*129 + b"\n"]:

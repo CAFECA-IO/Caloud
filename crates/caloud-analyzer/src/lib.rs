@@ -242,6 +242,7 @@ pub fn analyze(repo: &Path, opts: &Options) -> Analysis {
     let depth = compose_dir.split('/').filter(|s| !s.is_empty()).count();
     let mut services = Vec::new();
     let mut compose_out = None;
+    let mut endpoint = "對外服務";
     if let Some(doc) = &doc {
         match serde_yaml::to_string(doc)
             .map_err(|e| e.to_string())
@@ -274,6 +275,13 @@ pub fn analyze(repo: &Path, opts: &Options) -> Analysis {
                     );
                 }
                 services = describe_services(&cx, &p.compose.doc, &p.removed_ports, &compose_dir);
+                // Info: (20261229 - Luphia) FR-OPS-44
+                use caloud_orchestrator::policy::HttpMode;
+                endpoint = match HttpMode::from_doc(&p.compose.doc) {
+                    Some(HttpMode::Private) => "內部健康檢查 /live，不公開網站",
+                    Some(HttpMode::Ready) => "對外服務，須先通過 /ready",
+                    _ => endpoint,
+                };
                 compose_out = Some(p.yaml);
             }
             Err(e) => {
@@ -283,7 +291,7 @@ pub fn analyze(repo: &Path, opts: &Options) -> Analysis {
         }
     }
 
-    choose_public(&mut cx, &mut services);
+    choose_public(&mut cx, &mut services, endpoint);
     let mut env = deps::scan_env(&mut cx, &app_env);
     // Info: (20261219 - Luphia) ADR 0024 補充：Dockerfile 最終階段的 ENV 已提供值
     if let Some(svcs) = doc.as_ref().and_then(|d| d.get("services")).and_then(Value::as_mapping) {
@@ -693,7 +701,7 @@ pub(crate) fn normalize_join(parts: &[&str]) -> Option<String> {
 }
 
 /// Info: (20261219 - Luphia) 選對外服務（設計稿 §6「對外服務」）
-fn choose_public(cx: &mut Ctx, services: &mut [ServiceInfo]) {
+fn choose_public(cx: &mut Ctx, services: &mut [ServiceInfo], endpoint: &str) {
     const NAMES: &[&str] = &["web", "frontend", "app", "www", "site", "server", "api"];
     let apps: Vec<usize> = (0..services.len())
         .filter(|&i| services[i].role == Role::App && services[i].port.is_some())
@@ -721,7 +729,7 @@ fn choose_public(cx: &mut Ctx, services: &mut [ServiceInfo]) {
             cx.note(
                 "public_service",
                 conf,
-                format!("對外服務：`{}`（port {}）。", s.name, s.port.unwrap_or_default()),
+                format!("{endpoint}：`{}`（port {}）。", s.name, s.port.unwrap_or_default()),
                 vec![],
             );
         }
