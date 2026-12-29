@@ -12,6 +12,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: scripts/check-docs.sh
+      - run: python3 -B scripts/test-select-gateway.py
 
   rust:
     name: Rust

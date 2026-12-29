@@ -175,8 +175,13 @@ pub async fn create(s: &AppState, me: &CurrentUser, input: IpInput) -> ApiResult
         if !ip.is_ipv4() {
             return Err(bad("Runner 直連的 IP 只支援 IPv4。"));
         }
-        if bind.is_some() {
-            return Err(bad("Runner 直連的 IP 不使用實際綁定位址。"));
+        // Info: (20261229 - Luphia) FR-OPS-46 外部 EIP 與既有 ENI 私址分開保存。
+        if let Some(b) = &bind {
+            if !matches!(ip, IpAddr::V4(v) if !v.is_private() && !v.is_link_local() && !v.is_broadcast())
+                || !b.parse::<std::net::Ipv4Addr>().is_ok_and(|v| v.is_private())
+            {
+                return Err(bad("AWS EIP 需要外部 IPv4 與 ENI 的私有 IPv4。"));
+            }
         }
         if usage != "dedicated" {
             return Err(bad("Runner 直連的 IP 只能是專屬 IP。"));
@@ -296,15 +301,17 @@ pub async fn assign(s: &AppState, me: &CurrentUser, address: &str, input: Option
     let same = input.as_ref().is_some_and(|a| {
         cur.target_kind.as_deref() == Some(a.kind.as_str()) && cur.target.as_deref() == Some(a.target.trim().to_ascii_lowercase().as_str())
     });
-    if !same {
+    // Info: (20261229 - Luphia) FR-OPS-46 拒絕無效改派時，保留原本的轉發與 DNS。
+    let clear_previous = || async {
         remove_dns(s, me, &cur).await?;
-        // Info: (20261219 - Luphia) 轉發表指的是原對象的 service，對新對象沒有意義（ADR 0041）
         sqlx::query("DELETE FROM ip_forwards WHERE address = ?")
             .bind(&cur.address)
             .execute(&s.db)
             .await?;
-    }
+        Ok::<(), ApiError>(())
+    };
     let Some(a) = input else {
+        clear_previous().await?;
         sqlx::query("DELETE FROM ip_assignments WHERE address = ?")
             .bind(&cur.address)
             .execute(&s.db)
@@ -333,6 +340,9 @@ pub async fn assign(s: &AppState, me: &CurrentUser, address: &str, input: Option
     let target = a.target.trim().to_ascii_lowercase();
     if cur.direct() {
         // Info: (20261219 - Luphia) FR-OPS-19：直連 IP 只給 production 環境，而且環境要在這個群組的節點上
+        if cur.bind_address.is_some() && a.egress {
+            return Err(bad("AWS EIP 的出站由 AWS 處理。"));
+        }
         if a.kind != "environment" {
             return Err(bad("Runner 直連的 IP 只能分配給專案的 production 環境。"));
         }
@@ -371,6 +381,9 @@ pub async fn assign(s: &AppState, me: &CurrentUser, address: &str, input: Option
             "environment" => "找不到這個 production 環境。",
             _ => "找不到這個網域，請先在平臺上新增。",
         }));
+    }
+    if !same {
+        clear_previous().await?;
     }
     sqlx::query(
         "INSERT INTO ip_assignments (address, target_kind, target, egress, assigned_by, assigned_at) VALUES (?, ?, ?, ?, ?, ?) \
@@ -664,6 +677,9 @@ pub async fn set_forward(s: &AppState, me: &CurrentUser, address: &str, port: u3
     let target_port = check_port(input.target_port, "服務的 port ")?;
     let protocol = check_protocol(input.protocol.as_deref())?;
     if cur.direct() {
+        if cur.bind_address.is_some() && (protocol != "udp" || port != 4720 || target_port != 4720) {
+            return Err(bad("AWS EIP 僅允許 UDP 4720 轉至服務的 UDP 4720。"));
+        }
         if port == 25 {
             return Err(bad("不可轉發 25 port。"));
         }
@@ -771,6 +787,7 @@ async fn node_ips(s: &AppState, node: &str) -> ApiResult<Vec<caloud_core::agent:
     #[derive(sqlx::FromRow)]
     struct Row {
         address: String,
+        bind_address: Option<String>,
         env: String,
         egress: bool,
         subnet_index: i64,
@@ -778,7 +795,7 @@ async fn node_ips(s: &AppState, node: &str) -> ApiResult<Vec<caloud_core::agent:
         status: String,
     }
     let rows: Vec<Row> = sqlx::query_as(
-        "SELECT i.address, e.subdomain AS env, a.egress, e.subnet_index, e.services, e.status \
+        "SELECT i.address, i.bind_address, e.subdomain AS env, a.egress, e.subnet_index, e.services, e.status \
          FROM ip_addresses i JOIN ip_assignments a ON a.address = i.address AND a.target_kind = 'environment' \
          JOIN environments e ON e.subdomain = a.target JOIN nodes n ON n.id = e.node \
          WHERE i.location != 'edge' AND n.segment = i.location AND e.node = ? ORDER BY i.address",
@@ -814,6 +831,7 @@ async fn node_ips(s: &AppState, node: &str) -> ApiResult<Vec<caloud_core::agent:
             .map(|n| n.subnet());
         out.push(NodeIp {
             address: r.address,
+            bind_address: r.bind_address,
             env_id: r.env,
             egress_subnet: subnet.filter(|_| r.egress),
             ports,
@@ -836,13 +854,15 @@ pub(crate) async fn push_node(s: &AppState, node: &str) -> ApiResult<()> {
         .fetch_optional(&s.db)
         .await?
         .unwrap_or(300);
-    s.agents.send(
-        node,
-        caloud_core::agent::ServerMsg::Ips {
-            release_after_secs: threshold.max(60) as u64,
-            ips: node_ips(s, node).await?,
-        },
-    );
+    use caloud_core::agent::ServerMsg;
+    let ips = node_ips(s, node).await?;
+    let release_after_secs = threshold.max(60) as u64;
+    let message = if ips.iter().any(|ip| ip.bind_address.is_some()) {
+        ServerMsg::MappedIps { release_after_secs, ips }
+    } else {
+        ServerMsg::Ips { release_after_secs, ips }
+    };
+    s.agents.send(node, message);
     Ok(())
 }
 

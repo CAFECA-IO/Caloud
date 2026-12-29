@@ -634,11 +634,11 @@ Caloud 是 `/mcp` 的 OAuth 2.1 授權伺服器（FR-MCP-14）。`<origin>` 為 
 
 **Runner 直連的 IP**（FR-OPS-19，[ADR 0042](adr/0042-runner-direct-ip.md)）
 
-- **POST /api/admin/ips** 可帶 `"location"`：`"edge"`（預設）或一個已有節點的網段群組名稱。直連 IP 只支援 IPv4、不可帶 `bind_address`；沒有節點屬於這個群組回 `400`。
+- **POST /api/admin/ips** 可帶 `"location"`：`"edge"`（預設）或一個已有節點的網段群組名稱。直連 IP 只支援 IPv4。FR-OPS-46 選填 `bind_address` 為 Runner 既有 RFC1918 私址，此時 address 為外部 EIP，群組內私址不可重複，禁止 egress，僅接受 UDP 4720 → 4720，由 AWS 安全群組限制來源；沒有節點屬於這個群組回 `400`。
 - **PUT …/assignment** 對直連 IP 只接受 `kind: "environment"`，可帶 `"egress": true`（環境的出站流量也用這個 IP）。環境目前所在的節點不在這個群組回 `409`。直連 IP 不會改變任何 DNS 記錄，HTTP／HTTPS 仍經 Edge。
 - `IpAddress` 另有 `egress`、`error`（節點回報的錯誤，例如「這個位址是主機自己的位址」）、`node_name`（IP 目前掛在哪個節點；Edge 的 IP 為 null）。直連 IP 的 `status` 由節點回報：分配後節點綁定成功為 `ready`，失敗為 `unreachable`，未分配為 `pending`。
 - **POST …/check** 對直連 IP 不做連線檢查，只把清單重新送給節點並回傳目前狀態。
-- 轉發表（見下）對直連 IP 可用 `protocol: "udp"`；不可轉發的 port 只有 25；不接受 `proxy_protocol`；`listening` 一律為 null（以 IP 的 `status` 為準）。
+- 轉發表（見下）對直連 IP 可用 `protocol: "udp"`；一般直連禁止 25，AWS EIP 僅允許 UDP 4720 → 4720；不接受 `proxy_protocol`；`listening` 一律為 null（以 IP 的 `status` 為準）。
 
 **port 轉發**（FR-OPS-18、FR-OPS-19，[ADR 0041](adr/0041-ip-port-forwards.md)）
 
@@ -1122,6 +1122,7 @@ FR-OPS-39 · ADR 0056。下列唯讀操作沿用 projects::owned。專案列表�
 | `subnet_assigned` | `env_id`、`previous`、`index`（可為 null） | 原子改配成功才回新索引，拒絕或耗盡回 null（FR-CI-08） |
 | `ack` | `node_id`、`node_token`（只在以加入權杖註冊時出現）、`status`、`heartbeat_secs`、`envs`?（這個節點應該有的環境 ID） | 註冊成功。帶 `envs` 時，agent 先停止清單以外的環境（進行中的驗證除外；保留 volume 並記下時間），再開始心跳與接收工作（FR-OPS-21） |
 | `ips` | `release_after_secs`、`ips`：`[{ address, env_id, egress_subnet?, ports: [{ protocol, port, target_ip, target_port }] }]` | 這個節點應該有的直連 IP 完整清單（FR-OPS-19，ADR 0042）。agent 把對外介面的位址與 `CALOUD-IP-*` 規則調整成與清單一致並回報 `ip_status`；與控制面失聯超過 `release_after_secs` 時自行移除。在註冊後、分配或轉發表變更後、路由重新載入時送出；只送給有網段群組的節點 |
+| `mapped_ips` | 同 ips，項目可帶 bind_address | FR-OPS-46 含 EIP 時整批使用此訊息，舊版無法誤加公網位址。回報仍用公網位址。 |
 | `status` | `status` | 維運者排空或恢復節點時通知 |
 | `deploy` | `env`（`id`、`kind`、`compose`、`subnet_index`、`public_service`、`source`?、`vars`?、`build`?、`release`?、`platform_vars`?） | 部署或重新部署環境（FR-OPS-13）；agent 以平臺政策再檢查 compose。`source`（ADR 0018）：`repo_url`、`commit`、`git_ref`?、`compose_dir`、`auth_header`?；有 source 時 compose 可含 `build`（只限儲存庫內路徑與 `dockerfile_inline`），agent 先取得原始碼、在 gVisor BuildKit 建置後改寫為 image。`vars`（ADR 0019）：`[{name, value, user}]`，`docker compose up` 時放進行程環境變數；`user: true` 的名稱列入建置服務的 `environment`；build args 的 `${NAME}` 以此內插；log 與錯誤中的值遮蔽為 `***`。`build`（ADR 0021）：`{cpus, memory_mb}` 建置與沙箱資源；`release`：`[{service, command?}]` 發布前任務，以新設定 `docker compose run` 成功後才 `up`，失敗時回報 `stage: release` 並保留舊版。`platform_vars`（ADR 0023）：`[{name, value}]` 平臺提供的非秘密變數（`CALOUD_COMMIT` 等；`CALOUD_HOST`、`CALOUD_ORIGIN` 為主要網址，ADR 0045），對建置的服務同時作為執行期環境變數與 build arg，不遮蔽。`gpus`（ADR 0047）：`[{service, index, memory_mb}]` GPU 服務分到的卡；agent 為該服務掛 CDI 裝置 `caloud.dev/gpu=<index>` 並注入 `CALOUD_GPU_MEMORY_MB`，沒有列出的 GPU 服務掛 `caloud.dev/gpu=all` |
 | `source.cache`（deploy、verify 選填欄位） | `scope`、`run`? | FR-CI-09。專案範圍與允許使用的驗證 ID。PR 不傳，舊 Runner 略過，未知範圍使用一次性驗證。 |

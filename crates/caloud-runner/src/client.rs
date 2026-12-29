@@ -234,7 +234,8 @@ pub async fn run_session(opts: &Options, reports: &mut Reports) -> anyhow::Resul
             }
             incoming = ws.next() => match incoming.inspect(|m| if m.is_ok() { opts.ips.touch() }) {
                 Some(Ok(Message::Text(t))) => match serde_json::from_str::<ServerMsg>(&t) {
-                    Ok(ServerMsg::Ips { release_after_secs, ips }) => {
+                    // Info: (20261229 - Luphia) FR-OPS-46 舊 agent 不得把 EIP 當成要新增的網卡位址。
+                    Ok(ServerMsg::Ips { release_after_secs, ips } | ServerMsg::MappedIps { release_after_secs, ips }) => {
                         let (mgr, tx) = (opts.ips.clone(), results_tx.clone());
                         tokio::spawn(async move {
                             let _ = tx.send(AgentMsg::IpStatus { ips: mgr.apply(release_after_secs, ips).await });
