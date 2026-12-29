@@ -6427,6 +6427,22 @@ async fn admin_migrates_environment_with_data() {
         "user uploads and database pages"
     );
     assert!(dir_b.join("images").join(tag.replace('/', "__")).exists(), "建置映像搬過去");
+    // Info: (20261229 - Luphia) FR-OPS-23 狀態先完成，接著寫入部署紀錄，最後才寫入完成稽核。
+    let actions = tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            let actions: Vec<String> = sqlx::query_scalar("SELECT action FROM audit_log WHERE action LIKE 'env_migrate%' ORDER BY rowid")
+                .fetch_all(&env.db)
+                .await
+                .unwrap();
+            if actions.iter().any(|action| action == "env_migrate_done") {
+                break actions;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .expect("migration audit did not finish");
+    assert_eq!(actions, ["env_migrate", "env_migrate_done"]);
     let d = wait_deploy(&env, &member, &id, |d| d["status"] == "running" && d["node"] == node_b.as_str()).await;
     assert_eq!(d["subdomain"], sub.as_str(), "子網域不變");
     let log_b = std::fs::read_to_string(dir_b.join("docker.log")).unwrap();
@@ -6437,11 +6453,6 @@ async fn admin_migrates_environment_with_data() {
     // Info: (20261219 - Luphia) 擁有者看到遷移結果（不含節點資訊）
     assert_eq!(v["deployment"]["migration"]["status"], "done", "{v}");
     assert!(v["deployment"]["migration"].get("to_node").is_none());
-    let actions: Vec<String> = sqlx::query_scalar("SELECT action FROM audit_log WHERE action LIKE 'env_migrate%' ORDER BY rowid")
-        .fetch_all(&env.db)
-        .await
-        .unwrap();
-    assert_eq!(actions, ["env_migrate", "env_migrate_done"]);
     // Info: (20261219 - Luphia) 原節點：停止並標為殘留環境（保留 volume）
     let fenced = env.dir.join(format!("runner-a/envs/{sub}/fenced"));
     for _ in 0..200 {
