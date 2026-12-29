@@ -95,6 +95,100 @@ const LOG_PATTERNS: &[&str] = &[
 ];
 const MAX_LOG_ISSUES: usize = 20;
 
+/// Info: (20261229 - Luphia) 容器狀態（M9-40）
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ContainerState {
+    name: String,
+    restarts: u32,
+    code: String,
+    status: String,
+}
+
+impl ContainerState {
+    /// Info: (20261229 - Luphia) `docker inspect -f '{{.Name}} {{.RestartCount}} {{.State.ExitCode}} {{.State.Status}}'` 的一行
+    fn parse(line: &str) -> Option<Self> {
+        let parts: Vec<&str> = line.split_whitespace().collect();
+        let [name, restarts, code, status] = parts[..] else { return None };
+        Some(Self {
+            name: name.trim_start_matches('/').to_string(),
+            restarts: restarts.parse().unwrap_or(0),
+            code: code.to_string(),
+            status: status.to_string(),
+        })
+    }
+
+    fn exited(&self) -> bool {
+        self.status == "exited" && self.code != "0"
+    }
+
+    fn troubled(&self) -> bool {
+        self.restarts > 0 || self.exited()
+    }
+
+    /// Info: (20261229 - Luphia) 「重啟 9 次、結束碼 1」
+    fn summary(&self) -> String {
+        let mut parts = vec![];
+        if self.restarts > 0 {
+            parts.push(format!("重啟 {} 次", self.restarts));
+        }
+        if self.code != "0" {
+            parts.push(format!("結束碼 {}", self.code));
+        }
+        parts.push(format!("狀態 {}", self.status));
+        parts.join("、")
+    }
+}
+
+/// Info: (20261229 - Luphia) 容器輸出附在問題說明的行數與字數（說明上限 1000 字）
+const CONTAINER_LOG_LINES: usize = 50;
+const CONTAINER_DETAIL_LINES: usize = 20;
+const CONTAINER_DETAIL_CHARS: usize = 900;
+
+/// Info: (20261229 - Luphia) `docker compose logs` 中屬於這個容器的行（去掉「web-1 | 」前綴）；
+/// 前綴是服務與序號，容器名稱為 `<project>-<服務>-<序號>`。多個前綴都吻合時（`web-1` 與 `b-web-1`）取最長的
+fn container_lines<'t>(logs: &'t str, container: &str) -> Vec<&'t str> {
+    let split = |l: &'t str| l.split_once(" | ").map(|(p, m)| (p.trim(), m));
+    let matches = |p: &str| !p.is_empty() && (container == p || container.ends_with(&format!("-{p}")));
+    let Some(best) = logs
+        .lines()
+        .filter_map(split)
+        .map(|(p, _)| p)
+        .filter(|p| matches(p))
+        .max_by_key(|p| p.len())
+    else {
+        return vec![];
+    };
+    logs.lines().filter_map(split).filter(|(p, _)| *p == best).map(|(_, m)| m).collect()
+}
+
+/// Info: (20261229 - Luphia) 最後幾行，總長不超過 `max_chars`（從最舊的行開始捨去）
+fn tail_detail(lines: &[&str], max_lines: usize, max_chars: usize) -> String {
+    let mut tail: Vec<&str> = lines[lines.len().saturating_sub(max_lines)..].to_vec();
+    while tail.len() > 1 && tail.iter().map(|l| l.chars().count() + 1).sum::<usize>() > max_chars {
+        tail.remove(0);
+    }
+    let text = tail.join("\n");
+    if text.chars().count() > max_chars {
+        text.chars().skip(text.chars().count() - max_chars).collect()
+    } else {
+        text
+    }
+}
+
+/// Info: (20261229 - Luphia) 重啟或異常結束的容器在問題說明附上的輸出
+fn container_detail(state: &ContainerState, logs: &str) -> String {
+    let lines = container_lines(logs, &state.name);
+    if lines.is_empty() {
+        format!("{}；容器沒有任何輸出，請確認啟動指令（CMD／entrypoint）。", state.summary())
+    } else {
+        format!(
+            "{}；最後的輸出：\n{}",
+            state.summary(),
+            tail_detail(&lines, CONTAINER_DETAIL_LINES, CONTAINER_DETAIL_CHARS)
+        )
+    }
+}
+
 /// Info: (20261219 - Luphia) 回報工具
 struct Report<'a> {
     tx: &'a UnboundedSender<AgentMsg>,
@@ -685,13 +779,20 @@ impl EnvRunner {
                         }
                     }
                     match code {
-                        None => rep.simple(
-                            "blocker",
-                            "smoke",
-                            "smoke/no-response",
-                            format!("`{p}` 沒有回應"),
-                            format!("服務 `{}` 沒有回應 HTTP", env.public_service),
-                        ),
+                        None => {
+                            // Info: (20261229 - Luphia) 說明對外服務是否在重啟（M9-40）
+                            let mut detail = format!("服務 `{}` 沒有回應 HTTP", env.public_service);
+                            let prefix = format!("-{}-", env.public_service);
+                            if let Some(c) = self
+                                .container_states(env)
+                                .await
+                                .into_iter()
+                                .find(|c| c.name.contains(&prefix) && c.troubled())
+                            {
+                                detail.push_str(&format!("；容器 `{}` {}，輸出見 logs 階段", c.name, c.summary()));
+                            }
+                            rep.simple("blocker", "smoke", "smoke/no-response", format!("`{p}` 沒有回應"), detail)
+                        }
                         Some(c) if c >= 500 => rep.simple("high", "smoke", "smoke/5xx", format!("`{p}` 回應 {c}"), String::new()),
                         Some(c @ 300..=399) => {
                             log.line(&format!("GET {p} → {c}"));
@@ -712,53 +813,75 @@ impl EnvRunner {
 
         // Info: (20261219 - Luphia) logs
         rep.stage("logs", "running");
-        self.check_containers(env, rep).await;
-        if let Ok(out) = self
+        let out = self
             .compose(&env.id, &["logs", "--no-color", "--tail", "2000"], Duration::from_secs(60))
             .await
-        {
-            for i in scan_logs(&out) {
-                rep.issue(i);
-            }
+            .unwrap_or_default();
+        self.check_containers(env, rep, &out, tx, id).await;
+        for i in scan_logs(&out) {
+            rep.issue(i);
         }
         rep.finish("logs");
         None
     }
 
-    /// Info: (20261219 - Luphia) 容器重啟或以非 0 結束
-    async fn check_containers(&self, env: &caloud_core::agent::EnvSpec, rep: &mut Report<'_>) {
+    /// Info: (20261219 - Luphia) 環境內各容器的重啟次數與結束狀態
+    async fn container_states(&self, env: &caloud_core::agent::EnvSpec) -> Vec<ContainerState> {
         let Ok(ids) = self.compose(&env.id, &["ps", "-aq"], Duration::from_secs(30)).await else {
-            return;
+            return vec![];
         };
+        let mut out = vec![];
         for cid in ids.split_whitespace() {
-            let Ok(out) = self
-                .docker(
-                    &[
-                        "inspect",
-                        "-f",
-                        "{{.Name}} {{.RestartCount}} {{.State.ExitCode}} {{.State.Status}}",
-                        cid,
-                    ],
-                    Duration::from_secs(30),
-                )
+            let fmt = "{{.Name}} {{.RestartCount}} {{.State.ExitCode}} {{.State.Status}}";
+            if let Some(c) = self
+                .docker(&["inspect", "-f", fmt, cid], Duration::from_secs(30))
                 .await
-            else {
-                continue;
-            };
-            let parts: Vec<&str> = out.split_whitespace().collect();
-            let [name, restarts, code, status] = parts[..] else { continue };
-            let name = name.trim_start_matches('/');
-            if restarts.parse::<u32>().unwrap_or(0) > 0 {
+                .ok()
+                .and_then(|o| ContainerState::parse(&o))
+            {
+                out.push(c);
+            }
+        }
+        out
+    }
+
+    /// Info: (20261219 - Luphia) 容器重啟或以非 0 結束；M9-40 起問題說明附上該容器最後的輸出，
+    /// logs 階段紀錄寫入最後 50 行，不必另外重現就能看到原因
+    async fn check_containers(
+        &self,
+        env: &caloud_core::agent::EnvSpec,
+        rep: &mut Report<'_>,
+        logs: &str,
+        tx: &UnboundedSender<AgentMsg>,
+        id: &str,
+    ) {
+        let mut log = Log::new(Some(tx), id, "logs").for_verify(Some(id)).masking(&rep.secrets);
+        for c in self.container_states(env).await.into_iter().filter(ContainerState::troubled) {
+            let detail = container_detail(&c, logs);
+            if c.restarts > 0 {
                 rep.simple(
                     "high",
                     "logs",
                     "logs/restart",
-                    format!("`{name}` 重啟了 {restarts} 次"),
-                    String::new(),
+                    format!("`{}` 重啟了 {} 次", c.name, c.restarts),
+                    detail.clone(),
                 );
             }
-            if status == "exited" && code != "0" {
-                rep.simple("high", "logs", "logs/exit", format!("`{name}` 以 {code} 結束"), String::new());
+            if c.exited() {
+                rep.simple("high", "logs", "logs/exit", format!("`{}` 以 {} 結束", c.name, c.code), detail);
+            }
+            let lines = container_lines(logs, &c.name);
+            log.line(&format!(
+                "▶ {}：{}；最後 {} 行輸出",
+                c.name,
+                c.summary(),
+                lines.len().min(CONTAINER_LOG_LINES)
+            ));
+            if lines.is_empty() {
+                log.line("（容器沒有任何輸出）");
+            }
+            for l in &lines[lines.len().saturating_sub(CONTAINER_LOG_LINES)..] {
+                log.line(l);
             }
         }
     }
@@ -962,6 +1085,49 @@ impl EnvRunner {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn container_state_parse_and_summary() {
+        let c = ContainerState::parse("/caloud-env-gln49v6b183l9wc8-web-1 9 1 restarting").unwrap();
+        assert_eq!(c.name, "caloud-env-gln49v6b183l9wc8-web-1");
+        assert!(c.troubled() && !c.exited());
+        assert_eq!(c.summary(), "重啟 9 次、結束碼 1、狀態 restarting");
+        let ok = ContainerState::parse("/x-db-1 0 0 running").unwrap();
+        assert!(!ok.troubled());
+        assert!(ContainerState::parse("/x-job-1 0 2 exited").unwrap().exited());
+        assert!(ContainerState::parse("bad").is_none());
+    }
+
+    #[test]
+    fn container_lines_match_service_prefix() {
+        let logs = "web-1  | Error: Cannot find module '/app/server.js'\nb-web-1  | other\ndb-1  | ready\nweb-1  |     at Module._resolveFilename\nno prefix line";
+        assert_eq!(
+            container_lines(logs, "caloud-env-x-web-1"),
+            vec!["Error: Cannot find module '/app/server.js'", "    at Module._resolveFilename"]
+        );
+        assert_eq!(container_lines(logs, "caloud-env-x-b-web-1"), vec!["other"]);
+        assert!(container_lines(logs, "caloud-env-x-api-1").is_empty());
+    }
+
+    #[test]
+    fn tail_detail_keeps_latest_within_limit() {
+        let lines: Vec<String> = (1..=30).map(|n| format!("line {n}")).collect();
+        let refs: Vec<&str> = lines.iter().map(String::as_str).collect();
+        let d = tail_detail(&refs, 20, 900);
+        assert!(d.starts_with("line 11\n") && d.ends_with("line 30"), "{d}");
+        let d = tail_detail(&refs, 20, 30);
+        assert!(d.ends_with("line 30") && d.chars().count() <= 30, "{d}");
+        let long = "x".repeat(2000);
+        assert_eq!(tail_detail(&[long.as_str()], 20, 900).chars().count(), 900);
+    }
+
+    #[test]
+    fn container_detail_includes_output_or_hint() {
+        let c = ContainerState::parse("/p-web-1 3 1 restarting").unwrap();
+        let d = container_detail(&c, "web-1  | listen EADDRINUSE\n");
+        assert!(d.contains("重啟 3 次") && d.contains("listen EADDRINUSE"), "{d}");
+        assert!(container_detail(&c, "").contains("沒有任何輸出"));
+    }
 
     // Info: (20261227 - Luphia) FR-CI-12 先回收建置產物，保留下載快取及連結外資料。
     #[cfg(unix)]

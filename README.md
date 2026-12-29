@@ -297,6 +297,8 @@ cargo run -p caloud
 
 **判斷條件**：專案根目錄（預設是儲存庫根目錄）沒有 compose 檔、Dockerfile，也沒有 `package.json`、`Cargo.toml`、`go.mod`、`pyproject.toml`、`requirements.txt`，而且找得到 `index.html`。
 
+只為了跑測試或工具而放的 `package.json` 不影響判斷：沒有 `start`、`build`、`serve`、`dev` 指令，沒有 Express、Next.js、Vite 等伺服器或建置套件，`main`（預設 `index.js`）與 `server.js` 也不存在時，仍視為純靜態網站，`npm test` 照常在驗證時執行。要啟動 Node 服務，請在 `package.json` 加上 `start` 指令。
+
 **網站資料夾**：依序找第一個有 `index.html` 的位置：
 
 | 順序 | 位置 | 發布的內容 |

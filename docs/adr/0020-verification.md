@@ -37,8 +37,8 @@
 | `static` | agent | 秘密外洩（內建規則，High，值遮蔽）；相依套件漏洞（osv-scanner，CVSS ≥ 9 High、≥ 7 Medium、其餘 Low）；lint（有指令時，失敗 Medium） |
 | `start` | agent | `compose up --wait`；失敗 Blocker |
 | `test` | agent | 專案測試；失敗 High；沒有測試 Low |
-| `smoke` | agent | 從 Runner 主機對對外服務固定 IP 發 `GET`（`/` 與 `verify.yml` 的路徑）；無回應 Blocker、5xx High |
-| `logs` | agent | 容器重啟或以非 0 結束 High；`panic`、`FATAL`、`Unhandled`、`Traceback`、`ECONNREFUSED` 等關鍵字 Medium |
+| `smoke` | agent | 從 Runner 主機對對外服務固定 IP 發 `GET`（`/` 與 `verify.yml` 的路徑）；無回應 Blocker（對外服務的容器在重啟或已結束時，說明附上重啟次數與結束碼）、5xx High |
+| `logs` | agent | 容器重啟或以非 0 結束 High，問題說明附上該容器最後 20 行輸出（說明上限 1000 字；沒有輸出時提示檢查啟動指令），階段紀錄寫入最後 50 行（2026-12-29 補充，M9-40）；`panic`、`FATAL`、`Unhandled`、`Traceback`、`ECONNREFUSED` 等關鍵字 Medium |
 | `report` | 控制面 | 彙整、去重、判定、與前次比較 |
 | `destroy` | agent | `down -v`、刪除映像與建置快取 |
 

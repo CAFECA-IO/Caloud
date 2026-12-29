@@ -119,6 +119,16 @@ pub(crate) fn detect(cx: &Ctx) -> Option<Detected> {
         build_args: vec![],
     };
     if let Some(t) = cx.fs.read("package.json") {
+        if let Some(why) = node_only_tooling(cx, &t) {
+            let ev = cx.ev("package.json", None);
+            o.note(
+                "static_node",
+                Confidence::Medium,
+                format!("package.json {why}，但找得到 `index.html`：視為純靜態網站，package.json 只用來執行測試或工具。若其實要啟動 Node 服務，請在 package.json 加上 start 指令。"),
+                vec![ev],
+            );
+            return static_site(o);
+        }
         return node(&mut o, &t).map(|(k, d, e)| o.done(&k, d, e));
     }
     if let Some(t) = cx.fs.read("Cargo.toml") {
@@ -131,6 +141,54 @@ pub(crate) fn detect(cx: &Ctx) -> Option<Detected> {
         return python(&mut o).map(|(k, d, e)| o.done(&k, d, e));
     }
     static_site(o)
+}
+
+/// Info: (20261229 - Luphia) 會啟動伺服器的 Node 套件；有任一個就不是純靜態網站（FR-AN-14）
+const NODE_SERVER_DEPS: &[&str] = &[
+    "next",
+    "nuxt",
+    "vite",
+    "@nestjs/core",
+    "express",
+    "koa",
+    "fastify",
+    "@hapi/hapi",
+    "hapi",
+    "hono",
+    "restify",
+    "polka",
+    "@remix-run/serve",
+    "@sveltejs/kit",
+    "astro",
+    "gatsby",
+    "react-scripts",
+    "@angular/core",
+];
+
+/// Info: (20261229 - Luphia) FR-AN-14：package.json 只是測試或工具用、實際是純靜態網站時回傳理由。
+/// 條件：沒有 start／build 指令、沒有會啟動伺服器或需要建置的套件、`main`（預設 index.js）不存在，且找得到網站的 index.html
+fn node_only_tooling(cx: &Ctx, text: &str) -> Option<&'static str> {
+    let pkg: serde_json::Value = serde_json::from_str(text).ok()?;
+    let scripts = pkg.get("scripts").and_then(|v| v.as_object());
+    if ["start", "build", "serve", "dev"]
+        .iter()
+        .any(|k| scripts.is_some_and(|m| m.contains_key(*k)))
+    {
+        return None;
+    }
+    let deps = ["dependencies", "devDependencies"]
+        .iter()
+        .filter_map(|k| pkg.get(k).and_then(|d| d.as_object()))
+        .flat_map(|m| m.keys());
+    if deps.into_iter().any(|d| NODE_SERVER_DEPS.contains(&d.as_str())) {
+        return None;
+    }
+    let main = pkg.get("main").and_then(|v| v.as_str()).unwrap_or("index.js");
+    if cx.fs.is_file(main.trim_start_matches("./")) || cx.fs.is_file("server.js") {
+        return None;
+    }
+    let has_site = cx.fs.is_file("index.html") || STATIC_DIRS.iter().any(|d| cx.fs.is_file(&format!("{d}/index.html")));
+    has_site.then_some("沒有 start 或 build 指令、沒有伺服器套件，也沒有可執行的進入點")
 }
 
 /// Info: FR-AN-14：純靜態網站的網站資料夾；專案根目錄的 `index.html` 優先，其次依序檢查這些資料夾

@@ -1140,6 +1140,53 @@ fn static_site_rules() {
     );
     assert_ne!(node.analyze("").source, Source::Static);
 
+    // package.json 只用來跑測試（沒有 start、伺服器套件與進入點）：仍是純靜態網站（M9-41）
+    let tooling = Repo::new(
+        "static-node-tests",
+        &[
+            ("index.html", "i"),
+            ("app.js", "x"),
+            ("test/parser.test.js", "t"),
+            (
+                "package.json",
+                r#"{"name":"view","scripts":{"test":"node --test test/parser.test.js"},"engines":{"node":"18"}}"#,
+            ),
+        ],
+    );
+    let a = tooling.analyze("");
+    assert_eq!(a.source, Source::Static);
+    assert!(a.compose.clone().unwrap().contains("COPY . /usr/share/nginx/html"));
+    assert!(finding(&a, "static_node").is_some());
+    assert_eq!(
+        a.verify.test.as_ref().map(|t| t.command.as_str()),
+        Some("npm run test"),
+        "測試照常執行"
+    );
+    let in_public = Repo::new(
+        "static-node-public",
+        &[
+            ("public/index.html", "i"),
+            ("package.json", r#"{"devDependencies":{"eslint":"9"}}"#),
+        ],
+    );
+    assert!(in_public
+        .analyze("")
+        .compose
+        .unwrap()
+        .contains("COPY public/ /usr/share/nginx/html"));
+    // 任一跡象顯示要啟動 Node 服務：不改判
+    for (name, pkg, extra) in [
+        ("static-node-start", r#"{"scripts":{"start":"node app.js"}}"#, None),
+        ("static-node-build", r#"{"scripts":{"build":"vite build"}}"#, None),
+        ("static-node-express", r#"{"dependencies":{"express":"4"}}"#, None),
+        ("static-node-main", r#"{"main":"srv.js"}"#, Some(("srv.js", "x"))),
+        ("static-node-index", "{}", Some(("index.js", "x"))),
+    ] {
+        let mut files = vec![("index.html", "i"), ("package.json", pkg)];
+        files.extend(extra);
+        assert_ne!(Repo::new(name, &files).analyze("").source, Source::Static, "{name}");
+    }
+
     // 找不到：建議含 index.html 的子目錄
     let other = Repo::new("static-elsewhere", &[("web/index.html", "i")]);
     let a = other.analyze("");

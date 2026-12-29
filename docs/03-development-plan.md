@@ -278,6 +278,8 @@
 | M9-37 | AWS EIP 私址轉送、跨區 QUIC 與雙閘道隔離驗證（[ADR 0063](adr/0063-aws-eip.md)，正式控制面發布後另驗 Borg） | FR-OPS-46 | ✅ |
 | M9-38 | 建置與測試容器的 CPU 不超過節點 CPU 數：後台建置 CPU 為上限，Runner 以 `BuildLimits::fit` 取與節點 CPU 數的較小者（修正 2 核節點上 `--cpus 4` 被 Docker 拒絕、建置與測試直接失敗） | FR-CI-06 | ✅ |
 | M9-39 | 指定節點驗證與閘道故障恢復 | FR-OPS-47 | ✅ |
+| M9-40 | 驗證看得到容器當掉的原因：`logs` 階段對重啟或以非 0 結束的容器，在問題說明附上最後 20 行輸出、階段紀錄寫入最後 50 行（沒有輸出時提示檢查啟動指令）；smoke 無回應時註明對外服務容器的重啟次數與結束碼（[ADR 0020](adr/0020-verification.md)） | FR-CI-03 | ✅ |
+| M9-41 | 純靜態網站判斷容許只用於測試或工具的 `package.json`：沒有 start／build／serve／dev 指令、沒有伺服器或建置套件、`main`（預設 index.js）與 server.js 不存在且找得到 index.html 時改用 nginx（修正純前端專案被當成 Node、以 `node index.js` 啟動而不斷重啟） | FR-AN-14 | ✅ |
 
 ## 3. 完成定義（Definition of Done）
 
