@@ -47,6 +47,18 @@ fn pinned_runner(value: &serde_yaml::Value, role: &str, existing: Option<&str>) 
     Ok(id)
 }
 
+// Info: (20261229 - Luphia) FR-OPS-47 共用發布和驗證的節點約束，不授予容器任何額外權限。
+pub(crate) async fn required_runner(s: &AppState, p: &Project, compose: &str, existing: Option<&str>) -> ApiResult<Option<String>> {
+    let mut doc: serde_yaml::Value = serde_yaml::from_str(compose).map_err(|e| conflict(e.to_string()))?;
+    doc.apply_merge().map_err(|e| conflict(e.to_string()))?;
+    let Some(value) = doc.get("x-caloud-runner") else { return Ok(None) };
+    let role: String = sqlx::query_scalar("SELECT role FROM users WHERE account=?")
+        .bind(&p.owner)
+        .fetch_one(&s.db)
+        .await?;
+    pinned_runner(value, &role, existing).map(Some)
+}
+
 #[test]
 fn pin_rejects_replacement() {
     let id = "f713fb29-eec9-4b12-8d4d-fb14051cec11";
@@ -594,21 +606,7 @@ pub(crate) async fn start_target_kind(
     let ts = now();
     let mut existing = env_of(s, &p.id, kind).await?;
     // Info: (20261229 - Luphia) FR-OPS-45
-    let required = if tpm {
-        let mut doc: serde_yaml::Value = serde_yaml::from_str(&t.compose).map_err(|e| conflict(e.to_string()))?;
-        doc.apply_merge().map_err(|e| conflict(e.to_string()))?;
-        if let Some(value) = doc.get("x-caloud-runner") {
-            let role: String = sqlx::query_scalar("SELECT role FROM users WHERE account=?")
-                .bind(&p.owner)
-                .fetch_one(&s.db)
-                .await?;
-            Some(pinned_runner(value, &role, existing.as_ref().map(|e| e.node.as_str()))?)
-        } else {
-            None
-        }
-    } else {
-        None
-    };
+    let required = required_runner(s, p, &t.compose, existing.as_ref().map(|e| e.node.as_str())).await?;
     let mut moved: Option<String> = None;
     // Info: (20261219 - Luphia) ADR 0035：原節點已離線或移除時，改在其他節點重建（子網域不變）
     if let Some(e) = &existing {

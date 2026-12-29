@@ -303,13 +303,20 @@ pub(crate) async fn start(
     }
     let need = t.need;
     // Info: (20261219 - Luphia) ADR 0047：驗證略過同專案 production／staging 的 GPU 配置
-    let preferred = if pr.is_none() {
-        deploy::production(s, &p.id).await?.map(|e| e.node)
-    } else {
-        None
-    };
-    let envs::Placed { node, index, gpus } =
-        envs::place_near(s, need, preferred.as_deref(), &deploy::envs_gpu(&t.gpu, &p.id, true), false, None).await?;
+    // Info: (20261229 - Luphia) FR-OPS-47 只使用已確認設定，指定節點不可用時拒絕改派。
+    let production = deploy::production(s, &p.id).await?;
+    let current = production.as_ref().map(|e| e.node.as_str());
+    let required = deploy::required_runner(s, p, &t.compose, current).await?;
+    let preferred = if pr.is_none() { current } else { None };
+    let envs::Placed { node, index, gpus } = envs::place_near(
+        s,
+        need,
+        preferred,
+        &deploy::envs_gpu(&t.gpu, &p.id, true),
+        required.is_some(),
+        required.as_deref(),
+    )
+    .await?;
     let cache = if pr.is_none() && trigger != "pr" {
         let previous: Option<String> = sqlx::query_scalar(
             "SELECT id FROM verifications WHERE project=? AND node=? AND settings=?
