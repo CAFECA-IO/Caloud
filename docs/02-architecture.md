@@ -424,3 +424,5 @@ FR-ENV-10：Runner 宣告 gpu_singleton 能力。只在已存在相同單例且�
 FR-OPS-42 由共用 Compose 政策檢查 TPM 發布輸入。Runner 銷毀舊草稿時從單一服務和靜態卷宣告建立僅供 down 的設定，套用平台網路覆寫。確認專案卷與網路移除後才清理工作目錄。主機授權檔仍由管理員獨立撤銷及管理。
 
 FR-OPS-06、FR-OPS-28 節點狀態 active 與控制面通道就緒均成立時才可派工。更新結果與同一批次尚未派送工作的取消在同一筆交易完成。
+
+FR-OPS-28　更新單元在 Runner 主程序重啟前建立限時轉送程序，Edge 透過同一 TunnelRegistry 依世代交接 CONNECT，管理操作只走主通道。見 [ADR 0065](adr/0065-upgrade-bridge.md)。

@@ -313,15 +313,26 @@ pub async fn tunnel(State(s): State<AppState>, headers: HeaderMap, ws: WebSocket
         Err(crate::ApiError::Unauthorized) => return StatusCode::UNAUTHORIZED.into_response(),
         Err(e) => return e.into_response(),
     };
+    let bridge = if let Some(header) = headers.get("x-caloud-upgrade") {
+        let Ok(id) = header.to_str() else {
+            return StatusCode::FORBIDDEN.into_response();
+        };
+        if !matches!(crate::service::upgrade::get(&s,id).await, Ok(u) if u.node==node && u.status=="running") {
+            return StatusCode::FORBIDDEN.into_response();
+        }
+        true
+    } else {
+        false
+    };
     ws.max_message_size(TUNNEL_FRAME)
         .max_frame_size(TUNNEL_FRAME)
-        .on_upgrade(move |sock| tunnel_session(s, node, sock))
+        .on_upgrade(move |sock| tunnel_session(s, node, sock, bridge))
 }
 
 /// Info: (20261219 - Luphia) 通道單一 frame 上限（yamux 預設視窗 256 KiB）
 const TUNNEL_FRAME: usize = 1024 * 1024;
 
-async fn tunnel_session(s: AppState, node: String, sock: WebSocket) {
+async fn tunnel_session(s: AppState, node: String, sock: WebSocket, bridge: bool) {
     let (sink, stream) = sock.split();
     let stream = stream
         .take_while(|m| std::future::ready(!matches!(m, Ok(Message::Close(_)))))
@@ -337,6 +348,45 @@ async fn tunnel_session(s: AppState, node: String, sock: WebSocket) {
         .with(|b: Bytes| std::future::ready(Ok::<_, std::io::Error>(Message::Binary(b))));
     let io = caloud_core::tunnel::ws_io(stream, sink);
     let mut session = tokio_yamux::Session::new_client(io, tokio_yamux::Config::default());
+    // Info: (20261231 - Luphia) FR-OPS-28 等待雙向握手與新版主通道，結束時只移除自己的世代。
+    if bridge {
+        let mut ctl = session.control();
+        let mut generation = None;
+        let notify = async {
+            for line in ["BRIDGE_PROBE", "BRIDGE_READY", "BRIDGE_DRAIN"] {
+                if line == "BRIDGE_DRAIN" {
+                    let mut since = None;
+                    loop {
+                        if s.tunnels.primary_newer(&node, generation.unwrap()) {
+                            if since.get_or_insert_with(tokio::time::Instant::now).elapsed() >= Duration::from_secs(20) {
+                                break;
+                            }
+                        } else {
+                            since = None;
+                        }
+                        tokio::time::sleep(Duration::from_millis(200)).await;
+                    }
+                }
+                let mut stream = ctl.open_stream().await.map_err(std::io::Error::other)?;
+                caloud_core::tunnel::request_line(&mut stream, line).await?;
+                if line == "BRIDGE_PROBE" {
+                    generation = s.tunnels.register_bridge(&node, ctl.clone());
+                    if generation.is_none() {
+                        return Ok(());
+                    }
+                }
+            }
+            std::future::pending::<std::io::Result<()>>().await
+        };
+        tokio::select! {
+            _=async {while let Some(Ok(_))=session.next().await {}}=>{},
+            _=tokio::time::timeout(Duration::from_secs(300),notify)=>{}
+        }
+        let Some(gen) = generation else { return };
+        s.tunnels.remove_bridge(&node, gen);
+        crate::service::upgrade::kick(&s);
+        return;
+    }
     let gen = s.tunnels.register(&node, session.control());
     tracing::info!(%node, "runner tunnel connected");
     // Info: (20261219 - Luphia) 控制面不接受 agent 開的 stream；持續 poll 以驅動 session

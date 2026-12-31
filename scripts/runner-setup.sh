@@ -387,7 +387,7 @@ PY
 upgrade_wait() {
   local since=$1
   for _ in $(seq "$UPGRADE_WAIT"); do
-    if [ -f "$AGENT_STATE/session.json" ] && python3 - "$AGENT_STATE/session.json" "$since" "$COMMIT" <<'PY'
+    if [ -f "$BRIDGE.connected" ] && [ -f "$AGENT_STATE/session.json" ] && python3 - "$AGENT_STATE/session.json" "$since" "$COMMIT" <<'PY'
 import json, sys
 s = json.load(open(sys.argv[1]))
 ok = s.get("at", 0) >= int(sys.argv[2]) and s.get("commit") == sys.argv[3] and s.get("isolation") is True
@@ -406,16 +406,42 @@ upgrade_rollback() {
   [ -f "$PREFIX/runner-setup.sh.prev" ] && install -m 755 "$PREFIX/runner-setup.sh.prev" "$PREFIX/runner-setup.sh"
   upgrade_result rolled_back "$why"
   systemctl restart caloud-agent.service || true
+  sleep 40
 }
 
-# Info: (20261219 - Luphia) 套用主機設定失敗（agent 尚未更換）：記錄並重新啟動 agent，讓它回報
+# Info: (20261231 - Luphia) FR-OPS-28 等控制面確認轉送能力，排空舊通道後才能重啟。
+bridge_start() {
+  rm -f "$BRIDGE.ready" "$BRIDGE.connected"
+  "$PREFIX/bin/caloud-agent" --state-dir "$AGENT_STATE" --upgrade-bridge "$UPID" &
+  BRIDGE_PID=$!
+  for _ in $(seq 15); do
+    kill -0 "$BRIDGE_PID" || return 1
+    if [ -f "$BRIDGE.ready" ]; then
+      sleep 20
+      kill -0 "$BRIDGE_PID" || return 1
+      [ ! -f "$BRIDGE.connected" ] || return 1
+      return 0
+    fi
+    sleep 1
+  done
+  return 1
+}
+
 upgrade_trap() {
   local code=$?
+  set +e
   rm -rf "${INSTALL_TMP:-}"
-  [ "$code" = 0 ] && return 0
-  [ -n "$UPGRADE_SWAPPED" ] && return 0
-  upgrade_result failed "套用主機設定失敗（結束碼 $code），詳見 journalctl -u caloud-upgrade-${UPID:0:8}"
-  systemctl restart caloud-agent.service || true
+  if [ "$code" != 0 ] && [ -z "$UPGRADE_SWAPPED" ]; then
+    install -m 755 "$PREFIX/bin/caloud-agent.prev" "$PREFIX/bin/caloud-agent"
+    [ ! -f "$PREFIX/runner-setup.sh.prev" ] || install -m 755 "$PREFIX/runner-setup.sh.prev" "$PREFIX/runner-setup.sh"
+    upgrade_result failed "交接前停止更新（結束碼 $code），詳見 journalctl -u caloud-upgrade-${UPID:0:8}"
+  fi
+  if [ -n "${BRIDGE_PID:-}" ]; then
+    kill "$BRIDGE_PID" 2>/dev/null
+    wait "$BRIDGE_PID" 2>/dev/null
+  fi
+  rm -f "$BRIDGE.ready" "$BRIDGE.connected"
+  return "$code"
 }
 
 do_upgrade() {
@@ -423,6 +449,8 @@ do_upgrade() {
   [ -n "$SERVER" ] && [ -n "$UPID" ] && [ -n "$COMMIT" ] && [ -n "$EXPECT" ] \
     || { echo "upgrade 需要 --server、--id、--commit、--expect。" >&2; exit 2; }
   [ -x "$PREFIX/bin/caloud-agent" ] || { echo "這台主機尚未安裝 agent，請先執行 install。" >&2; exit 1; }
+  [[ "$UPID" =~ ^[a-zA-Z0-9-]{1,64}$ ]] || exit 2
+  BRIDGE="$AGENT_STATE/bridge-$UPID"
   UPGRADE=1
   echo "▸ 遠端更新 $UPID → $COMMIT"
   cp -p "$PREFIX/bin/caloud-agent" "$PREFIX/bin/caloud-agent.prev"
@@ -432,7 +460,6 @@ do_upgrade() {
   # Info: (20261219 - Luphia) 與 install 相同的步驟，但不安裝或升級套件；agent 從控制面下載並核對雜湊，最後重新啟動
   UPGRADE_SWAPPED=""
   do_install_steps
-  UPGRADE_SWAPPED=1
   echo "▸ 等待新 agent 連上控制面並通過自我檢查（最多 ${UPGRADE_WAIT} 秒）"
   if upgrade_wait "$started"; then
     upgrade_result "done"
@@ -512,7 +539,13 @@ WantedBy=multi-user.target
 UNIT
   systemctl daemon-reload
   systemctl enable caloud-agent.service >/dev/null 2>&1
-  systemctl restart caloud-agent.service
+  if [ -n "$UPGRADE" ]; then
+    bridge_start
+    UPGRADE_SWAPPED=1
+    systemctl restart caloud-agent.service || { upgrade_rollback "無法重新啟動 agent"; exit 1; }
+  else
+    systemctl restart caloud-agent.service
+  fi
 }
 
 do_uninstall() {

@@ -44,11 +44,13 @@ async fn main() -> anyhow::Result<()> {
     let mut iptables = "iptables".to_string();
     let mut ip_bin = "ip".to_string();
     let mut dns: Vec<String> = DEFAULT_DNS.iter().map(|s| s.to_string()).collect();
+    let mut bridge = None;
     let mut self_check_only = false;
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
         let mut val = || args.next().unwrap_or_else(|| usage());
         match a.as_str() {
+            "--upgrade-bridge" => bridge = Some(val()),
             "--server" => server = Some(val()),
             "--join" => join = Some(val()),
             "--name" => name = Some(val()),
@@ -75,6 +77,9 @@ async fn main() -> anyhow::Result<()> {
         }
         tracing::info!(dir = %w.display(), "build work dir");
         envs.work_dir = Some(w);
+    }
+    if let Some(id) = bridge {
+        return caloud_runner::tunnel::bridge(&state_dir, &id, envs).await;
     }
     let sp = specs::detect();
     // Info: (20261219 - Luphia) ADR 0049：帶資料遷移的傳輸（同網段直傳需要網段位址與防火牆）

@@ -41,7 +41,33 @@ async fn control_plane_ips(server: &str) -> Vec<IpAddr> {
 
 /// Info: (20261219 - Luphia) 連上通道並服務到中斷為止
 pub async fn run(server: &str, node_token: &str, envs: crate::envs::EnvRunner) -> anyhow::Result<()> {
+    run_inner(server, node_token, envs, None).await
+}
+
+// Info: (20261231 - Luphia) FR-OPS-28 僅使用已配對的控制面，避免命令列覆寫權杖目的地。
+pub async fn bridge(dir: &std::path::Path, id: &str, envs: crate::envs::EnvRunner) -> anyhow::Result<()> {
+    anyhow::ensure!(
+        !id.is_empty() && id.len() <= 64 && id.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-'),
+        "invalid upgrade id"
+    );
+    let st = crate::state::load(dir)?.ok_or_else(|| anyhow::anyhow!("node not paired"))?;
+    tokio::time::timeout(
+        Duration::from_secs(300),
+        run_inner(&st.server, &st.node_token, envs, Some((id, dir.join(format!("bridge-{id}"))))),
+    )
+    .await?
+}
+
+async fn run_inner(
+    server: &str,
+    node_token: &str,
+    envs: crate::envs::EnvRunner,
+    bridge: Option<(&str, std::path::PathBuf)>,
+) -> anyhow::Result<()> {
     let mut req = tunnel_url(server)?.into_client_request()?;
+    if let Some((id, _)) = &bridge {
+        req.headers_mut().insert("x-caloud-upgrade", id.parse()?);
+    }
     req.headers_mut().insert(AUTHORIZATION, format!("Bearer {node_token}").parse()?);
     let (ws, _) = tokio_tungstenite::connect_async(req).await?;
     let blocked = Arc::new(control_plane_ips(server).await);
@@ -65,8 +91,9 @@ pub async fn run(server: &str, node_token: &str, envs: crate::envs::EnvRunner) -
         let s = s?;
         let blocked = blocked.clone();
         let envs = envs.clone();
+        let marker = bridge.as_ref().map(|(_, p)| p.clone());
         tokio::spawn(async move {
-            if let Err(e) = serve_stream(s, &blocked, &envs).await {
+            if let Err(e) = serve_stream(s, &blocked, &envs, marker.as_deref()).await {
                 tracing::debug!(error = %e, "tunnel stream closed");
             }
         });
@@ -74,8 +101,24 @@ pub async fn run(server: &str, node_token: &str, envs: crate::envs::EnvRunner) -
     Ok(())
 }
 
-async fn serve_stream(mut s: StreamHandle, blocked: &[IpAddr], envs: &crate::envs::EnvRunner) -> io::Result<()> {
+async fn serve_stream(
+    mut s: StreamHandle,
+    blocked: &[IpAddr],
+    envs: &crate::envs::EnvRunner,
+    marker: Option<&std::path::Path>,
+) -> io::Result<()> {
     let line = read_line(&mut s).await?;
+    if let Some(path) = marker {
+        match line.as_str() {
+            "BRIDGE_PROBE" => return write_line(&mut s, "OK").await,
+            "BRIDGE_READY" | "BRIDGE_DRAIN" => {
+                tokio::fs::write(path.with_extension(if line == "BRIDGE_READY" { "ready" } else { "connected" }), b"").await?;
+                return write_line(&mut s, "OK").await;
+            }
+            l if l.starts_with("CONNECT ") => {}
+            _ => return write_line(&mut s, "ERR upgrade bridge").await,
+        }
+    }
     // Info: (20261219 - Luphia) ADR 0049：帶資料遷移的資料流
     if let Some(id) = line.strip_prefix("XFER ") {
         return envs.transfers.serve_stream(id.trim(), s).await;

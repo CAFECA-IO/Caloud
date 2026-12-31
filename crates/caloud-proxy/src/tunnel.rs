@@ -15,9 +15,12 @@ use tokio_yamux::Control;
 pub trait IoStream: AsyncRead + AsyncWrite + Unpin + Send {}
 impl<T: AsyncRead + AsyncWrite + Unpin + Send> IoStream for T {}
 
+type Sessions = Arc<Mutex<HashMap<String, (u64, Control)>>>;
+
 #[derive(Clone, Default)]
 pub struct TunnelRegistry {
-    map: Arc<Mutex<HashMap<String, (u64, Control)>>>,
+    map: Sessions,
+    bridges: Sessions,
     gen: Arc<AtomicU64>,
 }
 
@@ -38,7 +41,41 @@ impl TunnelRegistry {
 
     /// Info: (20261219 - Luphia) 移除通道；`gen` 為 Some 時只在仍是同一條時移除
     pub fn remove(&self, node: &str, gen: Option<u64>) {
-        let mut map = self.map.lock().unwrap_or_else(|e| e.into_inner());
+        if gen.is_none() {
+            Self::close(&self.bridges, node, None);
+        }
+        Self::close(&self.map, node, gen);
+    }
+
+    // Info: (20261231 - Luphia) FR-OPS-28 更新程序只能交接入口，不接管管理工作。
+    pub fn register_bridge(&self, node: &str, control: Control) -> Option<u64> {
+        let mut bridges = self.bridges.lock().unwrap_or_else(|e| e.into_inner());
+        if bridges.contains_key(node) {
+            return None;
+        }
+        let gen = self.gen.fetch_add(1, Ordering::Relaxed) + 1;
+        bridges.insert(node.into(), (gen, control));
+        Some(gen)
+    }
+
+    pub fn remove_bridge(&self, node: &str, gen: u64) {
+        Self::close(&self.bridges, node, Some(gen));
+    }
+
+    pub fn has_bridge(&self, node: &str) -> bool {
+        self.bridges.lock().unwrap_or_else(|e| e.into_inner()).contains_key(node)
+    }
+
+    pub fn primary_newer(&self, node: &str, gen: u64) -> bool {
+        self.map
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(node)
+            .is_some_and(|(g, _)| *g > gen)
+    }
+
+    fn close(sessions: &Sessions, node: &str, gen: Option<u64>) {
+        let mut map = sessions.lock().unwrap_or_else(|e| e.into_inner());
         if map.get(node).is_some_and(|(g, _)| gen.is_none_or(|x| x == *g)) {
             if let Some((_, mut c)) = map.remove(node) {
                 tokio::spawn(async move { c.close().await });
@@ -52,7 +89,15 @@ impl TunnelRegistry {
 
     /// Info: (20261219 - Luphia) 經節點通道連到 `target`（host:port）
     pub async fn open(&self, node: &str, target: &str) -> io::Result<tokio_yamux::StreamHandle> {
-        let control = self.map.lock().unwrap_or_else(|e| e.into_inner()).get(node).map(|(_, c)| c.clone());
+        let control = {
+            let bridges = self.bridges.lock().unwrap_or_else(|e| e.into_inner());
+            let map = self.map.lock().unwrap_or_else(|e| e.into_inner());
+            map.get(node)
+                .into_iter()
+                .chain(bridges.get(node))
+                .max_by_key(|(g, _)| *g)
+                .map(|(_, c)| c.clone())
+        };
         let mut control = control.ok_or_else(|| io::Error::new(io::ErrorKind::NotConnected, "node tunnel not connected"))?;
         let mut stream = control.open_stream().await.map_err(io::Error::other)?;
         tokio::time::timeout(Duration::from_secs(10), request_connect(&mut stream, target))
