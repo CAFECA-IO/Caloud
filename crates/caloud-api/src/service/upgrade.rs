@@ -122,6 +122,12 @@ pub async fn busy(s: &AppState, node: &str) -> ApiResult<Vec<String>> {
             .fetch_all(&s.db)
             .await?;
     out.extend(migrations.into_iter().map(|e| format!("遷移 {e}")));
+    // Info: (20261231 - Luphia) FR-ENV-06 更新必須等待擷取與還原完成，避免丟失傳輸串流。
+    let checks: Vec<String> = sqlx::query_scalar("SELECT env FROM backup_jobs WHERE node = ? AND finished_at IS NULL")
+        .bind(node)
+        .fetch_all(&s.db)
+        .await?;
+    out.extend(checks.into_iter().map(|e| format!("備份查核 {e}")));
     Ok(out)
 }
 
@@ -523,7 +529,8 @@ async fn advance_locked(s: &AppState, t: i64) -> ApiResult<()> {
         return Ok(());
     };
     let r = sqlx::query(
-        "UPDATE node_upgrades SET status = 'running', waiting_reason = NULL, started_at = ?, from_commit = ? WHERE id = ? AND status = 'waiting'",
+        "UPDATE node_upgrades SET status = 'running', waiting_reason = NULL, started_at = ?, from_commit = ? WHERE id = ? AND status = 'waiting'
+         AND NOT EXISTS(SELECT 1 FROM backup_jobs WHERE node=node_upgrades.node AND finished_at IS NULL)",
     )
     .bind(t)
     .bind(&n.specs.agent_commit)

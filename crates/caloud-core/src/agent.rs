@@ -61,6 +61,8 @@ pub struct NodeSpecs {
 pub const CAP_TPM: &str = "tpm-seal-v1";
 // Info: (20261231 - Luphia) FR-ENV-25
 pub const CAP_HTTP_SWITCH: &str = "http-switch-v1";
+/// Info: (20261231 - Luphia) FR-ENV-06 異地備份與空卷還原。
+pub const CAP_RECOVERY: &str = "volume-recovery-v1";
 /// Info: (20261219 - Luphia) agent 支援遠端更新（ADR 0051）
 pub const CAP_UPGRADE: &str = "upgrade";
 
@@ -177,6 +179,20 @@ pub struct TransferSpec {
     pub expires_at: i64,
 }
 
+/// Info: (20261231 - Luphia) FR-ENV-06 已在 production 執行的服務與預期具名掛載。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BackupService {
+    /// Info: (20261231 - Luphia) Compose 服務名稱。
+    pub name: String,
+    /// Info: (20261231 - Luphia) 發布後 Runner 回報的映像。
+    pub image: String,
+    /// Info: (20261231 - Luphia) 由已發布的服務清單核對當前槽位與專案網路。
+    pub ip: std::net::Ipv4Addr,
+    /// Info: (20261231 - Luphia) 卷別名、容器目標與唯讀旗標。
+    pub mounts: Vec<(String, String, bool)>,
+}
+
 /// Info: (20261219 - Luphia) 傳什麼
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -185,6 +201,10 @@ pub enum TransferItem {
     Volume { name: String, level: u8 },
     /// Info: (20261219 - Luphia) 從儲存庫建置的映像（`caloud-env/<環境>/…`）
     Image { image: String },
+    /// Info: (20261231 - Luphia) FR-ENV-06 唯讀擷取，由執行中的服務反查卷，不開放路徑。
+    Backup { services: Vec<BackupService> },
+    /// Info: (20261231 - Luphia) FR-ENV-06 僅能還原至全新暫存空間，絕無目標卷參數。
+    VerifyBackup { volumes: Vec<String> },
 }
 
 /// Info: (20261219 - Luphia) 這個節點在傳輸中的角色

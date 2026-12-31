@@ -619,6 +619,7 @@ async fn launch(s: &AppState, st: Start) -> ApiResult<Migration> {
         auto,
         then,
     } = st;
+    super::backup::ensure_idle(s, &e.subdomain).await?;
     let id = new_id();
     sqlx::query(
         "INSERT INTO env_migrations (id, env, project, from_node, to_node, phase, status, direct, presync, volumes, images, bytes_total, created_by, started_at) \
@@ -637,7 +638,9 @@ async fn launch(s: &AppState, st: Start) -> ApiResult<Migration> {
     .bind(&by)
     .bind(now())
     .execute(&s.db)
-    .await?;
+    .await.map_err(|e| if e.as_database_error().is_some_and(|err| err.message().contains("BACKUP_BUSY")){
+        ApiError::Conflict("正在備份或還原查核，請等作業完成。".into())
+    } else {e.into()})?;
     audit(&s.db, by.as_deref(), "env_migrate", Some(&p.id), Some(&audit_detail)).await;
     let flag = Arc::new(AtomicBool::new(false));
     CANCELS.lock().unwrap_or_else(|e| e.into_inner()).insert(id.clone(), flag.clone());
@@ -1186,6 +1189,7 @@ impl Run {
         let size = match &item {
             TransferItem::Volume { name, .. } => self.volumes.iter().find(|v| &v.name == name).map_or(0, |v| v.bytes),
             TransferItem::Image { image } => self.images.iter().find(|v| &v.name == image).map_or(0, |v| v.bytes),
+            TransferItem::Backup { .. } | TransferItem::VerifyBackup { .. } => return Err("備份不能使用搬移接收端".into()),
         };
         let spec = |role: TransferRole| TransferSpec {
             id: id.clone(),

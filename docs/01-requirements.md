@@ -221,7 +221,7 @@ Caloud 是自架的容器托管平台。管理者以 CAFECA 身分登入 Web 介
 | FR-ENV-03 | 一鍵回滾到前一個發布 | P0 | M7 |
 | FR-ENV-04 | 只有沒有 Blocker、High 的發布可上 production；強制發布需二次確認並寫稽核 | P0 | M7 |
 | FR-ENV-05 | 秘密變數依環境分開設定，只寫不讀；日誌與報告自動遮蔽。用戶變數只注入從儲存庫建置的服務；平臺產生的變數（資料庫密碼）第一次部署時自動產生、不可修改；變更後提示重新部署才生效（[ADR 0019](adr/0019-project-vars.md)） | P0 | M7 |
-| FR-ENV-06 | Production 的具名 volume 定時備份到後台設定的 S3 相容儲存：預設每日、專案可調到最短每小時，保留最近 7 份；可還原（[ADR 0039](adr/0039-auto-failover.md)） | P1 | M8 |
+| FR-ENV-06 | Production 的具名 volume 定時備份到後台設定的 S3 相容儲存：預設每日、專案可調到最短每小時，保留最近 7 份驗證成功的復原點。支援管理頁立即備份、依遠端版本重驗、無網路空卷還原與結果稽核。不得覆寫線上資料或要求手動操作 Runner（[ADR 0067](adr/0067-volume-recovery.md)、[ADR 0039](adr/0039-auto-failover.md)） | P1 | M8 |
 | FR-ENV-08 | 發布前任務（資料庫 migration、seed 等）：在切換流量前以一次性容器執行，失敗則中止發布並保留舊版；任務來自 `.caloud/verify.yml` 的 `release`、帶 profiles 的 migrate／seed 服務或 Prisma migrations，以新設定執行成功後才啟動新版（ADR 0021） | P0 | M7 |
 | FR-ENV-09 | 常駐 worker（無對外 port 的長駐服務）與排程任務（cron 式，呼叫環境內的 HTTP 端點或執行指令）；排程結果與日誌可查 | P0 | M7 |
 | FR-ENV-25 | 自動換版保留既有入口，候選版本 HTTP 連續兩次就緒才交接。無法安全並行則保留舊版並在驗證紀錄說明，尊重明示先停後啟。 | P1 | M9 |

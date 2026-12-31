@@ -1000,7 +1000,7 @@ FR-OPS-39 · ADR 0056。下列唯讀操作沿用 projects::owned。專案列表�
 | `POST /mcp` | MCP 端點（§5） |
 | `GET /agent/v1/connect` | Runner agent 的 WebSocket 連線（§6，[ADR 0011](adr/0011-runner-websocket.md)） |
 | `GET /agent/v1/tunnel` | Runner 通道：Edge 經此轉發到節點上的環境（§6.1） |
-| `GET /assets/{*path}` | Design System 靜態檔，只提供 `caloud-api::assets::FILES` 白名單：`ds/tokens.css`、`ds/components.css`、`ds/theme.css`、`ds/ui.js`、`ds/operations.js`、`ds/qrcode.js`（QR 登入，ADR 0030）、`ds/logo.svg`（品牌標誌，04 §4.1）、`ds/logo-small.svg`（小尺寸簡化標誌）、`ds/logo-512.png`（PNG 標誌，給 MCP 用戶端）、`ds/favicon.svg`（自適應分頁圖示）、`ds/favicon.ico`；其餘回 404 |
+| `GET /assets/{*path}` | Design System 靜態檔，只提供 `caloud-api::assets::FILES` 白名單：`ds/tokens.css`、`ds/components.css`、`ds/theme.css`、`ds/ui.js`、`ds/operations.js`、`ds/backups.js`（FR-ENV-06）、`ds/qrcode.js`（QR 登入，ADR 0030）、`ds/logo.svg`（品牌標誌，04 §4.1）、`ds/logo-small.svg`（小尺寸簡化標誌）、`ds/logo-512.png`（PNG 標誌，給 MCP 用戶端）、`ds/favicon.svg`（自適應分頁圖示）、`ds/favicon.ico`；其餘回 404 |
 | `GET /favicon.ico` | 同 `ds/favicon.ico`（瀏覽器與 MCP 用戶端以網域圖示顯示 Caloud 標誌） |
 | 代理 `:80` `/.well-known/acme-challenge/{token}` | ACME HTTP-01 回應（M2） |
 | 代理 `:80` `/.well-known/caloud-ip` | 回應訪客連到的 IP（經轉接容器進來時；否則 `unknown`），供後台檢查固定 IP（FR-OPS-16，ADR 0040） |
@@ -1231,3 +1231,19 @@ FR-OPS-28　GET /agent/v1/tunnel 可附 X-Caloud-Upgrade，值為本節點 runni
 Borg 對 W 採用共識檔原始內容的 Keccak-256，尚未初始化時使用 32 個零位元組。J 的摘要涵蓋實際送往簽署函式的訊息，R 的提案摘要涵蓋原委員會的換席挑戰，兩者皆採 Keccak-256。輪次與高度自 1 起算，期別自 0 起算。新席啟用後，見證拒絕它對核准的舊期及更早期別簽署。
 
 見證代理先以 Q 核對 S、U、L。只有代理可發送 Q。HTTPS 本文為隨機挑戰 32、環境長度 u8、環境 ASCII、主機序號 u64、共識摘要 32、操作 ASCII 1 與上表的二進位請求（Q 無附加資料）。只接受單一 Content-Length，禁止分段或重新導向。成功回覆為 HTTP 200 與本文 SHA-256 32、提交後序號 u64、提交後摘要 32。序號從 0 開始，Q 與相同摘要 W 不遞增，其他成功操作各加 1。拒絕時回覆 403 或關閉連線，通訊端不回傳任何成功資料。逾時、回覆不符或提交結果不明不得自行重送或降級。
+
+## 專案備份與還原驗證（FR-ENV-06，ADR 0067）
+
+限網站工作階段，變更要求近期登入。管理員管理異地目的地。具部署權的專案擁有者與管理員可操作本專案，僅限 production。結果只回傳安全的狀態摘要，沒有還原到線上環境或下載明文的 API。
+
+| 方法 | 路徑 | 內容 |
+| --- | --- | --- |
+| GET / PUT | `/api/admin/backups` | 目的地狀態或設定 HTTPS 端點、區域、版本化儲存桶與三組分權憑證。GET 永不回傳憑證 |
+| GET / PUT | `/api/projects/{id}/backups` | 現行版本、排程、準備狀態與最近作業。PUT 指定 enabled、interval_hours（1 至 24） |
+| POST | `/api/projects/{id}/backups/checks` | 提交 request_id 與完整 revision，建立備份並隔離還原。相同輸入重試回同一作業，不接受中斷服務選項 |
+| GET | `/api/projects/{id}/backups/checks/{job}` | 取得這個專案的作業狀態、進度與檔案查核摘要 |
+| POST | `/api/projects/{id}/backups/checks/{job}/verify` | 帶新 request_id，從同一份已封存物件再次還原，結果另建紀錄 |
+
+Agent 透過 `volume-recovery-v1` 宣告能力。使用單次 XFER，擷取只能 Send，隔離還原只能 Receive。兩者皆禁止直傳與指定目的卷。缺少能力時不回退到舊版搬移協定。
+
+FR-ENV-06　`GET /api/projects/{id}/backups` 中的 `ready` 表示有資格擷取新副本，`points[].can_verify` 另核對原節點是否可為同一環境重驗。`points[].same_deployment` 只有目前部署指紋相符時才為 true。這個欄位不保證備份之後沒有新寫入。`logical_bytes` 為檔案邏輯長度，非計費流量。`receipt` 為 SHA-256 摘要，不傳回金鑰、來源路徑、原始物件或簽封資料。

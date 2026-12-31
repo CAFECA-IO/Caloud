@@ -305,11 +305,17 @@ pub async fn pause(s: &AppState, me: &CurrentUser, id: &str) -> ApiResult<Value>
     if !s.agents.is_connected(&e.node) {
         return Err(conflict("環境所在的 Runner 節點離線，請稍後再試。"));
     }
-    sqlx::query("UPDATE environments SET status = 'paused', error = NULL, updated_at = ? WHERE subdomain = ? AND status = 'running'")
-        .bind(now())
-        .bind(&e.subdomain)
-        .execute(&s.db)
-        .await?;
+    let changed = sqlx::query(
+        "UPDATE environments SET status = 'paused', error = NULL, updated_at = ? WHERE subdomain = ? AND status = 'running'
+        AND NOT EXISTS(SELECT 1 FROM backup_jobs WHERE env=environments.subdomain AND finished_at IS NULL)",
+    )
+    .bind(now())
+    .bind(&e.subdomain)
+    .execute(&s.db)
+    .await?;
+    if changed.rows_affected() != 1 {
+        return Err(conflict("環境已變更或正在備份。"));
+    }
     envs::reload_routes(s).await;
     s.agents.send(
         &e.node,
@@ -603,6 +609,7 @@ pub(crate) async fn start_target_kind(
     let build = super::build::limits(s).await?;
     // Info: (20261219 - Luphia) ADR 0045：部署前先依主要網址改寫用戶變數（改寫算在這次部署的版本內）
     if let Some(e) = env_of(s, &p.id, kind).await? {
+        super::backup::ensure_idle(s, &e.subdomain).await?;
         super::primary::sync(s, &e.subdomain).await?;
     }
     // Info: (20261219 - Luphia) ADR 0019：秘密變數（先讀版本，產生資料庫密碼不算變更）
@@ -720,10 +727,11 @@ pub(crate) async fn start_target_kind(
                     Err(short) => return super::migrate::for_deploy(s, p, &e, &t, trigger, by, kind, &short).await,
                 }
             };
-            sqlx::query(
+            let changed=sqlx::query(
                 "UPDATE environments SET compose = ?, public_service = ?, public_port = ?, cpu_millis = ?, memory_bytes = ?, commit_sha = ?, \
                  stage = 'fetch', error = NULL, status = CASE WHEN status = 'running' THEN 'running' ELSE 'deploying' END, updated_at = ?, vars_rev = ?, \
-                 gpus = ?, switch_id = ?, candidate_ip = NULL, candidate_services = NULL WHERE subdomain = ?",
+                 gpus = ?, switch_id = ?, candidate_ip = NULL, candidate_services = NULL WHERE subdomain = ? \
+                 AND NOT EXISTS(SELECT 1 FROM backup_jobs WHERE env=environments.subdomain AND finished_at IS NULL)",
             )
             .bind(&t.compose)
             .bind(&t.public_service)
@@ -738,6 +746,9 @@ pub(crate) async fn start_target_kind(
             .bind(&e.subdomain)
             .execute(&s.db)
             .await?;
+            if changed.rows_affected() != 1 {
+                return Err(conflict("環境備份或還原驗證進行中，保留線上版本。"));
+            }
             e
         }
         None => {

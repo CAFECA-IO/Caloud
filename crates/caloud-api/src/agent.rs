@@ -53,6 +53,14 @@ impl AgentHub {
             .unwrap_or_default()
     }
 
+    // Info: (20261231 - Luphia) FR-ENV-06 僅測試程式可在記憶體內接上合成 Agent。
+    #[cfg(test)]
+    pub(crate) fn test_link(&self, id: &str) -> mpsc::UnboundedReceiver<ServerMsg> {
+        let (tx, rx) = mpsc::unbounded_channel();
+        self.insert(id, tx);
+        rx
+    }
+
     fn insert(&self, id: &str, tx: mpsc::UnboundedSender<ServerMsg>) {
         self.0
             .lock()

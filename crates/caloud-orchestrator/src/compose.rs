@@ -348,6 +348,8 @@ impl ComposeRunner {
         let project = caloud_core::project_name(app_id);
         let compose_path = self.compose_path(app_id, git);
         let mut cmd = Command::new(&self.docker_bin);
+        // Info: (20261231 - Luphia) FR-ENV-06 不將控制面保護鑰交給系統服務的 Compose 插值。
+        cmd.env_remove("CALOUD_BACKUP_KEY").env_remove("CALOUD_MASTER_KEY");
         cmd.arg("compose").args(["-p", &project]);
         if tokio::fs::try_exists(&compose_path).await.unwrap_or(false) {
             cmd.arg("--project-directory")

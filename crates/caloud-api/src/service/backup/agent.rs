@@ -1,0 +1,313 @@
+//! Info: (20261231 - Luphia) FR-ENV-06 綁定實際 production，重用 XFER，不可指定目標主機或卷。
+use super::{
+    super::{admin, deploy, environments::Environment, migrate},
+    archive::Draft,
+    sha, Checked, DB,
+};
+use crate::AppState;
+use caloud_core::{
+    agent::{AgentMsg, BackupService, EnvService, ServerMsg, TransferItem, TransferRole, TransferSpec, CAP_RECOVERY},
+    now,
+};
+use caloud_orchestrator::{transfer::valid_volume_key, validate_with, Policy};
+use serde_yaml::Value;
+use std::{collections::BTreeSet, time::Duration};
+use tokio::sync::mpsc::UnboundedReceiver;
+
+const OFFLINE: &str = "AGENT_OFFLINE";
+const INVALID: &str = "SOURCE_MISMATCH";
+const UNSUPPORTED: &str = "UNSUPPORTED_VOLUME";
+
+pub(super) struct Source {
+    pub services: Vec<BackupService>,
+    pub volumes: Vec<String>,
+    pub fingerprint: String,
+}
+
+fn mount(item: &Value) -> Checked<(String, String, bool)> {
+    let (key, path, ro) = if let Some(short) = item.as_str() {
+        let mut parts = short.split(':');
+        let key = parts.next().ok_or(UNSUPPORTED)?;
+        let path = parts.next().ok_or(UNSUPPORTED)?;
+        let modes = parts.next().unwrap_or_default();
+        if parts.next().is_some() || !modes.split(',').all(|s| matches!(s, "" | "ro" | "rw")) {
+            return Err(UNSUPPORTED);
+        }
+        (key, path, modes.split(',').any(|s| s == "ro"))
+    } else {
+        if item["type"].as_str().unwrap_or("volume") != "volume" || item["volume"].get("subpath").is_some() {
+            return Err(UNSUPPORTED);
+        }
+        (
+            item["source"].as_str().ok_or(UNSUPPORTED)?,
+            item["target"].as_str().ok_or(UNSUPPORTED)?,
+            item["read_only"].as_bool().unwrap_or(false),
+        )
+    };
+    if !valid_volume_key(key)
+        || !key.as_bytes()[0].is_ascii_alphanumeric()
+        || !path.starts_with('/')
+        || path.contains('$')
+        || path.len() > 2048
+        || path.split('/').any(|s| s == "..")
+    {
+        return Err(UNSUPPORTED);
+    }
+    Ok((key.into(), path.into(), ro))
+}
+
+fn plan(compose: &str, running: &[EnvService]) -> Checked<(Vec<BackupService>, Vec<String>)> {
+    let validated = validate_with(compose, Policy::platform(0)).map_err(|_| INVALID)?;
+    let doc = &validated.doc;
+    if doc.get("x-caloud-tpm").is_some() {
+        return Err("TPM_BOUND");
+    }
+    if validated.services.len() != running.len() {
+        return Err(INVALID);
+    }
+    let declared = doc["volumes"].as_mapping().ok_or("NO_VOLUMES")?;
+    let mut volumes = BTreeSet::new();
+    let mut ips = BTreeSet::new();
+    let mut services = Vec::new();
+    for name in &validated.services {
+        let active = running.iter().find(|s| &s.name == name).ok_or(INVALID)?;
+        let image = active.image.clone().filter(|s| !s.is_empty()).ok_or(INVALID)?;
+        let ip = active.ip.parse::<std::net::Ipv4Addr>().map_err(|_| INVALID)?;
+        if !ip.is_private() || !ips.insert(ip) {
+            return Err(INVALID);
+        }
+        let mut mounts = Vec::new();
+        if let Some(items) = doc["services"][name.as_str()].get("volumes") {
+            for value in items.as_sequence().ok_or(UNSUPPORTED)? {
+                if value["type"].as_str() == Some("tmpfs") {
+                    continue;
+                }
+                let m = mount(value)?;
+                let v = declared.get(m.0.as_str()).ok_or(UNSUPPORTED)?;
+                if ["name", "driver", "driver_opts", "external"]
+                    .iter()
+                    .any(|key| v.get(*key).is_some())
+                {
+                    return Err(UNSUPPORTED);
+                }
+                volumes.insert(m.0.clone());
+                mounts.push(m);
+            }
+        }
+        services.push(BackupService {
+            name: name.clone(),
+            image,
+            ip,
+            mounts,
+        });
+    }
+    if volumes.is_empty() {
+        return Err("NO_VOLUMES");
+    }
+    if volumes.len() != declared.len() || volumes.len() > 64 {
+        return Err(UNSUPPORTED);
+    }
+    Ok((services, volumes.into_iter().collect()))
+}
+
+pub(super) async fn ready(s: &AppState, e: &Environment) -> Checked<()> {
+    if e.kind != "production"
+        || e.status != "running"
+        || deploy::in_progress(e)
+        || e.running_commit != e.commit_sha
+        || !e
+            .running_commit
+            .as_ref()
+            .is_some_and(|x| x.len() == 40 && x.bytes().all(|b| b.is_ascii_hexdigit()))
+    {
+        return Err("NOT_STABLE");
+    }
+    if deploy::bound_tpm(s, &e.subdomain).await.map_err(|_| INVALID)? {
+        return Err("TPM_BOUND");
+    }
+    let node = admin::get_node(s, &e.node).await.map_err(|_| OFFLINE)?;
+    if node.status != "active" || !s.agents.is_connected(&e.node) || !s.tunnels.contains(&e.node) {
+        return Err(OFFLINE);
+    }
+    if !node.specs.isolation || !node.specs.capabilities.iter().any(|c| c == CAP_RECOVERY) {
+        return Err("UPGRADE_REQUIRED");
+    }
+    let reserved: Option<String> = sqlx::query_scalar("SELECT env FROM backup_jobs WHERE node=? AND finished_at IS NULL")
+        .bind(&e.node)
+        .fetch_optional(&s.db)
+        .await
+        .map_err(|_| DB)?;
+    if let Some(sub) = reserved {
+        if sub != e.subdomain {
+            return Err("BACKUP_BUSY");
+        }
+    } else {
+        let free = node.allocatable.minus(node.allocated);
+        if free.cpu_millis < 1000 || free.memory_bytes < 2560 * 1024 * 1024 {
+            return Err("MEMORY_LIMIT");
+        }
+    }
+    // Info: (20261231 - Luphia) FR-ENV-06 排程作業已預留資源仍須核對節點回報的實際空閒記憶體。
+    if node.specs.memory_bytes.saturating_sub(node.used.memory_bytes) < 2560 * 1024 * 1024 {
+        return Err("MEMORY_LIMIT");
+    }
+    Ok(())
+}
+
+pub(super) async fn source(s: &AppState, e: &Environment) -> Checked<Source> {
+    ready(s, e).await?;
+    let compose: String = sqlx::query_scalar(
+        "SELECT compose FROM environments WHERE subdomain=? AND node=? AND project=?
+         AND status='running' AND running_commit=? AND switch_id IS NULL",
+    )
+    .bind(&e.subdomain)
+    .bind(&e.node)
+    .bind(&e.project)
+    .bind(&e.running_commit)
+    .fetch_optional(&s.db)
+    .await
+    .map_err(|_| DB)?
+    .ok_or(INVALID)?;
+    let (services, volumes) = plan(&compose, &e.services)?;
+    let fingerprint = sha(serde_json::to_vec(&(
+        &e.project,
+        &e.subdomain,
+        &e.node,
+        &e.running_commit,
+        &e.deployed_at,
+        sha(compose),
+        &e.services,
+        &services,
+    ))
+    .map_err(|_| INVALID)?);
+    Ok(Source {
+        services,
+        volumes,
+        fingerprint,
+    })
+}
+
+// Info: (20261231 - Luphia) FR-ENV-06 逾時、提前回傳以及 future 被取消都會解除訂閱。
+pub(super) struct Transfer<'a> {
+    s: &'a AppState,
+    node: &'a str,
+    id: String,
+    events: UnboundedReceiver<(String, AgentMsg)>,
+    completed: bool,
+}
+
+impl Drop for Transfer<'_> {
+    fn drop(&mut self) {
+        if !self.completed {
+            self.s.agents.send(self.node, ServerMsg::CancelTransfer { id: self.id.clone() });
+        }
+        self.s.agents.unsubscribe(&self.id);
+    }
+}
+
+impl<'a> Transfer<'a> {
+    pub fn new(s: &'a AppState, node: &'a str, env: &str, item: TransferItem) -> Checked<Self> {
+        let role = match &item {
+            TransferItem::Backup { .. } => TransferRole::Send,
+            TransferItem::VerifyBackup { .. } => TransferRole::Receive,
+            _ => return Err(INVALID),
+        };
+        let id = migrate::new_id();
+        let events = s.agents.subscribe(&id);
+        let spec = TransferSpec {
+            id: id.clone(),
+            env_id: env.into(),
+            item,
+            role,
+            expires_at: now() + 60,
+        };
+        s.agents.send(node, ServerMsg::Transfer { spec: Box::new(spec) });
+        Ok(Self {
+            s,
+            node,
+            id,
+            events,
+            completed: false,
+        })
+    }
+
+    #[cfg(test)]
+    pub(super) fn helper_tag(&self) -> String {
+        sha(&self.id)
+    }
+
+    pub async fn stream(&self) -> Checked<tokio_yamux::StreamHandle> {
+        for _ in 0..40 {
+            if !self.s.agents.is_connected(self.node) {
+                return Err(OFFLINE);
+            }
+            if let Ok(st) = self.s.tunnels.open_transfer(self.node, &self.id).await {
+                return Ok(st);
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+        Err(OFFLINE)
+    }
+
+    pub async fn answer(mut self, draft: Option<&Draft>) -> Checked<()> {
+        let done = async {
+            while let Some((node, event)) = self.events.recv().await {
+                if node != self.node {
+                    return Err(INVALID);
+                }
+                if let AgentMsg::TransferDone { id, bytes, sha256, error } = event {
+                    if id != self.id {
+                        return Err(INVALID);
+                    }
+                    self.completed = true;
+                    return match error.as_deref() {
+                        Some("SOURCE_MISMATCH") => Err(INVALID),
+                        Some("SOURCE_CHANGED") => Err("SOURCE_CHANGED"),
+                        Some("UNSUPPORTED_CONTENT") => Err("UNSUPPORTED_CONTENT"),
+                        Some("RESTORE_MISMATCH") => Err("RESTORE_MISMATCH"),
+                        Some(_) => Err("BACKUP_HELPER"),
+                        None if draft.is_some_and(|d| d.matches(bytes, &sha256)) => Ok(()),
+                        None => Err("STREAM_FAILED"),
+                    };
+                }
+            }
+            Err(OFFLINE)
+        };
+        tokio::time::timeout(Duration::from_secs(300), done).await.map_err(|_| OFFLINE)?
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    // Info: (20261231 - Luphia) FR-ENV-06 只有目前環境確實使用的受管卷能加入同一復原點。
+    #[test]
+    fn current_mounts_only() {
+        let active = |name: &str| EnvService {
+            name: name.into(),
+            image: Some("x".into()),
+            ip: if name == "app" { "10.0.0.2" } else { "10.0.0.3" }.into(),
+        };
+        let services = [active("app"), active("reader")];
+        let y="services:\n  app: {image: x, volumes: ['control:/data:ro','site:/app']}\n  reader: {image: x, volumes: [{type: volume, source: ledger, target: /data},'control:/check:ro']}\nvolumes: {control: {}, site: {}, ledger: {}}";
+        let (s, v) = plan(y, &services).unwrap();
+        assert_eq!(v, ["control", "ledger", "site"]);
+        assert_eq!(s[0].mounts[0], ("control".into(), "/data".into(), true));
+        assert!(plan(y, &services[..1]).is_err());
+        for wrong in ["10.0.0.2", "127.0.0.1", "invalid"] {
+            let mut other = services.clone();
+            other[1].ip = wrong.into();
+            assert!(plan(y, &other).is_err());
+        }
+        for bad in [
+            y.replace("site: {}", "site: {name: foreign}"),
+            y.replace("site: {}", "site: {driver: cifs}"),
+            y.replace("site: {}", "site: {}, hidden: {}"),
+            y.replace("site:/app", "../db:/app"),
+            y.replace("site:/app", "/app"),
+            y.replace("site:/app", "site:/app:Z"),
+        ] {
+            assert!(plan(&bad, &services).is_err());
+        }
+    }
+}

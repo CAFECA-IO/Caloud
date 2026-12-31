@@ -453,6 +453,7 @@ impl Env {
             tunnels: tunnels.clone(),
             certs: Default::default(),
             master_key: master_key.then(|| Arc::new(caloud_core::secret::MasterKey::from_bytes(&[9u8; 32]).unwrap())),
+            backup_key: master_key.then(|| Arc::new(caloud_core::secret::MasterKey::from_bytes(&[8u8; 32]).unwrap())),
             github: Default::default(),
             limiter: Default::default(),
             app_deploys: Default::default(),
@@ -10908,4 +10909,96 @@ async fn edge_serves_every_request_across_route_replacements() {
     };
     tokio::join!(visitor, switch);
     task.abort();
+}
+
+// Info: (20261231 - Luphia) FR-ENV-06 網站備份的管理員、專案擁有者、跨租戶、近期重新驗證及未設定儲存行為。
+#[tokio::test]
+async fn fr_env_06_backup_permissions() {
+    let env = Env::new().await;
+    let (admin, _) = env.login(acct(0xa1)).await;
+    let (owner, u) = env.login(acct(0xb2)).await;
+    let (foreign, v) = env.login(acct(0xc3)).await;
+    approve(&env, &admin, &u).await;
+    approve(&env, &admin, &v).await;
+    let account = u["account"].as_str().unwrap();
+    seed_project_env(&env, account, "p1", "backup01", "node1", 2).await;
+    seed_project_env(&env, v["account"].as_str().unwrap(), "p2", "backup02", "node2", 3).await;
+    let path = "/api/projects/p1/backups";
+    let storage = "/api/admin/backups";
+    let check = "/api/projects/p1/backups/checks";
+    let enable = json!({"enabled":true,"interval_hours":1});
+    let request = json!({"request_id":uuid::Uuid::new_v4().to_string(),"revision":"abc"});
+    assert_eq!(env.call("GET", storage, "", None).await.0, StatusCode::UNAUTHORIZED);
+    assert_eq!(env.call("GET", storage, &owner, None).await.0, StatusCode::FORBIDDEN);
+    assert_eq!(env.call("GET", storage, &admin, None).await.1["issue"], "STORE_UNSET");
+    let creds = |id| json!({"access":format!("lab{id}"),"secret":format!("lab-secret-{id}")});
+    let config = json!({"endpoint":"http://127.0.0.1","bucket":"test","region":"lab","read":creds(1),"write":creds(2),"retire":creds(3),"offsite":true});
+    assert_eq!(
+        env.call("PUT", storage, &owner, Some(config.clone())).await.0,
+        StatusCode::FORBIDDEN
+    );
+    let mut bad = config.clone();
+    bad["offsite"] = json!("lab-secret-never-echo");
+    let (code, message) = env.call("PUT", storage, &admin, Some(bad)).await;
+    assert_eq!(code, StatusCode::BAD_REQUEST);
+    assert!(!message.to_string().contains("lab-secret"));
+    let (code, message) = env.call("PUT", storage, &admin, Some(config)).await;
+    assert_eq!(code, StatusCode::CONFLICT);
+    assert!(!message.to_string().contains("lab-secret"));
+    for (verb, url, body) in [
+        ("GET", path, None),
+        ("PUT", path, Some(enable.clone())),
+        ("POST", check, Some(request.clone())),
+        ("GET", "/api/projects/p1/backups/checks/test", None),
+        (
+            "POST",
+            "/api/projects/p1/backups/checks/test/verify",
+            Some(json!({"request_id":uuid::Uuid::new_v4().to_string()})),
+        ),
+    ] {
+        assert_eq!(env.call(verb, url, &foreign, body).await.0, StatusCode::FORBIDDEN);
+    }
+    let (code, data) = env.call("GET", path, &owner, None).await;
+    assert_eq!(code, StatusCode::OK, "{data}");
+    assert_eq!(data["enabled"], false);
+    assert_eq!(data["keep"], 7);
+    assert_eq!(data["interval_hours"], 24);
+    assert_eq!(data["issue"], "STORE_UNSET");
+    for hours in [0, 25] {
+        assert_eq!(
+            env.call("PUT", path, &owner, Some(json!({"enabled":true,"interval_hours":hours})))
+                .await
+                .0,
+            StatusCode::BAD_REQUEST
+        );
+    }
+    assert_eq!(env.call("PUT", path, &owner, Some(enable)).await.0, StatusCode::CONFLICT);
+    assert_eq!(env.call("POST", check, &owner, Some(request.clone())).await.0, StatusCode::CONFLICT);
+    let injection = json!({"request_id":uuid::Uuid::new_v4().to_string(),"revision":"abc","volumes":["other"],"destination":"foreign"});
+    assert_eq!(
+        env.call("POST", check, &owner, Some(injection)).await.0,
+        StatusCode::UNPROCESSABLE_ENTITY
+    );
+    assert_eq!(
+        env.call("GET", "/api/projects/p2/backups/checks/test", &foreign, None).await.0,
+        StatusCode::NOT_FOUND
+    );
+    sqlx::query("UPDATE sessions SET created_at=created_at-1000 WHERE account=?")
+        .bind(account)
+        .execute(&env.db)
+        .await
+        .unwrap();
+    assert_eq!(env.call("POST", check, &owner, Some(request)).await.0, StatusCode::FORBIDDEN);
+    assert_eq!(env.call("GET", path, &owner, None).await.0, StatusCode::OK);
+    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM backup_jobs")
+        .fetch_one(&env.db)
+        .await
+        .unwrap();
+    assert_eq!(count, 0);
+    let leaked: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM audit_log WHERE detail LIKE '%lab-secret%'")
+        .fetch_one(&env.db)
+        .await
+        .unwrap();
+    assert_eq!(leaked, 0);
+    assert_eq!(env.call("GET", "/assets/ds/backups.js", "", None).await.0, StatusCode::OK);
 }

@@ -1,0 +1,166 @@
+// Info: (20261231 - Luphia) FR-ENV-06 管理員設定異地位置，專案只能排程、建立和重驗。
+"use strict";
+const VolumeBackups = (() => {
+  const { $, esc, api, ts, busy, toast, confirmDialog } = UI;
+  const phases = { queued: "等待查核", capturing: "掃描並比對來源檔案", uploading: "加密上傳中", reading: "讀回遠端指定版本",
+    restoring: "在空白空間還原並核對", verified: "檔案還原通過", failed: "驗證未通過" };
+  const when = value => value ? esc(ts(value)) : "尚無紀錄";
+  const message = (box, error) => {
+    const field = $('[role="alert"]', box);
+    if (field) field.textContent = error.message;
+    else box.innerHTML = `<p class="c-field__error" role="alert">${esc(error.message)}</p>`;
+  };
+  const input = (name, label, value = "", secret = false, locked = false) => `
+    <label class="c-field"><span class="c-field__label">${esc(label)}</span>
+      <input class="c-input" name="${name}" type="${secret ? "password" : "text"}" required
+        value="${esc(value)}" ${locked ? "readonly" : ""} autocapitalize="none" spellcheck="false"
+        autocomplete="${secret ? "new-password" : "off"}" maxlength="256">
+    </label>`;
+  const roles = [["write", "新增物件"], ["read", "讀取指定版本"], ["retire", "清除到期版本"]];
+
+  async function admin(box) {
+    if (!box) return;
+    const url = "/api/admin/backups";
+    try {
+      const d = await api(url);
+      if (!box.isConnected) return;
+      const unavailable = d.issue === "RECOVERY_KEY";
+      box.innerHTML = `<p>${d.ready ? `已確認版本讀回 · ${esc(d.bucket)}（${esc(d.region)}）` : esc(d.message)}</p>
+        ${d.pending_cleanup ? `<p class="u-small" role="status">${Number(d.pending_cleanup)} 份封存等待清理，請核對儲存保留鎖及刪除權限。</p>` : ""}
+        ${unavailable ? "" : `<details><summary>${d.ready ? "輪替儲存憑證" : "設定 S3 相容儲存"}</summary>
+        <form class="l-stack" autocomplete="off">
+          <p class="u-small u-muted">使用已啟用版本控管的私有儲存桶。權限限於 caloud/v1/，三組帳號分開設定。儲存前會新增、讀回並刪除一個測試物件，可能產生費用。</p>
+          ${input("endpoint", "HTTPS 端點（只填 https:// 與完整主機名）", d.endpoint, false, d.ready)}
+          <div class="l-grid">${input("region", "區域", d.region, false, d.ready)}${input("bucket", "儲存桶", d.bucket, false, d.ready)}</div>
+          ${roles.map(([key, title]) => `<div class="l-grid">${input(key + "Id", title + " · 存取代號", "", true)}${input(key + "Secret", title + " · 密鑰", "", true)}</div>`).join("")}
+          <label class="c-check"><input type="checkbox" required><span>已確認異地保存位置、復原鑰保管、費用與保留政策。</span></label>
+          <div class="l-row"><button class="c-btn" type="submit">測試並儲存</button></div>
+        </form></details>`}
+        <span class="c-field__error" role="alert"></span>`;
+      const f = $("form", box);
+      if (!f) return;
+      f.onsubmit = async e => {
+        e.preventDefault();
+        const btn = $("button", f);
+        if (btn.disabled) return;
+        const val = name => f.elements.namedItem(name).value.trim();
+        const body = { endpoint: val("endpoint"), region: val("region"), bucket: val("bucket"), offsite: true };
+        for (const [role] of roles) {
+          body[role] = { access: val(role + "Id"), secret: val(role + "Secret") };
+          f.elements.namedItem(role + "Id").value = "";
+          f.elements.namedItem(role + "Secret").value = "";
+        }
+        try {
+          await busy(btn, api(url, { method: "PUT", body }));
+          toast("儲存測試通過，已更新目的地");
+          await admin(box);
+        } catch (err) { message(box, err); }
+      };
+    } catch (err) { message(box, err); }
+  }
+
+  function project(box, id) {
+    if (!box) return;
+    const url = `/api/projects/${encodeURIComponent(id)}/backups`;
+    let timer, generation = 0, writing = false;
+    const refresh = async () => {
+      clearTimeout(timer);
+      const seq = ++generation;
+      if (!box.isConnected) return;
+      try {
+        const d = await api(url);
+        if (!box.isConnected || seq !== generation) return;
+        const latest = d.latest, current = d.checks[0], running = current && !current.finished_at;
+        const label = j => `${j.volumes} 個卷 · ${j.entries} 個項目 · ${(j.logical_bytes / 1048576).toFixed(1)} MiB`;
+        const summary = j => `<p class="u-small">${esc(phases[j.phase] || "查核中")}${j.origin ? " · 重新驗證" : ""} · ${when(j.created_at)}
+          ${j.message ? `<br>${esc(j.message)}` : ""}${j.entries ? `<br>${label(j)}` : ""}
+          ${!j.finished_at && j.bytes_done ? ` · 已傳輸 ${(j.bytes_done / 1048576).toFixed(1)} MiB` : ""}</p>`;
+        const open = $("details", box)?.open;
+        const focus = document.activeElement?.id;
+        const previous = $("#backup-schedule", box);
+        const draft = previous?.dataset.dirty ? { enabled: previous.elements.enabled.checked, hours: previous.elements.hours.value } : null;
+        const points = (d.points || []).map(j => `<div class="l-row">
+          <div class="l-spacer"><p class="u-small">資料時間 ${when(j.captured_at)} · ${esc(j.revision.slice(0, 12))}</p>
+            <span class="u-small u-muted">${j.phase === "verified" ? "還原通過" : "待重新查核"} · ${when(j.finished_at)}</span></div>
+          <button class="c-btn c-btn--sm" data-verify="${esc(j.origin || j.id)}" ${running || !j.can_verify ? "disabled" : ""}>重新驗證</button>
+        </div>`).join("");
+        const history = d.checks.slice(0, 10).map(j => `<div class="l-row">
+          <div class="l-spacer">${summary(j)}<span class="u-small u-muted">資料時間 ${when(j.captured_at)} · 版本 ${esc(j.revision.slice(0, 12))}${j.receipt ? " · 回執 " + esc(j.receipt.slice(0, 12)) : ""}</span></div>
+        </div>`).join("");
+        box.innerHTML = `<div role="status" aria-live="polite">
+          <strong>${latest ? "最近通過的檔案備份" : "尚無通過還原驗證的備份"}</strong>
+          ${latest ? `<p class="u-small">資料時間 ${when(latest.captured_at)}<br>還原完成 ${when(latest.finished_at)} · ${label(latest)}<br>${latest.same_deployment ? "部署設定相符，後續寫入仍需新備份。" : "歷史復原點，尚未確認涵蓋目前的部署設定。"}</p>` : ""}
+          ${d.overdue ? '<p class="u-small">已有一個備份週期未取得新的驗證副本，請檢查最近作業。</p>' : ""}
+          ${current && (current.id !== latest?.id || running) ? summary(current) : ""}
+        </div>
+        <p class="u-small u-muted">只驗證正式環境的具名卷檔案。未驗證資料庫交易、應用程式、外部金鑰或鏈上狀態。演練不覆寫原卷，也不會自動接管流量。</p>
+        ${d.message ? `<p class="u-small">${esc(d.message)}</p>` : ""}
+        <div class="l-row">
+          <button class="c-btn c-btn--primary" id="backup-create" ${!d.ready || running ? "disabled" : ""}>${running ? "正在驗證" : "建立備份並驗證還原"}</button>
+          <button class="c-btn" id="backup-refresh">更新狀態</button>
+        </div>
+        <span class="c-field__error" role="alert"></span>
+        ${d.revision ? `<details ${open ? "open" : ""}><summary>排程與紀錄 · ${d.enabled ? `下次 ${when(d.next_at)}` : "尚未啟用排程"}</summary>
+          <div class="l-stack"><form id="backup-schedule" class="l-row">
+            <label class="c-check"><input id="backup-enabled" name="enabled" type="checkbox" ${d.enabled ? "checked" : ""}><span>啟用定期備份</span></label>
+            <label class="c-field"><span class="c-field__label">間隔（小時）</span>
+              <input id="backup-hours" class="c-input" name="hours" type="number" required min="1" max="24" step="1" value="${Number(d.interval_hours)}"></label>
+            <button id="backup-save" type="submit" class="c-btn">儲存排程</button>
+          </form>
+          <p class="u-small u-muted">保留最近 7 份通過的備份。重驗沿用原資料時間。</p>
+          ${points ? `<strong>保留的復原點</strong>${points}` : ""}
+          <strong>最近作業</strong>${history || '<p class="u-small">尚無紀錄</p>'}</div>
+        </details>` : ""}`;
+        $("#backup-refresh", box).onclick = refresh;
+        const mutate = async (btn, path, method, body) => {
+          if (writing || !box.isConnected) return;
+          writing = true;
+          clearTimeout(timer);
+          try {
+            await busy(btn, api(path, { method, body }));
+            if (method === "PUT" && $("#backup-schedule", box)) delete $("#backup-schedule", box).dataset.dirty;
+            toast(method === "PUT" ? "已更新排程" : "已建立作業");
+          } catch (err) {
+            message(box, err);
+            return;
+          } finally { writing = false; }
+          await refresh();
+        };
+        $("#backup-create", box).onclick = async e => {
+          const btn = e.currentTarget;
+          if (!await confirmDialog({ title: "建立異地備份", body: `將加密保存版本 ${d.revision.slice(0, 12)} 的 ${Number(d.volume_count)} 個卷，並從異地讀回驗證。${latest ? `前次通過的資料為 ${(latest.logical_bytes/1048576).toFixed(1)} MiB。` : ""}本輪邏輯資料上限為 2 GiB，實際傳輸量依內容而異，可能產生儲存與流量費用。`, tone: "primary", confirmText: "建立並驗證" })) return;
+          await mutate(btn, url + "/checks", "POST", { request_id: crypto.randomUUID(), revision: d.revision });
+        };
+        box.querySelectorAll("[data-verify]").forEach(btn => {
+          btn.onclick = async () => {
+            if (!await confirmDialog({ title: "重新驗證還原", body: "將從異地讀回這份備份，可能產生傳輸費用。資料時間維持不變。", tone: "primary", confirmText: "重新驗證" })) return;
+            await mutate(btn, `${url}/checks/${encodeURIComponent(btn.dataset.verify)}/verify`, "POST", { request_id: crypto.randomUUID() });
+          };
+        });
+        const form = $("#backup-schedule", box);
+        if (form) {
+          form.oninput = () => { form.dataset.dirty = "1"; };
+          if (draft) {
+            form.elements.enabled.checked = draft.enabled;
+            form.elements.hours.value = draft.hours;
+            form.dataset.dirty = "1";
+          }
+          form.onsubmit = e => {
+            e.preventDefault();
+            mutate($("button", form), url, "PUT", { enabled: form.elements.enabled.checked, interval_hours: Number(form.elements.hours.value) });
+          };
+        }
+        if (focus?.startsWith("backup-")) box.querySelector("#" + CSS.escape(focus))?.focus({preventScroll:true});
+        if (running) timer = setTimeout(refresh, 5000);
+      } catch (err) {
+        message(box, err);
+        if (!$("#backup-refresh", box)) {
+          box.insertAdjacentHTML("beforeend", '<div><button class="c-btn" id="backup-refresh">重新讀取</button></div>');
+          $("#backup-refresh", box).onclick = refresh;
+        }
+      }
+    };
+    refresh();
+  }
+  return { project, admin };
+})();
