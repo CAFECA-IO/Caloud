@@ -29,6 +29,8 @@ const WAKE_EVERY: std::time::Duration = std::time::Duration::from_secs(30);
 /// Info: (20261219 - Luphia) hostname → upstream，無鎖讀取
 #[derive(Default, Clone)]
 pub struct RouteTable {
+    // Info: (20261231 - Luphia) FR-OPS-48 Order database reads and publication across clones.
+    reload_guard: Arc<tokio::sync::Mutex<()>>,
     traffic: TrafficMap,
     inner: Arc<ArcSwap<HashMap<String, Upstream>>>,
     /// Info: (20261219 - Luphia) TLS 直通：hostname → host:port（FR-DOM-09）
@@ -202,6 +204,7 @@ impl RouteTable {
 
     /// Info: (20261219 - Luphia) 從資料庫重新載入（網域、App 狀態變動後呼叫）
     pub async fn reload(&self, db: &caloud_core::db::Db) -> anyhow::Result<()> {
+        let _guard = self.reload_guard.lock().await;
         self.replace(caloud_core::db::load_routes(db).await?);
         self.set_ip_rules(caloud_core::db::load_ip_rules(db).await?);
         self.set_forwards(caloud_core::db::load_ip_forwards(db).await?);
@@ -375,6 +378,18 @@ mod tests {
     }
 
     // Info: (20261219 - Luphia) ADR 0017：系統路由（管理介面網域）在每次重新載入後都保留
+    // Info: (20261231 - Luphia) FR-OPS-48
+    #[tokio::test]
+    async fn cloned_routes_share_writer_order() {
+        let table = RouteTable::default();
+        let writer = table.reload_guard.lock().await;
+        let other = table.clone();
+        assert!(other.reload_guard.try_lock().is_err());
+        assert!(other.lookup_route("empty.example").is_none());
+        drop(writer);
+        assert!(other.reload_guard.try_lock().is_ok());
+    }
+
     #[test]
     fn fixed_routes_survive_reload() {
         let t = RouteTable::default();

@@ -411,6 +411,9 @@ pub(crate) async fn start(
             run: Box::new(VerifySpec {
                 id: id.clone(),
                 env: EnvSpec {
+                    switch_id: String::new(),
+                    switch_path: String::new(),
+                    published_ip: String::new(),
                     id: subdomain,
                     kind: "verify".into(),
                     compose: t.compose,

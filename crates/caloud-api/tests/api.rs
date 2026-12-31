@@ -1152,6 +1152,15 @@ async fn health_checks_resume_on_startup() {
         .await
         .unwrap();
     }
+    // Info: (20261231 - Luphia) FR-ENV-25 Resume probes against the candidate without withdrawing the published target.
+    sqlx::query(
+        "UPDATE environments SET switch_id='resume-1', candidate_ip='10.240.9.133', candidate_services='[]' WHERE subdomain='resumebg'",
+    )
+    .execute(&env.db)
+    .await
+    .unwrap();
+    env.routes.reload(&env.db).await.unwrap();
+    assert_eq!(env.routes.lookup("resumebg.caloud.tw").as_deref(), Some("http://10.240.9.11:80"));
     assert_eq!(caloud_api::service::deploy::resume_health_checks(&env.state).await.unwrap(), 2);
 
     // Info: (20261219 - Luphia) 測試的健康檢查等待為 0：直接通過
@@ -1171,6 +1180,25 @@ async fn health_checks_resume_on_startup() {
     assert_eq!(get("resumebg"), ("running", "done"), "{rows:?}");
     assert_eq!(get("resumenoip"), ("deploying", "health"), "{rows:?}");
     assert_eq!(get("resumebuild"), ("deploying", "build"), "{rows:?}");
+    env.routes.reload(&env.db).await.unwrap();
+    assert_eq!(env.routes.lookup("resumebg.caloud.tw").as_deref(), Some("http://10.240.9.133:80"));
+    // Info: (20261231 - Luphia) FR-ENV-25 A private probe without a tunnel must fail, leaving the previous address intact.
+    sqlx::query("UPDATE environments SET stage='health', switch_id='resume-2', candidate_ip='10.240.9.11', candidate_services='[]',compose='x-caloud-tpm: required
+x-caloud-http: ready' WHERE subdomain='resumebg'").execute(&env.db).await.unwrap();
+    assert_eq!(caloud_api::service::deploy::resume_health_checks(&env.state).await.unwrap(), 1);
+    for _ in 0..100 {
+        if sqlx::query_scalar::<_, bool>("SELECT error IS NOT NULL FROM environments WHERE subdomain='resumebg'")
+            .fetch_one(&env.db)
+            .await
+            .unwrap()
+        {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(sqlx::query_scalar::<_,bool>("SELECT error IS NOT NULL AND status='running' AND switch_id IS NULL AND candidate_ip IS NULL FROM environments WHERE subdomain='resumebg'").fetch_one(&env.db).await.unwrap());
+    env.routes.reload(&env.db).await.unwrap();
+    assert_eq!(env.routes.lookup("resumebg.caloud.tw").as_deref(), Some("http://10.240.9.133:80"));
 }
 
 // Info: (20261219 - Luphia) NFR-SEC-02：member 不能操作他人的 App
@@ -3271,8 +3299,28 @@ async fn project_deploys_to_production_through_runner() {
     std::fs::remove_file(env.dir.join("docker.fail")).unwrap();
     let (_, before) = env.call("GET", &format!("/api/projects/{id}"), &member, None).await;
     assert_eq!(before["deployment"]["strategy"]["mode"], "blue_green", "{}", before["deployment"]);
-    deploy().await;
-    wait_deploy(&env, &member, &id, |d| d["stage"] == "done").await;
+    // Info: (20261231 - Luphia) FR-ENV-25 Continuously sample the live route through a real slot handoff.
+    let host = format!("{sub}.caloud.tw");
+    let samples = async {
+        let mut count = 0;
+        loop {
+            let target = env.routes.lookup(&host).expect("published route disappeared during rollout");
+            match target.as_str() {
+                "http://10.240.0.10:4000" => count += 1,
+                "http://10.240.0.132:4000" => break,
+                unexpected => panic!("unexpected deployment target {unexpected}"),
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        assert!(count > 1);
+        count
+    };
+    let rollout = async {
+        assert_eq!(deploy().await.0, StatusCode::ACCEPTED);
+        wait_deploy(&env, &member, &id, |d| d["stage"] == "done").await
+    };
+    let (count, _) = tokio::join!(tokio::time::timeout(Duration::from_secs(10), samples), rollout);
+    eprintln!("continuous route samples {}", count.unwrap());
     // Info: (20261219 - Luphia) ADR 0031：藍綠——路由切到 slot B；第一次部署為先停後啟
     let up = env.routes.lookup_route(&format!("{sub}.caloud.tw")).expect("route");
     assert_eq!(up.target, "http://10.240.0.132:4000");
@@ -5921,6 +5969,31 @@ async fn checks_pr_quota_and_release_tasks() {
         .await
         .unwrap();
     assert_eq!(after, deploys, "PR 驗證不部署");
+
+    // Info: (20261231 - Luphia) FR-ENV-25 Exercise push → verification → automatic handoff over the agent channel.
+    let next = "c".repeat(40);
+    std::fs::write(env.dir.join("git.head"), &next).unwrap();
+    let push = json!({ "ref": "refs/heads/main", "after": next, "installation": { "id": 42 },
+        "repository": { "full_name": "CAFECA-IO/secret-app", "default_branch": "main" } });
+    assert_eq!(env.webhook("push", "switch-1", &push, wh).await, StatusCode::OK);
+    let old = env.routes.lookup(&host).unwrap();
+    tokio::time::timeout(Duration::from_secs(20), async {
+        loop {
+            let route = env
+                .routes
+                .lookup_route(&host)
+                .expect("automatic deployment withdrew the live route");
+            if route.commit.as_deref() == Some("ccccccc") {
+                assert_ne!(route.target, old);
+                break;
+            }
+            assert_eq!(route.target, old);
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("automatic blue-green deployment did not finish");
+    std::fs::remove_file(env.dir.join("git.head")).unwrap();
 
     // Info: (20261219 - Luphia) 4. 建置配額：member 不能改；達上限 → verify、deploy 回 409
     let settings = json!({ "cpus": 2, "memory_mb": 4096, "minutes_monthly": 1 });
@@ -10702,4 +10775,72 @@ async fn verification_respects_private_image_placement() {
     assert_eq!(status, StatusCode::ACCEPTED, "{body}");
     let run = next_of(&mut ws, "verify").await;
     assert_eq!(run["run"]["env"]["kind"], "verify", "{run}");
+}
+
+// Info: (20261231 - Luphia) FR-ENV-25 Exercise HTTP over a keep-alive connection across multiple replacements.
+#[tokio::test]
+async fn edge_serves_every_request_across_route_replacements() {
+    let routes = RouteTable::default();
+    async fn version(name: &'static str) -> String {
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = l.local_addr().unwrap().to_string();
+        let app = Router::new().route("/", get(move || async move { name }));
+        tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
+        addr
+    }
+    let a = version("blue").await;
+    let b = version("green").await;
+    let route = |target: &str| caloud_core::model::Route {
+        hostname: "roll.test".into(),
+        upstream: format!("http://{target}"),
+        passthrough: None,
+        node: None,
+        commit: None,
+        paused: false,
+        sleeping: false,
+        moving: false,
+        moving_progress: None,
+    };
+    routes.replace(vec![route(&a)]);
+    let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let edge = l.local_addr().unwrap();
+    let task = tokio::spawn(caloud_proxy::serve_listener(
+        l,
+        routes.clone(),
+        Default::default(),
+        Default::default(),
+    ));
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(3))
+        .build()
+        .unwrap();
+    let visitor = async {
+        let mut seen = std::collections::HashSet::new();
+        for i in 0..100 {
+            if i == 50 {
+                routes.replace(vec![route(&b)]);
+            }
+            let response = client
+                .get(format!("http://{edge}/"))
+                .header("host", "roll.test")
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            let body = response.text().await.unwrap();
+            assert!(matches!(body.as_str(), "blue" | "green"));
+            seen.insert(body);
+        }
+        assert_eq!(seen.len(), 2);
+    };
+    let switch = async {
+        tokio::time::sleep(Duration::from_millis(3)).await;
+        for i in 0..100 {
+            routes.replace(vec![route(if i % 2 == 0 { &b } else { &a })]);
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
+    };
+    tokio::join!(visitor, switch);
+    task.abort();
 }

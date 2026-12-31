@@ -59,6 +59,8 @@ pub struct NodeSpecs {
 
 /// Info: (20261228 - Luphia) FR-OPS-41 主機端 TPM 封存。
 pub const CAP_TPM: &str = "tpm-seal-v1";
+// Info: (20261231 - Luphia) FR-ENV-25
+pub const CAP_HTTP_SWITCH: &str = "http-switch-v1";
 /// Info: (20261219 - Luphia) agent 支援遠端更新（ADR 0051）
 pub const CAP_UPGRADE: &str = "upgrade";
 
@@ -126,6 +128,13 @@ pub struct EnvSpec {
     /// Info: (20261219 - Luphia) 對外服務的 port：藍綠時探測新 slot（ADR 0031）；0＝不探測
     #[serde(default, skip_serializing_if = "is_zero")]
     pub public_port: u16,
+    /// Info: (20261231 - Luphia) FR-ENV-25 Candidate readiness path.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub switch_path: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub switch_id: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub published_ip: String,
     /// Info: (20261219 - Luphia) GPU 服務分到的卡（FR-ENV-21，ADR 0047）；沒有列出的 GPU 服務掛全部的卡
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub gpus: Vec<GpuAssign>,
@@ -706,6 +715,13 @@ pub enum ServerMsg {
     },
     Error {
         message: String,
+    },
+    // Info: (20261231 - Luphia) FR-ENV-25
+    RouteRejected {
+        switch_id: String,
+    },
+    RoutePublished {
+        switch_id: String,
     },
     Deploy {
         env: Box<EnvSpec>,

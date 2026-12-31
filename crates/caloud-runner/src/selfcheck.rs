@@ -224,6 +224,9 @@ async fn probe(env: &EnvRunner) -> Result<(), String> {
     let web =
         format!("  web:\n    image: {PROBE_IMAGE}\n    command: [\"sh\", \"-c\", \"echo ok > /tmp/i && httpd -f -p 8000 -h /tmp\"]\n");
     let a = EnvSpec {
+        switch_id: String::new(),
+        switch_path: String::new(),
+        published_ip: String::new(),
         id: PROBE_A.into(),
         kind: "verify".into(),
         compose: format!("services:\n{web}  probe:\n    image: {PROBE_IMAGE}\n    command: [\"sleep\", \"600\"]\n"),

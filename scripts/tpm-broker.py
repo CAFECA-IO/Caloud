@@ -1,5 +1,7 @@
 #!/usr/bin/python3
 # Info: (20261228 - Luphia) FR-OPS-41. One root-managed authorization per environment.
+import fcntl
+import struct
 import hashlib
 import hmac
 import os
@@ -51,11 +53,80 @@ def notify_ready():
             client.sendto(b"READY=1", "\0" + address[1:] if address.startswith("@") else address)
 
 
+# Info: (20261231 - Luphia) FR-OPS-48 Only the kernel identifies the host-side peer.
+def peer_identity(conn):
+    pid, _, _ = struct.unpack("3i", conn.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
+    if pid <= 0:
+        raise ValueError()
+    return pid, start_tick(pid)
+
+
+def start_tick(pid):
+    # Info: (20261231 - Luphia) FR-OPS-48 comm may contain spaces or parentheses.
+    return int(Path(f"/proc/{pid}/stat").read_bytes().rsplit(b") ", 1)[1].split()[19])
+
+
+def claim(directory, identity):
+    pid, tick = identity
+    owner = directory / "owner"
+    with (directory / "mutex").open("a") as mutex:
+        fcntl.flock(mutex, fcntl.LOCK_EX)
+        try:
+            record = owner.read_text()
+        except FileNotFoundError:
+            record = None
+        if record is not None:
+            if not re.fullmatch(r"[1-9][0-9]* [0-9]+", record):
+                raise ValueError()
+            incumbent, since = map(int, record.split())
+            try:
+                if start_tick(incumbent) == since and (incumbent, since) != identity:
+                    raise ValueError("another sandbox owns this environment")
+            except (FileNotFoundError, ProcessLookupError):
+                pass
+        if start_tick(pid) != tick:
+            raise ValueError()
+        if record != f"{pid} {tick}":
+            tmp = directory / "owner.new"
+            tmp.write_text(f"{pid} {tick}")
+            tmp.replace(owner)
+
+
+# Info: (20261231 - Luphia) FR-OPS-48 State lives outside the guest volume.
+def advance(directory, payload):
+    if len(payload) != 64:
+        raise ValueError()
+    before, after = payload[:32], payload[32:]
+    head = directory / "head"
+    with (directory / "guard").open("a") as guard:
+        fcntl.flock(guard, fcntl.LOCK_EX)
+        if head.read_bytes() != before:
+            raise ValueError("stale consensus state")
+        if before != after:
+            if not any(after):
+                raise ValueError()
+            tmp = directory / "head.new"
+            with tmp.open("wb") as f:
+                f.write(after)
+                f.flush()
+                os.fsync(f.fileno())
+            tmp.replace(head)
+            fd = os.open(directory, os.O_DIRECTORY)
+            try:
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+    return after
+
+
 def serve(env):
     if not re.fullmatch("[a-z0-9]{6,32}", env):
         raise ValueError()
     root = Path("/etc/caloud/tpm")
     grant = root / (env + ".grant")
+    retired = root / (env + ".retired")
+    if retired.exists():
+        raise ValueError("retired environment")
     approval = grant.read_bytes()
     if not re.fullmatch(rb"[a-f0-9]{40} [a-f0-9]{64}\n", approval):
         raise ValueError()
@@ -82,9 +153,16 @@ def serve(env):
                     conn.settimeout(3)
                     with conn.makefile("rb") as stream:
                         line = stream.readline(16388)
-                    if grant.read_bytes() != approval or keyfile.read_bytes() != key:
+                    if retired.exists() or grant.read_bytes() != approval or keyfile.read_bytes() != key:
                         raise ValueError()
-                    result = exchange(line, "caloud-" + env, key)
+                    if line.startswith((b"L ", b"U ", b"H ")):
+                        claim(directory.parent, peer_identity(conn))
+                    if re.fullmatch(rb"L [0-9a-f]{64}\n", line):
+                        result = bytes.fromhex(line[2:].decode())
+                    elif re.fullmatch(rb"H [0-9a-f]{128}\n", line):
+                        result = advance(Path("/var/lib/caloud-safety") / env, bytes.fromhex(line[2:].decode()))
+                    else:
+                        result = exchange(line, "caloud-" + env, key)
                     conn.sendall(result.hex().encode() + b"\n")
                 except (OSError, ValueError, subprocess.SubprocessError):
                     continue

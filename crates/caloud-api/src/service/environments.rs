@@ -204,6 +204,27 @@ pub(crate) async fn place(s: &AppState, need: Resources, only: Option<&str>, bui
     place_in(s, need, only, build, gpu, None).await
 }
 
+// Info: (20261231 - Luphia) FR-OPS-48
+fn tpm_shortfall(need: Resources, free: Resources) -> String {
+    format!(
+        "指定 TPM 節點容量不足。需要 CPU {} m、記憶體 {} MiB，可用 CPU {} m、記憶體 {} MiB。原服務保留，請調整驗證資源或增加容量。",
+        need.cpu_millis,
+        need.memory_bytes.div_ceil(1 << 20),
+        free.cpu_millis,
+        free.memory_bytes >> 20
+    )
+}
+
+#[test]
+fn pinned_capacity_reason() {
+    let resource = |cpu_millis| Resources {
+        cpu_millis,
+        memory_bytes: 1 << 30,
+    };
+    let msg = tpm_shortfall(resource(750), resource(1800).minus(resource(1250)));
+    assert!(msg.contains("750 m") && msg.contains("550 m") && msg.contains("1024 MiB"));
+}
+
 /// Info: (20261220 - Luphia) FR-CI-09 節點親和性不放寬容量、隔離或 GPU 條件。
 pub(crate) async fn place_near(
     s: &AppState,
@@ -219,6 +240,14 @@ pub(crate) async fn place_near(
         nodes.sort_by_key(|(c, _)| Some(c.id.as_str()) != preferred);
         for (c, n) in nodes {
             if n.specs.capabilities.iter().any(|v| v == caloud_core::agent::CAP_TPM) {
+                // Info: (20261231 - Luphia) FR-OPS-48 Preserve the pinned node's actual rejection.
+                if required.is_some() {
+                    let free = c.allocatable.minus(c.allocated);
+                    if !free.fits(need) {
+                        return Err(ApiError::Conflict(tpm_shortfall(need, free)));
+                    }
+                    return place(s, need, Some(&c.id), true, gpu).await;
+                }
                 match place(s, need, Some(&c.id), true, gpu).await {
                     Err(ApiError::Conflict(_)) => continue,
                     result => return result,
@@ -395,6 +424,9 @@ pub async fn create(s: &AppState, me: &CurrentUser, input: EnvInput) -> ApiResul
         &node,
         ServerMsg::Deploy {
             env: Box::new(EnvSpec {
+                switch_id: String::new(),
+                switch_path: String::new(),
+                published_ip: String::new(),
                 id: subdomain.clone(),
                 kind: kind.as_str().into(),
                 compose: input.compose_yaml.clone(),
@@ -601,12 +633,14 @@ async fn report_deploy(
         "running" => {
             let ip = services.iter().find(|x| x.name == env.public_service).map(|x| x.ip.clone());
             let svc = serde_json::to_string(&services).unwrap_or_else(|_| "[]".into());
-            // Info: (20261219 - Luphia) 專案的環境先做健康檢查，通過後才 running（ADR 0018）；藍綠時路由隨即切到新 slot（ADR 0031）
+            // Info: (20261219 - Luphia) 專案的環境先做健康檢查，通過後才 running（ADR 0018）；支援切換確認的藍綠槽先暫存候選入口（FR-ENV-25）
             let checked = env.project.is_some();
             let blue_green = checked && env.status == "running" && deploy_strategy(s, env_id).await? == STRATEGY_BLUE_GREEN;
             let n = sqlx::query(
                 "UPDATE environments SET status = ?, stage = CASE WHEN project IS NULL THEN stage ELSE 'health' END, error = NULL, \
-                 public_ip = ?, services = ?, updated_at = ? WHERE subdomain = ? AND (status = 'deploying' OR (status = 'running' AND stage = 'start'))",
+                 candidate_ip = CASE WHEN switch_id IS NOT NULL THEN ?2 END, candidate_services = CASE WHEN switch_id IS NOT NULL THEN ?3 END, \
+                 public_ip = CASE WHEN switch_id IS NULL THEN ?2 ELSE public_ip END, services = CASE WHEN switch_id IS NULL THEN ?3 ELSE services END, \
+                 updated_at = ?4 WHERE subdomain = ?5 AND (status = 'deploying' OR (status = 'running' AND stage = 'start'))",
             )
             .bind(if checked && !blue_green { "deploying" } else { "running" })
             .bind(&ip)
