@@ -1,0 +1,29 @@
+[Unit]
+Description=Caloud independent signing witness
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=caloud-witness
+Group=caloud-witness
+UMask=0077
+StateDirectory=caloud-witness
+StateDirectoryMode=0700
+EnvironmentFile=/etc/caloud-witness/listen.env
+ExecStart=/usr/bin/python3 -B /usr/local/lib/caloud/signing_witness.py --db /var/lib/caloud-witness/witness.db serve ${ADDRESS} ${PORT} /etc/caloud-witness
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+LimitCORE=0
+MemorySwapMax=0
+RestrictAddressFamilies=AF_UNIX AF_INET
+
+[Install]
+WantedBy=multi-user.target

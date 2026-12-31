@@ -26,4 +26,23 @@ docker run --rm --network none --pull never -v "$PWD/tpm-admin.sh:/admin.sh:ro" 
   if bash /admin.sh grant "$id" "$c" "$h"; then exit 1; fi
   test ! -e "$f.grant"
   echo retirement-ok
+  # Info: (20261231 - Luphia) FR-OPS-49 A witness is installed once, before the first grant.
+  mkdir -m 700 /tmp/config
+  if bash /admin.sh witness seat02 /tmp/config; then exit 1; fi
+  for file in address server.pem client.pem client.key; do echo fixture >"/tmp/config/$file"; done
+  if bash /admin.sh witness seat01 /tmp/config; then exit 1; fi
+  bash /admin.sh witness seat02 /tmp/config
+  f=/etc/caloud/tpm/seat02
+  test "$(stat -c %a "$f.witness/client.key")" = 600
+  grep -qx RestrictAddressFamilies=AF_INET /etc/systemd/system/caloud-tpm@seat02.service.d/witness.conf
+  bash /admin.sh grant seat02 "$c" "$h"
+  test "$(stat -c %s "$f.key")" = 64
+  test "$(stat -c %s /var/lib/caloud-safety/seat02/head)" = 40
+  if bash /admin.sh witness seat02 /tmp/config; then exit 1; fi
+  mv "$f.witness" "$f.missing"
+  if bash /admin.sh grant seat02 "$c" "$h"; then exit 1; fi
+  bash /admin.sh grant seat03 "$c" "$h"
+  test "$(stat -c %s /etc/caloud/tpm/seat03.key)" = 32
+  if bash /admin.sh witness seat03 /tmp/config; then exit 1; fi
+  echo witness-grant-ok
 '

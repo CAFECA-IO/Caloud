@@ -92,6 +92,31 @@ def claim(directory, identity):
             tmp.replace(owner)
 
 
+# Info: (20261231 - Luphia) FR-OPS-49 A torn or unconfirmed receipt must never enable a signature.
+def store_head(directory, data):
+    tmp = directory / "head.new"
+    with tmp.open("wb") as f:
+        f.write(data)
+        f.flush()
+        os.fsync(f.fileno())
+    tmp.replace(directory / "head")
+    fd = os.open(directory, os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def witnessed(directory, witness, op, data):
+    with (directory / "guard").open("a") as guard:
+        fcntl.flock(guard, fcntl.LOCK_EX)
+        head = (directory / "head").read_bytes()
+        next_head = witness.exchange(head, op, data)
+        if head != next_head:
+            store_head(directory, next_head)
+    return data[-32:]
+
+
 # Info: (20261231 - Luphia) FR-OPS-48 State lives outside the guest volume.
 def advance(directory, payload):
     if len(payload) != 64:
@@ -105,18 +130,27 @@ def advance(directory, payload):
         if before != after:
             if not any(after):
                 raise ValueError()
-            tmp = directory / "head.new"
-            with tmp.open("wb") as f:
-                f.write(after)
-                f.flush()
-                os.fsync(f.fileno())
-            tmp.replace(head)
-            fd = os.open(directory, os.O_DIRECTORY)
-            try:
-                os.fsync(fd)
-            finally:
-                os.close(fd)
+            store_head(directory, after)
     return after
+
+
+# Info: (20261231 - Luphia) FR-OPS-49 The 64-byte key and distinct seal name prevent downgrade.
+def request(line, env, key, state, witness):
+    if witness is not None:
+        if re.fullmatch(rb"[WJR] [0-9a-f]+\n", line):
+            return witnessed(state, witness, line[:1], bytes.fromhex(line[2:].decode()))
+        if not line.startswith((b"L ", b"S ", b"U ")):
+            raise ValueError()
+        witnessed(state, witness, b"Q", b"")
+        name = "caloud-witness-" + env
+        key = hmac.digest(key, b"caloud/witness/v1\0" + witness.client, "sha256")
+    else:
+        name = "caloud-" + env
+        if re.fullmatch(rb"H [0-9a-f]{128}\n", line):
+            return advance(state, bytes.fromhex(line[2:].decode()))
+    if re.fullmatch(rb"L [0-9a-f]{64}\n", line):
+        return bytes.fromhex(line[2:].decode())
+    return exchange(line, name, key)
 
 
 def serve(env):
@@ -132,7 +166,14 @@ def serve(env):
         raise ValueError()
     keyfile = root / (env + ".key")
     key = keyfile.read_bytes()
-    if len(key) != 32:
+    state = Path("/var/lib/caloud-safety") / env
+    config = root / (env + ".witness")
+    witness = None
+    if config.is_dir() and len(key) == 64:
+        from witness_protocol import Witness
+        witness = Witness(env, config)
+        witnessed(state, witness, b"Q", b"")
+    elif config.exists() or len(key) != 32 or (state / "head").stat().st_size != 32:
         raise ValueError()
     check()
     directory = Path("/run/caloud-tpm") / env / hashlib.sha256(approval).hexdigest()[:32]
@@ -155,14 +196,11 @@ def serve(env):
                         line = stream.readline(16388)
                     if retired.exists() or grant.read_bytes() != approval or keyfile.read_bytes() != key:
                         raise ValueError()
-                    if line.startswith((b"L ", b"U ", b"H ")):
+                    if witness is not None or line.startswith((b"L ", b"U ", b"H ")):
+                        if not line:
+                            continue
                         claim(directory.parent, peer_identity(conn))
-                    if re.fullmatch(rb"L [0-9a-f]{64}\n", line):
-                        result = bytes.fromhex(line[2:].decode())
-                    elif re.fullmatch(rb"H [0-9a-f]{128}\n", line):
-                        result = advance(Path("/var/lib/caloud-safety") / env, bytes.fromhex(line[2:].decode()))
-                    else:
-                        result = exchange(line, "caloud-" + env, key)
+                    result = request(line, env, key, state, witness)
                     conn.sendall(result.hex().encode() + b"\n")
                 except (OSError, ValueError, subprocess.SubprocessError):
                     continue
