@@ -61,6 +61,8 @@ pub struct NodeSpecs {
 pub const CAP_TPM: &str = "tpm-seal-v1";
 // Info: (20261231 - Luphia) FR-ENV-25
 pub const CAP_HTTP_SWITCH: &str = "http-switch-v1";
+/// Info: (20261231 - Luphia) FR-ENV-26 背景單例交接。
+pub const CAP_SLOT_FOLLOW: &str = "slot-follow-v1";
 /// Info: (20261231 - Luphia) FR-ENV-06 異地備份與空卷還原。
 pub const CAP_RECOVERY: &str = "volume-recovery-v1";
 /// Info: (20261219 - Luphia) agent 支援遠端更新（ADR 0051）

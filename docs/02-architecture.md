@@ -437,8 +437,8 @@ FR-OPS-06、FR-OPS-28 節點狀態 active 與控制面通道就緒均成立時�
 
 FR-OPS-28　更新單元在 Runner 主程序重啟前建立限時轉送程序，Edge 透過同一 TunnelRegistry 依世代交接 CONNECT，管理操作只走主通道。見 [ADR 0065](adr/0065-upgrade-bridge.md)。
 
-## 異地備份（FR-ENV-06）
+## 異地備份與相依交接（FR-ENV-06、FR-ENV-26）
 
-[ADR 0067](adr/0067-volume-recovery.md) 由 caloud-api 的 service 層持有作業、加密索引與 S3 存取權。caloud 主程序驅動排程與逾時清理。caloud-core 共用訊息，caloud-runner 經既有傳輸通道呼叫受限的檔案工作容器，後者無法取得儲存憑證或 Docker socket。
+[ADR 0067](adr/0067-volume-recovery.md) 由 caloud-api 的 service 層持有作業、加密索引與 S3 存取權。caloud 主程序驅動排程與逾時清理。caloud-core 共用訊息，caloud-runner 經既有傳輸通道呼叫受限的檔案工作容器，後者無法取得儲存憑證或 Docker socket。caloud-orchestrator 共用 Compose 相依分析與槽位規則。
 
 FR-ENV-06　平台已知的服務清單和部署指紋與復原點分開保存。復原點重驗只讀取遠端物件，不要求現行服務繼續提供相同的卷。階段轉換、Agent 更新、同節點作業和部署使用 SQLite 條件更新互斥。等待傳輸和已接通的驗證都可由控制面取消。

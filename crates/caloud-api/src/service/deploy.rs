@@ -212,6 +212,12 @@ pub(crate) fn target_for(p: &Project, c: &AnalysisRow, commit: String, pending_c
     if ca.verify.release.iter().any(|task| !v.services.contains(&task.service)) {
         return Err(conflict("發布前任務指定的服務不存在，請檢查 compose。"));
     }
+    // Info: (20261231 - Luphia) FR-ENV-26 交接前不能用發布任務另起同一個背景服務。
+    let followers =
+        caloud_orchestrator::handoff::followers(&v, &super::strategy::built_services(&v.doc), &public_service).map_err(conflict)?;
+    if ca.verify.release.iter().any(|task| followers.contains(&task.service)) {
+        return Err(conflict("交接背景服務不能執行發布前任務"));
+    }
     let singletons = caloud_orchestrator::sandbox::singletons(&v, &public_service).map_err(conflict)?;
     if ca.verify.release.iter().any(|task| singletons.contains(&task.service)) {
         return Err(conflict("GPU 單例不能執行發布前任務"));

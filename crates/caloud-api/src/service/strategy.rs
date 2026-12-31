@@ -7,6 +7,7 @@ use crate::AppState;
 use caloud_analyzer::Analysis;
 use caloud_core::agent::{STRATEGY_BLUE_GREEN, STRATEGY_RECREATE};
 use caloud_core::model::Project;
+use caloud_orchestrator::handoff::{self, fixed_dependencies};
 use serde::Serialize;
 use serde_yaml::Value;
 
@@ -34,48 +35,6 @@ pub fn built_services(compose: &Value) -> Vec<String> {
                 .collect()
         })
         .unwrap_or_default()
-}
-
-/// Info: (20261219 - Luphia) 非建置的服務依賴建置的服務：它的 `extra_hosts` 不會跟著切換
-fn depends_on_built(compose: &Value, built: &[String]) -> Vec<String> {
-    let mut out = Vec::new();
-    let Some(services) = compose["services"].as_mapping() else {
-        return out;
-    };
-    for (k, v) in services {
-        let Some(name) = k.as_str() else { continue };
-        if built.iter().any(|b| b == name) {
-            continue;
-        }
-        let mut refs: Vec<String> = Vec::new();
-        match v.get("depends_on") {
-            Some(Value::Sequence(l)) => refs.extend(l.iter().filter_map(Value::as_str).map(str::to_string)),
-            Some(Value::Mapping(m)) => refs.extend(m.keys().filter_map(Value::as_str).map(str::to_string)),
-            _ => {}
-        }
-        if let Some(Value::Sequence(l)) = v.get("links") {
-            refs.extend(
-                l.iter()
-                    .filter_map(Value::as_str)
-                    .map(|x| x.split(':').next().unwrap_or(x).to_string()),
-            );
-        }
-        let values: Vec<String> = match v.get("environment") {
-            Some(Value::Mapping(m)) => m.values().filter_map(|x| x.as_str().map(str::to_string)).collect(),
-            Some(Value::Sequence(l)) => l.iter().filter_map(Value::as_str).map(str::to_string).collect(),
-            _ => vec![],
-        };
-        let hit = built.iter().find(|b| {
-            refs.iter().any(|r| r == *b)
-                || values
-                    .iter()
-                    .any(|x| x.contains(&format!("{b}:")) || x.contains(&format!("//{b}")) || x.contains(&format!("@{b}")))
-        });
-        if let Some(b) = hit {
-            out.push(format!("`{name}` 依賴建置的服務 `{b}`，它不會跟著切換"));
-        }
-    }
-    out
 }
 
 /// Info: (20261219 - Luphia) 依專案設定、環境與這次的部署目標決定策略
@@ -138,7 +97,35 @@ pub(crate) async fn decide(s: &AppState, p: &Project, env: Option<&Environment>,
         }
         moving.extend(solo);
     }
-    reasons.extend(depends_on_built(&v.doc, &moving));
+    // Info: (20261231 - Luphia) FR-ENV-26 背景單例仍須參加驗證，且舊 Runner 不可遺留舊位址。
+    let follow = handoff::followers(&v, &built, &t.public_service).map_err(crate::error::ApiError::Conflict)?;
+    if let Some(e) = env.filter(|_| !follow.is_empty()) {
+        let node = super::admin::get_node(s, &e.node).await?;
+        if ![caloud_core::agent::CAP_SLOT_FOLLOW, caloud_core::agent::CAP_HTTP_SWITCH]
+            .iter()
+            .all(|cap| node.specs.capabilities.iter().any(|v| v == cap))
+            || e.services.iter().map(|s| &s.name).ne(v.services.iter())
+        {
+            reasons.push("背景交接需要支援的 Runner，且服務清單與順序必須與線上環境一致".into());
+        }
+        moving.extend(follow);
+        let old: String = sqlx::query_scalar("SELECT compose FROM environments WHERE subdomain=?")
+            .bind(&e.subdomain)
+            .fetch_one(&s.db)
+            .await?;
+        match caloud_orchestrator::validate_with(&old, caloud_orchestrator::Policy::platform(depth)) {
+            Ok(active) => {
+                if let Err(message) = handoff::check_fixed(&active, &v, &moving) {
+                    reasons.push(message);
+                }
+            }
+            Err(_) => reasons.push("原槽設定無法比對，不交接背景服務".into()),
+        }
+    }
+    if let Some(writer) = handoff::writer(&v.doc, &built) {
+        reasons.push(format!("`{writer}` 會寫入具名卷，無法同時啟動兩位寫入者"));
+    }
+    reasons.extend(fixed_dependencies(&v.doc, &moving));
     // Info: (20261219 - Luphia) 節點要能再執行一份建置的服務
     if let Some(e) = env {
         let node: Option<(i64, i64, i64, i64)> =
@@ -181,7 +168,7 @@ mod tests {
         .unwrap();
         let built = built_services(&doc);
         assert_eq!(built, ["web", "worker"]);
-        let deps = depends_on_built(&doc, &built);
+        let deps = fixed_dependencies(&doc, &built);
         assert_eq!(deps.len(), 2, "{deps:?}");
         assert!(deps[0].contains("`proxy`") && deps[0].contains("`web`"));
         assert!(deps[1].contains("`cron`") && deps[1].contains("`worker`"));

@@ -879,18 +879,6 @@ impl EnvRunner {
         log: &mut Log<'_>,
     ) -> anyhow::Result<Vec<EnvService>> {
         let to_b = !self.slot_b_active(&env.id);
-        // Info: (20261231 - Luphia) FR-ENV-25 A lost acknowledgement must not overwrite a live slot.
-        if !env.switch_id.is_empty() {
-            let net = EnvNet::new(env.subnet_index).ok_or_else(|| anyhow::anyhow!("網段索引超出範圍"))?;
-            let ip = env.published_ip.parse::<std::net::Ipv4Addr>()?;
-            anyhow::ensure!(
-                (0..sandbox::MAX_SERVICES).any(|n| {
-                    let active = if to_b { net.service_ip(n) } else { net.service_ip_b(n) };
-                    active == Some(ip)
-                }),
-                "已發布的 IP 與本機執行槽位不一致，保留兩槽，請確認路由"
-            );
-        }
         log.line(&format!(
             "▶ 藍綠：在 slot {} 啟動 {}",
             if to_b { "B" } else { "A" },
@@ -901,13 +889,49 @@ impl EnvRunner {
         let backup = (tokio::fs::read(&main_c).await.ok(), tokio::fs::read(&main_o).await.ok());
         // Info: (20261227 - Luphia) FR-ENV-10 單例必須跟著新槽位的 extra_hosts，探測前不可啟動第二份。
         let validated = validate_with(compose_yaml, Policy::platform(0)).map_err(|e| anyhow::anyhow!(e))?;
-        let solo = sandbox::singletons(&validated, &env.public_service).map_err(anyhow::Error::msg)?;
+        use caloud_orchestrator::handoff;
+        let mut solo = sandbox::singletons(&validated, &env.public_service).map_err(anyhow::Error::msg)?;
+        let followers = handoff::followers(&validated, built, &env.public_service).map_err(anyhow::Error::msg)?;
+        anyhow::ensure!(followers.is_empty() || !env.switch_id.is_empty(), "背景交接需要路由確認");
+        solo.extend(followers);
         anyhow::ensure!(
             solo.is_empty() || (env.public_port > 0 && built.contains(&env.public_service) && solo.iter().all(|s| !built.contains(s))),
-            "GPU 單例需要可探測的建置入口"
+            "交接單例需要可探測的建置入口"
         );
         let mut moving = built.to_vec();
         moving.extend(solo.iter().cloned());
+        // Info: (20261231 - Luphia) FR-ENV-26 直接檢查目前在使用的槽位，不能把已經切到 B 的服務當成固定服務留下。
+        let main = backup.0.as_deref().ok_or_else(|| anyhow::anyhow!("缺少原槽版本"))?;
+        let old = validate_with(std::str::from_utf8(main)?, Policy::platform(0)).map_err(anyhow::Error::msg)?;
+        handoff::check_fixed(&old, &validated, &moving).map_err(anyhow::Error::msg)?;
+        // Info: (20261231 - Luphia) FR-ENV-25 只接受已發布入口本身的 IP。漏收回覆時，不能覆蓋仍在接收流量的槽位。
+        if !env.switch_id.is_empty() {
+            let net = EnvNet::new(env.subnet_index).ok_or_else(|| anyhow::anyhow!("網段索引超出範圍"))?;
+            let ip = env.published_ip.parse::<std::net::Ipv4Addr>()?;
+            let index = old
+                .services
+                .iter()
+                .position(|s| s == &env.public_service)
+                .ok_or_else(|| anyhow::anyhow!("找不到原入口"))?;
+            let active = if !to_b && moving.contains(&env.public_service) {
+                net.service_ip_b(index)
+            } else {
+                net.service_ip(index)
+            };
+            anyhow::ensure!(active == Some(ip), "已發布的 IP 與本機執行槽位不一致，保留兩槽，請確認路由");
+        }
+        if !to_b {
+            let active: serde_yaml::Value = serde_yaml::from_slice(&tokio::fs::read(self.files_b(&env.id).0).await?)?;
+            let services = active["services"].as_mapping().ok_or_else(|| anyhow::anyhow!("缺少 B 槽服務"))?;
+            anyhow::ensure!(
+                services.len() == moving.len() && moving.iter().all(|s| services.contains_key(s.as_str())),
+                "B 槽服務清單不符，保留原版"
+            );
+        }
+        for doc in [&old.doc, &validated.doc] {
+            anyhow::ensure!(handoff::fixed_dependencies(doc, &moving).is_empty(), "固定服務仍相依於切換服務");
+            anyhow::ensure!(handoff::writer(doc, built).is_none(), "建置服務的具名卷不可同時寫入");
+        }
         let mut stopped = false;
         let started = async {
             let services = if to_b {
@@ -922,7 +946,7 @@ impl EnvRunner {
                 args.extend(built.iter().map(String::as_str));
             }
             self.slot_command(&env.id, to_b, &args, &vars).await?;
-            if env.public_port > 0 && built.contains(&env.public_service) {
+            let candidate = if env.public_port > 0 && built.contains(&env.public_service) {
                 let ip = services
                     .iter()
                     .find(|s| s.name == env.public_service)
@@ -938,16 +962,25 @@ impl EnvRunner {
                 let target = self.smoke_target.clone().unwrap_or_else(|| format!("{ip}:{}", env.public_port));
                 log.line(&format!("等待 {} 的 HTTP 入口連續兩次就緒", env.public_service));
                 probe_switch(&target, host, path, self.switch_probe).await?;
-            }
+                Some((target, host, path))
+            } else {
+                None
+            };
             if !solo.is_empty() {
-                log.line("入口探測通過，交接單例 GPU 服務");
+                log.line("入口探測通過，交接背景單例");
                 let mut stop = vec!["stop"];
-                stop.extend(solo.iter().map(String::as_str));
+                stop.extend(solo.iter().rev().map(String::as_str));
                 stopped = true;
                 self.slot_command(&env.id, !to_b, &stop, &vars).await?;
-                let mut up = vec!["up", "-d", "--wait", "--no-deps"];
-                up.extend(solo.iter().map(String::as_str));
-                self.slot_command(&env.id, to_b, &up, &vars).await?;
+                for service in &solo {
+                    self.slot_command(&env.id, to_b, &["up", "-d", "--wait", "--no-deps", service], &vars)
+                        .await?;
+                }
+                // Info: (20261231 - Luphia) FR-ENV-26 交接期間入口也可能失效。只有新背景服務啟動後仍連續就緒才能通知發布。
+                if let Some((target, host, path)) = candidate {
+                    log.line("背景單例已啟動，再次核對候選入口");
+                    probe_switch(&target, host, path, self.switch_probe.min(Duration::from_secs(10))).await?;
+                }
             }
             let dir = self.dir.join(&env.id);
             std::fs::write(dir.join("switch-id"), &env.switch_id)?;
@@ -975,12 +1008,12 @@ impl EnvRunner {
                     }
                 }
                 if stopped {
-                    cleanup.map_err(|err| anyhow::anyhow!("{e}；候選 GPU 容器清除失敗，避免重複啟動：{err}"))?;
+                    cleanup.map_err(|err| anyhow::anyhow!("{e}；候選單例清除失敗，避免重複啟動：{err}"))?;
                     let mut restore = vec!["start"];
                     restore.extend(solo.iter().map(String::as_str));
                     self.slot_command(&env.id, !to_b, &restore, &vars)
                         .await
-                        .map_err(|err| anyhow::anyhow!("{e}；原 GPU 服務恢復失敗：{err}"))?;
+                        .map_err(|err| anyhow::anyhow!("{e}；原單例恢復失敗：{err}"))?;
                 }
                 return Err(e);
             }
@@ -1028,10 +1061,6 @@ impl EnvRunner {
             }
             // Info: (20261231 - Luphia) FR-ENV-25 A negative acknowledgement never retires the live slot.
             if !published {
-                if let Err(error) = runner.set_slot(&id, !to_b) {
-                    tracing::error!(%error,"slot restore failed");
-                    return;
-                }
                 let mut clean = if to_b {
                     vec!["down", "--remove-orphans"]
                 } else {
@@ -1056,8 +1085,12 @@ impl EnvRunner {
                     let mut restore = vec!["start"];
                     restore.extend(solo.iter().map(String::as_str));
                     if let Err(error) = runner.slot_command(&id, !to_b, &restore, &vars).await {
-                        tracing::error!(%error,"GPU restore failed");
+                        tracing::error!(%error,"singleton restore failed");
+                        return;
                     }
+                }
+                if let Err(error) = runner.set_slot(&id, !to_b) {
+                    tracing::error!(%error,"slot restore failed");
                 }
                 return;
             }
@@ -1105,7 +1138,12 @@ impl EnvRunner {
                 .arg(&dir)
                 .args(["-f", &c, "-f"])
                 .arg(&job)
-                .args(["run", "--rm", "-T", &t.service]);
+                .args(["run", "--rm", "-T"]);
+            // Info: (20261231 - Luphia) FR-ENV-26 禁止發布任務不經交接便啟動相依服務。
+            if next && env.strategy == STRATEGY_BLUE_GREEN {
+                cmd.arg("--no-deps");
+            }
+            cmd.arg(&t.service);
             if let Some(command) = &t.command {
                 cmd.args(["sh", "-c", command]);
             }
@@ -1503,6 +1541,9 @@ fn gpu_of(env: &EnvSpec, service: &str) -> Option<(u32, u64)> {
 }
 
 #[cfg(test)]
+mod slot_lab;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -1816,6 +1857,180 @@ mod tests {
             let result = r.deploy_unchecked(&spec).await;
             assert!(matches!(&result,AgentMsg::EnvStatus{status,..} if status=="running"), "{result:?}");
             assert_eq!(r.slot_b_active(&spec.id), b);
+        }
+        std::fs::remove_dir_all(base).unwrap();
+    }
+
+    // Info: (20261231 - Luphia) FR-ENV-26 實際探測 HTTP，檢查五服務的啟停、IP、ACK 拒絕及交接回退。
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn fr_env_26_follow_slot() {
+        let base = std::env::temp_dir().join(format!("caloud-follow-{}", std::process::id()));
+        let path = base.join("docker.log");
+        let mut r = EnvRunner::new(fake_docker(&base, ""), base.join("state"), vec![]);
+        let mut spec = EnvSpec {
+            switch_id: "candidate-b".into(),
+            switch_path: "/ready".into(),
+            published_ip: "10.240.7.10".into(),
+            id: "k2m9xq7a".into(),
+            kind: "production".into(),
+            subnet_index: 7,
+            compose: r#"services:
+  app: {image: app:v2, depends_on: [borg-reader]}
+  borg-producer: {image: engine, volumes: ['ledger:/data']}
+  borg-reader: {image: engine, depends_on: [borg-producer]}
+  borg-node: {image: dormant, depends_on: {app: {condition: service_healthy}}, x-caloud: {follow_slot: true}}
+  cron: {image: helper, command: ['curl','http://app:3000/tick'], x-caloud: {follow_slot: true}}
+volumes: {ledger: {}}
+"#
+            .into(),
+            public_service: "app".into(),
+            public_port: 3000,
+            source: None,
+            build: None,
+            release: vec![],
+            vars: vec![],
+            platform_vars: vec![],
+            limits: vec![],
+            strategy: STRATEGY_BLUE_GREEN.into(),
+            prebuilt: vec!["app".into()],
+            gpus: vec![],
+        };
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        r.prepare(&spec, &spec.compose.replace("app:v2", "app:v1"), &[], false)
+            .await
+            .unwrap();
+        // Info: (20261231 - Luphia) FR-ENV-26 拒絕過期路由、固定服務漂移與舊版仍在寫入的掛載，拒絕前不得啟停任何服務。
+        for (ip, compose) in [
+            ("10.240.7.11", spec.compose.clone()),
+            ("10.240.7.10", spec.compose.replace("image: engine", "image: replacement")),
+            (
+                "10.240.7.10",
+                spec.compose.replace("image: app:v2", "image: app:v2, volumes: ['ledger:/data']"),
+            ),
+        ] {
+            let mut refused = spec.clone();
+            refused.published_ip = ip.into();
+            refused.compose = compose;
+            std::fs::write(&path, "").unwrap();
+            assert!(matches!(r.deploy_unchecked(&refused).await,AgentMsg::EnvStatus{status,..} if status=="failed"));
+            assert!(std::fs::read_to_string(&path).unwrap().trim().is_empty());
+            assert!(!r.slot_b_active(&spec.id));
+        }
+        r.switch_grace = Duration::ZERO;
+        r.switch_probe = Duration::from_millis(90);
+        r.smoke_target = Some("127.0.0.1:1".into());
+        assert!(matches!(r.deploy_unchecked(&spec).await,AgentMsg::EnvStatus{status,..} if status=="failed"));
+        assert!(!std::fs::read_to_string(&path).unwrap().contains(" stop "));
+        // Info: (20261231 - Luphia) FR-ENV-26 只通過前兩次的入口不能發布，背景單例必須交還。
+        let transient = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        r.smoke_target = Some(transient.local_addr().unwrap().to_string());
+        r.switch_probe = Duration::from_secs(1);
+        let two = tokio::spawn(async move {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            for _ in 0..2 {
+                let (mut stream, _) = transient.accept().await.unwrap();
+                let mut buf = [0; 512];
+                let mut read = 0;
+                while !buf[..read].ends_with(b"\r\n\r\n") {
+                    let next = stream.read(&mut buf[read..]).await.unwrap();
+                    assert!(next > 0);
+                    read += next;
+                }
+                assert!(buf[..read].starts_with(b"GET /ready "));
+                stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n").await.unwrap();
+            }
+        });
+        std::fs::write(&path, "").unwrap();
+        assert!(matches!(r.deploy_unchecked(&spec).await,AgentMsg::EnvStatus{status,..} if status=="failed"));
+        tokio::time::timeout(Duration::from_secs(2), two).await.unwrap().unwrap();
+        let attempts = std::fs::read_to_string(&path).unwrap();
+        assert!(
+            attempts.contains("up -d --wait --no-deps cron") && attempts.contains(" start borg-node cron"),
+            "{attempts}"
+        );
+        assert!(!r.slot_b_active(&spec.id));
+        r.smoke_target = Some(listener.local_addr().unwrap().to_string());
+        r.switch_probe = Duration::from_secs(4);
+        tokio::spawn(async move {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            while let Ok((mut stream, _)) = listener.accept().await {
+                let mut buf = [0; 512];
+                let n = stream.read(&mut buf).await.unwrap();
+                assert!(buf[..n].starts_with(b"GET /ready "));
+                let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n").await;
+            }
+        });
+        fake_docker(&base, "case \"$*\" in *'up -d --wait --no-deps cron'*) exit 1;; esac");
+        std::fs::write(&path, "").unwrap();
+        assert!(matches!(r.deploy_unchecked(&spec).await,AgentMsg::EnvStatus{status,..} if status=="failed"));
+        let log = std::fs::read_to_string(&path).unwrap();
+        let mut tail = &log[..];
+        for op in [
+            " up -d --wait --no-deps app",
+            " stop cron borg-node",
+            " up -d --wait --no-deps borg-node",
+            " up -d --wait --no-deps cron",
+            " down --remove-orphans",
+            " start borg-node cron",
+        ] {
+            tail = tail.split_once(op).unwrap_or_else(|| panic!("{op} missing: {log}")).1;
+        }
+        assert!(!r.slot_b_active(&spec.id));
+        fake_docker(&base, "");
+        for (next, b, ack) in [
+            ("reject-b", true, false),
+            ("approve-b", true, true),
+            ("reject-a", false, false),
+            ("approve-a", false, true),
+        ] {
+            spec.switch_id = next.into();
+            spec.published_ip = if b { "10.240.7.10" } else { "10.240.7.132" }.into();
+            std::fs::write(&path, "").unwrap();
+            let state = r.deploy_unchecked(&spec).await;
+            let AgentMsg::EnvStatus {
+                ref status, ref services, ..
+            } = state
+            else {
+                panic!()
+            };
+            assert_eq!(status, "running", "{state:?}");
+            let ip = |who: &str| services.iter().find(|s| s.name == who).unwrap().ip.clone();
+            assert_eq!(ip("app"), if b { "10.240.7.132" } else { "10.240.7.10" });
+            assert_eq!(ip("cron"), if b { "10.240.7.136" } else { "10.240.7.14" });
+            assert_eq!(ip("borg-reader"), "10.240.7.12");
+            assert_eq!(ip("borg-producer"), "10.240.7.11");
+            let files = if b { r.files_b(&spec.id) } else { r.files(&spec.id, false) };
+            let overlay: serde_yaml::Value = serde_yaml::from_str(&std::fs::read_to_string(files.1).unwrap()).unwrap();
+            for name in ["cron", "borg-node"] {
+                let map = overlay["services"][name]["extra_hosts"].as_sequence().unwrap();
+                assert!(
+                    map.iter()
+                        .any(|x| x.as_str().is_some_and(|s| s.starts_with("app") && s.ends_with(&ip("app")))),
+                    "{map:?}"
+                );
+            }
+            let before = std::fs::read_to_string(&path).unwrap();
+            assert!(!before.contains(" rm -sf") && !before.contains(" down"));
+            r.switch_result(next, ack);
+            let expected = match (b, ack) {
+                (true, true) => " rm -sf app borg-node cron",
+                (false, true) => " down --remove-orphans",
+                (_, false) => " start borg-node cron",
+            };
+            for _ in 0..150 {
+                if std::fs::read_to_string(&path).unwrap().contains(expected) {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            let log = std::fs::read_to_string(&path).unwrap();
+            assert!(log.contains(expected), "{log}");
+            assert!(!log.contains("borg-reader") && !log.contains("borg-producer"), "{log}");
+            // Info: (20261231 - Luphia) FR-ENV-26 假 Docker 先印命令，仍要等回復完成才確認槽位。
+            let lock = r.lock(&spec.id);
+            let _guard = tokio::time::timeout(Duration::from_secs(5), lock.lock()).await.unwrap();
+            assert_eq!(r.slot_b_active(&spec.id), if ack { b } else { !b });
         }
         std::fs::remove_dir_all(base).unwrap();
     }
