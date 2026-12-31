@@ -165,18 +165,16 @@ pub async fn manual(s: &AppState, me: &CurrentUser, id: &str, keep: bool) -> Api
 
 /// Info: (20261219 - Luphia) 取消進行中的執行（不寫狀態以外的資料；agent 結束時釋放環境）
 async fn cancel_run(s: &AppState, v: &Verification, why: &str) -> ApiResult<()> {
-    let n = sqlx::query(
-        "UPDATE verifications SET status = 'canceled', error = ?, finished_at = ?, keep_until = ? WHERE id = ? AND status IN ('queued', 'running')",
+    let terminal = sqlx::query_as::<_, Verification>(
+        "UPDATE verifications SET status = 'canceled', error = ?, finished_at = ?, keep_until = ? WHERE id = ? AND status IN ('queued', 'running') RETURNING *",
     )
     .bind(why)
     .bind(now())
     .bind(now() + KEEP_SECS)
     .bind(&v.id)
-    .execute(&s.db)
-    .await?
-    .rows_affected();
-    if n > 0 {
-        notify_github(s, &v.id).await;
+    .fetch_optional(&s.db).await?;
+    if let Some(terminal) = terminal {
+        notify_github(s, terminal).await;
         if let Some(node) = v.node.as_deref().filter(|n| s.agents.is_connected(n)) {
             s.agents.send(node, ServerMsg::CancelVerify { id: v.id.clone() });
         }
@@ -465,11 +463,22 @@ pub(crate) async fn start(
         let (s2, p2, v2) = (s.clone(), p.clone(), v.clone());
         tokio::spawn(async move {
             if let Some(cid) = crate::github::checks::create(&s2, &p2, &v2).await {
-                let _ = sqlx::query("UPDATE verifications SET check_run_id = ? WHERE id = ?")
-                    .bind(cid)
-                    .bind(&v2.id)
-                    .execute(&s2.db)
-                    .await;
+                // Info: (20261231 - Luphia) FR-GH-03 Only the second writer completes the check.
+                match sqlx::query_as::<_, Verification>(
+                    "UPDATE verifications SET check_run_id = ? WHERE id = ? AND check_run_id IS NULL RETURNING *",
+                )
+                .bind(cid)
+                .bind(&v2.id)
+                .fetch_optional(&s2.db)
+                .await
+                {
+                    Ok(Some(mut terminal)) if finished(&terminal.status) => {
+                        terminal.pr_number = None;
+                        notify_github(&s2, terminal).await;
+                    }
+                    Err(error) => tracing::warn!(%error, "github check id not saved"),
+                    _ => {}
+                }
             }
         });
     }
@@ -645,19 +654,22 @@ pub(crate) async fn on_done(s: &AppState, node: &str, id: &str, error: Option<St
         Some(_) => "error",
         None => verdict(&c),
     };
-    sqlx::query(
+    let terminal = sqlx::query_as::<_, Verification>(
         "UPDATE verifications SET status = ?, error = ?, counts = ?, stage = NULL, finished_at = ?, \
-         stages = json_set(stages, '$.report', 'passed') WHERE id = ?",
+         stages = json_set(stages, '$.report', 'passed') WHERE id = ? AND finished_at IS NULL RETURNING *",
     )
     .bind(status)
     .bind(&error)
     .bind(c.to_string())
     .bind(now())
     .bind(id)
-    .execute(&s.db)
+    .fetch_optional(&s.db)
     .await?;
+    let Some(terminal) = terminal else {
+        return release_env(s, &get(s, id).await?, kept).await;
+    };
+    notify_github(s, terminal).await;
     release_env(s, &v, kept).await?;
-    notify_github(s, id).await;
     audit(
         &s.db,
         None,
@@ -705,8 +717,11 @@ pub(crate) async fn on_done(s: &AppState, node: &str, id: &str, error: Option<St
 }
 
 /// Info: (20261219 - Luphia) ADR 0021：完成 GitHub check run 與 PR 留言（背景）
-async fn notify_github(s: &AppState, id: &str) {
-    let Ok(v) = get(s, id).await else { return };
+async fn notify_github(s: &AppState, v: Verification) {
+    if v.check_run_id.is_none() && v.pr_number.is_none() {
+        return;
+    }
+    let id = &v.id;
     let Ok(p) = sqlx::query_as::<_, Project>("SELECT * FROM projects WHERE id = ?")
         .bind(&v.project)
         .fetch_one(&s.db)
@@ -958,11 +973,12 @@ pub async fn sweep(s: &AppState) -> ApiResult<()> {
         let late = t - v.started_at.unwrap_or(v.created_at) > RUN_TIMEOUT;
         if offline || late {
             let why = if offline { "Runner 節點離線" } else { "驗證逾時" };
-            let changed = sqlx::query("UPDATE verifications SET status = 'error', error = ?, finished_at = ?, keep_until = ?, stage = NULL WHERE id = ? AND status IN ('queued','running')")
-                .bind(why).bind(t).bind(t + KEEP_SECS).bind(&v.id).execute(&s.db).await?.rows_affected();
-            if changed == 0 {
+            let terminal = sqlx::query_as::<_, Verification>("UPDATE verifications SET status = 'error', error = ?, finished_at = ?, keep_until = ?, stage = NULL WHERE id = ? AND status IN ('queued','running') RETURNING *")
+                .bind(why).bind(t).bind(t + KEEP_SECS).bind(&v.id).fetch_optional(&s.db).await?;
+            let Some(terminal) = terminal else {
                 continue;
-            }
+            };
+            notify_github(s, terminal).await;
             if let Some(node) = v.node.as_deref().filter(|n| s.agents.is_connected(n)) {
                 s.agents.send(node, ServerMsg::CancelVerify { id: v.id.clone() });
             }
