@@ -84,3 +84,7 @@ release:
 - 協定：`env.build`、`env.release`；新訊息 `build_usage`；部署階段新增 `release`。
 - 資料表：`build_settings`、`build_usage`、`github_pr_comments`；`verifications` 新增 `check_run_id`、`pr_number`、`build_secs`。
 - GitHub App 權限：新增 Checks、Pull requests。
+
+## FR-GH-03 非同步建立與完成
+
+建立 Check 的回應可能晚於 Runner 回報。兩邊以各自寫入時的資料庫列決定誰完成 Check。先取得 ID 時由終態寫入者回報，先完成驗證時由寫入 ID 的一方補送結果。只有終態寫入者處理 PR 留言，取消、逾時及斷線都適用。驗證不等待 GitHub 回應。

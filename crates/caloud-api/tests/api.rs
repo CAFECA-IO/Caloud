@@ -48,6 +48,8 @@ struct MockState {
     cf_delete_fails: Arc<Mutex<bool>>,
     /// Info: (20261219 - Luphia) 替身 GitHub 收到的 Checks 與留言呼叫：(方法, 路徑, 內容)
     gh: Arc<Mutex<Vec<(String, String, Value)>>>,
+    // Info: (20261231 - Luphia) FR-GH-03 Hold the first PR check response until the verification is finished.
+    check_gate: Arc<Mutex<Option<Arc<tokio::sync::Notify>>>>,
     /// Info: (20261219 - Luphia) 替身 GitHub 收到的 Deployments 呼叫（ADR 0023）：(路徑, 內容)
     deploys: Arc<Mutex<Vec<(String, Value)>>>,
 }
@@ -186,6 +188,10 @@ async fn spawn_mock() -> (String, MockState) {
             "/gh/repos/{o}/{r}/check-runs",
             post(|State(s): State<MockState>, uri: axum::http::Uri, Json(b): Json<Value>| async move {
                 s.gh.lock().unwrap().push(("POST".into(), uri.path().into(), b));
+                let gate = s.check_gate.lock().unwrap().take();
+                if let Some(gate) = gate {
+                    gate.notified().await;
+                }
                 Json(json!({ "id": 7001 }))
             }),
         )
@@ -5904,6 +5910,8 @@ async fn checks_pr_quota_and_release_tasks() {
             "repository": { "full_name": "CAFECA-IO/secret-app", "default_branch": "main" },
             "pull_request": { "number": 5, "head": { "sha": sha, "ref": "feature" }, "base": { "ref": base } } })
     };
+    let gate = Arc::new(tokio::sync::Notify::new());
+    *env.mock.check_gate.lock().unwrap() = Some(gate.clone());
     let sha1 = "1".repeat(40);
     // Info: (20261219 - Luphia) 其他 base 不觸發
     assert_eq!(
@@ -5938,7 +5946,15 @@ async fn checks_pr_quota_and_release_tasks() {
     assert_eq!(r["deploy_after"], false);
     let dr = wait_verification(&env, &member, r["id"].as_str().unwrap()).await;
     assert_eq!(dr["verification"]["status"], "passed", "{dr}");
+    gate.notify_one();
     let calls = wait_gh(&env, 5).await;
+    assert_eq!(
+        calls
+            .iter()
+            .filter(|c| c.0 == "PATCH" && c.1.ends_with("/check-runs/7001") && c.2["conclusion"] == "success")
+            .count(),
+        2
+    );
     let comment = calls.iter().find(|c| c.1.ends_with("/issues/5/comments")).expect("PR comment");
     assert_eq!(comment.0, "POST");
     assert!(
