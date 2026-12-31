@@ -28,6 +28,20 @@ impl MasterKey {
         }
     }
 
+    /// Info: (20261231 - Luphia) FR-ENV-06 復原鑰須獨立配置，禁止退回主金鑰。
+    pub fn backup_from_env() -> anyhow::Result<Option<Self>> {
+        let key = std::env::var("CALOUD_BACKUP_KEY").unwrap_or_default();
+        if key.trim().is_empty() {
+            return Ok(None);
+        }
+        let master = std::env::var("CALOUD_MASTER_KEY").unwrap_or_default();
+        anyhow::ensure!(key.trim() != master.trim(), "CALOUD_BACKUP_KEY 不可與 CALOUD_MASTER_KEY 相同");
+        Self::from_base64(&key)
+            .map(Some)
+            .map_err(|_| anyhow::anyhow!("CALOUD_BACKUP_KEY 格式錯誤，必須為 32 bytes 的 base64"))
+    }
+
+    /// Info: (20261231 - Luphia) 解析 base64 編碼的保護鑰。
     pub fn from_base64(s: &str) -> anyhow::Result<Self> {
         let raw = B64
             .decode(s.trim())

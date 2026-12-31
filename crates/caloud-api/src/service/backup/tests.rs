@@ -1,0 +1,700 @@
+//! Info: (20261231 - Luphia) FR-ENV-06 合成專案與復原點。不得讀取操作人的帳密或遠端端點。
+use super::super::{self as backup, sha, store, Request, Schedule};
+use super::*;
+use crate::CurrentUser;
+use caloud_core::{
+    agent::{AgentMsg, ServerMsg, CAP_RECOVERY},
+    config::Config,
+    model::Role,
+    secret::MasterKey,
+    tunnel::{read_line, write_line},
+};
+use caloud_runner::transfer::{TransferConfig, Transfers};
+use futures_util::StreamExt;
+use serde_json::{json, Value};
+use std::sync::Arc;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::sync::mpsc;
+use tokio_yamux::{Config as MuxConfig, Session};
+
+const PROJECT: &str = "backup-lab";
+const NODE: &str = "test-node";
+const OWNER: &str = "test-owner";
+const REV: &str = "9012345678901234567890123456789012345678";
+const IMAGE: &str = "python@sha256:632b142d1919e68b62ff253ce73cec78dc0ea7ae7809f096f50e36311ac3d0b2";
+
+struct Lab {
+    s: AppState,
+    me: CurrentUser,
+    env: Environment,
+}
+
+impl Lab {
+    async fn new(env: &str) -> Self {
+        let mut cfg = Config::from_env().unwrap();
+        cfg.data_dir = std::env::temp_dir().join(format!("caloud-lab-{}", migrate::new_id()));
+        let db = caloud_core::db::connect(&cfg.data_dir).await.unwrap();
+        let me = CurrentUser(
+            caloud_core::db::upsert_login(&db, OWNER, None, Role::Member).await.unwrap(),
+            "session".into(),
+        );
+        let s = AppState {
+            verifier: Arc::new(caloud_auth::CafecaVerifier::new("https://example.invalid", None)),
+            runner: caloud_orchestrator::ComposeRunner::new(cfg.data_dir.join("apps"), "test".into(), "false".into(), "false".into()),
+            db: db.clone(),
+            http: reqwest::Client::new(),
+            cfg: Arc::new(cfg),
+            routes: Default::default(),
+            agents: Default::default(),
+            tunnels: Default::default(),
+            certs: Default::default(),
+            master_key: Some(Arc::new(MasterKey::from_bytes(&[1; 32]).unwrap())),
+            backup_key: Some(Arc::new(MasterKey::from_bytes(&[2; 32]).unwrap())),
+            github: Default::default(),
+            limiter: Default::default(),
+            app_deploys: Default::default(),
+        };
+        sqlx::query("INSERT INTO projects(id,owner,name,repo_url,status,created_at,updated_at) VALUES(?,?,'lab','https://example.invalid','confirmed',1,1)")
+            .bind(PROJECT).bind(OWNER).execute(&db).await.unwrap();
+        let specs = json!({"arch":"amd64","os":"linux","cpu_cores":4,"disk_free_bytes":10000000000u64,"memory_bytes":8000000000u64,"gvisor":true,"buildkit":true,"isolation":true,"agent_version":"test","capabilities":[CAP_RECOVERY]});
+        sqlx::query("INSERT INTO nodes(id,name,specs,alloc_cpu,alloc_mem,token_hash,last_seen,created_at) VALUES(?,'lab',?,4000,8000000000,'test',?,1)")
+            .bind(NODE).bind(specs.to_string()).bind(now()).execute(&db).await.unwrap();
+        let compose = format!(
+            "services:\n  app:\n    image: {IMAGE}\n    volumes: [site:/data,control:/control]\nvolumes: {{site: {{}}, control: {{}}}}\n"
+        );
+        let ip = if env.starts_with("m804") {
+            std::env::var("CALOUD_LAB_IP").unwrap()
+        } else {
+            "10.240.1.10".into()
+        };
+        let svcs = json!([{"name":"app","image":IMAGE,"ip":ip}]);
+        sqlx::query("INSERT INTO environments(subdomain,hostname,kind,node,subnet_index,compose,public_service,public_port,cpu_millis,memory_bytes,status,services,created_by,created_at,updated_at,project,commit_sha,running_commit,stage,deployed_at)
+            VALUES(?, 'test.example.org','production',?,1,?,'app',8080,250,67108864,'running',?,?,1,1,?,?,?,'done',1)")
+            .bind(env).bind(NODE).bind(compose).bind(svcs.to_string()).bind(OWNER).bind(PROJECT).bind(REV).bind(REV).execute(&db).await.unwrap();
+        let env = deploy::production(&s, PROJECT).await.unwrap().unwrap();
+        Self { s, me, env }
+    }
+
+    async fn cleanup(self) {
+        self.s.db.close().await;
+        std::fs::remove_dir_all(&self.s.cfg.data_dir).unwrap();
+    }
+
+    async fn start(&self, origin: Option<&str>) -> String {
+        let id = uuid::Uuid::new_v4().to_string();
+        let request = || Request {
+            request_id: id.clone(),
+            revision: origin.is_none().then(|| REV.into()),
+        };
+        let one = backup::start(&self.s, &self.me, PROJECT, origin, request()).await.unwrap();
+        let two = backup::start(&self.s, &self.me, PROJECT, origin, request()).await.unwrap();
+        assert_eq!(one["id"], two["id"]);
+        assert_eq!(one["phase"], "queued");
+        one["id"].as_str().unwrap().into()
+    }
+    async fn run(&self, origin: Option<&str>) -> Value {
+        let job = self.start(origin).await;
+        assert!(backup::ensure_idle(&self.s, &self.env.subdomain).await.is_err());
+        timeout(Duration::from_secs(100), work(&self.s, &job)).await.unwrap().unwrap();
+        backup::ensure_idle(&self.s, &self.env.subdomain).await.unwrap();
+        backup::details(&self.s, &self.me, PROJECT, &job).await.unwrap()
+    }
+    async fn status(&self) -> Value {
+        backup::status(&self.s, &self.me, PROJECT).await.unwrap()
+    }
+}
+
+// Info: (20261231 - Luphia) FR-ENV-06 最久未執行的 12 個專案都在資源不足的節點，不得阻擋第 13 個。
+#[tokio::test]
+async fn unavailable_schedules_do_not_starve_other_nodes() {
+    let lab = Lab::new("labtest2").await;
+    let db = &lab.s.db;
+    sqlx::query(
+        "INSERT INTO nodes(id,name,specs,alloc_cpu,alloc_mem,token_hash,last_seen,created_at)
+                 SELECT 'tiny','tiny',specs,4000,2684354559,'tiny',last_seen,created_at FROM nodes WHERE id=?",
+    )
+    .bind(NODE)
+    .execute(db)
+    .await
+    .unwrap();
+    for i in 1..=12 {
+        let id = format!("busy{i:04}");
+        sqlx::query(
+            "INSERT INTO projects(id,owner,name,repo_url,status,created_at,updated_at)
+                     SELECT ?,owner,?,repo_url,status,1,1 FROM projects WHERE id=?",
+        )
+        .bind(&id)
+        .bind(&id)
+        .bind(PROJECT)
+        .execute(db)
+        .await
+        .unwrap();
+        sqlx::query("INSERT INTO environments(subdomain,hostname,kind,node,subnet_index,compose,public_service,public_port,
+                     cpu_millis,memory_bytes,status,services,created_by,created_at,updated_at,project,commit_sha,running_commit,stage,deployed_at)
+                     SELECT ?,?,kind,'tiny',?,compose,public_service,public_port,cpu_millis,memory_bytes,status,services,
+                     created_by,1,1,?,commit_sha,running_commit,stage,1 FROM environments WHERE project=?")
+            .bind(&id).bind(format!("{id}.example.org")).bind(i).bind(&id).bind(PROJECT).execute(db).await.unwrap();
+    }
+    sqlx::query("INSERT INTO backup_schedules SELECT project,created_by,subdomain,1,3,CASE WHEN node='tiny' THEN 0 ELSE 1 END,NULL FROM environments")
+        .execute(db).await.unwrap();
+    schedule_due(&lab.s).await.unwrap();
+    let jobs: Vec<String> = sqlx::query_scalar("SELECT project FROM backup_jobs").fetch_all(db).await.unwrap();
+    assert_eq!(jobs, [PROJECT]);
+    let remaining: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM backup_schedules WHERE next_at=0")
+        .fetch_one(db)
+        .await
+        .unwrap();
+    assert_eq!(remaining, 12);
+    lab.cleanup().await;
+}
+
+// Info: (20261231 - Luphia) FR-ENV-06 未完成、逾時、失敗重驗和被刪除的版本不能取代已驗證的資料時間。
+#[tokio::test]
+async fn journal_retention_and_scheduling() {
+    let lab = Lab::new("labtest1").await;
+    let s = &lab.s;
+    let queue = |key: String, origin: Option<String>| {
+        let env = &lab.env;
+        async move { enqueue(s, OWNER, env, OWNER, &key, origin.as_deref()).await }
+    };
+    let (a, b) = tokio::join!(queue("same".into(), None), queue("same".into(), None));
+    let first = a.unwrap();
+    assert_eq!(first, b.unwrap());
+    assert!(queue("different".into(), None).await.is_err());
+    let db = &s.db;
+    let budget = || {
+        sqlx::query_as::<_, (i64, i64)>("SELECT assigned_cpu,assigned_mem FROM nodes WHERE id=?")
+            .bind(NODE)
+            .fetch_one(db)
+    };
+    assert_eq!(budget().await.unwrap(), (1000, 2684354560));
+    crate::service::environments::refresh_assigned(s, NODE).await.unwrap();
+    assert_eq!(budget().await.unwrap(), (1250, 2684354560 + 67108864));
+    sqlx::query("UPDATE backup_jobs SET lease_until=0").execute(db).await.unwrap();
+    tick(s).await.unwrap();
+    assert_eq!(budget().await.unwrap(), (250, 67108864));
+    sqlx::query("UPDATE nodes SET alloc_cpu=1100").execute(db).await.unwrap();
+    assert!(queue("budget".into(), None).await.is_err());
+    sqlx::query("UPDATE nodes SET alloc_cpu=4000").execute(db).await.unwrap();
+    let state = lab.status().await;
+    assert!(state["latest"].is_null());
+    assert_eq!(state["checks"][0]["issue"], STALE);
+    sqlx::query("UPDATE environments SET switch_id='publishing'")
+        .execute(db)
+        .await
+        .unwrap();
+    assert!(queue("busy".into(), None).await.is_err());
+    sqlx::query("UPDATE environments SET switch_id=NULL").execute(db).await.unwrap();
+    // Info: (20261231 - Luphia) FR-ENV-06 已到期且首次擷取失敗時，不得因排程推進而掩蓋逾期。
+    sqlx::query("INSERT INTO backup_schedules VALUES(?,?,?,1,3,?,?)")
+        .bind(PROJECT)
+        .bind(OWNER)
+        .bind(&lab.env.subdomain)
+        .bind(now() + 10800)
+        .bind(now() - 1)
+        .execute(db)
+        .await
+        .unwrap();
+    assert_eq!(lab.status().await["overdue"], true);
+    sqlx::query("DELETE FROM backup_schedules WHERE project=?")
+        .bind(PROJECT)
+        .execute(db)
+        .await
+        .unwrap();
+    let proof = |job: &Job, when: i64| {
+        let scope = Scope {
+            id: job.origin.clone().unwrap_or_else(|| job.id.clone()),
+            project: PROJECT.into(),
+            owner: OWNER.into(),
+            node: NODE.into(),
+            env: lab.env.subdomain.clone(),
+            revision: REV.into(),
+            storage: "test".into(),
+            fingerprint: "lab".into(),
+        };
+        let (master, recovery) = require_keys(s).unwrap();
+        let index = master.seal("backup-receipt", &scope.binding().unwrap(), b"fixture").unwrap();
+        let receipt = backup::archive::Receipt {
+            scope,
+            index: backup::sha(&index),
+            manifest: "a".repeat(64),
+            captured: when,
+            volumes: 2,
+            entries: 7,
+            bytes: 512,
+            started: job.created_at,
+            finished: now(),
+        };
+        (index, receipt.seal(recovery, &job.id))
+    };
+    let mut points = Vec::new();
+    for index in 1..=9 {
+        let id = queue(index.to_string(), None).await.unwrap();
+        points.push(id.clone());
+        let job: Job = sqlx::query_as(
+            "UPDATE backup_jobs SET captured_at=?,volumes=2,entries=7,logical_bytes=512,fingerprint='lab' WHERE id=? RETURNING *",
+        )
+        .bind(index)
+        .bind(&id)
+        .fetch_one(db)
+        .await
+        .unwrap();
+        let (sealed, receipt) = proof(&job, index);
+        sqlx::query("UPDATE backup_jobs SET sealed_index=? WHERE id=?")
+            .bind(&sealed)
+            .bind(&id)
+            .execute(db)
+            .await
+            .unwrap();
+        finish(db, &job, if index == 9 { Err("SOURCE_CHANGED") } else { receipt })
+            .await
+            .unwrap();
+    }
+    let status = lab.status().await;
+    assert_eq!(status["latest"]["captured_at"], 8);
+    assert_eq!(status["checks"][8]["available"], false);
+    let recheck = queue("retry".into(), Some(points[7].clone())).await.unwrap();
+    let job: Job = sqlx::query_as("SELECT * FROM backup_jobs WHERE id=?")
+        .bind(&recheck)
+        .fetch_one(db)
+        .await
+        .unwrap();
+    finish(db, &job, Err("RESTORE_MISMATCH")).await.unwrap();
+    assert_eq!(lab.status().await["latest"]["captured_at"], 7);
+    let recheck = queue("recovered".into(), Some(points[7].clone())).await.unwrap();
+    let job: Job = sqlx::query_as("SELECT * FROM backup_jobs WHERE id=?")
+        .bind(&recheck)
+        .fetch_one(db)
+        .await
+        .unwrap();
+    let (sealed, receipt) = proof(&job, 8);
+    sqlx::query("UPDATE backup_jobs SET sealed_index=? WHERE id=?")
+        .bind(&sealed)
+        .bind(&points[7])
+        .execute(db)
+        .await
+        .unwrap();
+    finish(db, &job, receipt).await.unwrap();
+    assert_eq!(lab.status().await["latest"]["captured_at"], 8);
+    assert_eq!(lab.status().await["latest"]["origin"], points[7]);
+    let keep: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM backup_points WHERE phase='verified' AND disposal='keep'")
+        .fetch_one(db)
+        .await
+        .unwrap();
+    assert_eq!(keep, 7);
+    sqlx::query("INSERT INTO backup_schedules VALUES(?,?,?,1,3,0,NULL)")
+        .bind(PROJECT)
+        .bind(OWNER)
+        .bind(&lab.env.subdomain)
+        .execute(db)
+        .await
+        .unwrap();
+    assert!(enqueue(s, OWNER, &lab.env, "scheduler", "scheduled-labtest1-previous", None)
+        .await
+        .is_err());
+    let (x, y) = tokio::join!(schedule_due(s), schedule_due(s));
+    x.unwrap();
+    y.unwrap();
+    schedule_due(s).await.unwrap();
+    let due: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM backup_jobs WHERE actor='scheduler'")
+        .fetch_one(db)
+        .await
+        .unwrap();
+    assert_eq!(due, 1);
+    assert!(crate::service::upgrade::busy(s, &lab.env.node)
+        .await
+        .unwrap()
+        .iter()
+        .any(|x| x.starts_with("備份查核 ")));
+    assert!(lab.status().await["next_at"].as_i64().unwrap() > now() + 10790);
+    let log: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM audit_log WHERE action='backup_finish'")
+        .fetch_one(db)
+        .await
+        .unwrap();
+    assert_eq!(log, 12);
+    lab.cleanup().await;
+}
+
+// Info: (20261231 - Luphia) FR-ENV-06 控制面、工作登記和 Yamux 通道一致。日常測試替代 Docker，整合演練則啟動封閉的真實工作容器。
+fn link(lab: &Lab, docker: bool) {
+    use caloud_core::agent::TransferSpec;
+    use std::collections::HashMap;
+    let (c, a) = tokio::io::duplex(65536);
+    let mut client = Session::new_client(c, MuxConfig::default());
+    let s = &lab.s;
+    s.tunnels.register(NODE, client.control());
+    tokio::spawn(async move { while let Some(Ok(_)) = client.next().await {} });
+    let mut agent = Session::new_server(a, MuxConfig::default());
+    let (opened, mut accepted) = mpsc::unbounded_channel();
+    tokio::spawn(async move {
+        while let Some(Ok(mut io)) = agent.next().await {
+            let opened = opened.clone();
+            tokio::spawn(async move {
+                if let Ok(line) = read_line(&mut io).await {
+                    let id = line.strip_prefix("XFER ").unwrap().to_owned();
+                    let _ = opened.send((id, io));
+                }
+            });
+        }
+    });
+    let transfers = Transfers::new(TransferConfig {
+        docker_bin: if docker { "docker" } else { "false" }.into(),
+        iptables_bin: "false".into(),
+        helper_image: "unused".into(),
+        state_dir: s.cfg.data_dir.clone(),
+        lan_addr: None,
+    });
+    let mut control = s.agents.test_link(NODE);
+    let hub = s.agents.clone();
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let sub = lab.env.subdomain.clone();
+    tokio::spawn(async move {
+        let mut pending = HashMap::<String, TransferSpec>::new();
+        loop {
+            tokio::select! {
+                msg=control.recv()=>match msg {
+                    Some(ServerMsg::Transfer{spec})=>{
+                        assert_eq!(spec.env_id,sub);
+                        assert!(matches!(spec.item,TransferItem::Backup{..}|TransferItem::VerifyBackup{..}));
+                        if docker {
+                            transfers.register(*spec,tx.clone());
+                        } else {
+                            pending.insert(spec.id.clone(),*spec);
+                        }
+                    }
+                    Some(ServerMsg::CancelTransfer{id})=>{transfers.cancel(&id);pending.remove(&id);}
+                    _=>break,
+                },
+                response=rx.recv()=>if let Some(msg)=response {
+                    if let AgentMsg::TransferDone{id,..}=&msg {hub.deliver(&id.clone(),NODE,msg);}
+                },
+                stream=accepted.recv()=>if let Some((id,mut io))=stream {
+                    let t=transfers.clone();
+                    if docker {
+                        tokio::spawn(async move{t.serve_stream(&id,io).await.unwrap();});
+                    } else if let Some(spec)=pending.remove(&id){
+                        let tx=tx.clone();
+                        tokio::spawn(async move{
+                            write_line(&mut io,"OK").await.unwrap();
+                            let mut payload=Vec::new();
+                            if matches!(spec.item,TransferItem::Backup{..}) {
+                                let head=json!(["caloud-backup-v1",now(),2,4,5*1024*1024,"a".repeat(64),"b".repeat(64)]);
+                                payload.extend_from_slice(format!("{head}\nsite/private-test-value").as_bytes());
+                                payload.resize(5*1024*1024,b'x');
+                                WriteOnly(&mut io).write_all(&payload).await.unwrap();
+                            } else {
+                                io.read_to_end(&mut payload).await.unwrap();
+                            }
+                            let _=io.shutdown().await;
+                            let _=tx.send(AgentMsg::TransferDone{id,bytes:payload.len() as u64,sha256:sha(payload),error:None});
+                        });
+                    } else {
+                        let _=write_line(&mut io,"ERR unknown transfer").await;
+                    }
+                } else {break}
+            }
+        }
+    });
+}
+
+// Info: (20261231 - Luphia) FR-ENV-06 版本化 S3 替身僅接受條件寫入與指定版本讀取、刪除，並核對三種操作的身分。
+type Objects = Arc<std::sync::Mutex<std::collections::HashMap<String, Vec<u8>>>>;
+async fn storage(
+    axum::extract::State(objects): axum::extract::State<Objects>,
+    method: axum::http::Method,
+    uri: axum::http::Uri,
+    headers: axum::http::HeaderMap,
+    body: axum::body::Bytes,
+) -> axum::response::Response {
+    use axum::{
+        http::{Method, StatusCode},
+        response::IntoResponse,
+    };
+    let id = uri.path();
+    let mut objects = objects.lock().unwrap();
+    assert!(id.starts_with("/caloud-backups/caloud/v1/"));
+    assert_eq!(headers["x-amz-content-sha256"], sha(&body));
+    let who = match method {
+        Method::PUT => 1,
+        Method::GET => 2,
+        Method::DELETE => 3,
+        _ => panic!(),
+    };
+    assert!(headers["authorization"]
+        .to_str()
+        .unwrap()
+        .contains(&format!("Credential=key{who}/")));
+    let v = [("x-amz-version-id", "v1+/=")];
+    if method == Method::PUT {
+        assert_eq!(headers["if-none-match"], "*");
+        assert!(uri.query().is_none());
+        if objects.contains_key(id) {
+            return StatusCode::PRECONDITION_FAILED.into_response();
+        }
+        objects.insert(id.into(), body.to_vec());
+        return (v, "").into_response();
+    }
+    assert_eq!(uri.query(), Some("versionId=v1%2B%2F%3D"));
+    if method == Method::DELETE {
+        if objects.contains_key(&format!("lock:{id}")) {
+            return StatusCode::FORBIDDEN.into_response();
+        }
+        objects.remove(id);
+        return (StatusCode::NO_CONTENT, v).into_response();
+    }
+    match objects.get(id) {
+        Some(data) => (v, data.clone()).into_response(),
+        None => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+async fn configured(lab: &Lab) {
+    let s = &lab.s;
+    let configured = backup::configure(s, &lab.me, store::tests::dest()).await.unwrap();
+    assert_eq!(configured["ready"], true);
+    assert!(!configured.to_string().contains("secret00"));
+    let saved: String = sqlx::query_scalar("SELECT sealed FROM backup_destination")
+        .fetch_one(&s.db)
+        .await
+        .unwrap();
+    assert!(!saved.contains("key1") && !saved.contains("secret001"));
+    let state = backup::schedule(
+        s,
+        &lab.me,
+        PROJECT,
+        Schedule {
+            enabled: true,
+            interval_hours: 24,
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(state["volume_count"], 2, "{state}");
+    assert!(state["enabled"].as_bool().unwrap());
+}
+
+#[tokio::test]
+async fn backup_with_versioned_store_and_missing_part() {
+    use axum::{extract::DefaultBodyLimit, Router};
+    let objects = Objects::default();
+    let app = Router::new()
+        .fallback(storage)
+        .layer(DefaultBodyLimit::max(8 << 20))
+        .with_state(objects.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    store::LOCAL_STORE
+        .scope(port, async {
+            let mut lab = Lab::new("labtest2").await;
+            link(&lab, false);
+            configured(&lab).await;
+            let first = lab.run(None).await;
+            assert_eq!(first["phase"], "verified", "{first}");
+            assert_eq!(first["bytes_done"], 5 * 1024 * 1024);
+            assert_eq!(first["receipt"].as_str().unwrap().len(), 64);
+            let point = first["id"].as_str().unwrap();
+            // Info: (20261231 - Luphia) FR-ENV-06 移除具名卷之後，歷史副本仍可重驗，但不代表新版有備份。
+            let current = lab.status().await;
+            assert_eq!(current["latest"]["same_deployment"], true);
+            let yaml: String = sqlx::query_scalar("SELECT compose FROM environments WHERE subdomain='labtest2'")
+                .fetch_one(&lab.s.db)
+                .await
+                .unwrap();
+            sqlx::query("UPDATE environments SET compose='services: {app: {image: demo}}' WHERE subdomain='labtest2'")
+                .execute(&lab.s.db)
+                .await
+                .unwrap();
+            let history = lab.status().await;
+            assert_eq!(history["ready"], false);
+            assert_eq!(history["latest"]["can_verify"], true);
+            assert_eq!(history["latest"]["same_deployment"], false);
+            let check = lab.run(Some(point)).await;
+            sqlx::query("UPDATE environments SET compose=? WHERE subdomain='labtest2'")
+                .bind(yaml)
+                .execute(&lab.s.db)
+                .await
+                .unwrap();
+            assert_eq!(check["phase"], "verified", "{check}");
+            assert_eq!(first["captured_at"], check["captured_at"]);
+            assert_ne!(first["receipt"], check["receipt"]);
+            let path = format!("/caloud-backups/caloud/v1/{point}/00000001");
+            let bytes = {
+                let mut objs = objects.lock().unwrap();
+                assert_eq!(objs.len(), 3);
+                for body in objs.values() {
+                    let text = std::str::from_utf8(body).unwrap();
+                    for field in ["site/private-test-value", "site", "control", "test-node", "labtest2", "secret001"] {
+                        if field == "site" || field == "control" {
+                            assert!(!text.contains(&format!("\"{field}\"")))
+                        } else {
+                            assert!(!text.contains(field))
+                        }
+                    }
+                }
+                objs.remove(&path).unwrap()
+            };
+            let failure = lab.run(Some(point)).await;
+            assert_eq!(failure["issue"], "OBJECT_MISMATCH");
+            assert_eq!(lab.status().await["latest"], Value::Null);
+            objects.lock().unwrap().insert(path, bytes);
+            let retry = lab.run(Some(point)).await;
+            assert_eq!(retry["phase"], "verified");
+            assert_eq!(lab.status().await["latest"]["captured_at"], first["captured_at"]);
+            let job = retry["id"].as_str().unwrap();
+            for (bad, good) in [
+                ("captured_at=captured_at+1", "captured_at=captured_at-1"),
+                ("volumes=volumes+1", "volumes=volumes-1"),
+                ("finished_at=finished_at+1", "finished_at=finished_at-1"),
+                ("receipt='bad'||receipt", "receipt=substr(receipt,4)"),
+            ] {
+                sqlx::query(&format!("UPDATE backup_jobs SET {bad} WHERE id=?"))
+                    .bind(job)
+                    .execute(&lab.s.db)
+                    .await
+                    .unwrap();
+                let status = lab.status().await;
+                assert!(status["latest"].is_null(), "{bad}");
+                assert_eq!(status["points"][0]["issue"], "RECEIPT_MISMATCH");
+                sqlx::query(&format!("UPDATE backup_jobs SET {good} WHERE id=?"))
+                    .bind(job)
+                    .execute(&lab.s.db)
+                    .await
+                    .unwrap();
+                assert_eq!(lab.status().await["latest"]["id"], job);
+            }
+            let correct = lab.s.backup_key.replace(Arc::new(MasterKey::from_bytes(&[3; 32]).unwrap()));
+            assert_eq!(lab.status().await["issue"], KEY);
+            assert_eq!(lab.status().await["latest"], Value::Null);
+            assert!(backup::configure(&lab.s, &lab.me, store::tests::dest()).await.is_err());
+            lab.s.backup_key = correct;
+            let other = lab.run(None).await;
+            assert_eq!(other["phase"], "verified");
+            let locked = format!("lock:/caloud-backups/caloud/v1/{point}/00000002");
+            objects.lock().unwrap().insert(locked.clone(), Vec::new());
+            sqlx::query("UPDATE backup_jobs SET disposal='due' WHERE id=? OR id=?")
+                .bind(other["id"].as_str().unwrap())
+                .bind(point)
+                .execute(&lab.s.db)
+                .await
+                .unwrap();
+            assert_eq!(retire(&lab.s).await, Err("STORE_UNAVAILABLE"));
+            assert_eq!(objects.lock().unwrap().len(), 4);
+            objects.lock().unwrap().remove(&locked);
+            assert!(enqueue(&lab.s, OWNER, &lab.env, OWNER, "retired", Some(point)).await.is_err());
+            retire(&lab.s).await.unwrap();
+            assert_eq!(objects.lock().unwrap().len(), 3);
+            sqlx::query("UPDATE backup_jobs SET cleanup_after=0")
+                .execute(&lab.s.db)
+                .await
+                .unwrap();
+            retire(&lab.s).await.unwrap();
+            assert!(objects.lock().unwrap().is_empty());
+            lab.cleanup().await;
+        })
+        .await;
+}
+
+// Info: (20261231 - Luphia) FR-ENV-06 保持串流開啟，單靠控制面取消訊號中止容器。查核清理時只看本次標籤。
+async fn cancellation_lab(lab: &Lab) {
+    let transfer = agent::Transfer::new(
+        &lab.s,
+        NODE,
+        &lab.env.subdomain,
+        TransferItem::VerifyBackup {
+            volumes: vec!["site".into()],
+        },
+    )
+    .unwrap();
+    let tag = format!("label=io.caloud.backup={}", transfer.helper_tag());
+    let stream = transfer.stream().await.unwrap();
+    let wait = |present: bool| {
+        let tag = tag.clone();
+        async move {
+            timeout(Duration::from_secs(20), async {
+                loop {
+                    let output = tokio::process::Command::new("docker")
+                        .args(["ps", if present { "-q" } else { "-aq" }, "--filter", &tag])
+                        .kill_on_drop(true)
+                        .output()
+                        .await
+                        .unwrap();
+                    assert!(output.status.success());
+                    if output.stdout.is_empty() != present {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(120)).await;
+                }
+            })
+            .await
+            .unwrap();
+        }
+    };
+    wait(true).await;
+    drop(transfer);
+    wait(false).await;
+    drop(stream);
+    println!("cancelled_helper_removed=true");
+}
+
+// Info: (20261231 - Luphia) FR-ENV-06 只接受 scripts/test-backup-lab.py 剛建立的本機合成卷與臨時 S3 埠。
+#[tokio::test]
+#[ignore = "scripts/test-backup-lab.py 提供拋棄式 Docker 卷與本機 Moto S3"]
+async fn isolated_docker_s3_roundtrip() {
+    let port: u16 = std::env::var("CALOUD_LAB_PORT").unwrap().parse().unwrap();
+    let sub = std::env::var("CALOUD_LAB_SUB").unwrap();
+    assert!(sub.starts_with("m804") && sub.len() == 24 && sub[4..].bytes().all(|b| b.is_ascii_hexdigit()));
+    store::LOCAL_STORE
+        .scope(port, async {
+            let lab = Lab::new(&sub).await;
+            link(&lab, true);
+            configured(&lab).await;
+            cancellation_lab(&lab).await;
+            // Info: (20261231 - Luphia) FR-ENV-06 服務名、映像、卷都相符但槽位 IP 不同時，不接受擷取。
+            let saved: String =
+                sqlx::query_scalar("UPDATE environments SET services=json_set(services,'$[0].ip','10.199.1.117') RETURNING services")
+                    .fetch_one(&lab.s.db)
+                    .await
+                    .unwrap();
+            let wrong = lab.run(None).await;
+            assert_eq!(wrong["phase"], "failed", "{wrong}");
+            assert_eq!(wrong["bytes_done"], 0);
+            sqlx::query("UPDATE environments SET services=? WHERE services=?")
+                .bind(serde_json::to_string(&lab.env.services).unwrap())
+                .bind(saved)
+                .execute(&lab.s.db)
+                .await
+                .unwrap();
+            // Info: (20261231 - Luphia) FR-ENV-06 以同一套到期選取、工作者及查詢路徑驗證，測試時推進排程而不改系統時鐘。
+            sqlx::query("UPDATE backup_schedules SET next_at=?")
+                .bind(now() - 10)
+                .execute(&lab.s.db)
+                .await
+                .unwrap();
+            schedule_due(&lab.s).await.unwrap();
+            let scheduled: String = sqlx::query_scalar("SELECT id FROM backup_jobs WHERE actor='scheduler' AND phase='queued'")
+                .fetch_one(&lab.s.db)
+                .await
+                .unwrap();
+            timeout(Duration::from_secs(100), work(&lab.s, &scheduled)).await.unwrap().unwrap();
+            let view = lab.status().await;
+            let first = &view["latest"];
+            assert_eq!(first["phase"], "verified", "{view}");
+            assert_eq!(first["id"], scheduled);
+            assert_eq!(first["same_deployment"], true);
+            assert_eq!(view["overdue"], false);
+            assert!(view["next_at"].as_i64().unwrap() > now() + 23 * 3600);
+            assert_eq!(first["volumes"], 2);
+            assert!(first["bytes_done"].as_i64().unwrap() > 4 * 1024 * 1024);
+            let again = lab.run(first["id"].as_str()).await;
+            assert_eq!(again["phase"], "verified", "{again}");
+            assert_eq!(again["captured_at"], first["captured_at"]);
+            assert_ne!(first["receipt"], again["receipt"]);
+            println!(
+                "volume_files_verified={} logical_bytes={} successful_transfers=3 scheduled=true wrong_slot_rejected=true",
+                first["entries"], first["logical_bytes"]
+            );
+            lab.cleanup().await;
+        })
+        .await;
+}

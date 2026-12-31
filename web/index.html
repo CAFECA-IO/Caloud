@@ -12,6 +12,7 @@
 <script src="/assets/ds/ui.js"></script>
 <script src="/assets/ds/qrcode.js"></script>
 <script src="/assets/ds/operations.js"></script>
+<script src="/assets/ds/backups.js"></script>
 <script>UI.initTheme();</script>
 </head>
 <body>
@@ -2378,12 +2379,15 @@ function drawSettings(id, box) {
     <label class="c-check"><input type="radio" name="ps-strategy" value="recreate" ${auto ? "" : "checked"}><span>一律先停後啟（部署時網站會中斷到新版啟動）</span></label>
     ${strat ? `<p class="u-small">下次部署：<strong>${strat.mode === "blue_green" ? "藍綠" : "先停後啟"}</strong>${strat.reasons.length ? `。原因：${strat.reasons.map(fmtMsg).join("；")}` : ""}</p>` : ""}`));
 
+  // Info: (20261231 - Luphia) FR-ENV-06 獨立於容錯接管，不需要 Runner 終端機。
+  out.push(card("正式環境備份", '<div class="l-stack" id="backup-project"><span class="c-skeleton"></span></div>'));
+
   // Info: (20261219 - Luphia) ADR 0039：節點離線時的搬移方式
   const fo = pj.data.failover || { mode: null, effective: "auto", has_volumes: false };
   const foOpt = (value, label) => `<label class="c-check"><input type="radio" name="ps-failover" value="${value}" ${fo.effective === value ? "checked" : ""}><span>${label}</span></label>`;
   out.push(card("節點離線時", `<p class="u-small u-muted">服務所在的 Runner 節點離線超過門檻（預設 5 分鐘）時怎麼處理。網址不會改變。${fo.has_volumes ? "這個專案有資料 volume，資料留在原節點上，不會跟著搬移。" : "這個專案沒有資料 volume，可以直接在其他節點重建。"}</p>
     ${foOpt("auto", `自動在其他節點重建${fo.has_volumes ? "（資料會是空的）" : "（預設）"}`)}
-    ${foOpt("restore", `以最近一次備份還原後重建${fo.has_volumes ? "（預設）" : ""}。備份功能尚未提供，目前等同「不自動搬移」`)}
+    ${foOpt("restore", `以最近一次備份還原後重建${fo.has_volumes ? "（預設）" : ""}。異地備份可隔離驗證，自動接管尚未提供，目前等同「不自動搬移」`)}
     ${foOpt("manual", "不自動搬移，只在專案頁提示")}
     ${fo.mode ? `<div><button class="c-btn c-btn--sm" id="ps-failover-reset">回到預設</button></div>` : ""}`));
 
@@ -2403,6 +2407,7 @@ function drawSettings(id, box) {
   box.innerHTML=card("專案設定",opsLink("vars","環境變數 · "+missingVars(pj.vars).length+" 項待設定")+`<div class="l-row">本機站內提示　${prefs}</div>`)+(c?'<div id="op-staging"></div>':"")+out.join("")+actionBar;
   $$("[data-pref]",box).forEach(b=>b.onchange=()=>localStorage.setItem(opsPrefs(id,b.dataset.pref),b.checked?"on":"off"));
   drawOpsStaging(id);
+  VolumeBackups.project($("#backup-project",box), id);
 
   // Info: (20261219 - Luphia) compose 顯示與編輯
   const drawCompose = () => {
@@ -3730,7 +3735,7 @@ function nodeIssues(n) {
   const up = upgradeActive(n);
   if (up) out.push({ tone: "info", short: UPGRADE_SHORT[up.status], title: "", body: "", upgrade: true });
   else if (agentOutdated(n)) out.push({ tone: "warning", short: "agent 需要更新", title: "agent 版本與控制面不同", outdated: true,
-    body: canUpgrade(n) ? `目前 ${sp.agent_commit}，控制面為 ${BUILD}。更新會換 agent 並套用主機設定，期間節點不接新工作，環境照常執行；有進行中的部署、驗證或遷移時，等它們完成才更新。`
+    body: canUpgrade(n) ? `目前 ${sp.agent_commit}，控制面為 ${BUILD}。更新會換 agent 並套用主機設定，期間節點不接新工作，環境照常執行；有進行中的部署、驗證、備份或遷移時，等它們完成才更新。`
       : `目前 ${sp.agent_commit}，控制面為 ${BUILD}。這台的 agent 還不支援從管理介面更新，請在主機上執行一次：sudo /usr/local/lib/caloud/runner-setup.sh install --server ${location.origin}` });
   if (n.status === "draining") out.push({ tone: "info", short: "排空中，不接新環境", title: "", body: "" });
   for (const [label, a, b] of [["CPU", n.allocated.cpu_millis, n.allocatable.cpu_millis], ["記憶體", n.allocated.memory_bytes, n.allocatable.memory_bytes]]) {
@@ -3770,10 +3775,12 @@ async function renderNodes() {
       <section class="c-master__detail c-card" id="node-detail" aria-live="polite"><div class="c-card__body"><span class="c-skeleton"></span></div></section></div>
     <section class="c-card"><div class="c-card__header"><h2 class="c-card__title">Runner 更新</h2></div><div class="c-card__body l-stack" id="upgrade-settings"><span class="c-skeleton"></span></div></section>
     <section class="c-card"><div class="c-card__header"><h2 class="c-card__title">自動搬移</h2></div><div class="c-card__body l-stack" id="failover-settings"><span class="c-skeleton"></span></div></section>
+    <section class="c-card"><div class="c-card__header"><h2 class="c-card__title">異地備份儲存</h2></div><div class="c-card__body l-stack" id="backup-admin"><span class="c-skeleton"></span></div></section>
     <section class="c-card"><div class="c-card__header"><h2 class="c-card__title">建置資源</h2></div><div class="c-card__body l-stack" id="build-settings"><span class="c-skeleton"></span></div></section>`;
   $("#new-node").addEventListener("click", openJoin);
   $("#upgrade-all").addEventListener("click", upgradeAll);
   drawFailoverSettings();
+  VolumeBackups.admin($("#backup-admin"));
   drawBuildSettings();
   try {
     [nodeView.nodes, nodeView.envs] = await Promise.all([api("/api/admin/nodes"), api("/api/admin/environments")]);
@@ -3884,6 +3891,7 @@ function drawNodeDetail() {
         <dt class="c-kv__key">作業系統</dt><dd class="c-kv__value">${esc(sp.os)} · ${esc(sp.arch)}</dd>
         <dt class="c-kv__key">主機規格</dt><dd class="c-kv__value">${sp.cpu_cores} 核 · ${(sp.memory_bytes / GB).toFixed(0)} GB</dd>
         <dt class="c-kv__key">agent</dt><dd class="c-kv__value u-mono">${esc(sp.agent_version)}${sp.agent_commit ? ` (${esc(sp.agent_commit)})` : ""}</dd>
+        <dt class="c-kv__key">卷備份與隔離還原</dt><dd class="c-kv__value">${(sp.capabilities || []).includes("volume-recovery-v1") ? "支援" : "尚未支援"}</dd>
         ${sp.gpu_driver ? `<dt class="c-kv__key">GPU 驅動</dt><dd class="c-kv__value u-mono">${esc(sp.gpu_driver)}</dd>` : ""}
         <dt class="c-kv__key">加入時間</dt><dd class="c-kv__value">${esc(UI.ts(n.created_at))}</dd></dl></details>
     </div>`;

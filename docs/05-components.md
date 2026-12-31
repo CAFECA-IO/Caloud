@@ -350,3 +350,7 @@ FR-ENV-21：共用 sandbox 解析單例服務，驗證排程與 Runner 以同一
 ## TPM 封存（FR-OPS-41）
 
 沿用 NodeSpecs.capabilities、policy::validate_with 與 sandbox 覆寫機制，不新增前端元件。
+
+## 異地備份（FR-ENV-06）
+
+專案設定沿用卡片、表單、狀態、按鈕及既有 API 與跳脫函式。後端共用 service::backup（排程、權限、狀態、異地物件）、caloud_core::secret::MasterKey（分用途加密）、Agent 訊息與 XFER、Runner Transfers 的受限 Docker 呼叫、orchestrator 的 sandbox。禁止使用搬移接收端還原至原卷。

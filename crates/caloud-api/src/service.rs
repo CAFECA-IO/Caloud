@@ -15,6 +15,7 @@ use std::time::Duration;
 
 pub mod admin;
 pub mod agent;
+pub mod backup;
 pub mod build;
 pub mod claims;
 pub mod container_logs;

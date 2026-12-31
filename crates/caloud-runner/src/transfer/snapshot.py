@@ -1,0 +1,233 @@
+# Info: (20261231 - Luphia) FR-ENV-06 僅由 Agent 在固定映像中執行。沒有網路或主機目錄。
+import hashlib
+import json
+import os
+import re
+import shutil
+import signal
+import stat
+import sys
+import tempfile
+import time
+
+LIMIT = 2 << 30
+ITEMS = 50000
+BLOCK = 1 << 20
+LINE = 8192
+WORK = "/work"
+NO_LINK = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
+ZERO = bytes(BLOCK)
+
+
+class Changed(Exception):
+    pass
+
+
+def require(ok):
+    if not ok:
+        raise ValueError()
+
+
+def line(row):
+    return json.dumps(row, separators=(",", ":"), ensure_ascii=False).encode("utf-8") + b"\n"
+
+
+def valid_path(name, keys):
+    require(type(name) is str and len(name.encode("utf-8")) <= 2048)
+    pieces = name.split("/")
+    require(0 < len(pieces) <= 64 and pieces[0] in keys)
+    for part in pieces:
+        require(part not in ("", ".", "..") and len(part.encode("utf-8")) <= 255)
+        require(part.isprintable() and "\\" not in part)
+    return pieces
+
+
+def open_path(root, name, keys):
+    # Info: (20261231 - Luphia) 每層以目錄 fd 開啟，途中替換為符號連結也不會被跟隨。
+    pieces = valid_path(name, keys)
+    fd = os.open(root, NO_LINK | os.O_DIRECTORY)
+    try:
+        for n, piece in enumerate(pieces):
+            child = os.open(piece, NO_LINK | (os.O_DIRECTORY if n+1 < len(pieces) else 0), dir_fd=fd)
+            os.close(fd)
+            fd = child
+        return fd
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+def meta(fd, name):
+    s = os.fstat(fd)
+    directory = stat.S_ISDIR(s.st_mode)
+    require(directory or (stat.S_ISREG(s.st_mode) and s.st_nlink == 1))
+    mode = stat.S_IMODE(s.st_mode)
+    require(mode <= 0o1777 and not os.listxattr(fd))
+    row = [name, -1 if directory else s.st_size, mode, s.st_uid, s.st_gid, s.st_mtime_ns]
+    return row, (s.st_dev, s.st_ino, s.st_ctime_ns)
+
+
+def inventory(root, keys):
+    found = []
+    total = 0
+
+    def visit(name):
+        nonlocal total
+        require(len(found) < ITEMS)
+        fd = open_path(root, name, keys)
+        try:
+            row, identity = meta(fd, name)
+            found.append((row, identity))
+            if row[1] == -1:
+                children = []
+                with os.scandir(fd) as scope:
+                    for child in scope:
+                        require(len(children) < ITEMS and (child.is_dir(follow_symlinks=False) or child.is_file(follow_symlinks=False)))
+                        children.append(child.name)
+                for child in sorted(children):
+                    visit(name + "/" + child)
+            else:
+                require("/" in name)
+                total += row[1]
+                require(total <= LIMIT)
+        finally:
+            os.close(fd)
+    for key in keys:
+        visit(key)
+    return found, total
+
+
+def body(root, keys, items, write):
+    # Info: (20261231 - Luphia) 固定分塊，全零區間只存旗標。雜湊包含路徑、擁有者、權限、時間與每塊內容。
+    digest = hashlib.sha256()
+
+    def emit(data):
+        digest.update(data)
+        if write is not None:
+            write(data)
+    for item in items:
+        row, _ = item
+        encoded = line(row)
+        require(len(encoded) <= LINE)
+        emit(encoded)
+        if row[1] < 0:
+            continue
+        with os.fdopen(open_path(root, row[0], keys), "rb") as stream:
+            if meta(stream.fileno(), row[0]) != item:
+                raise Changed()
+            for start in range(0, row[1], BLOCK):
+                n = min(row[1]-start, BLOCK)
+                data = stream.read(n)
+                if len(data) != n:
+                    raise Changed()
+                if data == ZERO[:n]:
+                    emit(b"\x00")
+                else:
+                    emit(b"\x01")
+                    emit(data)
+            if stream.read(1) or meta(stream.fileno(), row[0]) != item:
+                raise Changed()
+    return digest.hexdigest()
+
+
+def snapshot(root, keys, binding, out):
+    for _ in range(3):
+        try:
+            with tempfile.TemporaryFile(dir=WORK) as spool:
+                items, total = inventory(root, keys)
+                started = int(time.time())
+                expected = body(root, keys, items, spool.write)
+                if inventory(root, keys)[0] != items:
+                    raise Changed()
+                # Info: (20261231 - Luphia) mmap 變更可能未更新時間。第二遍讀取所有檔案，連同目錄在內再次核對。
+                if body(root, keys, items, None) != expected or inventory(root, keys)[0] != items:
+                    raise Changed()
+                out.write(line(["caloud-backup-v1", started, len(keys), len(items), total, binding, expected]))
+                spool.seek(0)
+                shutil.copyfileobj(spool, out, BLOCK)
+                out.flush()
+                return
+        except (Changed, FileNotFoundError):
+            continue
+    raise Changed()
+
+
+def read_line(stream):
+    raw = stream.readline(LINE + 1)
+    require(0 < len(raw) <= LINE and raw.endswith(b"\n"))
+    row = json.loads(raw)
+    require(type(row) is list and raw == line(row))
+    return row
+
+
+def restore(stream, root, keys):
+    require(not os.listdir(root))
+    magic, when, count, entries, total, binding, expected = read_line(stream)
+    require(magic == "caloud-backup-v1" and count == len(keys) and type(when) is int and when > 0)
+    require(type(entries) is int and count <= entries <= ITEMS and type(total) is int and 0 <= total <= LIMIT)
+    require(all(re.fullmatch(r"[a-f0-9]{64}", x) for x in (binding, expected)))
+    seen = set()
+    dirs = set()
+    rows = []
+    size = 0
+    for _ in range(entries):
+        row = read_line(stream)
+        name, length, mode, uid, gid, mtime = row
+        parts = valid_path(name, keys)
+        require(name not in seen and (len(parts) == 1 or name.rsplit("/", 1)[0] in dirs))
+        require(all(type(v) is int for v in row[1:]))
+        require(0 <= mode <= 0o1777 and 0 <= uid < 4294967295 and 0 <= gid < 4294967295)
+        path = os.path.join(root, name)
+        seen.add(name)
+        rows.append(row)
+        if length == -1:
+            os.mkdir(path, 0o700)
+            dirs.add(name)
+            continue
+        require(len(parts) > 1 and 0 <= length <= total - size)
+        size += length
+        with open(path, "xb") as f:
+            for start in range(0, length, BLOCK):
+                n = min(BLOCK, length-start)
+                flag = stream.read(1)
+                if flag == b"\x00":
+                    f.seek(n, os.SEEK_CUR)
+                else:
+                    require(flag == b"\x01")
+                    chunk = stream.read(n)
+                    require(len(chunk) == n)
+                    f.write(chunk)
+            f.truncate(length)
+    require(size == total and set(keys) <= dirs and not stream.read(1))
+    for name, _, mode, uid, gid, mtime in reversed(rows):
+        path = os.path.join(root, name)
+        os.chown(path, uid, gid, follow_symlinks=False)
+        os.chmod(path, mode)
+        os.utime(path, ns=(mtime, mtime), follow_symlinks=False)
+    actual, restored_size = inventory(root, keys)
+    require(restored_size == total and len(actual) == entries)
+    require(body(root, keys, actual, None) == expected)
+
+
+def main():
+    signal.alarm(3600)
+    os.umask(0o077)
+    operation, binding, *keys = sys.argv[1:]
+    require(0 < len(keys) <= 64 and keys == sorted(set(keys)))
+    require(all(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}", k) for k in keys))
+    if operation == "capture":
+        require(re.fullmatch(r"[a-f0-9]{64}", binding))
+        snapshot("/source", keys, binding, sys.stdout.buffer)
+    else:
+        require(operation == "verify" and binding == "-" and not os.path.exists("/source"))
+        restore(sys.stdin.buffer, WORK, keys)
+        print("VERIFIED")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except Changed:
+        sys.exit("SOURCE_CHANGED")
+    except (OSError, ValueError, TypeError, OverflowError, RecursionError, MemoryError):
+        sys.exit("INVALID_CONTENT")

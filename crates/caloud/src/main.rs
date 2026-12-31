@@ -77,6 +77,7 @@ async fn main() -> anyhow::Result<()> {
         tunnels: tunnels.clone(),
         certs: certs.clone(),
         master_key,
+        backup_key: caloud_core::secret::MasterKey::backup_from_env()?.map(Arc::new),
         github: Default::default(),
         limiter: Default::default(),
         app_deploys: Default::default(),
@@ -98,6 +99,7 @@ async fn main() -> anyhow::Result<()> {
     // Info: (20261219 - Luphia) ADR 0049：上次沒有結束的遷移
     caloud_api::service::migrate::recover(&state).await;
     caloud_api::service::handover::recover(&state).await;
+    caloud_api::service::backup::spawn(state.clone());
 
     let api = tokio::net::TcpListener::bind(&cfg.api_listen).await?;
     tracing::info!(addr = %cfg.api_listen, "api listening");

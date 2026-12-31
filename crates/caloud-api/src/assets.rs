@@ -9,6 +9,11 @@ use std::sync::LazyLock;
 /// Info: (20261219 - Luphia) 允許提供的檔案清單；新增檔案需同步更新 docs/06-api-spec.md §4
 const FILES: &[(&str, &str, &[u8])] = &[
     (
+        "ds/backups.js",
+        "text/javascript; charset=utf-8",
+        include_bytes!("../../../web/ds/backups.js"),
+    ),
+    (
         "ds/operations.js",
         "text/javascript; charset=utf-8",
         include_bytes!("../../../web/ds/operations.js"),

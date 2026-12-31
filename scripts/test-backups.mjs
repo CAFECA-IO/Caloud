@@ -1,0 +1,132 @@
+// Info: (20261231 - Luphia) FR-ENV-06 以本機正式資產與合成 API 測試，不啟動登入或連接儲存服務。
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
+import assert from "node:assert/strict";
+
+async function verifyBackups() {
+  const check = (ok, name) => { if (!ok) throw Error(name); };
+  const waitFor = async (test, name) => {
+    for (let i = 0; i < 50; i++) {
+      if (test()) return;
+      await new Promise(resolve => setTimeout(resolve, 10));
+    }
+    throw Error("timeout " + name);
+  };
+  try {
+    const box = document.createElement("section");
+    box.className = "c-card__body l-stack";
+    document.body.replaceChildren(box);
+    const viewport = Number(document.documentElement.dataset.viewport);
+    box.style.maxWidth = viewport + "px";
+    check(box.getBoundingClientRect().width <= viewport, "test frame width");
+    const el = s => UI.$(s, box);
+    const calls = [];
+    const revision = "b".repeat(40);
+    const point = { id:"new-check", origin:"first", phase:"verified", can_verify:true, same_deployment:true, revision, receipt:"c".repeat(64),
+      captured_at:1700000000, created_at:1700023000, finished_at:1700023099, volumes:3, entries:55, logical_bytes:4194304 };
+    const d = { ready:true, enabled:true, interval_hours:6, next_at:1700000100, volume_count:3,
+      revision, checks:[point], points:[point], latest:point, overdue:true };
+    const admin = { ready:false, message:"先設定復原鑰", issue:"RECOVERY_KEY" };
+    let fail = false;
+    window.fetch = async (url, opts) => {
+      const method = opts.method || "GET";
+      if (method !== "GET") calls.push({url, method, body:JSON.parse(opts.body)});
+      const value = fail ? {error:"不允許 <svg onload=boom()>"} : url === "/api/admin/backups" ? admin : d;
+      return new Response(JSON.stringify(value), {
+        status: fail ? 409 : 200, headers: { "Content-Type":"application/json" }
+      });
+    };
+    await VolumeBackups.admin(box);
+    check(!el("form") && box.textContent.includes(admin.message), "recovery guard");
+    Object.assign(admin, {issue:"UNCONFIGURED", message:"尚無目的地"});
+    await VolumeBackups.admin(box);
+    el("details").open = true;
+    let f = el("form");
+    check(f.querySelectorAll('[type="password"]').length === 6, "three roles");
+    for (const field of f.querySelectorAll("input")) {
+      if (field.type === "checkbox") field.checked = true;
+      else field.value = "demo-" + field.name;
+    }
+    check(box.scrollWidth <= box.clientWidth + 1, "admin overflow");
+    fail = true;
+    f.requestSubmit(); f.requestSubmit();
+    check(!f.elements.readSecret.value && !f.elements.writeId.value && !f.elements.retireSecret.value, "credentials retained");
+    await waitFor(() => el('[role="alert"]').textContent, "bad host");
+    check(calls.length === 1 && calls[0].body.retire.access === "demo-retireId" && calls[0].body.offsite, "admin double submit");
+    check(!el("svg[onload]"), "admin escape");
+    Object.assign(admin, {ready:true,bucket:"vault",endpoint:"https://s3.example.org",region:"eu-west-1",pending_cleanup:1});
+    fail = false;
+    await VolumeBackups.admin(box);
+    check(el('input[name="bucket"]').readOnly && box.textContent.includes("等待清理"), "locked target");
+    box.replaceChildren();
+    VolumeBackups.project(box,"p1");
+    await waitFor(() => el("#backup-create"), "project");
+    el("details").open = true;
+    check(box.textContent.includes("一個備份週期") && box.textContent.includes("4.0 MiB"), "coverage");
+    check(box.scrollWidth <= box.clientWidth + 1, "project overflow");
+    el("#backup-hours").focus();
+    el("#backup-hours").value = 12;
+    el("#backup-hours").dispatchEvent(new Event("input",{bubbles:true}));
+    const old = el("#backup-hours");
+    el("#backup-refresh").click();
+    await waitFor(() => el("#backup-hours") !== old, "refresh");
+    check(el("details").open && el("#backup-hours").value === "12", "form draft");
+    check(document.activeElement === el("#backup-hours"), "keyboard focus");
+    f = el("form");
+    f.requestSubmit(); f.requestSubmit();
+    await waitFor(() => f !== el("form"), "schedule");
+    check(calls.length === 2 && calls[1].body.enabled && calls[1].body.interval_hours === 12, "schedule double submit");
+    el("#backup-create").click();
+    check(UI.$("dialog").textContent.includes("3 個卷"), "fee notice");
+    UI.$('dialog [data-v="0"]').click();
+    await waitFor(() => !UI.$("dialog"), "cancel");
+    check(calls.length === 2, "cancel must not post");
+    el("#backup-create").click();
+    d.checks.unshift({id:"active",phase:"uploading",revision,bytes_done:12345678,created_at:1700024000});
+    UI.$('dialog [data-v="1"]').click();
+    await waitFor(() => box.textContent.includes("加密上傳中"), "upload");
+    check(calls[2].url === "/api/projects/p1/backups/checks" && calls[2].body.revision === revision, "revision");
+    check(el("#backup-create").disabled && el("[data-verify]").disabled, "active lock");
+    Object.assign(d.checks[0],{finished_at:1700024045, phase:"failed", message:"來源有變動"});
+    el("#backup-refresh").click();
+    await waitFor(() => box.textContent.includes("來源有變動"), "failure");
+    check(!el("[data-verify]").disabled && box.textContent.includes("最近通過"), "old verified retained");
+    d.ready = false;
+    point.same_deployment = false;
+    el("#backup-refresh").click();
+    await waitFor(() => box.textContent.includes("歷史復原點"), "historical point");
+    check(el("#backup-create").disabled && !el("[data-verify]").disabled, "independent recheck");
+    el("[data-verify]").click();
+    UI.$('dialog [data-v="1"]').click();
+    await waitFor(() => calls.length === 4, "recheck");
+    check(calls[3].url === "/api/projects/p1/backups/checks/first/verify" &&
+      calls[3].body.request_id && calls[3].body.request_id !== calls[2].body.request_id, "original point binding");
+    document.body.textContent = "BACKUP_UI_OK";
+  } catch (error) {
+    document.body.textContent = "BACKUP_UI_FAILED " + error.message;
+  }
+}
+
+const chrome = process.env.CHROME_BIN || (process.platform === "darwin"
+  ? "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome" : "google-chrome");
+const dir = mkdtempSync(join(tmpdir(), "caloud-backup-ui-"));
+try {
+  const html = readFileSync(new URL("../web/index.html", import.meta.url), "utf8")
+    .replaceAll('"/assets/', '"' + new URL("../web/", import.meta.url).href)
+    .replace("\nboot();", () => `\n(${verifyBackups})();`);
+  const file = join(dir, "backups.html");
+  for (const width of [360, 1440]) for (const theme of ["light","dark"]) {
+    writeFileSync(file, html.replace("<html ", '<html data-viewport="' + width + '" data-theme="' + theme + '" '));
+    const output = execFileSync(chrome, ["--headless", "--disable-background-networking",
+      "--no-first-run", "--user-data-dir=" + dir, "--window-size=" + width + ",900",
+      "--virtual-time-budget=2500","--dump-dom", pathToFileURL(file).href],
+      {encoding:"utf8", timeout:30000, stdio:["ignore","pipe","pipe"]});
+    assert.ok(output.includes("<body>BACKUP_UI_OK"), output.match(/BACKUP_UI_FAILED [^<]*/)?.[0] || output.slice(-250));
+    console.log("Backup UI OK", width, theme);
+  }
+} finally {
+  rmSync(dir, {recursive:true,force:true});
+}

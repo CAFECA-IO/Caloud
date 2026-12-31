@@ -345,3 +345,30 @@ impl FromRequestParts<AppState> for CurrentUser {
         }
     }
 }
+
+/// Info: (20261231 - Luphia) FR-ENV-06 變更備份設定或建立工作要求同一份瀏覽器工作階段在 15 分鐘內完成登入。
+pub(crate) struct RecentUser(pub CurrentUser);
+
+impl FromRequestParts<AppState> for RecentUser {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(parts: &mut Parts, s: &AppState) -> Result<Self, Self::Rejection> {
+        let user = CurrentUser::from_request_parts(parts, s).await?;
+        let jar = CookieJar::from_headers(&parts.headers);
+        let cookie = jar.get(COOKIE).ok_or(ApiError::Unauthorized)?;
+        let t = now();
+        let recent: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM sessions WHERE token_hash=? AND account=? AND expires_at>? AND created_at BETWEEN ? AND ?)",
+        )
+        .bind(hash_token(cookie.value()))
+        .bind(&user.0.account)
+        .bind(t)
+        .bind(t - 900)
+        .bind(t)
+        .fetch_one(&s.db)
+        .await?;
+        recent
+            .then_some(Self(user))
+            .ok_or_else(|| ApiError::ForbiddenMsg("請重新登入後在 15 分鐘內執行備份操作。".into()))
+    }
+}

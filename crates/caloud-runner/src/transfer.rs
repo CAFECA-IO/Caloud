@@ -22,6 +22,8 @@ use tokio::sync::mpsc::UnboundedSender;
 
 /// Info: (20261219 - Luphia) 輔助容器的映像：需要 GNU tar、findutils、coreutils（`runner-setup.sh` 預先拉取並固定 digest）
 pub use caloud_orchestrator::transfer::HELPER_IMAGE;
+mod backup;
+
 /// Info: (20261219 - Luphia) 直傳的接收端最多等多久
 const LISTEN_WAIT: Duration = Duration::from_secs(600);
 const PROGRESS_EVERY: Duration = Duration::from_secs(2);
@@ -47,6 +49,7 @@ pub struct Transfers {
     cfg: Arc<TransferConfig>,
     pending: Arc<Mutex<HashMap<String, Pending>>>,
     tasks: Arc<Mutex<HashMap<String, tokio::task::AbortHandle>>>,
+    checks: Arc<Mutex<HashMap<String, tokio::sync::oneshot::Sender<()>>>>,
 }
 
 fn done(id: &str, bytes: u64, sha256: String, error: Option<String>) -> AgentMsg {
@@ -100,6 +103,7 @@ pub fn validate(spec: &TransferSpec, now: i64) -> Result<(), String> {
             }
         }
         TransferItem::Image { image } => check_image(&spec.env_id, image)?,
+        TransferItem::Backup { .. } | TransferItem::VerifyBackup { .. } => backup::check(spec)?,
     }
     match &spec.role {
         TransferRole::SendDirect { addr, fingerprint } => {
@@ -124,6 +128,7 @@ impl Transfers {
             cfg: Arc::new(cfg),
             pending: Arc::default(),
             tasks: Arc::default(),
+            checks: Arc::default(),
         }
     }
 
@@ -146,6 +151,7 @@ impl Transfers {
                 let id2 = id.clone();
                 tokio::spawn(async move {
                     tokio::time::sleep(wait).await;
+                    me.tasks.lock().unwrap().remove(&id2);
                     if me.pending.lock().unwrap().remove(&id2).is_some() {
                         let _ = tx.send(done(&id2, 0, String::new(), Some("等待傳輸逾時。".into())));
                     }
@@ -174,6 +180,9 @@ impl Transfers {
     /// Info: (20261219 - Luphia) `cancel_transfer`
     pub fn cancel(&self, id: &str) {
         self.pending.lock().unwrap().remove(id);
+        if let Some(signal) = self.checks.lock().unwrap().remove(id) {
+            let _ = signal.send(());
+        }
         if let Some(t) = self.tasks.lock().unwrap().remove(id) {
             t.abort();
         }
@@ -181,15 +190,28 @@ impl Transfers {
 
     /// Info: (20261219 - Luphia) 通道上的 `XFER <id>`：只能用一次；未登記或已使用回 `ERR`
     pub async fn serve_stream<S: AsyncRead + AsyncWrite + Unpin>(&self, id: &str, mut s: S) -> std::io::Result<()> {
-        let found = self.pending.lock().unwrap().remove(id);
-        let Some((spec, tx)) = found.filter(|(sp, _)| matches!(sp.role, TransferRole::Send | TransferRole::Receive)) else {
+        // Info: (20261231 - Luphia) FR-ENV-06 先登記串流取消訊號再釋放等候鎖，取消不能落在兩階段之間。
+        let found = self.pending.lock().unwrap().remove(id).map(|(spec, tx)| {
+            let check = backup::ActiveCheck::begin(self, &spec);
+            (spec, tx, check)
+        });
+        let Some((spec, tx, check)) = found.filter(|(sp, _, _)| matches!(sp.role, TransferRole::Send | TransferRole::Receive)) else {
             return write_line(&mut s, "ERR unknown transfer").await;
         };
         if let Some(t) = self.tasks.lock().unwrap().remove(id) {
             t.abort();
         }
         write_line(&mut s, "OK").await?;
-        let (bytes, sha, err) = match self.run(&spec, &mut s, &tx).await {
+        let result = if let Some(mut live) = check {
+            tokio::select! {
+                biased;
+                _ = &mut live.stop => Err("BACKUP_CANCELLED".into()),
+                result = self.run(&spec,&mut s,&tx) => result,
+            }
+        } else {
+            self.run(&spec, &mut s, &tx).await
+        };
+        let (bytes, sha, err) = match result {
             Ok((b, h)) => (b, h, None),
             Err(e) => (0, String::new(), Some(e)),
         };
@@ -205,6 +227,11 @@ impl Transfers {
         io: &mut S,
         tx: &UnboundedSender<AgentMsg>,
     ) -> Result<(u64, String), String> {
+        if matches!(spec.item, TransferItem::Backup { .. } | TransferItem::VerifyBackup { .. }) {
+            return tokio::time::timeout(Duration::from_secs(3600), self.backup_stream(spec, io, tx))
+                .await
+                .map_err(|_| "BACKUP_TIMEOUT".to_owned())?;
+        }
         if spec.role.sends() {
             // Info: (20261219 - Luphia) 只寫不讀：經 yamux 時要處理對方的 window update（見 WriteOnly）
             self.export(spec, &mut caloud_core::tunnel::WriteOnly(io), tx).await
@@ -249,6 +276,7 @@ impl Transfers {
             TransferItem::Image { image } => {
                 cmd.args(["save", image]);
             }
+            _ => return Err("INVALID_TRANSFER_KIND".into()),
         }
         cmd.stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -293,6 +321,7 @@ impl Transfers {
             TransferItem::Image { .. } => {
                 cmd.arg("load");
             }
+            _ => return Err("INVALID_TRANSFER_KIND".into()),
         }
         cmd.stdin(Stdio::piped())
             .stdout(Stdio::piped())

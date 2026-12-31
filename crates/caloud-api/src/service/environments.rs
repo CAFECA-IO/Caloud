@@ -136,9 +136,11 @@ pub struct EnvInput {
 
 /// Info: (20261219 - Luphia) 重新計算節點的已配置量（環境合計）
 pub(crate) async fn refresh_assigned(s: &AppState, node: &str) -> ApiResult<()> {
+    // Info: (20261231 - Luphia) FR-ENV-06 重算時保留執行中的備份工作容器預算。
     sqlx::query(
-        "UPDATE nodes SET assigned_cpu = (SELECT COALESCE(SUM(cpu_millis), 0) FROM environments WHERE node = ?1), \
-         assigned_mem = (SELECT COALESCE(SUM(memory_bytes), 0) FROM environments WHERE node = ?1) WHERE id = ?1",
+        "WITH reserved AS (SELECT COUNT(*) AS workers FROM backup_jobs WHERE node=?1 AND finished_at IS NULL)
+         UPDATE nodes SET assigned_cpu = (SELECT COALESCE(SUM(cpu_millis), 0) FROM environments WHERE node = ?1) + (SELECT workers*1000 FROM reserved),
+         assigned_mem = (SELECT COALESCE(SUM(memory_bytes), 0) FROM environments WHERE node = ?1) + (SELECT workers*2684354560 FROM reserved) WHERE id = ?1",
     )
     .bind(node)
     .execute(&s.db)
@@ -474,6 +476,7 @@ pub async fn delete(s: &AppState, me: &CurrentUser, subdomain: &str) -> ApiResul
 
 /// Info: (20261219 - Luphia) 請 agent 清除環境；節點離線時直接移除紀錄。專案關聯一併解除（專案可隨即刪除）
 pub(crate) async fn destroy(s: &AppState, env: &Environment) -> ApiResult<()> {
+    super::backup::ensure_idle(s, &env.subdomain).await?;
     if s.agents.is_connected(&env.node) {
         request_destroy(s, env).await?;
     } else {
@@ -485,11 +488,17 @@ pub(crate) async fn destroy(s: &AppState, env: &Environment) -> ApiResult<()> {
 
 // Info: (20261219 - Luphia) FR-CI-08：驗證清理即使恰好斷線也不能直接釋放網段。
 pub(crate) async fn request_destroy(s: &AppState, env: &Environment) -> ApiResult<()> {
-    sqlx::query("UPDATE environments SET status = 'destroying', project = NULL, updated_at = ? WHERE subdomain = ?")
-        .bind(now())
-        .bind(&env.subdomain)
-        .execute(&s.db)
-        .await?;
+    let changed = sqlx::query(
+        "UPDATE environments SET status = 'destroying', project = NULL, updated_at = ? WHERE subdomain = ?
+        AND NOT EXISTS(SELECT 1 FROM backup_jobs WHERE env=environments.subdomain AND finished_at IS NULL)",
+    )
+    .bind(now())
+    .bind(&env.subdomain)
+    .execute(&s.db)
+    .await?;
+    if changed.rows_affected() != 1 {
+        return Err(ApiError::Conflict("環境已變更或正在備份。".into()));
+    }
     s.agents.send(
         &env.node,
         ServerMsg::Destroy {

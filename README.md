@@ -42,6 +42,7 @@
 | 驗證與報告 | 在隔離環境中建置、秘密外洩掃描、相依套件漏洞、lint、專案測試、煙霧測試、log 檢查；與前次比較；報告可下載 | ✅ |
 | 部署到 Runner | gVisor 隔離的 BuildKit 建置、gVisor 執行；健康檢查通過後開出 `https://<8 碼>.<網域池>`；未通過驗證不部署 | ✅ |
 | 藍綠發布與回滾 | 新版健康檢查通過才切換流量，失敗保留舊版；可部署指定版本或回滾 | ✅ |
+| [Production 具名卷備份](docs/volume-backups.md) | 設定異地儲存、排程、加密上傳、指定版本隔離還原與重驗 | M8-04 本機驗證 |
 | Staging | 隨選部署的測試環境（12 碼網址），變數沿用 production、可覆寫；閒置休眠、有人開啟時自動喚醒 | ✅ |
 | 暫停與恢復 | 暫停時容器停止、資料與網址保留；恢復不需重新建置 | ✅ |
 | GitHub 整合 | push 自動驗證並更新部署；PR 驗證、Checks 與 PR 留言 | ✅ |
@@ -67,7 +68,7 @@
 | WebSocket 轉發 | WebSocket 與 HTTP Upgrade；回應以串流轉發（SSE 可用） | ✅ |
 | 固定 IP、port 轉發、節點離線自動搬移 | 已實作，尚未在正式環境啟用（M7-43～46） | 🚧 |
 | 專案匯入與 production 部署的 MCP 工具、用戶自有設備、外部網站遷入 Caloud | | M7 規劃中 |
-| log 串流（SSE，目前每 3 秒更新）、使用者配額、volume 異地備份、方案與計費 | | M3、M8 規劃中 |
+| log 串流（SSE，目前每 3 秒更新）、使用者配額、方案與計費 | | M3、M8 規劃中 |
 
 ## 運作原理
 
@@ -225,12 +226,16 @@ GitHub App 的設定：
 
 ### 備份與升級
 
+**備份專案資料**　平台管理員在控制面配置獨立的 `CALOUD_BACKUP_KEY`，透過「Runner 節點 → 異地備份儲存」設定版本化的 S3 相容儲存。專案擁有者在「設定 → 正式環境備份」按「建立備份並驗證還原」，或啟用每 1 至 24 小時的排程。每次都會讀回指定版本，在無網路且未掛載原卷的暫存區逐檔驗證。保留最近 7 份成功復原點。詳見[條件、權限與失敗處理](docs/volume-backups.md)。
+
+**保護控制面**　另行保管控制面資料庫、平台主金鑰與復原鑰。只有 S3 物件無法復原受保護的版本索引。
+
 | 工作 | 做法 |
 | --- | --- |
-| 備份 | 備份 `caloud-data` volume（`caloud.db`、`apps/`、憑證）與主金鑰；App 自己的資料在各自的具名 volume；專案環境的資料在 Runner 上的具名 volume（備份功能於 M8 規劃） |
+| 備份 | 備份 `caloud-data` volume（`caloud.db`、`apps/`、憑證）與主金鑰；App 自己的資料在各自的具名 volume。系統服務與控制面不在專案卷備份的範圍內 |
 | 升級 | `git pull` 後，帶上 `CALOUD_COMMIT`（同上）執行 `docker compose -f deploy/docker-compose.yml up -d --build`；資料庫 migration 於啟動時自動執行。<br>用 `curl https://<管理介面>/api/version` 或側欄底部的版本確認是否已是新版；開著的分頁會提示重新整理 |
 | 重啟 | Caloud 重啟不影響已運行的容器；路由表會在啟動時從資料庫載入；Runner 的 agent 會自動重連 |
-| 更新 Runner | 以新版映像中的 `/usr/local/bin/caloud-agent` 取代 `/usr/local/lib/caloud/bin/caloud-agent`，再 `systemctl restart caloud-agent` |
+| 更新 Runner | 在「Runner 節點」選「更新 agent」或等候平台自動更新。平台會等待進行中的備份結束，更新後自動檢查能力與重連狀態 |
 
 ### 本機開發執行
 
@@ -796,7 +801,7 @@ docs/images/src/build.sh      # 重新產生 README 圖示
 ## 目前限制與路線圖
 
 **專案**：
-- 專案環境的 volume 尚無異地備份與還原（M8-04）；有 volume 的專案在節點離線時不會自動搬移。帶資料的遷移需要原節點在線，且只有 Admin 能啟動。
+- M8-04 只驗證穩定具名卷的檔案還原。活躍資料庫須另行協調一致快照。有 volume 的專案在節點離線時不會自動接管（M7-47）。帶資料的遷移仍需要原節點在線，且只有 Admin 能啟動。
 - 固定 IP、專屬 IP 的 port 轉發與節點離線自動搬移已實作，尚未在正式環境啟用（M7-43～46）。
 - 用戶網域尚不支援萬用字元主機名稱（`*.example.com`），停止轉發時也還沒有主動通知（M7-50）。
 - 常駐 worker 與排程任務（M7-09）尚未支援；容器 log 每 3 秒更新一次，SSE 串流（M3-02）尚未支援，log 也不在平臺留存（只能看到容器目前保有的 log）。

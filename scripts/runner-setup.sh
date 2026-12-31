@@ -49,6 +49,8 @@ BUILDKIT_IMAGE="moby/buildkit@sha256:5987568f92dafbfb679879de59c1cd8d26597f5f663
 OSV_IMAGE="ghcr.io/google/osv-scanner@sha256:6421cdd773a54fad5fd991895b4f3840beba55a2f30a8182185919e13979a2c8"
 # Info: (20261219 - Luphia) 帶資料遷移的輔助容器（ADR 0049）：GNU tar／findutils；安裝時拉取並以 digest 固定給 agent
 HELPER_TAG="debian:bookworm-slim"
+# Info: (20261231 - Luphia) FR-ENV-06 與備份工作容器使用相同的固定摘要。
+BACKUP_IMAGE="python@sha256:632b142d1919e68b62ff253ce73cec78dc0ea7ae7809f096f50e36311ac3d0b2"
 HELPER=""
 # Info: (20261219 - Luphia) 環境網段介面（ADR 0015：bridge 名稱 cld<索引>）
 IFACE="cld+"
@@ -355,6 +357,8 @@ UNIT
   docker pull -q "$BUILDKIT_IMAGE" >/dev/null
   docker pull -q "$OSV_IMAGE" >/dev/null
   docker pull -q "$HELPER_TAG" >/dev/null
+  docker image inspect "$BACKUP_IMAGE" >/dev/null 2>&1 || docker pull -q "$BACKUP_IMAGE" >/dev/null \
+    || echo "異地備份映像尚未下載，第一次備份將自動重試。" >&2
   HELPER=$(docker image inspect --format '{{index .RepoDigests 0}}' "$HELPER_TAG" 2>/dev/null || true)
   if [ -n "$REBOOT_NEEDED" ]; then gpu_dropin; fi
   agent_install
