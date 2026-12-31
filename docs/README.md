@@ -16,6 +16,7 @@
 | 07 | [07-security.md](07-security.md) | 安全規範：威脅模型、compose 政策、權限矩陣 | 開發、維運 |
 | 08 | [08-coding-standards.md](08-coding-standards.md) | 開發規範：Rust／前端程式風格、測試、Git 流程 | 開發 |
 | — | [adr/](adr/) | 架構決策紀錄（Architecture Decision Records） | 開發 |
+| — | [簽署見證操作手冊](signing-witness.md) | FR-OPS-49 獨立見證、換席與停簽處置 | 維運 |
 
 ## 文件治理：按圖施工
 

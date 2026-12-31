@@ -283,6 +283,8 @@
 
 FR-OPS-44 的路由與部署探測共用 caloud_core::db::HttpMode 解讀 Compose。
 
+FR-OPS-49 的主機端共用 `scripts/witness_protocol.py` 處理訊框、身分摘要與雙向 TLS。沿用 `scripts/tpm-broker.py` 的程序互斥與主機同步寫入。獨立見證的註冊、退役與線上核對共用 `scripts/signing_witness.py`，不得由工作容器管理。
+
 新程式碼必須使用以下模組，不得重複實作同樣功能。
 
 | 模組 | 位置 | 用途 | 使用規則 |
