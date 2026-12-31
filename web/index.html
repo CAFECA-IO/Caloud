@@ -2374,8 +2374,8 @@ function drawSettings(id, box) {
   // Info: (20261219 - Luphia) ADR 0031：部署策略
   const strat = pj.data.deployment?.strategy;
   const auto = (p.deploy_strategy || "auto") === "auto";
-  out.push(card("部署策略", `<p class="u-small u-muted">藍綠：新版在另一組容器啟動、確認能連線後才切換網址，部署期間網站不中斷。資料庫等非建置的服務不重啟。</p>
-    <label class="c-check"><input type="radio" name="ps-strategy" value="auto" ${auto ? "checked" : ""}><span>自動（預設藍綠；必要時改先停後啟）</span></label>
+  out.push(card("部署策略", `<p class="u-small u-muted">藍綠部署會保留原入口，等新版連續兩次就緒後再交接指定的背景服務。固定服務維持原位。自動更新若無法安全交接，會保留線上版本。</p>
+    <label class="c-check"><input type="radio" name="ps-strategy" value="auto" ${auto ? "checked" : ""}><span>自動（優先藍綠，推送換版不自動停機）</span></label>
     <label class="c-check"><input type="radio" name="ps-strategy" value="recreate" ${auto ? "" : "checked"}><span>一律先停後啟（部署時網站會中斷到新版啟動）</span></label>
     ${strat ? `<p class="u-small">下次部署：<strong>${strat.mode === "blue_green" ? "藍綠" : "先停後啟"}</strong>${strat.reasons.length ? `。原因：${strat.reasons.map(fmtMsg).join("；")}` : ""}</p>` : ""}`));
 
@@ -3892,6 +3892,7 @@ function drawNodeDetail() {
         <dt class="c-kv__key">主機規格</dt><dd class="c-kv__value">${sp.cpu_cores} 核 · ${(sp.memory_bytes / GB).toFixed(0)} GB</dd>
         <dt class="c-kv__key">agent</dt><dd class="c-kv__value u-mono">${esc(sp.agent_version)}${sp.agent_commit ? ` (${esc(sp.agent_commit)})` : ""}</dd>
         <dt class="c-kv__key">卷備份與隔離還原</dt><dd class="c-kv__value">${(sp.capabilities || []).includes("volume-recovery-v1") ? "支援" : "尚未支援"}</dd>
+        <dt class="c-kv__key">背景服務交接</dt><dd class="c-kv__value">${["slot-follow-v1","http-switch-v1"].every(c => (sp.capabilities || []).includes(c)) ? "支援" : "尚未支援"}</dd>
         ${sp.gpu_driver ? `<dt class="c-kv__key">GPU 驅動</dt><dd class="c-kv__value u-mono">${esc(sp.gpu_driver)}</dd>` : ""}
         <dt class="c-kv__key">加入時間</dt><dd class="c-kv__value">${esc(UI.ts(n.created_at))}</dd></dl></details>
     </div>`;

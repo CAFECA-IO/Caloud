@@ -5760,12 +5760,16 @@ async fn checks_pr_quota_and_release_tasks() {
         .filter(|(_, f)| f["confidence"] == "low")
         .map(|(i, _)| i)
         .collect();
+    // Info: (20261231 - Luphia) FR-ENV-26 實際保留自訂相依設定，經確認、PR 驗證再由 main 推送觸發背景服務交接。
+    let mut compose: serde_yaml::Value = serde_yaml::from_str(v["analysis"]["result"]["compose"].as_str().unwrap()).unwrap();
+    compose["services"]["cron"] = serde_yaml::from_str("{image: helper:v1, depends_on: [web], x-caloud: {follow_slot: true}}").unwrap();
+    let custom = serde_yaml::to_string(&compose).unwrap();
     let (st, e) = env
         .call(
             "PUT",
             &format!("/api/projects/{id}/analysis"),
             &member,
-            Some(json!({ "public_service": "web", "acknowledged": lows })),
+            Some(json!({ "public_service": "web", "acknowledged": lows,"compose":custom })),
         )
         .await;
     assert_eq!(st, StatusCode::OK, "{e}");
@@ -6059,6 +6063,17 @@ async fn checks_pr_quota_and_release_tasks() {
     })
     .await
     .expect("automatic blue-green deployment did not finish");
+    let rollout = env.docker_log();
+    let log = &rollout[before..];
+    let (_, rest) = log.split_once(" stop cron").unwrap_or_else(|| panic!("missing handoff: {log}"));
+    assert!(rest.contains(" up -d --wait --no-deps cron"), "{rest}");
+    assert!(log.contains(" run --rm -T --no-deps web"), "{log}");
+    let (_, active) = env.call("GET", &format!("/api/projects/{id}"), &member, None).await;
+    let updated = &active["deployment"]["services"];
+    assert!(
+        updated.as_array().unwrap().iter().any(|service| service["name"] == "cron"),
+        "{updated}"
+    );
     std::fs::remove_file(env.dir.join("git.head")).unwrap();
 
     // Info: (20261219 - Luphia) 4. 建置配額：member 不能改；達上限 → verify、deploy 回 409

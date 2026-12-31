@@ -52,6 +52,35 @@
 | 遠端版本遺失、還原不符 | 保留失敗狀態，核對保留與讀取策略。修復後對同一版本重新驗證 |
 | 等待清理 | 管理員核對刪除版本權限與保留鎖。平台自動延後重試，不清空前綴 |
 
+## 背景服務跟隨無中斷部署
+
+於已確認的專案 Compose 中，僅對**可短暫停止**、使用固定映像且需要連到新版入口的背景單例加入 `x-caloud.follow_slot`。若服務只為執行順序相依，先確認是否可移除不必要的相依。下例中 `reader` 留在原槽，`cron` 每次切換時都會取得該槽的 `app` 位址。
+
+```yaml
+services:
+  app:
+    build: .
+    depends_on: [reader]
+  reader:
+    image: example/reader:1
+    volumes: [history:/history]
+  cron:
+    image: example/cron:1
+    depends_on: [app]
+    environment:
+      TARGET: http://app:3000/ready
+    x-caloud:
+      follow_slot: true
+volumes:
+  history: {}
+```
+
+- 固定服務的具名卷、設定、機密與網路定義必須和線上版本相符，包含隱含的預設網路。背景單例可用自身名稱啟動或探測健康狀態，`depends_on` 和 `links` 不可指向自己。
+- Agent 需同時支援 HTTP 交接與 `slot-follow-v1`。背景單例仍參加專案驗證。不可把入口、GPU、建置服務、使用 profiles 或多副本服務標成跟隨者。交接服務必須能依相依順序啟動，且無其他固定服務反向依賴它。
+- 先保留原入口、以候選版連續兩次通過 HTTP 探測，再依相反順序停止舊背景服務，逐一啟動新背景服務。所有單例啟動後，候選入口必須再次連續兩次通過 HTTP 探測。探測失敗時恢復舊背景服務。控制面確認發布後才移除舊槽。明確拒絕發布時清除候選版並恢復原背景服務。若無法核對路由回覆，保留兩個入口，避免誤刪對外服務。
+- 不可變更固定服務的設定或原服務順序。建置服務掛載可寫具名卷、固定服務仍指向舊入口、缺乏相容能力或資源不足均不能保證無中斷。自動發布應保留舊版，由管理頁查看原因。明確指定先停後啟的專案仍維持原選擇。
+- 針對 CAFECA 五服務，應先核對 `cron`、休眠的 `borg-node` 與 `app` 的相依，保留 `borg-reader` 與 `borg-producer`。若 `app` 仍直接寫入共用網站卷和控制卷，須另具備單一寫入者交接能力。兩槽同時打開相同資料庫可能造成資料不一致。驗證備份時還需由應用核對網站、名冊、稽核、鏈共同高度、24 個合約及 30 筆收據。此處未對該站執行任何操作。
+
 ## 本機重現
 
 一般回歸測試使用合成資料，依專案規範執行 Rust 工作區測試，再執行 `python3 -I -B scripts/test-backup-files.py` 與 `node scripts/test-backups.mjs`。畫面測試使用拋棄式 Chrome，可用 `CHROME_BIN` 指定執行檔。檔案測試需 Linux。
@@ -59,3 +88,4 @@
 額外隔離演練只使用本機 Unix socket、測試卷、拋棄式容器與回環服務。先快取 Runner 程式指定的 Python 映像，使用已完成依賴下載的 Rust 工作區。
 
 - `scripts/test-backup-lab.py` 需 Python 測試環境安裝 boto3 和 Moto Server。執行 `python3 -I -B scripts/test-backup-lab.py`，以版本化記憶體 S3 替身驗證到期排程、拒絕錯誤槽位、加密封存、還原、重新驗證與取消時的清理。測試限定的 HTTP 回環端點無法由正式版設定。
+- `python3 -I -B scripts/test-slot-lab.py` 使用合成五服務 Compose，檢查成功、拒絕回復與再次發布後，背景呼叫讀到的版本和固定容器 ID。另從固定服務持續向當時發布的入口傳送 HTTP 請求，檢查錯誤和未核准版本。這項演練使用本機模擬路由，部署 API 與 Edge 路由另有整合測試。若本機沒有 runsc，僅在測試包裝器使用本機 Docker 預設 runtime。正式環境隔離政策不變。

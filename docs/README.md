@@ -16,7 +16,7 @@
 | 07 | [07-security.md](07-security.md) | 安全規範：威脅模型、compose 政策、權限矩陣 | 開發、維運 |
 | 08 | [08-coding-standards.md](08-coding-standards.md) | 開發規範：Rust／前端程式風格、測試、Git 流程 | 開發 |
 | — | [adr/](adr/) | 架構決策紀錄（Architecture Decision Records） | 開發 |
-| — | [Production 卷備份與隔離還原](volume-backups.md) | FR-ENV-06 儲存權限、操作、限制與本機重現 | 專案擁有者、維運 |
+| — | [Production 卷備份與服務交接](volume-backups.md) | FR-ENV-06、FR-ENV-26 儲存權限、操作、限制與本機重現 | 專案擁有者、維運 |
 | — | [簽署見證操作手冊](signing-witness.md) | FR-OPS-49 獨立見證、換席與停簽處置 | 維運 |
 
 ## 文件治理：按圖施工

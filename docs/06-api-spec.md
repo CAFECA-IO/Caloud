@@ -1244,6 +1244,6 @@ Borg 對 W 採用共識檔原始內容的 Keccak-256，尚未初始化時使用 
 | GET | `/api/projects/{id}/backups/checks/{job}` | 取得這個專案的作業狀態、進度與檔案查核摘要 |
 | POST | `/api/projects/{id}/backups/checks/{job}/verify` | 帶新 request_id，從同一份已封存物件再次還原，結果另建紀錄 |
 
-Agent 透過 `volume-recovery-v1` 宣告能力。使用單次 XFER，擷取只能 Send，隔離還原只能 Receive。兩者皆禁止直傳與指定目的卷。缺少能力時不回退到舊版搬移協定。
+Agent 透過 `volume-recovery-v1` 宣告能力。使用單次 XFER，擷取只能 Send，隔離還原只能 Receive。兩者皆禁止直傳與指定目的卷。缺少能力時不回退到舊版搬移協定。涉及背景服務交接的藍綠部署另需 `slot-follow-v1` 和 `http-switch-v1`（FR-ENV-26）。
 
 FR-ENV-06　`GET /api/projects/{id}/backups` 中的 `ready` 表示有資格擷取新副本，`points[].can_verify` 另核對原節點是否可為同一環境重驗。`points[].same_deployment` 只有目前部署指紋相符時才為 true。這個欄位不保證備份之後沒有新寫入。`logical_bytes` 為檔案邏輯長度，非計費流量。`receipt` 為 SHA-256 摘要，不傳回金鑰、來源路徑、原始物件或簽封資料。
