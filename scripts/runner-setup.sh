@@ -29,8 +29,9 @@
 # Info: (20261219 - Luphia)   /etc/systemd/system/caloud-agent.service、/etc/caloud/agent.env、/var/lib/caloud-agent/
 set -euo pipefail
 
-GVISOR_VERSION="20261130.0"
-GVISOR_SHA256="538b496cb9e9d993a3d0a5c76055d8838494ecba0aa6e6dbeab3e6833f683f1c"
+# Info: (20261231 - Luphia) FR-ENV-13 升級前以 runsc nvproxy list-supported-drivers 核對現有驅動及 620.70.10。
+GVISOR_VERSION="20261231.0"
+GVISOR_SHA256="d2f16f65f82d3d8d2e6eb138de574f66d253bcb2adaceecd312d89ecd3e3f3ea"
 GVISOR_URL="https://storage.googleapis.com/gvisor/releases/pool/${GVISOR_VERSION}/binary-amd64/runsc.deb"
 PREFIX=/usr/local/lib/caloud
 RUNSC="$PREFIX/gvisor/runsc"
