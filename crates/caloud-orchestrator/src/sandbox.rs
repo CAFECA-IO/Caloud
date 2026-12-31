@@ -555,6 +555,8 @@ mod tests {
         let y = "services:\n  web: {image: w}\n  node:\n    image: n\n    depends_on: [web]\n    deploy: {resources: {reservations: {devices: [{capabilities: [gpu]}]}}}\n    x-caloud: {gpu_singleton: true}\n";
         let parse = |s: &str| crate::validate_with(s, crate::Policy::platform(0)).unwrap();
         let c = parse(y);
+        // Info: (20270101 - Luphia) FR-ENV-21 驗證環境排除單例，正式環境保留整卡。
+        assert_eq!(gpu_memory(&c).unwrap(), vec![("node".into(), None)]);
         assert!(singletons(&c, "node").is_err());
         assert!(singletons(&parse(&y.replace("image: n", "build: .")), "web").is_err());
         let names = singletons(&c, "web").unwrap();

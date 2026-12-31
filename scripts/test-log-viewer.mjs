@@ -122,6 +122,25 @@ function verifyViewer() {
     draw();
     check($("[data-apply]",root).hidden, "insufficient samples");
     check(root.scrollWidth <= root.clientWidth + 1, "responsive width");
+    // Info: (20270101 - Luphia) FR-OPS-39、FR-ENV-21 顯存快照只在監控頁，刷新時保留區間按鈕焦點。
+    root.replaceChildren();
+    const gpu = {index:0,used_mib:48096,total_mib:49140,reserved_mib:40960,utilization_pct:100};
+    pj.monitor.gpu_memory=[gpu];
+    drawMonitor(pj.id,root);
+    check(root.textContent.includes("剩餘 1,044 MiB") && $(".c-tile--warning",root),"gpu headroom");
+    check(root.textContent.includes("本環境預留 40,960 MiB") && !healthCard(false).includes("顯存"),"gpu budget");
+    check(root.scrollWidth <= root.clientWidth + 1,"gpu width");
+    const selected = $('#op-range [aria-pressed="true"]');
+    selected.focus();
+    gpu.reserved_mib=49152;
+    drawMonitor(pj.id,root);
+    check(document.activeElement===selected && !$(".c-tile--warning",root),"gpu refresh focus");
+    gpu.used_mib=null;
+    drawMonitor(pj.id,root);
+    check(root.textContent.includes("剩餘 未知"),"legacy runner");
+    delete pj.monitor.gpu_memory;
+    drawMonitor(pj.id,root);
+    check(!$(".c-tile",root),"no assigned card");
     // Info: (20261226 - Luphia) FR-CI-10 首次部署只有一個待處理項目，舊報告不可放行。
     state.me={account:"fixture"};
     root.innerHTML='<nav class="c-project-menu" id="pj-tabs"></nav><div id="op-map"></div><div id="op-issues"></div><div id="pj-tab"></div>';
