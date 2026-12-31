@@ -331,6 +331,16 @@ mod tests {
         assert_eq!(assign_gpus(&c, &[]).unwrap(), vec![]);
     }
 
+    // Info: (20270101 - Luphia) FR-ENV-21 整卡預留，避免實際已用 48096 MiB 卻仍派送其他服務。
+    #[test]
+    fn exclusive_assignment_leaves_no_nominal_headroom() {
+        let capacity = [card_capacity_mb(49140)];
+        let assigned = assign_gpus(&gpu_cards(&capacity, &[]), &[need("locutus", None)]).unwrap();
+        assert_eq!(assigned[0].memory_mb, 49152);
+        assert!(assign_gpus(&gpu_cards(&capacity, &assigned), &[need("other", Some(256))]).is_none());
+        assert!(assign_gpus(&cards(&[(49152, 256)]), &[need("locutus", None)]).is_none());
+    }
+
     // Info: (20261219 - Luphia) FR-ENV-21
     #[test]
     fn gpu_usage_sums_assignments() {

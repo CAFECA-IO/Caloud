@@ -692,6 +692,7 @@ Caloud 是 `/mcp` 的 OAuth 2.1 授權伺服器（FR-MCP-14）。`<origin>` 為 
 
 FR-OPS-39 · ADR 0056。下列唯讀操作沿用 projects::owned。專案列表與專案詳情增加 operations（正式狀態、最近探測與可用率、發布階段及估算）。
 - `GET /api/projects/{id}/monitor?hours=24`，hours 限 1、24、168，回傳 health、at、containers（各容器含 48 格 CPU 與記憶體 points）、events、points、summary 與樣本覆蓋。無資料為 null。部署紀錄增加階段時間，deployment.logs 增加行號。
+- FR-OPS-39、FR-ENV-21 監控根層新增 `gpu_memory`。最新有效樣本逐卡回傳 `index`、`reserved_mib`（本環境同卡合計，按標稱容量排程）、`used_mib`、`total_mib`（整張卡實測）及 `utilization_pct`（當次整卡忙碌率）。無有效樣本或無卡為空陣列，舊 Runner 或無讀值的欄位為 null。`summary.gpu` 仍為選定時段的平均忙碌率。
 - FR-OPS-40 專案摘要增加 `history`（過去 24 小時每小時最差狀態）與 `last_incident`（最後異常樣本秒數）。監控補充 `window_start`、`window_end`、`matrix`（入口 service 為 null，及各服務的 current、24 個 cells、近期記憶體、異常時間、每個服務最近 100 次狀態轉換 transitions）、`actions`（僅動作、時間）、`recovery`。`PUT /api/projects/{id}/recovery` 接受 service、enabled、revision，設定正式對外服務授權，回傳 enabled。Runner 內部 `RECOVER <env> <service> <容器 ID>` 僅按 ADR 0058 啟動已退出容器，舊 Runner 回錯不變更。
 - POST staging 支援選填 trial（service、from_mb、memory_mb），僅限正式線上版本，重新檢查原值與額度。只修改本次 Staging 服務記憶體和調度預留，重新部署原版本可還原。
 - `GET /api/projects/{id}/deployments/{run}/logs`，回傳該專案該次部署的 id、stage、line、at 陣列，最多 500 行。
@@ -1161,7 +1162,7 @@ FR-OPS-39 · ADR 0056。下列唯讀操作沿用 projects::owned。專案列表�
 
 容器 log（FR-APP-19）也走通道：控制面開 stream 送 `LOGS <環境> <服務|*> <行數> <起始 Unix 秒|0>\n`。agent 只讀取這個節點上該環境的 compose 專案（藍綠時為目前的 slot）的容器：`docker ps -a -q --filter label=com.docker.compose.project=…`、`docker inspect`、每個容器 `docker logs --timestamps --tail <行數> [--since]`（stdout／stderr 分開讀），依時間合併後回 `OK\n` 接一份 JSON（`ContainerLogs`，見 `GET /api/projects/{id}/logs`）並關閉 stream；參數不合法或環境不在這個節點回 `ERR …`。舊版 agent 會把這行當成 `CONNECT` 而回 `ERR expected CONNECT`。
 
-FR-OPS-39：`STATS <env> <GPU 索引逗號清單或 ->` 經既有控制通道，回 OK 及 JSON（containers、gpu）。與 LOGS 共用作用中容器清單，藍綠 B 運行時保留 A 的共用服務並以 B 取代同名服務。未支援或逾時為未知。
+FR-OPS-39：`STATS <env> <GPU 索引逗號清單或 ->` 經既有控制通道，回 OK 及 JSON（containers、gpu）。保留 gpu 忙碌率陣列，新增 gpu_memory 陣列，每張指派卡只回報 index、used_mib、total_mib、utilization_pct。未知欄位用 null，不傳程序資訊。與 LOGS 共用作用中容器清單，藍綠 B 運行時保留 A 的共用服務並以 B 取代同名服務。未支援或逾時為未知。
 
 - agent 拒絕：雲端 metadata（`169.254.0.0/16`）、迴圈位址以外的控制面主機、格式錯誤的目標。
 - 同一節點重連時以新通道取代舊通道；節點被移除時通道立即中斷，Edge 對其路由回 `502`。

@@ -4,7 +4,7 @@ use crate::{
     AppState,
 };
 use caloud_core::{
-    agent::{EnvService, GpuAssign},
+    agent::{EnvService, GpuAssign, GpuSample},
     model::Project,
     now,
 };
@@ -63,6 +63,34 @@ pub async fn sample(s: &AppState) -> ApiResult<()> {
         .await?;
     Ok(())
 }
+// Info: (20270101 - Luphia) FR-OPS-39、FR-ENV-21 卡號與預留量以本環境排程為準，不採用 Runner 自報的配額。
+fn assigned_memory(cards: &[GpuAssign], raw: &Value) -> Value {
+    let mut reserved = std::collections::BTreeMap::<u32, u64>::new();
+    for card in cards {
+        let amount = reserved.entry(card.index).or_default();
+        *amount = amount.saturating_add(card.memory_mb);
+    }
+    let mut samples = std::collections::HashMap::new();
+    for row in raw.as_array().into_iter().flatten() {
+        if let Ok(sample) = serde_json::from_value::<GpuSample>(row.clone()) {
+            if reserved.contains_key(&sample.index) {
+                samples.entry(sample.index).or_insert_with(|| sample.validated());
+            }
+        }
+    }
+    Value::Array(
+        reserved
+            .into_iter()
+            .map(|(index, reserved_mib)| {
+                let sample = samples.get(&index);
+                json!({"index": index,"reserved_mib": reserved_mib,
+            "used_mib":sample.and_then(|s|s.used_mib),"total_mib":sample.and_then(|s|s.total_mib),
+            "utilization_pct":sample.and_then(|s|s.utilization_pct)})
+            })
+            .collect(),
+    )
+}
+
 async fn stats(s: &AppState, t: &Target) -> anyhow::Result<Value> {
     let cards: Vec<GpuAssign> = serde_json::from_str(&t.gpus)?;
     let gpu = cards.iter().map(|g| g.index.to_string()).collect::<Vec<_>>().join(",");
@@ -70,8 +98,9 @@ async fn stats(s: &AppState, t: &Target) -> anyhow::Result<Value> {
     let mut stream = s.tunnels.open_line(&t.node, &line, Duration::from_secs(12)).await?.take(256 * 1024);
     let mut buf = vec![];
     stream.read_to_end(&mut buf).await?;
-    let data: Value = serde_json::from_slice(&buf)?;
+    let mut data: Value = serde_json::from_slice(&buf)?;
     anyhow::ensure!(data["containers"].is_array(), "missing stats");
+    data["gpu_memory"] = assigned_memory(&cards, &data["gpu_memory"]);
     Ok(data)
 }
 // Info: (20261220 - Luphia) FR-OPS-39 沿用 Edge 所使用的通道，只讀 HTTP 狀態碼。
@@ -416,6 +445,7 @@ pub async fn detail(s: &AppState, p: &Project, hours: i64) -> ApiResult<Value> {
     let mut changes = Vec::new();
     let mut last = None;
     let mut containers = Value::Null;
+    let mut gpu_memory = Vec::new();
     let mut trends = std::collections::HashMap::<String, [Bucket; 48]>::new();
     let mut counters = std::collections::HashMap::new();
     let mut restarts = std::collections::HashMap::<String, u64>::new();
@@ -461,6 +491,10 @@ pub async fn detail(s: &AppState, p: &Project, hours: i64) -> ApiResult<Value> {
         }
         if Some(at) == result["at"].as_i64() {
             containers = stats["containers"].clone();
+            // Info: (20270101 - Luphia) FR-OPS-39 不把舊版本或過期的整卡讀值當成即時數據。
+            if at > end - 90 && revision.as_deref() == result["live"].as_str() {
+                gpu_memory = stats["gpu_memory"].as_array().cloned().unwrap_or_default();
+            }
         }
     }
     if let Some(items) = containers.as_array_mut() {
@@ -494,6 +528,7 @@ pub async fn detail(s: &AppState, p: &Project, hours: i64) -> ApiResult<Value> {
     result["actions"]=json!(sqlx::query_as::<_,(i64,String)>("SELECT at,action FROM audit_log WHERE target=? AND at>? AND (action LIKE 'project_%' OR action='verification_done') ORDER BY at DESC,id DESC LIMIT 100").bind(&p.id).bind(begin).fetch_all(&s.db).await?);
     result["recovery"] = super::recovery::view(s, p).await?;
     result["containers"] = containers;
+    result["gpu_memory"] = Value::Array(if latest > 0 { gpu_memory } else { vec![] });
     result["events"] = Value::Array(changes.into_iter().rev().take(30).collect());
     result["points"] = Value::Array(groups.iter().map(Bucket::value).collect());
     result["summary"] = total.value();
@@ -520,6 +555,41 @@ pub async fn output(s: &AppState, id: &str, run: &str) -> ApiResult<Value> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    // Info: (20270101 - Luphia) FR-OPS-39、FR-ENV-21 測試同卡合計、舊 Runner、越界、額外欄位與越權卡號。
+    #[test]
+    fn memory_only_exposes_project_cards_and_scheduled_reservations() {
+        let cards = [
+            GpuAssign {
+                service: "a".into(),
+                index: 0,
+                memory_mb: 8192,
+            },
+            GpuAssign {
+                service: "b".into(),
+                index: 0,
+                memory_mb: 32768,
+            },
+            GpuAssign {
+                service: "c".into(),
+                index: 2,
+                memory_mb: 2048,
+            },
+        ];
+        let raw = json!([{"index":0,"reserved_mib":1,"used_mib":48096,"total_mib":49140,"utilization_pct":100,"process":"private"},
+            {"index":1,"used_mib":100},{"index":0,"used_mib":0},{"index":2,"used_mib":5000,"total_mib":4096,"utilization_pct":102}]);
+        assert_eq!(
+            assigned_memory(&cards, &raw),
+            json!([
+                {"index":0,"reserved_mib":40960,"used_mib":48096,"total_mib":49140,"utilization_pct":100},
+                {"index":2,"reserved_mib":2048,"used_mib":null,"total_mib":4096,"utilization_pct":null}
+            ])
+        );
+        assert_eq!(assigned_memory(&[], &raw), json!([]));
+        let legacy = assigned_memory(&cards, &Value::Null);
+        assert_eq!(legacy[0]["reserved_mib"], 40960);
+        assert!(legacy[0]["used_mib"].is_null());
+    }
+
     // Info: (20261220 - Luphia) FR-OPS-39 中斷與恢復均需三筆，無流量無分位數。
     #[test]
     fn outage_and_recovery() {

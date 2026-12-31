@@ -2,7 +2,7 @@
 //!
 //! Info: (20261219 - Luphia) 只讀取屬於這個環境（compose 專案 `caloud-env-<id>`，藍綠時為目前的 slot）的容器。
 use crate::envs::EnvRunner;
-use caloud_core::agent::{ContainerInfo, ContainerLogs, LogsRequest};
+use caloud_core::agent::{ContainerInfo, ContainerLogs, GpuSample, LogsRequest};
 use caloud_orchestrator::sandbox;
 
 impl EnvRunner {
@@ -37,6 +37,34 @@ fn percent(raw: &str) -> Option<f64> {
         .ok()
         .filter(|x| x.is_finite() && *x >= 0.)
 }
+
+// Info: (20270101 - Luphia) FR-ENV-21、FR-OPS-39 只回報指定卡，每卡取一次，保留個別欄位的未知狀態。
+fn gpu_samples(output: &str, indexes: &[u32]) -> Vec<GpuSample> {
+    let mut seen = std::collections::HashSet::new();
+    output
+        .lines()
+        .filter_map(|line| {
+            let mut fields = line.split(',').map(str::trim);
+            let index = fields.next()?.parse().ok()?;
+            if !indexes.contains(&index) || !seen.insert(index) {
+                return None;
+            }
+            let utilization_pct = fields.next().and_then(|v| v.parse().ok());
+            let used_mib = fields.next().and_then(|v| v.parse().ok());
+            let total_mib = fields.next().and_then(|v| v.parse().ok());
+            Some(
+                GpuSample {
+                    index,
+                    utilization_pct,
+                    used_mib,
+                    total_mib,
+                }
+                .validated(),
+            )
+        })
+        .collect()
+}
+
 impl EnvRunner {
     pub(crate) async fn stats(&self, req: &str) -> anyhow::Result<Vec<u8>> {
         use serde_json::json;
@@ -97,23 +125,43 @@ impl EnvRunner {
             if let Ok(Ok(out)) = tokio::time::timeout(
                 Duration::from_secs(3),
                 tokio::process::Command::new("nvidia-smi")
-                    .args(["--query-gpu=index,utilization.gpu", "--format=csv,noheader,nounits"])
+                    .args([
+                        "--query-gpu=index,utilization.gpu,memory.used,memory.total",
+                        "--format=csv,noheader,nounits",
+                    ])
                     .kill_on_drop(true)
                     .output(),
             )
             .await
             {
-                for row in String::from_utf8_lossy(&out.stdout).lines() {
-                    if let Some((idx, v)) = row.split_once(',') {
-                        if idx.trim().parse::<u32>().is_ok_and(|n| indexes.contains(&n)) {
-                            cards.extend(percent(v));
-                        }
-                    }
+                if out.status.success() {
+                    cards = gpu_samples(&String::from_utf8_lossy(&out.stdout), &indexes);
                 }
             }
         }
-        Ok(serde_json::to_vec(&json!({"containers":containers,"gpu":cards}))?)
+        let busy: Vec<_> = cards.iter().filter_map(|c| c.utilization_pct).collect();
+        Ok(serde_json::to_vec(&json!({"containers":containers,"gpu":busy,"gpu_memory":cards}))?)
     }
+}
+
+// Info: (20270101 - Luphia) FR-ENV-21、FR-OPS-39 排除其他環境的卡，零值與缺值分開。
+#[test]
+fn assigned_gpu_telemetry_only() {
+    let output = "0, 18, 22, 256\n1, 100, 48096, 49140\n1, 10, 15, 16\n2, N/A, 0, 8192\n3, 101, 32, 16\ninvalid";
+    let cards = gpu_samples(output, &[1, 1, 2, 3]);
+    assert_eq!(cards.len(), 3);
+    assert_eq!(
+        cards[0],
+        GpuSample {
+            index: 1,
+            utilization_pct: Some(100),
+            used_mib: Some(48096),
+            total_mib: Some(49140)
+        }
+    );
+    assert_eq!((cards[1].utilization_pct, cards[1].used_mib), (None, Some(0)));
+    assert_eq!((cards[2].utilization_pct, cards[2].used_mib), (None, None));
+    assert!(gpu_samples(output, &[]).is_empty());
 }
 
 // Info: (20261225 - Luphia) FR-OPS-40 只啟動當前環境原有容器。鎖內重新查驗，不接受名稱替代 ID。

@@ -2057,12 +2057,28 @@ function trend(points,key,label){
   values.forEach((n,i)=>{if(Number.isFinite(n))path+=`${Number.isFinite(values[i-1])?"L":"M"}${i*4+1} ${38-34*(n-min)/Math.max(1,max-min)}h.5`;});
   return `<svg class="c-ops-spark" viewBox="0 0 191 42" preserveAspectRatio="none" role="img" aria-label="${label}，最小 ${+min.toFixed(2)}，最大 ${+max.toFixed(2)}"><path d="${path}" fill="none" stroke="currentColor" stroke-width="2" vector-effect="non-scaling-stroke" stroke-linecap="round"/></svg>`;
 }
+// Info: (20270101 - Luphia) FR-OPS-39、FR-ENV-21 整卡讀值與排程預留分開，單位沿用驅動程式。
+function gpuMemoryTiles(cards){
+  const mib=n=>Number.isSafeInteger(n)&&n>=0?n.toLocaleString("en-US")+" MiB":"未知";
+  return (cards||[]).map(g=>{
+    const {index,used_mib:used,total_mib:total,reserved_mib:reserved}=g;
+    const free=Number.isFinite(used)&&Number.isFinite(total)?total-used:null;
+    const warning=Number.isFinite(used)&&Number.isFinite(reserved)&&used>reserved;
+    return `<div class="c-tile${warning?" c-tile--warning":""}">
+      <div class="c-tile__head"><span>GPU ${esc(index)} 顯存</span><span>剩餘 ${mib(free)}</span></div>
+      <div>整卡已用 ${mib(used)} / ${mib(total)} · 忙碌率 ${opsPct(g.utilization_pct)}</div>
+      <div>本環境預留 ${mib(reserved)}${warning?" · 整卡用量高於預留":""}</div>
+      <small>預留依標稱容量排程。整卡讀值包含共用此卡的其他服務。</small>
+    </div>`;
+  }).join("");
+}
 function healthCard(full){
   const m=pj.monitor||{},s=m.summary||{},live=pj.data.operations;
   const metrics=[["availability","可用率"],["p95","P95 延遲"],["error_rate","5xx 比例"],["cpu","CPU 合計"],["memory","平均記憶體"],["gpu","GPU 忙碌率"]];
   return card(`正式服務　<code>${esc(short(live?.live))}</code> ${healthBadge(live)}`,
     `<div class="c-ops-metrics">${metrics.slice(0,full?6:3).map(([key,label])=>`<div>${label}<strong>${key==="p95"?(s.p95>5000?"&gt;5 s":s.p95!=null?s.p95+" ms":"—"):opsPct(s[key])}</strong>${trend(m.points||[],key,label)}</div>`).join("")}</div>
     <div class="u-small u-muted">${m.hours||pj.hours} h · 探測 ${s.samples??"—"} 次 · 覆蓋 ${opsPct(m.coverage)} · HTTP ${s.requests??"—"} 次 · ${opDate(m.at)}</div>
+    ${full?gpuMemoryTiles(m.gpu_memory):""}
     ${full?'<small>每 30 秒探測上游根路徑，連續三次失敗或成功才判定中斷或恢復。P95 為回應標頭耗時上界。CPU 以單核心為 100%，記憶體按容器上限計算，GPU 為分配卡的整體用量。折線缺口表示缺少樣本。</small>':""}`,
     full?"":opsLink("monitor","查看監控 →"));
 }

@@ -238,6 +238,25 @@ pub struct GpuAssign {
     pub memory_mb: u64,
 }
 
+/// Info: (20270101 - Luphia) FR-OPS-39 指派卡的整卡讀值，實體容量保留驅動原值。缺值不等同於零。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GpuSample {
+    pub index: u32,
+    pub utilization_pct: Option<u32>,
+    pub used_mib: Option<u64>,
+    pub total_mib: Option<u64>,
+}
+
+impl GpuSample {
+    // Info: (20270101 - Luphia) FR-OPS-39 不用越界數值推算剩餘顯存。
+    pub fn validated(mut self) -> Self {
+        self.utilization_pct = self.utilization_pct.filter(|&v| v <= 100);
+        self.total_mib = self.total_mib.filter(|&v| v > 0);
+        self.used_mib = self.used_mib.filter(|&v| self.total_mib.is_none_or(|total| v <= total));
+        self
+    }
+}
+
 fn is_zero(n: &u16) -> bool {
     *n == 0
 }
