@@ -231,7 +231,7 @@ pub async fn get(s: &AppState, id: &str) -> ApiResult<NodeUpgrade> {
         .ok_or(ApiError::NotFound)
 }
 
-fn kick(s: &AppState) {
+pub(crate) fn kick(s: &AppState) {
     let s = s.clone();
     tokio::spawn(async move {
         if let Err(e) = advance(&s, now()).await {
@@ -429,7 +429,12 @@ pub async fn advance(s: &AppState, t: i64) -> ApiResult<()> {
 async fn advance_locked(s: &AppState, t: i64) -> ApiResult<()> {
     if let Some(u) = running(s).await? {
         let n = get_node(s, &u.node).await?;
-        if s.agents.is_connected(&n.id) && up_to_date(&n.specs) && n.specs.isolation {
+        if s.agents.is_connected(&n.id)
+            && up_to_date(&n.specs)
+            && n.specs.isolation
+            && !s.tunnels.has_bridge(&n.id)
+            && s.tunnels.contains(&n.id)
+        {
             return finish(s, &u, "done", None).await;
         }
         if u.started_at.unwrap_or(t) + RUNNING_TIMEOUT_SECS <= t {
@@ -565,7 +570,7 @@ pub async fn on_register(s: &AppState, node: &str, specs: &NodeSpecs) -> ApiResu
         return Ok(());
     };
     if up_to_date(specs) {
-        if specs.isolation {
+        if specs.isolation && !s.tunnels.has_bridge(node) {
             finish(s, &u, "done", None).await?;
         }
     } else if let Some(r) = specs.upgrade.as_ref().filter(|r| r.id == u.id) {

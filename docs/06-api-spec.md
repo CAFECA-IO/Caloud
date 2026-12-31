@@ -1214,3 +1214,6 @@ FR-ENV-25　Runner 以 http-switch-v1 宣告支援路由確認。藍綠 Deploy �
 FR-ENV-25　route_rejected {switch_id} 表示候選未通過控制面檢查，只可清除這次的候選並保留原槽。
 
 FR-ENV-25　支援確認的藍綠部署附上 EnvSpec.published_ip，取現正發布的入口 IP。若與 Runner 記錄的執行槽位或網段不符，拒絕重用任一槽位，以免遺失切換結果後覆寫線上服務。
+
+FR-OPS-28　GET /agent/v1/tunnel 可附 X-Caloud-Upgrade，值為本節點 running 的更新 ID。只允許同時一條更新通道，沿用 Bearer 與既有 CONNECT 限制。控制面先以 BRIDGE_PROBE 確認可往返，收到 OK 才登記並發出 BRIDGE_READY，臨時 agent 在本機記錄後回答 OK。不提供其他管理操作。臨時通道最長存活 300 秒。
+新版主通道持續登記 20 秒排空後發出 BRIDGE_DRAIN，臨時程序記錄交接完成並回覆 OK。

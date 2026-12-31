@@ -2568,6 +2568,55 @@ async fn edge_forwards_through_runner_tunnel_and_upgrades() {
     assert_eq!(get("meta.test", "/").await.unwrap().status(), StatusCode::BAD_GATEWAY);
     assert_eq!(get("nope.test", "/").await.unwrap().status(), StatusCode::NOT_FOUND);
 
+    // Info: (20261231 - Luphia) FR-OPS-28 真實 Edge、yamux、agent 交接，主程序不存在時仍可用。
+    use caloud_runner::tunnel::bridge;
+    assert!(bridge(&opts.state_dir, "missing", opts.envs.clone()).await.is_err());
+    sqlx::query("INSERT INTO node_upgrades(id,node,to_commit,status,trigger,created_at,started_at) VALUES ('test-bridge',?,'candidate','running','manual',unixepoch(),unixepoch())")
+        .bind(&id).execute(&env.db).await.unwrap();
+    let o = opts.clone();
+    let helper = tokio::spawn(async move { bridge(&o.state_dir, "test-bridge", o.envs).await });
+    let wait_marker = |ext: &str| {
+        let marker = opts.state_dir.join(format!("bridge-test-bridge.{ext}"));
+        async move {
+            for _ in 0..1500 {
+                if marker.exists() {
+                    return;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            panic!("missing {marker:?}");
+        }
+    };
+    wait_marker("ready").await;
+    assert!(env.tunnels.has_bridge(&id));
+    agent.abort();
+    let _ = agent.await;
+    for _ in 0..100 {
+        let r = get("tun.test", "/hello").await.unwrap();
+        assert_eq!(r.status(), StatusCode::OK);
+        assert_eq!(r.text().await.unwrap(), "hi tun.test tun.test");
+    }
+    assert!(!env.tunnels.contains(&id));
+    assert!(env.tunnels.open_line(&id, "LOGS test", Duration::from_secs(1)).await.is_err());
+    ws_echo_through(edge, "tun.test").await;
+    assert_eq!(get("meta.test", "/").await.unwrap().status(), StatusCode::BAD_GATEWAY);
+    let o = opts.clone();
+    let agent = tokio::spawn(async move { run_once(&o).await.unwrap() });
+    let during_drain = async {
+        for _ in 0..100 {
+            assert_eq!(get("tun.test", "/hello").await.unwrap().status(), StatusCode::OK);
+            tokio::time::sleep(Duration::from_millis(150)).await;
+        }
+    };
+    tokio::join!(wait_marker("connected"), during_drain);
+    helper.abort();
+    let _ = helper.await;
+    assert_eq!(get("tun.test", "/hello").await.unwrap().status(), StatusCode::OK);
+    sqlx::query("DELETE FROM node_upgrades WHERE id='test-bridge'")
+        .execute(&env.db)
+        .await
+        .unwrap();
+
     // Info: (20261219 - Luphia) 節點移除：通道立即中斷，Edge 回 502
     env.call("POST", &format!("/api/admin/nodes/{id}/drain"), &admin, None).await;
     let (st, _) = env.call("DELETE", &format!("/api/admin/nodes/{id}"), &admin, None).await;
