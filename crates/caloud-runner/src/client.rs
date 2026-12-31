@@ -112,6 +112,7 @@ pub async fn run_session(opts: &Options, reports: &mut Reports) -> anyhow::Resul
             // Info: (20261219 - Luphia) ADR 0051
             s.capabilities = vec![
                 caloud_core::agent::CAP_UPGRADE.to_string(),
+                caloud_core::agent::CAP_HTTP_SWITCH.to_string(),
                 caloud_orchestrator::sandbox::GPU_SINGLETON.into(),
             ];
             if s.isolation && crate::tpm::ready(&opts.envs).await {
@@ -243,6 +244,8 @@ pub async fn run_session(opts: &Options, reports: &mut Reports) -> anyhow::Resul
                     }
                     Ok(ServerMsg::Status { status }) => tracing::info!(node = %node_id, %status, "status changed"),
                     Ok(ServerMsg::Error { message }) => return Ok(Outcome::Rejected(message)),
+                    Ok(ServerMsg::RoutePublished { switch_id }) => opts.envs.switch_result(&switch_id,true),
+                    Ok(ServerMsg::RouteRejected { switch_id }) => opts.envs.switch_result(&switch_id,false),
                     Ok(ServerMsg::Deploy { env }) => {
                         let (runner, tx, isolated) = (opts.envs.clone(), results_tx.clone(), opts.check.isolation);
                         tokio::spawn(async move {

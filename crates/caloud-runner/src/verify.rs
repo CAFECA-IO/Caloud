@@ -437,14 +437,26 @@ pub fn scan_logs(text: &str) -> Vec<Issue> {
 
 /// Info: (20261219 - Luphia) HTTP/1.1 GET，回傳狀態碼
 async fn http_status(target: &str, path: &str) -> Option<u16> {
+    http_status_at(target, path, "localhost").await
+}
+
+// Info: (20261231 - Luphia) FR-ENV-25 Probe the candidate directly without following redirects.
+pub(crate) async fn http_status_at(target: &str, path: &str, host: &str) -> Option<u16> {
+    if !path.starts_with('/')
+        || path.starts_with("//")
+        || host.is_empty()
+        || path.bytes().chain(host.bytes()).any(|b| b.is_ascii_control() || b == b' ')
+    {
+        return None;
+    }
     let job = async {
         let mut c = tokio::net::TcpStream::connect(target).await.ok()?;
-        c.write_all(format!("GET {path} HTTP/1.1\r\nHost: localhost\r\nUser-Agent: Caloud-Verify\r\nConnection: close\r\n\r\n").as_bytes())
+        c.write_all(format!("GET {path} HTTP/1.1\r\nHost: {host}\r\nUser-Agent: Caloud-Verify\r\nConnection: close\r\n\r\n").as_bytes())
             .await
             .ok()?;
-        let mut buf = [0u8; 32];
+        let mut buf = [0u8; 13];
         let mut n = 0;
-        while n < 12 {
+        while n < buf.len() {
             let k = c.read(&mut buf[n..]).await.ok()?;
             if k == 0 {
                 break;
@@ -452,7 +464,10 @@ async fn http_status(target: &str, path: &str) -> Option<u16> {
             n += k;
         }
         let head = std::str::from_utf8(&buf[..n]).ok()?;
-        head.strip_prefix("HTTP/")?.split_whitespace().nth(1)?.parse().ok()
+        if !matches!(head.get(..9)?, "HTTP/1.1 " | "HTTP/1.0 ") || !matches!(buf.get(12)?, b' ' | b'\r') {
+            return None;
+        }
+        head.get(9..12)?.parse().ok()
     };
     tokio::time::timeout(Duration::from_secs(10), job).await.ok().flatten()
 }
@@ -1284,6 +1299,9 @@ mod tests {
         VerifySpec {
             id: id.into(),
             env: EnvSpec {
+                switch_id: String::new(),
+                switch_path: String::new(),
+                published_ip: String::new(),
                 id: "v1v2v3v4v5v6v7v8".into(),
                 kind: "verify".into(),
                 compose: "services:\n  web:\n    build: ./app\n".into(),

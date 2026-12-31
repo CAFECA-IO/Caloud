@@ -1,5 +1,7 @@
 # Info: (20261229 - Luphia) FR-OPS-46 雙閘道選路與分歧拒絕。
 import time
+import tempfile
+from pathlib import Path
 import unittest
 from unittest.mock import patch
 import select_gateway as gw
@@ -51,6 +53,31 @@ class Gateways(unittest.TestCase):
         ]):
             stream = gw.watch(self.urls, self.pin, 2)
             self.assertEqual([next(stream) for _ in range(4)], [self.urls[0], None, None, self.urls[1]])
+
+    # Info: (20261231 - Luphia) FR-OPS-48
+    def test_hold_healthy_secondary_after_primary_recovers(self):
+        b = dict(self.b, height=11)
+        with patch.object(gw.time, "sleep"), patch.object(gw, "request", side_effect=[
+            OSError(), b, self.state,
+            self.a, b, self.state, self.state,
+            self.a, OSError(), self.state,
+        ]):
+            stream = gw.watch(self.urls, self.pin, 1)
+            self.assertEqual([next(stream) for _ in range(3)], [self.urls[1], self.urls[1], self.urls[0]])
+
+    # Info: (20261231 - Luphia) FR-OPS-48
+    def test_checkpoint_survives_monitor_restart(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "checkpoint"
+            with patch.object(gw, "request", side_effect=[self.a, OSError(), self.state]):
+                self.assertEqual(next(gw.watch(self.urls, self.pin, 1, path)), self.urls[0])
+            with patch.object(gw, "request", side_effect=[OSError(), dict(self.b, height=10)]):
+                self.assertIsNone(next(gw.watch(self.urls, self.pin, 1, path)))
+            with self.assertRaises(ValueError):
+                gw.restore(path, self.urls, dict(self.pin, chainId=1))
+            path.write_text("broken")
+            with self.assertRaises(ValueError):
+                next(gw.watch(self.urls, self.pin, 1, path))
 
     def test_reject_conflicts(self):
         for args in [(self.a, dict(self.b, chainId=1)), (self.a, dict(self.b, role="gw-a")),

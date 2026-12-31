@@ -2,6 +2,8 @@
 import argparse
 import http.client
 import json
+import os
+import tempfile
 from pathlib import Path
 import re
 import sys
@@ -47,7 +49,7 @@ def block(data):
     return pair
 
 
-def select(urls, pin, checkpoint=None):
+def select(urls, pin, checkpoint=None, preferred=None):
     hosts = [urlsplit(url) for url in urls]
     require(len(hosts) == 2 and hosts[0].hostname != hosts[1].hostname, "需要兩個不同的主機")
     live = []
@@ -95,17 +97,54 @@ def select(urls, pin, checkpoint=None):
     live = available
     if len(live) == 1:
         print("僅一個閘道可用，須另外核對獨立觀測者。", file=sys.stderr)
-    host, selected = max(live, key=lambda item: item[1]["height"])
+    # Info: (20261231 - Luphia) FR-OPS-48 Keep the healthy incumbent on a tie.
+    host, selected = max(live, key=lambda item: (item[1]["height"], "https://" + item[0] == preferred))
     if checkpoint is not None:
         checkpoint[:] = [selected["height"], (selected["blockHash"], selected["stateRoot"])]
     return "https://" + host
 
 
-def watch(urls, pin, interval):
-    checkpoint = []
+# Info: (20261231 - Luphia) FR-OPS-48 Retain the finalized checkpoint through monitor restarts.
+def restore(path, urls, pin):
+    try:
+        data = json.loads(path.read_bytes())
+    except FileNotFoundError:
+        return [], None
+    require(isinstance(data, dict) and data.get("chainId") == pin["chainId"]
+            and data.get("genesis") == pin["genesisHash"], "檢查點鏈別不符")
+    require(type(data["height"]) is int and data["height"] > 0 and data["target"] in {url.rstrip("/") for url in urls},
+            "檢查點高度或來源不符")
+    return [data["height"], block(data)], data["target"]
+
+
+def save(path, pin, checkpoint, target):
+    height, (digest, state) = checkpoint
+    record = dict(chainId=pin["chainId"], genesis=pin["genesisHash"],
+                  height=height, hash=digest, stateRoot=state, target=target)
+    with tempfile.NamedTemporaryFile(dir=path.parent, mode="w", delete=False) as f:
+        tmp = Path(f.name)
+        try:
+            json.dump(record, f)
+            f.flush()
+            os.fsync(f.fileno())
+            tmp.replace(path)
+        finally:
+            tmp.unlink(missing_ok=True)
+    directory = os.open(path.parent, os.O_DIRECTORY)
+    try:
+        os.fsync(directory)
+    finally:
+        os.close(directory)
+
+
+def watch(urls, pin, interval, path=None):
+    checkpoint, preferred = restore(path, urls, pin) if path else ([], None)
     while True:
         try:
-            yield select(urls, pin, checkpoint)
+            preferred = select(urls, pin, checkpoint, preferred)
+            if path:
+                save(path, pin, checkpoint, preferred)
+            yield preferred
         except (OSError, ValueError, KeyError, TypeError, http.client.HTTPException) as exc:
             print(exc, file=sys.stderr)
             yield None
@@ -117,11 +156,14 @@ if __name__ == "__main__":
     parser.add_argument("--pin", required=True, type=Path)
     parser.add_argument("urls", nargs=2)
     parser.add_argument("--watch", type=int, choices=range(1, 61), metavar="SECONDS")
+    parser.add_argument("--checkpoint", type=Path)
     args = parser.parse_args()
+    if args.checkpoint and (not args.watch or args.checkpoint.resolve() == args.pin.resolve()):
+        parser.error("檢查點需搭配監看模式，且不可覆蓋發行設定")
     try:
         pin = json.loads(args.pin.read_bytes())
         if args.watch:
-            for target in watch(args.urls, pin, args.watch):
+            for target in watch(args.urls, pin, args.watch, args.checkpoint):
                 print(json.dumps(dict(target=target, time=int(time.time()))), flush=True)
         else:
             print(select(args.urls, pin))

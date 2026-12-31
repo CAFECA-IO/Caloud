@@ -1206,3 +1206,11 @@ FR-ENV-10：節點 specs.capabilities 的 gpu_singleton 表示支援單例交接
 節點註冊 capabilities 新增 tpm-seal-v1，舊節點預設不支援。Compose 頂層 x-caloud-tpm: required 只對正式部署授權。
 
 FR-OPS-42 沿用 Compose 政策錯誤與驗證報告格式。TPM 草稿或非固定映像於設定檢查退回。銷毀失敗回報 destroy/failed（blocker）、保留環境供重試，禁止自動部署。
+
+FR-ENV-25　EnvSpec 新增選填 switch_path，取驗證計畫的第一個 smoke 路徑，省略時為 /。使用 CALOUD_HOST 送出 GET。僅限藍綠候選入口，不修改訪客請求或一般 HTTP 存活判斷。
+
+FR-ENV-25　Runner 以 http-switch-v1 宣告支援路由確認。藍綠 Deploy 的 EnvSpec.switch_id 使用部署 ID。控制面健康檢查及路由重載後，確認目標節點、位址一致才送 route_published {switch_id}。Runner 只接受等待中的相同 ID。缺少確認時保留舊槽；舊版控制面省略 switch_id 時沿用原本計時。
+
+FR-ENV-25　route_rejected {switch_id} 表示候選未通過控制面檢查，只可清除這次的候選並保留原槽。
+
+FR-ENV-25　支援確認的藍綠部署附上 EnvSpec.published_ip，取現正發布的入口 IP。若與 Runner 記錄的執行槽位或網段不符，拒絕重用任一槽位，以免遺失切換結果後覆寫線上服務。
