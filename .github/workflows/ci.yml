@@ -10,7 +10,7 @@ jobs:
     name: 文件遵循檢查
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # Info: (20270101 - Luphia) v7.0.1, NFR-QA-01
       - run: scripts/check-docs.sh
       - run: python3 -B scripts/test-select-gateway.py
       - run: python3 -B scripts/test-gateway-tls.py
@@ -24,7 +24,7 @@ jobs:
     name: Rust
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # Info: (20270101 - Luphia) v7.0.1, NFR-QA-01
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
