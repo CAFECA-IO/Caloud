@@ -64,7 +64,7 @@ pub(super) async fn enqueue(
     request: &str,
     origin: Option<&str>,
 ) -> ApiResult<String> {
-    reserve(s, owner, e, actor, request, origin, false).await
+    reserve(s, owner, e, actor, request, origin, access::Operation::Archive).await
 }
 
 pub(super) async fn reserve(
@@ -74,11 +74,13 @@ pub(super) async fn reserve(
     actor: &str,
     request: &str,
     origin: Option<&str>,
-    measurement: bool,
+    operation: access::Operation<'_>,
 ) -> ApiResult<String> {
     let project = e.project.as_deref().ok_or(ApiError::NotFound)?;
-    access::authorize(s, owner, e, measurement).await.map_err(super::conflict)?;
-    let (pin, target) = s.backup_access.scope(measurement);
+    let measurement = operation.measurement();
+    let admin = matches!(operation, access::Operation::AdminMeasure(_));
+    let (scope, target) = operation.scope(s, owner, e).await.map_err(super::conflict)?;
+    let pin = scope.as_deref();
     if actor == "scheduler" && (!s.backup_access.platform() || measurement) {
         return Err(super::conflict(access::DENIED));
     }
@@ -130,7 +132,8 @@ pub(super) async fn reserve(
     let insert = sqlx::query(
         "INSERT INTO backup_jobs(id,project,owner,env,node,revision,actor,request_id,created_at,origin,
             phase,lease_until,captured_at,volumes,entries,logical_bytes,measurement,access_pin,target_pin,checkpoint_pin)
-         VALUES(?,?,?,?,?,?,?,?,?,?,'queued',?,?,?,?,?,?,?,?,?)",
+         SELECT ?,?,?,?,?,?,?,?,?,?,'queued',?,?,?,?,?,?,?,?,?
+         WHERE NOT ? OR EXISTS(SELECT 1 FROM users WHERE account=? AND role IN ('admin','super_admin'))",
     )
     .bind(&id)
     .bind(project)
@@ -151,8 +154,13 @@ pub(super) async fn reserve(
     .bind(pin)
     .bind(target)
     .bind(&checkpoint)
+    .bind(admin)
+    .bind(actor)
     .execute(&s.db)
     .await;
+    if insert.as_ref().is_ok_and(|r| r.rows_affected() != 1) {
+        return Err(ApiError::Forbidden);
+    }
     if let Err(error) = insert {
         if error.as_database_error().is_some_and(|e| e.message().contains("BACKUP_SCOPE")) {
             return Err(super::conflict(access::DENIED));
@@ -165,7 +173,7 @@ pub(super) async fn reserve(
             .is_some_and(|e| e.is_unique_violation() || e.message().contains("BACKUP_BUSY"))
         {
             let duplicate: Option<String> = sqlx::query_scalar(
-                "SELECT id FROM backup_jobs WHERE project=? AND owner=? AND env=? AND request_id=? AND revision=? AND origin IS ? AND measurement=? AND access_pin IS ? AND target_pin IS ?",
+                "SELECT id FROM backup_jobs WHERE project=? AND owner=? AND env=? AND request_id=? AND revision=? AND origin IS ? AND measurement=? AND access_pin IS ? AND target_pin IS ? AND (NOT ? OR actor=?)",
             )
             .bind(project)
             .bind(owner)
@@ -176,6 +184,8 @@ pub(super) async fn reserve(
             .bind(measurement)
             .bind(pin)
             .bind(target)
+            .bind(admin)
+            .bind(actor)
             .fetch_optional(&s.db)
             .await?;
             if duplicate.is_none() && !measurement && pin.is_some() && used(s, pin, origin.is_some()).await? {
@@ -188,7 +198,9 @@ pub(super) async fn reserve(
     audit(
         &s.db,
         Some(actor),
-        if measurement {
+        if admin {
+            "backup_admin_preflight"
+        } else if measurement {
             "backup_preflight"
         } else if origin.is_some() {
             "backup_recheck"
@@ -215,16 +227,19 @@ pub(super) async fn used(s: &AppState, pin: Option<&str>, verify: bool) -> ApiRe
 
 async fn environment(s: &AppState, job: &Job) -> Checked<Environment> {
     let actual = deploy::production(s, &job.project).await.map_err(|_| DB)?.ok_or(INVALID)?;
+    let admin_pin = access::admin_marker(job.access_pin.as_deref());
     let permission: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM projects p JOIN users u ON u.account=p.owner JOIN backup_jobs j ON j.project=p.id
          LEFT JOIN users a ON a.account=j.actor
          WHERE p.id=? AND p.owner=? AND u.role IN ('member','admin','super_admin') AND j.id=?
+           AND (NOT ? OR a.role IN ('admin','super_admin'))
            AND (j.actor=p.owner OR a.role IN ('admin','super_admin') OR (j.actor='scheduler' AND EXISTS(
                 SELECT 1 FROM backup_schedules b WHERE b.project=p.id AND b.owner=p.owner AND b.env=j.env AND b.enabled=1))))",
     )
     .bind(&job.project)
     .bind(&job.owner)
     .bind(&job.id)
+    .bind(admin_pin.is_some())
     .fetch_one(&s.db)
     .await
     .map_err(|_| DB)?;
@@ -234,6 +249,14 @@ async fn environment(s: &AppState, job: &Job) -> Checked<Environment> {
         || (job.origin.is_none() && actual.running_commit.as_ref() != Some(&job.revision))
     {
         return Err(INVALID);
+    }
+    if admin_pin.is_some() {
+        // Info: (20270101 - Luphia) FR-ENV-06 只允許本次純量測，直到工作結束都不得改用部署授權。
+        if !matches!(s.backup_access, access::Access::Unconfigured) || !job.measurement || job.origin.is_some() || job.target_pin.is_some()
+        {
+            return Err(access::DENIED);
+        }
+        return Ok(actual);
     }
     if (job.access_pin.as_deref(), job.target_pin.as_deref()) != s.backup_access.scope(job.measurement) {
         return Err(access::DENIED);
@@ -257,11 +280,22 @@ async fn step(db: &Db, id: &str, phase: &str) -> Checked<()> {
 }
 
 // Info: (20270101 - Luphia) FR-ENV-06 預檢沒有目的地、資料鑰、暫存封存或還原回執。
-async fn measure(s: &AppState, job: &Job) -> Checked<agent::Measurement> {
+async fn measure_source(s: &AppState, job: &Job) -> Checked<(Environment, agent::Source)> {
     let env = environment(s, job).await?;
     let source = agent::source(s, &env).await?;
+    if let Some(pin) = access::admin_marker(job.access_pin.as_deref()) {
+        let deployment = access::deployment(s, &env).await?;
+        if pin != access::confirmation(deployment, &access::pin(&job.owner, &env, &source)) {
+            return Err(INVALID);
+        }
+    }
+    Ok((env, source))
+}
+
+async fn measure(s: &AppState, job: &Job) -> Checked<agent::Measurement> {
+    let (env, source) = measure_source(s, job).await?;
     let report = agent::measure(s, &env, &source).await?;
-    if agent::source(s, &environment(s, job).await?).await?.fingerprint != source.fingerprint {
+    if measure_source(s, job).await?.1.fingerprint != source.fingerprint {
         return Err(INVALID);
     }
     Ok(report)

@@ -33,6 +33,18 @@ pub(crate) async fn schedule(
     ops::schedule(&s, &me, &id, input).await.map(Json)
 }
 
+// Info: (20270101 - Luphia) FR-ENV-06 平台單次預檢僅接受近期網站登入及原部署範圍。
+pub(crate) async fn admin_preflight(
+    State(s): State<AppState>,
+    RecentUser(me): RecentUser,
+    Path(id): Path<String>,
+    input: Result<Json<ops::AdminPreflight>, JsonRejection>,
+) -> ApiResult<Json<Value>> {
+    me.require_admin()?;
+    let Json(input) = input.map_err(|_| crate::error::ApiError::BadRequest("請重新整理後核對部署範圍。".into()))?;
+    ops::admin_preflight(&s, &me, &id, input).await.map(Json)
+}
+
 pub(crate) async fn preflight(
     State(s): State<AppState>,
     RecentUser(me): RecentUser,

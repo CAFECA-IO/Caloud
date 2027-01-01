@@ -1,6 +1,7 @@
 //! Info: (20261231 - Luphia) FR-ENV-06 受管 production 卷的異地備份與隔離還原驗證。
 mod access;
 pub use access::Access;
+use access::Operation;
 mod agent;
 mod archive;
 mod jobs;
@@ -51,6 +52,7 @@ fn reason(code: &str) -> &'static str {
         "VERSION_REQUIRED" => "請先啟用物件版本與條件寫入，確認允許讀取及清理指定版本。",
         KEY => "請核對平台主金鑰與獨立復原鑰。",
         "NO_VOLUMES" => "此版本沒有可備份的具名卷。",
+        "DEPLOYMENT_UNKNOWN" => "找不到與目前版本相符的成功部署紀錄，請先核對正式環境。",
         "NOT_STABLE" => "請等待正式環境穩定後重新整理。",
         "TPM_BOUND" => "目前不接受綁定 TPM 的環境。",
         "BORG_POLICY" => "專用鏈缺少相符的站台、歷史區塊或卷設定，尚未備份。",
@@ -119,6 +121,11 @@ pub async fn admin_status(s: &AppState, me: &CurrentUser) -> ApiResult<Value> {
         Err(DB) => Err(conflict(DB)),
         Err(code) => Ok(json!({"ready":false,"issue":code,"message":reason(code),"pending_cleanup":cleanup})),
     }?;
+    state["recovery_loaded"] = json!(s.backup_key.is_some());
+    state["admin_preflight"] = json!(matches!(s.backup_access, Access::Unconfigured));
+    if matches!(s.backup_access, Access::Off) {
+        state["message"] = json!("控制面已明確關閉備份與容量預檢。");
+    }
     state["auth"] = json!(if s.backup_sts.is_some() { "sts" } else { "static" });
     if let Some(profile) = &s.backup_sts {
         profile.describe(&mut state);
@@ -384,12 +391,27 @@ pub async fn status(s: &AppState, me: &CurrentUser, id: &str) -> ApiResult<Value
     };
     let source = agent::source(s, &e).await;
     let pin = source.as_ref().ok().map(|src| access::pin(&p.owner, &e, src));
+    // Info: (20270101 - Luphia) FR-ENV-06 管理員確認路徑與一般預檢權限分開，不釋出任何專案授權。
+    let admin_only = matches!(s.backup_access, Access::Unconfigured) && me.role().is_admin() && me.1 == "web";
     let measure = async {
-        s.backup_access.permits(pin.as_deref(), true)?;
+        if !admin_only {
+            s.backup_access.permits(pin.as_deref(), true)?;
+        }
         source.as_ref().map_err(|code| *code)?;
-        agent::can_measure(s, &e).await
+        let node = agent::measurement_node(s, &e).await?;
+        let deployment = if admin_only { Some(access::deployment(s, &e).await?) } else { None };
+        Ok::<_, &'static str>((node, deployment))
     }
     .await;
+    let deployment = measure.as_ref().ok().and_then(|(_, id)| *id);
+    let confirmed = deployment.zip(pin.as_deref()).map(|(id, p)| access::confirmation(id, p));
+    let admin_preflight = admin_only.then(|| {
+        json!({
+            "project":p.name,"hostname":e.hostname,"node":measure.as_ref().ok().map(|(n, _)|n),
+            "deployment_id":deployment,"deployed_at":e.deployed_at,"ready":confirmed.is_some()
+        })
+    });
+    let measure = measure.map(|_| ());
     let (scope, target) = s.backup_access.scope(false);
     let scoped = async {
         s.backup_access.permits(pin.as_deref(), false)?;
@@ -434,7 +456,14 @@ pub async fn status(s: &AppState, me: &CurrentUser, id: &str) -> ApiResult<Value
     .fetch_all(&s.db)
     .await?
     .into_iter()
-    .map(|row| row.safe(s))
+    .map(|row| {
+        let same = access::admin_marker(row.access_pin.as_deref()).map(|v| Some(v) == confirmed.as_deref());
+        let mut summary = row.safe(s)?;
+        if let Some(matches) = same {
+            summary["same_deployment"] = json!(matches);
+        }
+        Ok(summary)
+    })
     .collect::<ApiResult<Vec<_>>>()?;
     let points = sqlx::query_as::<_, Summary>(
         "SELECT r.* FROM backup_points j JOIN backup_activity r ON j.verification=r.id
@@ -466,7 +495,7 @@ pub async fn status(s: &AppState, me: &CurrentUser, id: &str) -> ApiResult<Value
             .and_then(|v| v["captured_at"].as_i64())
             .map_or(first_due <= now(), |captured| now() - captured > 3600 * interval_hours);
     Ok(json!({"ready":readiness.is_ok(),"issue":issue,"message":issue.map(reason),
-        "can_measure":measure.is_ok(),"measure_message":measure.err().map(reason),"can_schedule":s.backup_access.platform(),
+        "admin_preflight":admin_preflight,"can_measure":!admin_only && measure.is_ok(),"measure_message":measure.err().map(reason),"can_schedule":s.backup_access.platform(),
         "source_pin":if me.role().is_admin(){pin}else{None},"schedule_paused":scheduled&&!enabled,
         "revision":e.running_commit,"volume_count":source.ok().map(|v|v.volumes.len()),"enabled":enabled,"interval_hours":interval_hours,"next_at":enabled.then_some(next_at),
         "keep":if s.backup_access.platform(){7}else{1},"overdue":overdue,"points":points,"checks":summaries,"latest":latest,"coverage":"named_volume_files"}))
@@ -497,12 +526,56 @@ pub struct Request {
 
 /// Info: (20261231 - Luphia) FR-ENV-06 送出作業，重複請求回到同一筆。
 pub async fn start(s: &AppState, me: &CurrentUser, id: &str, origin: Option<&str>, request: Request) -> ApiResult<Value> {
-    start_job(s, me, id, origin, request, false).await
+    start_job(s, me, id, origin, request, Operation::Archive).await
 }
 
 /// Info: (20270101 - Luphia) FR-ENV-06 預檢沿用近期登入與部署權，不設定目的地。
 pub async fn preflight(s: &AppState, me: &CurrentUser, id: &str, request: Request) -> ApiResult<Value> {
-    start_job(s, me, id, None, request, true).await
+    start_job(s, me, id, None, request, Operation::Measure).await
+}
+
+/// Info: (20270101 - Luphia) FR-ENV-06 管理員只確認網站列出的完整版本與來源指紋。
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct AdminPreflight {
+    request_id: uuid::Uuid,
+    deployment_id: uuid::Uuid,
+    revision: String,
+    source_pin: String,
+}
+
+pub(crate) async fn admin_preflight(s: &AppState, me: &CurrentUser, id: &str, input: AdminPreflight) -> ApiResult<Value> {
+    me.require_admin()?;
+    if me.1 != "web" {
+        return Err(ApiError::Forbidden);
+    }
+    if !matches!(s.backup_access, Access::Unconfigured) {
+        return Err(conflict(access::DENIED));
+    }
+    if input.revision.len() != 40
+        || !input.revision.bytes().all(|b| b.is_ascii_hexdigit())
+        || input.source_pin.len() != 64
+        || !input.source_pin.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    {
+        return Err(ApiError::BadRequest("請重新整理後核對完整版本和來源指紋。".into()));
+    }
+    let request = Request {
+        request_id: input.request_id.to_string(),
+        revision: Some(input.revision),
+    };
+    let confirmed = access::confirmation(input.deployment_id, &input.source_pin);
+    start_job(s, me, id, None, request, Operation::AdminMeasure(&confirmed)).await
+}
+
+#[derive(sqlx::FromRow)]
+struct Previous {
+    id: String,
+    origin: Option<String>,
+    revision: String,
+    env: String,
+    measurement: bool,
+    access_pin: Option<String>,
+    actor: String,
 }
 
 async fn start_job(
@@ -511,34 +584,44 @@ async fn start_job(
     id: &str,
     origin: Option<&str>,
     request: Request,
-    measurement: bool,
+    operation: Operation<'_>,
 ) -> ApiResult<Value> {
+    let measurement = operation.measurement();
     let p = projects::owned(s, me, id).await?;
     if origin.is_some() == request.revision.is_some() || uuid::Uuid::parse_str(&request.request_id).is_err() {
         return Err(ApiError::BadRequest("請提供作業識別與正確的版本。".into()));
     }
-    let previous: Option<(String, Option<String>, String, String, bool)> =
-        sqlx::query_as("SELECT id,origin,revision,env,measurement FROM backup_jobs WHERE project=? AND owner=? AND request_id=?")
-            .bind(id)
-            .bind(&p.owner)
-            .bind(&request.request_id)
-            .fetch_optional(&s.db)
-            .await?;
+    let previous = sqlx::query_as::<_, Previous>(
+        "SELECT id,origin,revision,env,measurement,access_pin,actor FROM backup_jobs WHERE project=? AND owner=? AND request_id=?",
+    )
+    .bind(id)
+    .bind(&p.owner)
+    .bind(&request.request_id)
+    .fetch_optional(&s.db)
+    .await?;
     let e = deploy::production(s, id).await?.ok_or(ApiError::NotFound)?;
-    if let Some((job, old, rev, env, prior_measure)) = previous {
-        if prior_measure != measurement
-            || env != e.subdomain
-            || old.as_deref() != origin
-            || request.revision.as_ref().is_some_and(|r| r != &rev)
+    if let Some(job) = previous {
+        let confirmed = access::admin_marker(job.access_pin.as_deref());
+        let same_use = match operation {
+            Operation::AdminMeasure(pin) => confirmed == Some(pin) && job.actor == me.0.account,
+            _ => confirmed.is_none(),
+        };
+        if !same_use
+            || job.measurement != measurement
+            || job.env != e.subdomain
+            || job.origin.as_deref() != origin
+            || request.revision.as_ref().is_some_and(|r| r != &job.revision)
         {
             return Err(ApiError::Conflict("同一作業識別不可變更備份範圍。".into()));
         }
-        return details(s, me, id, &job).await;
+        return details(s, me, id, &job.id).await;
     }
     if request.revision.is_some() && request.revision != e.running_commit {
         return Err(conflict("NOT_STABLE"));
     }
-    access::authorize(s, &p.owner, &e, measurement).await.map_err(conflict)?;
+    if !matches!(operation, Operation::AdminMeasure(_)) {
+        access::authorize(s, &p.owner, &e, measurement).await.map_err(conflict)?;
+    }
     if !measurement {
         configuration(s).await.map_err(conflict)?;
     }
@@ -547,9 +630,9 @@ async fn start_job(
     } else {
         agent::source(s, &e).await.map_err(conflict)?;
         if measurement || !s.backup_access.platform() {
-            agent::can_measure(s, &e).await.map_err(conflict)?;
+            agent::measurement_node(s, &e).await.map_err(conflict)?;
         }
     }
-    let job = jobs::reserve(s, &p.owner, &e, &me.0.account, &request.request_id, origin, measurement).await?;
+    let job = jobs::reserve(s, &p.owner, &e, &me.0.account, &request.request_id, origin, operation).await?;
     details(s, me, id, &job).await
 }

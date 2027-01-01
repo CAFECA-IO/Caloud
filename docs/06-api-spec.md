@@ -1261,6 +1261,18 @@ FR-ENV-06　`GET /api/projects/{id}/backups` 中的 `ready` 表示有資格擷�
 
 Agent 增加 `volume-measure-v1`。只有 Send 可使用 MeasureBackup，不允許直傳、接收或自訂路徑。以既有 XFER 回傳單一有界 JSON，控制面核對長度、摘要與計數。
 
+### 管理員單次容量預檢（FR-ENV-06，ADR 0072）
+
+| 方法 | 路徑 | 權限及內容 |
+| --- | --- | --- |
+| POST | `/api/admin/projects/{id}/backups/preflight` | 限最近 15 分鐘登入網站的管理員。只接受 `request_id`（UUID）、`deployment_id`（當前成功部署的 UUID）、`revision`（完整 40 碼）和 `source_pin`（64 碼小寫十六進位）。確認且建立一筆純量測工作，回傳既有作業摘要。相同發起人、部署與參數查回原作業。 |
+
+`GET /api/projects/{id}/backups` 的 `admin_preflight` 只有在未設定外部政策且屬平台管理員時才有值，含 `project`、`hostname`、`node`、`deployment_id`、`deployed_at` 和 `ready`。配合既有 `source_pin`、`revision`、`volume_count`、`measure_message` 顯示範圍與準備狀態。`can_measure` 僅代表原專案預檢權限。管理員的 `GET /api/admin/backups` 另回 `recovery_loaded` 與 `admin_preflight` 兩個布林值，分別表示已載入復原鑰及可從專案頁逐次確認。載入不表示已驗證解密。
+
+只有最近成功部署紀錄與正式環境的執行版本一致時才可確認。找不到相符紀錄時不建立作業。管理員量測紀錄的 `same_deployment` 只有在能重新核對同一部署與來源時才為真。
+
+新端點不接受自訂來源、目標、路徑、節點、作業類別或 AWS 資料。沒有工作階段回 401，非管理員或登入已久回 403，格式錯誤回 400，政策、指紋、部署、請求用途或資源衝突回 409。排隊後撤銷權限或來源改變，原工作記為失敗。量測成功狀態為 `measured`，不產生回執或使用任何異地額度。
+
 ### FR-ENV-06 目的地的 STS 模式
 
 `GET /api/admin/backups` 另回 `auth`（`static` 或 `sts`），STS 回傳控制面鎖定的 `endpoint`、`bucket`、`region` 和 `sts`（64 位小寫十六進位政策摘要）。`probe_spent` 代表限定模式已預扣測試額度。原有管理員和近期登入要求不變。`PUT /api/admin/backups` 在 STS 模式只接受上述四個欄位和 `offsite: true`。禁止混入固定憑證、角色、身分、端點覆寫或路徑。未指定 STS 設定時保留既有 S3 相容介面。

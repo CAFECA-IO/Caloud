@@ -134,6 +134,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/projects/{id}/monitor", get(projects::monitor))
         .route("/api/projects/{id}/recovery", put(projects::recovery))
         .route("/api/admin/backups", get(backups::destination).put(backups::configure))
+        .route("/api/admin/projects/{id}/backups/preflight", post(backups::admin_preflight))
         .route("/api/projects/{id}/backups", get(backups::status).put(backups::schedule))
         .route("/api/projects/{id}/backups/preflight", post(backups::preflight))
         .route("/api/projects/{id}/backups/checks", post(backups::create))

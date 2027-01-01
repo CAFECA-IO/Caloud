@@ -1,7 +1,7 @@
 // Info: (20261231 - Luphia) FR-ENV-06 管理員設定異地位置，專案只能排程、建立和重驗。
 "use strict";
 const VolumeBackups = (() => {
-  const { $, esc, api, ts, busy, toast, confirmDialog } = UI;
+  const { $, esc, api, ts, busy, toast, confirmDialog, icon } = UI;
   const phases = { queued: "等待查核", capturing: "掃描並比對來源檔案", uploading: "加密上傳中", reading: "讀回遠端指定版本",
     measuring: "量測具名卷容量", measured: "容量預檢完成", restoring: "在空白空間還原並核對", verified: "檔案還原通過", failed: "驗證未通過" };
   const when = value => value ? esc(ts(value)) : "尚無紀錄";
@@ -28,8 +28,9 @@ const VolumeBackups = (() => {
       // Info: (20270101 - Luphia) FR-ENV-06 角色只取自控制面，首次測試額度已扣時禁止再次送出。
       const sts = d.auth === "sts";
       const spent = d.probe_spent && !d.ready;
-      const unavailable = locked || spent || d.issue === "RECOVERY_KEY" || d.issue === "SCOPE_DENIED";
-      box.innerHTML = `<p>${d.ready ? `已確認版本讀回 · ${esc(d.bucket)}（${esc(d.region)}）` : esc(d.message)}</p>
+      const unavailable = d.admin_preflight || locked || spent || d.issue === "RECOVERY_KEY" || d.issue === "SCOPE_DENIED";
+      box.innerHTML = `<p>${d.admin_preflight ? "異地備份尚未開放。可到「專案 → 設定 → 正式環境備份」單次預檢容量。" : d.ready ? `已確認版本讀回 · ${esc(d.bucket)}（${esc(d.region)}）` : esc(d.message)}</p>
+        ${typeof d.recovery_loaded === "boolean" ? `<p class="u-small">復原鑰${d.recovery_loaded ? "已載入，還原能力仍須以驗證紀錄確認。" : "尚未載入，不影響容量預檢。"}</p>` : ""}
         ${sts ? `<p class="u-small">STS 短期角色 · 分開寫入、讀回及清理，存取前自動續期</p>
           <p class="u-small">政策摘要 <code class="c-code">${esc(d.sts)}</code></p>` : ""}
         ${spent ? '<p class="u-small" role="status">首次儲存測試已使用。請由平台核對原紀錄與費用，避免重複測試。</p>' : ""}
@@ -75,23 +76,48 @@ const VolumeBackups = (() => {
     } catch (err) { message(box, err); }
   }
 
+  // Info: (20270101 - Luphia) FR-ENV-06 畫面只呈現伺服器認定的部署，送出時不自行選擇節點或卷。
+  function adminReview(d) {
+    const a = d.admin_preflight;
+    const wrap = (value, size) => [value.slice(0, size), value.slice(size)].map(esc).join("<wbr>");
+    return confirmDialog({
+      title: "確認本次容量預檢", tone: "primary", confirmText: "開始預檢",
+      html: `<p>這次只統計 <strong>${Number(d.volume_count)} 個具名卷</strong> 的容量，不讀取檔案內容、不上傳，也不建立備份。</p>
+        <p class="u-small">專案 <code class="c-code">${esc(a.project)}</code><br>
+          正式環境 <code class="c-code">${esc(a.hostname)}</code><br>
+          節點 <code class="c-code">${esc(a.node)}</code><br>部署時間 ${when(a.deployed_at)}</p>
+        <p class="u-small">部署編號<br><code class="c-code">${esc(a.deployment_id)}</code></p>
+        <p class="u-small">版本<br><code class="c-code">${wrap(d.revision, 20)}</code></p>
+        <p class="u-small">來源指紋<br><code class="c-code">${wrap(d.source_pin, 32)}</code></p>`
+    });
+  }
+
   function project(box, id) {
     if (!box) return;
     const url = `/api/projects/${encodeURIComponent(id)}/backups`;
     let timer, generation = 0, writing = false;
     const refresh = async () => {
+      if (!box.isConnected || writing) return;
       clearTimeout(timer);
       const seq = ++generation;
-      if (!box.isConnected) return;
+      const stale = $("#backup-admin-measure", box);
+      if (stale) stale.disabled = true;
       try {
         const d = await api(url);
         if (!box.isConnected || seq !== generation) return;
         const latest = d.latest, current = d.checks[0], running = current && !current.finished_at;
         const limited = d.can_schedule === false;
+        const review = d.admin_preflight;
+        const valid = review?.ready === true && [review.project, review.hostname, review.node].every(v => typeof v === "string" && v.trim())
+          && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(review.deployment_id)
+          && Number.isInteger(review.deployed_at) && review.deployed_at > 0
+          && /^[0-9a-f]{64}$/.test(d.source_pin) && /^[0-9a-f]{40}$/i.test(d.revision)
+          && Number.isInteger(d.volume_count) && d.volume_count > 0 && d.volume_count <= 64;
         const verifiedChain = latest?.phase === "verified" && latest.checkpoint;
         const size = bytes => Number(bytes).toLocaleString("zh-TW") + " 位元組";
         const label = j => `${j.volumes} 個卷 · ${j.entries} 個項目 · ${(j.logical_bytes / 1048576).toFixed(1)} MiB`;
         const summary = j => `<p class="u-small">${esc(phases[j.phase] || "查核中")}${j.origin ? " · 重新驗證" : ""} · ${when(j.created_at)}
+          ${j.measurement && j.finished_at && j.same_deployment === false ? "<br>歷史量測，尚未確認適用目前部署。" : ""}
           ${j.message ? `<br>${esc(j.message)}` : ""}${j.entries ? `<br>${label(j)}` : ""}
           ${j.checkpoint && j.phase === "verified" ? `<br>雙節點一致 · 第 ${Number(j.checkpoint.height)} 塊 · 稽核 ${Number(j.checkpoint.audit_count)} 筆<br><code class="c-code">${esc(j.checkpoint.hash)}</code>` : ""}
           ${j.measurement && j.stream_upper ? `<br>邏輯容量 ${size(j.logical_bytes)}<br>串流上限 ${size(j.stream_upper)}<br>${j.stable ? "兩次列舉相符" : "來源仍在變動"}，尚未傳出檔案。` : ""}
@@ -115,10 +141,17 @@ const VolumeBackups = (() => {
           ${d.overdue ? '<p class="u-small">已有一個備份週期未取得新的驗證副本，請檢查最近作業。</p>' : ""}
           ${current && (current.id !== latest?.id || running) ? summary(current) : ""}
         </div>
-        <p class="u-small u-muted">${verifiedChain ? "已從還原副本比對雙節點區塊、24 個合約、30 筆部署收據、領獎及站台稽核。仍需另驗應用啟動及外部金鑰。" : "一般備份只比對具名卷檔案，未驗證資料庫交易、應用程式、外部金鑰或鏈上狀態。"}演練不覆寫原卷，也不會自動接管流量。</p>
+        ${review && !latest ? "" : `<p class="u-small u-muted">${verifiedChain ? "已從還原副本比對雙節點區塊、24 個合約、30 筆部署收據、領獎及站台稽核。仍需另驗應用啟動及外部金鑰。" : "一般備份只比對具名卷檔案，未驗證資料庫交易、應用程式、外部金鑰或鏈上狀態。"}演練不覆寫原卷，也不會自動接管流量。</p>`}
+        ${review ? `<div class="c-admin-zone">
+          <div class="c-admin-zone__title">${icon("shield")}<span>平台管理員 · 容量預檢</span></div>
+          <p id="backup-scope" class="u-small">${running ? "作業進行中，結果會自動更新。" : valid
+            ? `本次只統計正式環境的 ${Number(d.volume_count)} 個具名卷。不會上傳檔案或開啟異地備份。`
+            : esc(d.measure_message || "尚無可核對的部署，請更新狀態。")}</p>
+          <div class="l-row"><button class="c-btn c-btn--primary" id="backup-admin-measure" aria-describedby="backup-scope" ${!valid || running ? "disabled" : ""}>單次預檢</button></div>
+        </div>` : ""}
         ${d.can_measure ? '<p class="u-small">容量預檢只讀取檔案屬性，不會上傳檔案或建立復原點。</p>' : ""}
-        ${d.measure_message && d.message !== d.measure_message ? `<p class="u-small">${esc(d.measure_message)}</p>` : ""}
-        ${d.issue === "SCOPE_DENIED" && d.can_measure ? '<p class="u-small">目前僅授權容量預檢，不能建立備份。</p>' :
+        ${!review && d.measure_message && d.message !== d.measure_message ? `<p class="u-small">${esc(d.measure_message)}</p>` : ""}
+        ${review ? "" : d.issue === "SCOPE_DENIED" && d.can_measure ? '<p class="u-small">目前僅授權容量預檢，不能建立備份。</p>' :
           d.message ? `<p class="u-small">${esc(d.message)}</p>` : ""}
         ${limited && d.ready ? '<p class="u-small">限一次備份與一次重驗。失敗後請先核對作業紀錄。</p>' : ""}
         <div class="l-row">
@@ -142,18 +175,33 @@ const VolumeBackups = (() => {
         </details>` : ""}`;
         $("#backup-refresh", box).onclick = refresh;
         const mutate = async (btn, path, method, body) => {
-          if (writing || !box.isConnected) return;
+          if (writing || !btn.isConnected || !box.isConnected || seq !== generation) return;
           writing = true;
           clearTimeout(timer);
           try {
             await busy(btn, api(path, { method, body }));
             if (method === "PUT" && $("#backup-schedule", box)) delete $("#backup-schedule", box).dataset.dirty;
-            toast(method === "PUT" ? "已更新排程" : "已建立作業");
+            toast(method === "PUT" ? "已更新排程" : btn === adminMeasure ? "已送出容量預檢" : "已建立作業");
           } catch (err) {
-            message(box, err);
+            if (btn === adminMeasure) {
+              btn.disabled = true;
+              message(box, { message: err.message + " 請先更新狀態，查看作業是否已建立。" });
+              $("#backup-refresh", box)?.focus();
+            } else message(box, err);
             return;
           } finally { writing = false; }
           await refresh();
+        };
+        const adminMeasure = $("#backup-admin-measure", box);
+        let reviewing = false;
+        if (adminMeasure) adminMeasure.onclick = async () => {
+          if (!valid || running || reviewing || writing || seq !== generation) return;
+          reviewing = true;
+          try {
+            if (!await adminReview(d)) return;
+            await mutate(adminMeasure, `/api/admin/projects/${encodeURIComponent(id)}/backups/preflight`, "POST",
+              { request_id: crypto.randomUUID(), deployment_id: review.deployment_id, revision: d.revision, source_pin: d.source_pin });
+          } finally { reviewing = false; }
         };
         const measure = $("#backup-measure", box);
         if (measure) measure.onclick = () => mutate(measure, url + "/preflight", "POST",
