@@ -44,6 +44,15 @@ impl AgentHub {
         false
     }
 
+    // Info: (20270102 - Luphia) FR-OPS-51 同一節點舊連線的回收回執失效。
+    fn current(&self, id: &str, tx: &mpsc::UnboundedSender<ServerMsg>) -> bool {
+        self.0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(id)
+            .is_some_and(|c| c.tx.same_channel(tx))
+    }
+
     pub(crate) fn occupied_subnets(&self, id: &str) -> Vec<u16> {
         self.0
             .lock()
@@ -198,6 +207,12 @@ async fn session(s: AppState, mut sock: WebSocket) {
 
     let (tx, mut rx) = mpsc::unbounded_channel();
     s.agents.insert(&node.id, tx.clone());
+    let receipts = specs.capabilities.iter().any(|c| c == caloud_core::agent::CAP_SLOT_CLEANUP);
+    if receipts {
+        if let Err(e) = crate::service::slot::resume(&s, &node.id).await {
+            tracing::warn!(error=%e,"cannot resume slot acknowledgements");
+        }
+    }
     if let Err(e) = crate::service::writer::resume_rejections(&s, &node.id).await {
         tracing::warn!(error = %e, "cannot resume rejected writer handoff");
     }
@@ -222,7 +237,20 @@ async fn session(s: AppState, mut sock: WebSocket) {
             },
             incoming = sock.recv() => match incoming {
                 Some(Ok(Message::Text(t))) => match serde_json::from_str::<AgentMsg>(&t) {
-                    Ok(AgentMsg::NetworkUsage { occupied }) => { s.agents.update_subnets(&node.id, &tx, occupied); }
+                    Ok(AgentMsg::NetworkUsage { occupied }) => {
+                        if !s.agents.update_subnets(&node.id, &tx, occupied) { break; }
+                        if receipts {
+                            if let Err(e)=crate::service::slot::resume(&s,&node.id).await {
+                                tracing::warn!(error=%e,"cannot reconcile slot acknowledgements");
+                            }
+                        }
+                    }
+                    Ok(AgentMsg::SlotCleaned {env_id,switch_id,published}) if receipts => {
+                        if !s.agents.current(&node.id,&tx) { break; }
+                        if let Err(e)=crate::service::slot::cleaned(&s.db,&node.id,&env_id,&switch_id,published).await {
+                            tracing::warn!(error=%e,"cannot record slot cleanup");
+                        }
+                    }
                     Ok(AgentMsg::SubnetConflict { env_id, attempted, occupied }) => {
                         let Some(&previous) = attempted.last() else { continue };
                         if !s.agents.update_subnets(&node.id, &tx, occupied) { break; }
@@ -455,6 +483,8 @@ mod subnet_tests {
         assert_eq!(hub.occupied_subnets("a"), [0, 2]);
         assert!(hub.occupied_subnets("b").is_empty());
         hub.insert("a", new.clone());
+        assert!(!hub.current("a", &old));
+        assert!(hub.current("a", &new));
         hub.update_subnets("a", &old, vec![1]);
         assert!(hub.occupied_subnets("a").is_empty());
         hub.update_subnets("a", &new, vec![1]);

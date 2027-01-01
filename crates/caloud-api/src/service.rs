@@ -33,6 +33,7 @@ pub mod monitor;
 pub mod primary;
 pub mod projects;
 pub mod recovery;
+pub(crate) mod slot;
 pub mod staging;
 pub mod strategy;
 pub mod upgrade;

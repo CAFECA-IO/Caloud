@@ -61,6 +61,8 @@ pub struct NodeSpecs {
 pub const CAP_TPM: &str = "tpm-seal-v1";
 // Info: (20261231 - Luphia) FR-ENV-25
 pub const CAP_HTTP_SWITCH: &str = "http-switch-v1";
+/// Info: (20270102 - Luphia) FR-OPS-51 回報平行槽位的實際清理結果。
+pub const CAP_SLOT_CLEANUP: &str = "slot-cleanup-v1";
 /// Info: (20261231 - Luphia) FR-ENV-26 背景單例交接。
 pub const CAP_SLOT_FOLLOW: &str = "slot-follow-v1";
 /// Info: (20270101 - Luphia) FR-ENV-26 入口排空與具名卷單一寫入者。
@@ -515,6 +517,12 @@ pub fn valid_env_id(id: &str) -> bool {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum AgentMsg {
+    /// Info: (20270102 - Luphia) FR-OPS-51 成功移除舊槽或已確認候選沒有占用。
+    SlotCleaned {
+        env_id: String,
+        switch_id: String,
+        published: bool,
+    },
     // Info: (20270101 - Luphia) FR-ENV-26
     WriterDrain {
         env_id: String,
@@ -748,6 +756,14 @@ pub struct Orphan {
 /// Info: (20261219 - Luphia) 殘留環境的 volume 保留時間（秒）
 pub const ORPHAN_TTL_SECS: i64 = 7 * 86_400;
 
+/// Info: (20270102 - Luphia) FR-OPS-51 僅附上已發布入口的身分，供舊工作升級後唯讀比對。
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct SlotAudit {
+    pub subnet_index: u16,
+    pub service: String,
+    pub ip: std::net::Ipv4Addr,
+}
+
 /// Info: (20261219 - Luphia) 控制面 → agent
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -784,6 +800,13 @@ pub enum ServerMsg {
     },
     Error {
         message: String,
+    },
+    /// Info: (20270102 - Luphia) FR-OPS-51 僅查詢同一部署的清理回執，禁止重做清理。
+    SlotStatus {
+        env_id: String,
+        switch_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        audit: Option<SlotAudit>,
     },
     // Info: (20261231 - Luphia) FR-ENV-25
     WriterDrained {

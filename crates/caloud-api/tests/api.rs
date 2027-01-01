@@ -358,7 +358,7 @@ impl Env {
                  *'mkdir -p /e'*) exit 0;; \
                  *'tar --create'*) cat \"$HV/$vol\"; exit 0;; \
                  *'cd /data'*) [ -s \"$HV/$vol\" ] && echo \"f 644 0:0 $(($(wc -c < \"$HV/$vol\"))) 0 ./data\"; sha256sum < \"$HV/$vol\"; exit 0;; esac\n\
-                 case \"$*\" in 'ps -a -q --no-trunc --filter'*) echo cid-web; echo cid-worker;; \
+                 case \"$*\" in 'ps -a --filter'*) while [ -f '{log}.hold' ]; do sleep 0.02; done;; 'ps -a -q --no-trunc --filter'*) echo cid-web; echo cid-worker;; \
                  'image inspect --format'*) [ -f '{log}.artifacts' ] && echo sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa;; 'stats --no-stream'*) printf 'cid-web\\t32.50%%\\t24.20%%\\n';; 'inspect --format'*) printf 'cid-web\\tweb\\t/caloud-env-x-web-1\\trunning\\t0\\t0\\tfalse\\t2026-12-18T06:00:00Z\\t\\ncid-worker\\tworker\\t/caloud-env-x-worker-1\\trestarting\\t3\\t137\\ttrue\\t2026-12-18T06:02:06Z\\t\\n';; \
                  'logs --timestamps'*) case \"$*\" in *cid-web) echo '2026-12-18T06:02:01.004Z GET / 200'; echo '2026-12-18T06:02:03Z warn: slow' >&2;; *) echo '2026-12-18T06:02:02Z Task received';; esac;; \
                  *' run --rm -T '*) echo \"RUNENV S=${{SESSION_SECRET:-}}\" >> '{log}'; [ -f '{rfail}' ] && {{ echo 'migration failed' >&2; exit 1; }};; *' ps '*) echo '{{\"Service\":\"web\",\"Name\":\"caloud-x-web-1\",\"Image\":\"caloud-env/x/web:98b705d01234\",\"State\":\"running\",\"Health\":\"\"}}';; \
@@ -3225,6 +3225,7 @@ async fn project_deploys_to_production_through_runner() {
             );
             runner.git_bin = env_ref.dir.join("fake-git.sh").display().to_string();
             runner.smoke_target = Some(smoke_server().await);
+            runner.switch_grace = Duration::ZERO;
             let opts = Options {
                 server: env_ref.base.clone(),
                 join_token: Some(jt["token"].as_str().unwrap().to_string()),
@@ -3417,6 +3418,10 @@ async fn project_deploys_to_production_through_runner() {
     std::fs::remove_file(env.dir.join("docker.fail")).unwrap();
     let (_, before) = env.call("GET", &format!("/api/projects/{id}"), &member, None).await;
     assert_eq!(before["deployment"]["strategy"]["mode"], "blue_green", "{}", before["deployment"]);
+    // Info: (20270102 - Luphia) FR-OPS-51 第一次失敗須先收回候選槽。第二次刻意延遲掃描以觀察切換後的預留。
+    wait_slot(&env, &sub, false).await;
+    let hold = env.dir.join("docker.log.hold");
+    std::fs::write(&hold, "").unwrap();
     // Info: (20261231 - Luphia) FR-ENV-25 Continuously sample the live route through a real slot handoff.
     let host = format!("{sub}.caloud.tw");
     let samples = async {
@@ -3442,6 +3447,12 @@ async fn project_deploys_to_production_through_runner() {
     // Info: (20261219 - Luphia) ADR 0031：藍綠——路由切到 slot B；第一次部署為先停後啟
     let up = env.routes.lookup_route(&format!("{sub}.caloud.tw")).expect("route");
     assert_eq!(up.target, "http://10.240.0.132:4000");
+    wait_slot(&env, &sub, true).await;
+    let (status, body) = deploy().await;
+    assert_eq!(status, StatusCode::CONFLICT, "{body}");
+    assert!(body["error"].as_str().unwrap().contains("平行槽"), "{body}");
+    std::fs::remove_file(hold).unwrap();
+    wait_slot(&env, &sub, false).await;
     let (_, hist) = env.call("GET", &format!("/api/projects/{id}/deployments"), &member, None).await;
     let h = hist.as_array().unwrap();
     assert_eq!(
@@ -4433,6 +4444,7 @@ async fn settings_carry_over_rollback_vars_and_volume() {
     );
     runner.git_bin = env.dir.join("fake-git.sh").display().to_string();
     runner.smoke_target = Some(smoke_server().await);
+    runner.switch_grace = Duration::from_millis(75);
     let opts = Options {
         server: env.base.clone(),
         join_token: Some(jt["token"].as_str().unwrap().to_string()),
@@ -4496,6 +4508,9 @@ async fn settings_carry_over_rollback_vars_and_volume() {
     assert_eq!(d["verification"]["status"], "passed", "{d}");
     assert!(d["verification"]["deploy_note"].is_null(), "{d}");
     wait_deploy(&env, &member, &id, |d| d["running_commit"] == c2 && d["stage"] == "done").await;
+    // Info: (20270102 - Luphia) FR-OPS-51 等原槽回收後再驗版本限制，避免測到的是換版尚未結束。
+    let sub = dep["subdomain"].as_str().unwrap();
+    wait_slot(&env, sub, false).await;
 
     // Info: (20261219 - Luphia) 3. 回到 c1；不能部署沒驗證也沒上線過的版本
     let (st, e) = env.call("POST", &deploy, &member, Some(json!({ "commit": c3 }))).await;
@@ -4510,6 +4525,7 @@ async fn settings_carry_over_rollback_vars_and_volume() {
     let (st, e) = env.call("POST", &deploy, &member, Some(json!({ "commit": c1 }))).await;
     assert_eq!(st, StatusCode::ACCEPTED, "{e}");
     wait_deploy(&env, &member, &id, |d| d["running_commit"] == c1 && d["stage"] == "done").await;
+    wait_slot(&env, sub, false).await;
     head(c2);
     let (_, h) = env.call("GET", &format!("/api/projects/{id}/deployments"), &member, None).await;
     let rows = h.as_array().unwrap();
@@ -10241,6 +10257,7 @@ async fn start_fake_runner(env: &Env, admin: &str, smoke: String, name: &'static
     let mut runner = EnvRunner::new(docker, env.dir.join(name), vec!["1.1.1.1".into()]);
     runner.git_bin = env.dir.join("fake-git.sh").display().to_string();
     runner.smoke_target = Some(smoke);
+    runner.switch_grace = Duration::ZERO;
     let opts = Options {
         server: env.base.clone(),
         join_token: Some(jt["token"].as_str().unwrap().to_string()),
@@ -10266,7 +10283,7 @@ async fn start_fake_runner(env: &Env, admin: &str, smoke: String, name: &'static
 /// Info: (20261219 - Luphia) 等這個環境以 `forced` 觸發、成功的部署達到 `want` 筆（不含遷移自己的那一次）
 async fn forced_deploys(env: &Env, sub: &str, want: i64) {
     for _ in 0..600 {
-        let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM deployments WHERE env = ? AND trigger = 'forced' AND status = 'success'")
+        let n: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM deployments WHERE env = ? AND trigger = 'forced' AND status = 'success' AND NOT EXISTS (SELECT 1 FROM environments WHERE subdomain=deployments.env AND slot_cleanup IS NOT NULL)")
             .bind(sub)
             .fetch_one(&env.db)
             .await
@@ -10460,6 +10477,16 @@ async fn deploy_migrates_when_node_cannot_fit() {
 // Info: (20261219 - Luphia) 需求沒有增加時不檢查，節點事後變成超額配置也照舊可以重新部署
 #[tokio::test]
 async fn deploy_migrates_when_memory_grows() {
+    migration_on_growth(false).await;
+}
+
+// Info: (20270102 - Luphia) FR-ENV-24、FR-OPS-51 原機的名目餘額足夠，但須保留同機 TPM 驗證所需的 1 GiB。
+#[tokio::test]
+async fn growing_neighbor_migrates_instead_of_consuming_verifier_reserve() {
+    migration_on_growth(true).await;
+}
+
+async fn migration_on_growth(reserved: bool) {
     let env = Env::new().await;
     let (admin, member) = admin_and_member(&env).await;
     env.call(
@@ -10516,7 +10543,7 @@ async fn deploy_migrates_when_memory_grows() {
 
     // Info: (20261219 - Luphia) 節點 A：4 核 4 GB（可配置 3.6 GB）；第一次部署用預設的 1 GB
     let (node_a, dir_a) = start_fake_runner(&env, &admin, smoke.clone(), "runner-a", false).await;
-    set_specs("runner-a", 4, 4 * gib).await;
+    set_specs("runner-a", 4, if reserved { 8 * gib } else { 4 * gib }).await;
     let deploy = format!("/api/projects/{id}/deploy");
     let (st, d) = env.call("POST", &deploy, &admin, Some(json!({ "force": true }))).await;
     assert_eq!(st, StatusCode::ACCEPTED, "{d}");
@@ -10527,6 +10554,22 @@ async fn deploy_migrates_when_memory_grows() {
     let tag = format!("caloud-env/{sub}/web:98b705d01234");
     std::fs::write(dir_a.join("images").join(tag.replace('/', "__")), format!("{tag}\nlayers")).unwrap();
 
+    if reserved {
+        sqlx::query(
+            "INSERT INTO environments(subdomain,hostname,kind,node,subnet_index,compose,public_service,public_port,
+            cpu_millis,memory_bytes,status,created_by,created_at,updated_at,pinned_tpm)
+            VALUES('tpmhold1','tpmhold1.caloud.tw','production',?,123,'{}','app',8080,750,1073741824,'running','admin',1,1,1)",
+        )
+        .bind(&node_a)
+        .execute(&env.db)
+        .await
+        .unwrap();
+        sqlx::query("UPDATE nodes SET assigned_cpu=assigned_cpu+750,assigned_mem=assigned_mem+1073741824 WHERE id=?")
+            .bind(&node_a)
+            .execute(&env.db)
+            .await
+            .unwrap();
+    }
     // Info: (20261219 - Luphia) 節點 B：16 核 64 GB。Admin 放寬專案上限，服務宣告 6 GB：A 放不下 → 遷移到 B 再部署
     start_fake_runner(&env, &admin, smoke, "runner-b", false).await;
     set_specs("runner-b", 16, 64 * gib).await;
@@ -10551,6 +10594,9 @@ async fn deploy_migrates_when_memory_grows() {
     let o = std::fs::read_to_string(env.dir.join(format!("runner-b/envs/{sub}/caloud.override.yml"))).unwrap();
     let ov: serde_yaml::Value = serde_yaml::from_str(&o).unwrap();
     assert_eq!(ov["services"]["web"]["mem_limit"], "6144m", "{o}");
+    if reserved {
+        assert_eq!(env_node_name(&env, "tpmhold1").await, "runner-a");
+    }
     let details = migrations().await;
     assert_eq!(details.len(), 1, "{details:?}");
     assert!(
@@ -11079,4 +11125,24 @@ async fn fr_env_06_backup_permissions() {
         .unwrap();
     assert_eq!(leaked, 0);
     assert_eq!(env.call("GET", "/assets/ds/backups.js", "", None).await.0, StatusCode::OK);
+}
+
+// Info: (20270102 - Luphia) FR-OPS-51 成功切換原槽仍在收尾，失敗回復則保留舊規格。
+async fn wait_slot(env: &Env, sub: &str, published: bool) {
+    tokio::time::timeout(Duration::from_secs(8), async {
+        loop {
+            let (id,decision,overlap): (Option<String>,Option<bool>,bool) = sqlx::query_as(
+                "SELECT slot_cleanup,slot_published,json_extract(slot_budget,'$.parallelCpu') IS NOT NULL FROM environments WHERE subdomain=?")
+                .bind(sub).fetch_one(&env.db).await.unwrap();
+            if published && decision == Some(true) {
+                assert!(id.is_some() && overlap);
+                return;
+            }
+            if !published && id.is_none() {
+                assert!(!overlap && decision.is_none());
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+    }).await.expect("slot handoff");
 }

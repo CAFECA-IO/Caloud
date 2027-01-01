@@ -53,6 +53,14 @@ def compose(args):
         assert container(sub, "borg-node")
         print(*stable, fetch(sub, "cron", "app"))
         return
+    # Info: (20270102 - Luphia) FR-OPS-51 只允許盤點本批兩槽的服務標籤。
+    if args[:3] == ["ps", "-a", "--filter"]:
+        assert args[3] in ("label=com.docker.compose.project="+project, "label=com.docker.compose.project="+project+"-b")
+        assert args[4:] == ["--format", 'service={{.Label "com.docker.compose.service"}}']
+        listing = docker(*args)
+        if listing:
+            print(listing)
+        return
     # Info: (20270101 - Luphia) FR-ENV-26 實際引擎查核限本輪合成卷、容器與映像。
     if os.environ.get("CALOUD_SLOT_WRITER") == "1" and args[0]!="compose":
         import re

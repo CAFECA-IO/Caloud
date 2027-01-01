@@ -13,6 +13,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::process::Command;
 use tokio::sync::mpsc::UnboundedSender;
+mod slot;
 mod writer;
 
 /// Info: (20261219 - Luphia) 發布前任務的逾時（ADR 0021）
@@ -519,7 +520,13 @@ impl EnvRunner {
         }
         let res = if blue_green {
             let mut log = Log::new(tx, &env.id, "start").masking(&secrets);
-            self.blue_green(env, &compose, &inject, &built_names, &mut log).await
+            let mut touched = false;
+            let result = self.blue_green(env, &compose, &inject, &built_names, &mut log, &mut touched).await;
+            // Info: (20270102 - Luphia) FR-OPS-51 前置條件不符且沒有異動，或已核實回復。失敗狀態送達後才補報。
+            if result.is_err() && !touched && tx.is_some() {
+                self.record_slot(&env.id, &env.switch_id, false, None).await;
+            }
+            result
         } else {
             self.deploy_with_subnet(env, &compose, &inject, tx).await
         };
@@ -888,6 +895,7 @@ impl EnvRunner {
         inject: &[(String, Vec<String>)],
         built: &[String],
         log: &mut Log<'_>,
+        touched: &mut bool,
     ) -> anyhow::Result<Vec<EnvService>> {
         let to_b = !self.slot_b_active(&env.id);
         log.line(&format!(
@@ -915,6 +923,7 @@ impl EnvRunner {
         let main = backup.0.as_deref().ok_or_else(|| anyhow::anyhow!("缺少原槽版本"))?;
         let old = validate_with(std::str::from_utf8(main)?, Policy::platform(0)).map_err(anyhow::Error::msg)?;
         handoff::check_fixed(&old, &validated, &moving).map_err(anyhow::Error::msg)?;
+        let fixed: Vec<_> = old.services.iter().filter(|s| !moving.contains(s)).cloned().collect();
         // Info: (20261231 - Luphia) FR-ENV-25 只接受已發布入口本身的 IP。漏收回覆時，不能覆蓋仍在接收流量的槽位。
         if !env.switch_id.is_empty() {
             let net = EnvNet::new(env.subnet_index).ok_or_else(|| anyhow::anyhow!("網段索引超出範圍"))?;
@@ -929,7 +938,10 @@ impl EnvRunner {
             } else {
                 net.service_ip(index)
             };
-            anyhow::ensure!(active == Some(ip), "已發布的 IP 與本機執行槽位不一致，保留兩槽，請確認路由");
+            if active != Some(ip) {
+                *touched = true;
+                anyhow::bail!("已發布的 IP 與本機執行槽位不一致，保留兩槽，請確認路由");
+            }
         }
         if !to_b {
             let active: serde_yaml::Value = serde_yaml::from_slice(&tokio::fs::read(self.files_b(&env.id).0).await?)?;
@@ -958,6 +970,7 @@ impl EnvRunner {
             );
         }
         let mut stopped = false;
+        *touched = true;
         let started = async {
             let services = if to_b {
                 self.prepare_slot(env, compose_yaml, inject, Some(&moving)).await?
@@ -1060,6 +1073,7 @@ impl EnvRunner {
                     clean.extend(moving.iter().map(String::as_str));
                 }
                 let cleanup = self.slot_command(&env.id, to_b, &clean, &vars).await;
+                let removed = cleanup.is_ok();
                 if !to_b {
                     if let (Some(c), Some(o)) = backup {
                         tokio::fs::write(&main_c, c).await?;
@@ -1079,6 +1093,14 @@ impl EnvRunner {
                     self.slot_command(&env.id, !to_b, &restore, &vars)
                         .await
                         .map_err(|err| anyhow::anyhow!("{e}；原單例恢復失敗：{err}"))?;
+                }
+                if removed
+                    && writer.is_none()
+                    && !env.switch_id.is_empty()
+                    && log.tx.is_some()
+                    && self.slot_absent(&env.id, to_b, &fixed).await
+                {
+                    *touched = false;
                 }
                 return Err(e);
             }
@@ -1105,6 +1127,7 @@ impl EnvRunner {
         let id = env.id.clone();
         let old = moving;
         let lock = self.lock(&env.id);
+        let receipt = log.tx.cloned().filter(|_| !switch_id.is_empty() && writer.is_none());
         tokio::spawn(async move {
             let published = if let Some(rx) = ack {
                 match tokio::time::timeout(Duration::from_secs(900), rx).await {
@@ -1166,15 +1189,27 @@ impl EnvRunner {
                 }
                 if let Err(error) = runner.set_slot(&id, !to_b) {
                     tracing::error!(%error,"slot restore failed");
+                    return;
                 }
-                return;
-            }
-            if to_b {
-                let mut args = vec!["rm", "-sf"];
-                args.extend(old.iter().map(String::as_str));
-                let _ = runner.compose(&id, &args, DEPLOY_TIMEOUT).await;
             } else {
-                let _ = runner.compose_b(&id, &["down", "--remove-orphans"], DEPLOY_TIMEOUT, &[]).await;
+                let mut args = if to_b {
+                    vec!["rm", "-sf"]
+                } else {
+                    vec!["down", "--remove-orphans"]
+                };
+                if to_b {
+                    args.extend(old.iter().map(String::as_str));
+                }
+                if runner.slot_command(&id, !to_b, &args, &vars).await.is_err() {
+                    tracing::error!(env=%id,"previous slot cleanup failed");
+                    return;
+                }
+            }
+            // Info: (20270102 - Luphia) FR-OPS-51 晚到的發布、清理錯誤及遺留容器均不得回報成功。
+            if let Some(tx) = receipt {
+                if runner.slot_absent(&id, if published { !to_b } else { to_b }, &fixed).await {
+                    runner.record_slot(&id, &switch_id, published, Some(&tx)).await;
+                }
             }
         });
         Ok(services)
