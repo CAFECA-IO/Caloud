@@ -1,0 +1,28 @@
+[Unit]
+Description=Caloud cross-region signing witness
+After=network-online.target
+Conflicts=caloud-signing-witness.service
+Wants=network-online.target
+
+[Service]
+User=caloud-witness
+Group=caloud-witness
+UMask=0077
+EnvironmentFile=/etc/caloud-witness/listen.env
+ExecStart=/opt/caloud-witness/bin/python3 -B /usr/local/lib/caloud/witness_ha.py --config /etc/caloud-witness serve ${ADDRESS} ${PORT}
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+LimitCORE=0
+MemorySwapMax=0
+RestrictAddressFamilies=AF_UNIX AF_INET
+
+[Install]
+WantedBy=multi-user.target

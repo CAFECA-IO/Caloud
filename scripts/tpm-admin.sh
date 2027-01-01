@@ -14,7 +14,7 @@ case "${1:-}" in
     install -m 644 ../deploy/caloud-tpm@.service /etc/systemd/system/
     systemctl daemon-reload
     ;;
-  grant|witness|revoke|retire)
+  grant|witness|rotate-witness|confirm-checkpoint|revoke|retire)
     id=${2:?environment}
     [[ $id =~ ^[a-z0-9]{6,32}$ ]]
     root=/etc/caloud/tpm/$id
@@ -45,17 +45,52 @@ case "${1:-}" in
       [[ $src = /* && -d $src ]]
       [[ ! -e $root.key && ! -e $root.grant && ! -e $root.revoked && ! -e $root.witness ]]
       [[ ! -e /var/lib/caloud-safety/$id ]]
-      for entry in address server.pem client.pem client.key; do
+      files=(address server.pem client.pem client.key)
+      if [[ -e $src/standby-address || -e $src/standby.pem ]]; then
+        files+=(standby-address standby.pem)
+      fi
+      for entry in "${files[@]}"; do
         [[ -f $src/$entry && ! -L $src/$entry && -s $src/$entry ]]
       done
       mkdir -m 700 "$root.witness"
-      for entry in address server.pem client.pem client.key; do
+      for entry in "${files[@]}"; do
         install -m 600 "$src/$entry" "$root.witness/$entry"
       done
+      if [[ -e $src/standby-address ]]; then
+        install -m 600 "$root.witness/client.pem" "$root.witness/binding.pem"
+      fi
       override=/etc/systemd/system/$unit.d
       install -d -m 755 "$override"
       printf '[Service]\nRestrictAddressFamilies=AF_INET\n' > "$override/witness.conf"
       systemctl daemon-reload
+      exit 0
+    fi
+    # Info: (20270101 - Luphia) FR-OPS-50 Keep the sealing identity across mTLS renewals.
+    if [[ $1 == rotate-witness || $1 == confirm-checkpoint ]]; then
+      [[ -f $root.revoked && ! -e $root.grant ]]
+      [[ -f $root.witness/binding.pem && -f $root.witness/standby.pem ]]
+      ! systemctl is-active --quiet "$unit" || exit 1
+      running=$(docker ps -q --filter "label=com.docker.compose.project=caloud-env-$id")
+      [[ -z $running ]]
+      if [[ $1 == confirm-checkpoint ]]; then
+        [[ ${3:-} =~ ^[0-9a-f]{64}$ ]]
+        /usr/local/lib/caloud/tpm-broker.py --confirm-checkpoint "$id" "$3"
+        exit 0
+      fi
+      [[ ! -e /var/lib/caloud-safety/$id/pending ]]
+      src=${3:?new client directory}
+      [[ $src = /* && -d $src ]]
+      for entry in client.pem client.key; do
+        [[ -s $src/$entry && -f $src/$entry && ! -L $src/$entry ]]
+        install -m 600 "$src/$entry" "$root.witness/$entry.next"
+      done
+      python3 -I -B -c 'import ssl,sys
+ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT).load_cert_chain(*sys.argv[1:])' \
+        "$root.witness/client.pem.next" "$root.witness/client.key.next"
+      for entry in client.pem client.key; do
+        mv "$root.witness/$entry.next" "$root.witness/$entry"
+      done
+      sync -f "$root.witness"
       exit 0
     fi
     if [[ $1 == revoke ]]; then
@@ -85,5 +120,5 @@ case "${1:-}" in
     systemctl enable "$unit"
     systemctl restart "$unit"
     ;;
-  *) echo 'Use install, witness ENV ABSOLUTE_CONFIG_DIR, grant ENV COMMIT COMPOSE_SHA256, revoke ENV or retire ENV COMMIT COMPOSE_SHA256' >&2; exit 2 ;;
+  *) echo 'Use install, witness ENV ABSOLUTE_CONFIG_DIR, rotate-witness ENV ABSOLUTE_CONFIG_DIR, confirm-checkpoint ENV ID, grant ENV COMMIT COMPOSE_SHA256, revoke ENV or retire ENV COMMIT COMPOSE_SHA256' >&2; exit 2 ;;
 esac

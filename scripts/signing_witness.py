@@ -50,6 +50,19 @@ PRAGMA user_version=1;
 """
 
 
+# Info: (20270101 - Luphia) FR-OPS-50 Classify failures without exposing request data.
+class StoreError(OSError):
+    pass
+
+
+def denial(error):
+    if isinstance(error, StoreError):
+        return "store"
+    if isinstance(error, (sqlite3.Error, OSError)):
+        return "local"
+    return "policy"
+
+
 def require(ok):
     if not ok:
         raise ValueError("witness policy denied")
@@ -90,6 +103,10 @@ class Registry:
             db.commit()
         finally:
             db.close()
+
+    def check(self):
+        with self.write() as db:
+            require(db.execute("PRAGMA quick_check").fetchone()[0] == "ok")
 
     @staticmethod
     def find(db, env):
@@ -235,9 +252,24 @@ class Handler(BaseHTTPRequestHandler):
         # Info: (20261231 - Luphia) FR-OPS-49 Never log untrusted requests.
         pass
 
-    def do_POST(self):
+    # Info: (20270101 - Luphia) FR-OPS-50 Readiness grants no signing permission.
+    def do_HEAD(self):
         try:
             require(self.path == ENDPOINT and "Transfer-Encoding" not in self.headers)
+            require("Content-Length" not in self.headers and hasattr(self.server.registry, "ready"))
+            self.server.registry.ready(sha256(self.connection.getpeercert(binary_form=True)).digest())
+        except (ValueError, OSError, OverflowError, sqlite3.Error):
+            self.send_response(503)
+            self.close_connection = True
+        else:
+            self.send_response(204)
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+
+    def do_POST(self):
+        try:
+            recovery = self.path == ENDPOINT + "/receipt" and hasattr(self.server.registry, "receipt")
+            require((self.path == ENDPOINT or recovery) and "Transfer-Encoding" not in self.headers)
             lengths = self.headers.get_all("Content-Length")
             require(lengths and len(lengths) == 1 and lengths[0].isdigit())
             size = int(lengths[0])
@@ -245,9 +277,10 @@ class Handler(BaseHTTPRequestHandler):
             body = self.rfile.read(size)
             require(len(body) == size)
             cert = sha256(self.connection.getpeercert(binary_form=True)).digest()
-            reply = self.server.registry.exchange(cert, body)
-        except (ValueError, OSError, OverflowError, sqlite3.Error):
-            print("witness request denied", file=sys.stderr, flush=True)
+            registry = self.server.registry
+            reply = registry.receipt(cert, body) if recovery else registry.exchange(cert, body)
+        except (ValueError, OSError, OverflowError, sqlite3.Error) as error:
+            print("witness request denied", denial(error), file=sys.stderr, flush=True)
             self.send_error(403)
             return
         self.send_response(200)
@@ -267,8 +300,7 @@ class Server(ThreadingHTTPServer):
         self.context.verify_mode = ssl.CERT_REQUIRED
         self.context.load_cert_chain(config / "server.pem", config / "server.key")
         self.context.load_verify_locations(cafile=str(config / "clients.pem"))
-        with registry.write() as db:
-            require(db.execute("PRAGMA quick_check").fetchone()[0] == "ok")
+        registry.check()
         super().__init__(address, Handler)
 
     def process_request(self, request, client_address):
@@ -280,6 +312,9 @@ class Server(ThreadingHTTPServer):
         except Exception:
             self.slots.release()
             raise
+
+    def handle_error(self, request, client_address):
+        print("witness request denied local", file=sys.stderr, flush=True)
 
     def process_request_thread(self, request, client_address):
         try:

@@ -94,12 +94,20 @@ def claim(directory, identity):
 
 # Info: (20261231 - Luphia) FR-OPS-49 A torn or unconfirmed receipt must never enable a signature.
 def store_head(directory, data):
-    tmp = directory / "head.new"
+    store_record(directory, "head", data)
+
+
+def store_record(directory, name, data):
+    tmp = directory / (name + ".new")
     with tmp.open("wb") as f:
         f.write(data)
         f.flush()
         os.fsync(f.fileno())
-    tmp.replace(directory / "head")
+    tmp.replace(directory / name)
+    sync_directory(directory)
+
+
+def sync_directory(directory):
     fd = os.open(directory, os.O_DIRECTORY)
     try:
         os.fsync(fd)
@@ -111,9 +119,15 @@ def witnessed(directory, witness, op, data):
     with (directory / "guard").open("a") as guard:
         fcntl.flock(guard, fcntl.LOCK_EX)
         head = (directory / "head").read_bytes()
-        next_head = witness.exchange(head, op, data)
+        pending = directory / "pending"
+        if pending.exists():
+            raise ValueError("pending witness receipt requires review")
+        next_head = witness.exchange(head, op, data, lambda data: store_record(directory, "pending", data))
         if head != next_head:
             store_head(directory, next_head)
+            if pending.exists():
+                pending.unlink()
+                sync_directory(directory)
     return data[-32:]
 
 
@@ -143,7 +157,7 @@ def request(line, env, key, state, witness):
             raise ValueError()
         witnessed(state, witness, b"Q", b"")
         name = "caloud-witness-" + env
-        key = hmac.digest(key, b"caloud/witness/v1\0" + witness.client, "sha256")
+        key = hmac.digest(key, b"caloud/witness/v1\0" + witness.binding, "sha256")
     else:
         name = "caloud-" + env
         if re.fullmatch(rb"H [0-9a-f]{128}\n", line):
@@ -151,6 +165,24 @@ def request(line, env, key, state, witness):
     if re.fullmatch(rb"L [0-9a-f]{64}\n", line):
         return bytes.fromhex(line[2:].decode())
     return exchange(line, name, key)
+
+
+# Info: (20270101 - Luphia) FR-OPS-50 One approved checkpoint only. No intent replay.
+def recover_checkpoint(directory, witness, identifier):
+    with (directory / "guard").open("a") as guard:
+        fcntl.flock(guard, fcntl.LOCK_EX)
+        pending = (directory / "pending").read_bytes()
+        head = (directory / "head").read_bytes()
+        prior, after = pending[33:73], pending[73:]
+        if (len(pending) != 113 or pending[:1] != b"W" or pending[1:33].hex() != identifier
+                or head not in (prior, after)
+                or int.from_bytes(prior[:8], "big") + 1 != int.from_bytes(after[:8], "big")):
+            raise ValueError("no matching pending checkpoint")
+        witness.confirm_checkpoint(pending)
+        if head == prior:
+            store_head(directory, after)
+        (directory / "pending").unlink()
+        sync_directory(directory)
 
 
 def serve(env):
@@ -209,7 +241,16 @@ def serve(env):
 if __name__ == "__main__":
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
     os.umask(0o077)
-    if sys.argv[1:] == ["--check"]:
+    if len(sys.argv) == 4 and sys.argv[1] == "--confirm-checkpoint":
+        from witness_protocol import Witness, environment
+        name = environment(sys.argv[2])
+        base = Path("/etc/caloud/tpm")
+        if (not (base / (name + ".revoked")).is_file() or (base / (name + ".grant")).exists()
+                or (base / (name + ".retired")).exists()):
+            raise ValueError("inactive recoverable environment required")
+        recover_checkpoint(Path("/var/lib/caloud-safety") / name,
+                           Witness(name, base / (name + ".witness")), sys.argv[3])
+    elif sys.argv[1:] == ["--check"]:
         check()
     elif len(sys.argv) == 2:
         serve(sys.argv[1])
