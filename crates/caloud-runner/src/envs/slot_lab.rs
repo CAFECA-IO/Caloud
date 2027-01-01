@@ -198,7 +198,7 @@ async fn slot_compose_lab() {
             };
             tokio::join!(work, drain).0
         } else {
-            r.deploy_unchecked(&spec).await
+            r.deploy_with(&spec, Some(&tx)).await
         };
         if local_failure {
             assert!(
@@ -227,10 +227,42 @@ async fn slot_compose_lab() {
         } else if writer {
             std::fs::write(dir.join("candidate"), format!("{} {expected}", spec.published_ip)).unwrap();
         }
+        // Info: (20270102 - Luphia) FR-OPS-51 入口尚未表決以前，不得提早釋放並行用量。
+        if !writer {
+            assert!(!std::iter::from_fn(|| rx.try_recv().ok()).any(|event| matches!(event, AgentMsg::SlotCleaned { .. })));
+        }
         r.switch_result(version, ack);
         tokio::time::sleep(Duration::from_millis(250)).await;
         let lock = r.lock(&sub);
         let _guard = lock.lock().await;
+        if !writer {
+            let matches_decision = |event| matches!(event,AgentMsg::SlotCleaned{env_id,switch_id,published} if env_id==sub && switch_id==version && published==ack);
+            assert!(std::iter::from_fn(|| rx.try_recv().ok()).any(matches_decision));
+            let (tx, mut replay) = tokio::sync::mpsc::unbounded_channel();
+            r.slot_status(&sub, "obsolete", &tx, None).await;
+            assert!(replay.try_recv().is_err());
+            r.slot_status(&sub, version, &tx, None).await;
+            assert!(matches_decision(replay.try_recv().unwrap()));
+            println!("cleanup={version} confirmed=true replay=true");
+            if ack {
+                // Info: (20270102 - Luphia) FR-OPS-51 模擬舊版沒有保存回執，只有正確的已發布位址與原槽盤點可復原。
+                drop(_guard);
+                std::fs::remove_file(r.dir.join(&sub).join("slot-cleaned")).unwrap();
+                let mut audit = caloud_core::agent::SlotAudit {
+                    subnet_index: i,
+                    service: spec.public_service.clone(),
+                    ip: spec.published_ip.parse().unwrap(),
+                };
+                r.slot_status(&sub, version, &tx, Some(&audit)).await;
+                assert!(replay.try_recv().is_err());
+                audit.ip = dest;
+                r.slot_status(&sub, "old", &tx, Some(&audit)).await;
+                assert!(replay.try_recv().is_err());
+                r.slot_status(&sub, version, &tx, Some(&audit)).await;
+                assert!(matches_decision(replay.try_recv().unwrap()));
+                println!("audit={version} legacy=true wrong_target_rejected=true");
+            }
+        }
         if writer && !ack {
             let notice = tokio::time::timeout(Duration::from_secs(5), async {
                 while let Some(event) = rx.recv().await {

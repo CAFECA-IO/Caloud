@@ -148,21 +148,57 @@ pub(crate) async fn refresh_assigned(s: &AppState, node: &str) -> ApiResult<()> 
     Ok(())
 }
 
+// Info: (20270102 - Luphia) FR-OPS-51、FR-ENV-24 新舊環境共用同一份即時占用與保留額度。
+#[derive(sqlx::FromRow)]
+pub(super) struct Capacity {
+    node: String,
+    used_cpu: i64,
+    used_mem: i64,
+    reserve_cpu: i64,
+    reserve_mem: i64,
+    pub pinned: bool,
+}
+
+impl Capacity {
+    pub(super) fn candidate(&self, n: &Node) -> Candidate {
+        Candidate {
+            id: n.id.clone(),
+            owner: n.owner.clone(),
+            status: NodeStatus::parse(&n.status).unwrap_or(NodeStatus::Offline),
+            allocatable: n.allocatable.minus(Resources {
+                cpu_millis: self.reserve_cpu.max(0) as u64,
+                memory_bytes: self.reserve_mem.max(0) as u64,
+            }),
+            allocated: Resources {
+                cpu_millis: n.allocated.cpu_millis.max(self.used_cpu.max(0) as u64),
+                memory_bytes: n.allocated.memory_bytes.max(self.used_mem.max(0) as u64),
+            },
+        }
+    }
+}
+
+pub(super) async fn capacity(s: &AppState, node: &str) -> ApiResult<Capacity> {
+    Ok(sqlx::query_as("SELECT * FROM placement_capacity WHERE node=?")
+        .bind(node)
+        .fetch_one(&s.db)
+        .await?)
+}
+
 /// Info: (20261219 - Luphia) 平臺節點中通過自我檢查者（FR-OPS-12）；可限定節點；`build` 時另需建置環境（ADR 0018）
 async fn candidates(s: &AppState, only: Option<&str>, build: bool, gpu: bool, segment: Option<&str>) -> ApiResult<Vec<(Candidate, Node)>> {
     // Info: (20270101 - Luphia) FR-OPS-51 一般工作不能占用固定主機為下次驗證預留的容量。
-    let rows: Vec<(String, i64, i64, i64, i64)> = sqlx::query_as(
-        "SELECT c.node,c.reserve_cpu,c.reserve_mem,c.used_cpu,c.used_mem FROM placement_capacity c
+    let rows: Vec<Capacity> = sqlx::query_as(
+        "SELECT c.* FROM placement_capacity c
          JOIN nodes n ON n.id=c.node WHERE n.owner IS NULL ORDER BY n.id",
     )
     .fetch_all(&s.db)
     .await?;
     let mut out = Vec::new();
-    for (id, extra_cpu, extra_mem, used_cpu, used_mem) in rows {
-        if only.is_some_and(|o| o != id) {
+    for capacity in rows {
+        if only.is_some_and(|o| o != capacity.node) {
             continue;
         }
-        let n = get_node(s, &id).await?;
+        let n = get_node(s, &capacity.node).await?;
         // Info: (20261219 - Luphia) FR-OPS-19：有直連 IP 的環境只能排在同一個網段群組
         if segment.is_some_and(|g| n.segment.as_deref() != Some(g)) {
             continue;
@@ -174,22 +210,7 @@ async fn candidates(s: &AppState, only: Option<&str>, build: bool, gpu: bool, se
         if super::upgrade::upgrading(s, &n.id).await? {
             continue;
         }
-        out.push((
-            Candidate {
-                id: n.id.clone(),
-                owner: n.owner.clone(),
-                status: NodeStatus::parse(&n.status).unwrap_or(NodeStatus::Offline),
-                allocatable: n.allocatable.minus(Resources {
-                    cpu_millis: extra_cpu as u64,
-                    memory_bytes: extra_mem as u64,
-                }),
-                allocated: Resources {
-                    cpu_millis: n.allocated.cpu_millis.max(used_cpu as u64),
-                    memory_bytes: n.allocated.memory_bytes.max(used_mem as u64),
-                },
-            },
-            n,
-        ));
+        out.push((capacity.candidate(&n), n));
     }
     Ok(out)
 }
@@ -697,14 +718,17 @@ async fn report_deploy(
             if let Err(e) = super::writer::restored(s, &env.node, env_id, "").await {
                 tracing::warn!(error=%e, "cannot restore previous deployment settings");
             }
-            sqlx::query("UPDATE environments SET status = ?, stage = COALESCE(?, stage), error = ?, updated_at = ? WHERE subdomain = ?")
-                .bind(if keep { "running" } else { "failed" })
-                .bind(&stage)
-                .bind(&err)
-                .bind(t)
-                .bind(env_id)
-                .execute(&s.db)
-                .await?;
+            sqlx::query(
+                "UPDATE environments SET status = ?, stage = COALESCE(?, stage), error = ?, updated_at = ?,
+              slot_published=CASE WHEN slot_cleanup=switch_id THEN 0 ELSE slot_published END WHERE subdomain = ?",
+            )
+            .bind(if keep { "running" } else { "failed" })
+            .bind(&stage)
+            .bind(&err)
+            .bind(t)
+            .bind(env_id)
+            .execute(&s.db)
+            .await?;
             // Info: (20261219 - Luphia) ADR 0023：部署紀錄與 GitHub Deployments
             if env.project.is_some() {
                 super::deploy::finish(s, env_id, false, stage.as_deref().or(env.stage.as_deref()), Some(&err), keep).await;

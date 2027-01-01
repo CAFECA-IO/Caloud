@@ -609,7 +609,7 @@ async fn schedule_due(s: &AppState) -> ApiResult<()> {
          JOIN environments e ON e.subdomain=b.env AND e.project=p.id AND e.kind='production'
          JOIN nodes n ON n.id=e.node AND n.status='active'
          JOIN placement_capacity c ON c.node=n.id
-         WHERE b.enabled=1 AND b.next_at<=? AND e.status='running' AND e.switch_id IS NULL AND e.running_commit=e.commit_sha
+         WHERE b.enabled=1 AND b.next_at<=? AND e.status='running' AND e.switch_id IS NULL AND e.slot_cleanup IS NULL AND e.running_commit=e.commit_sha
            AND COALESCE(e.stage,'') NOT IN ('fetch','build','release','start','health')
            AND c.free_cpu>=1000 AND c.free_mem>=2684354560
            AND NOT EXISTS(SELECT 1 FROM backup_jobs WHERE (node=e.node OR project=b.project) AND finished_at IS NULL)

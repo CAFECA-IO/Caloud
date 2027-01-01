@@ -164,9 +164,13 @@ async fn plan(s: &AppState, sub: &str, node_id: &str) -> ApiResult<Plan> {
         if compose_uses_env_file(&t.compose) {
             blockers.push(issue("config", "compose 使用 env_file（儲存庫內的檔案），帶資料遷移目前不支援。"));
         }
-        if !capacity_ok(&to, &e, t) {
-            let free = to.allocatable.minus(to.allocated);
-            warnings.push(issue(
+        // Info: (20270102 - Luphia) FR-ENV-24、FR-OPS-51 遷移目的地和自動選點使用相同餘裕。
+        let capacity = envs::capacity(s, &to.id).await?;
+        let candidate = capacity.candidate(&to);
+        let free = candidate.allocatable.minus(candidate.allocated);
+        if e.node != to.id && !free.fits(t.need) {
+            let issues = if capacity.pinned { &mut blockers } else { &mut warnings };
+            issues.push(issue(
                 "capacity",
                 format!(
                     "目標節點的可配置量不足：需要 {}m CPU、{}，剩 {}m、{}；遷移後超額配置。",
@@ -270,10 +274,6 @@ async fn plan(s: &AppState, sub: &str, node_id: &str) -> ApiResult<Plan> {
         env: e,
         target,
     })
-}
-
-fn capacity_ok(to: &Node, e: &Environment, t: &Target) -> bool {
-    e.node == to.id || to.allocatable.minus(to.allocated).fits(t.need)
 }
 
 async fn load_target(s: &AppState, pid: &str, e: &Environment) -> Result<(Project, Target), String> {
@@ -620,6 +620,7 @@ async fn launch(s: &AppState, st: Start) -> ApiResult<Migration> {
         then,
     } = st;
     super::backup::ensure_idle(s, &e.subdomain).await?;
+    super::slot::ensure_idle(&s.db, &e.subdomain).await?;
     let id = new_id();
     sqlx::query(
         "INSERT INTO env_migrations (id, env, project, from_node, to_node, phase, status, direct, presync, volumes, images, bytes_total, created_by, started_at) \

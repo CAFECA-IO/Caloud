@@ -113,6 +113,7 @@ pub async fn run_session(opts: &Options, reports: &mut Reports) -> anyhow::Resul
             s.capabilities = vec![
                 caloud_core::agent::CAP_UPGRADE.to_string(),
                 caloud_core::agent::CAP_HTTP_SWITCH.to_string(),
+                caloud_core::agent::CAP_SLOT_CLEANUP.to_string(),
                 caloud_core::agent::CAP_SLOT_FOLLOW.to_string(),
                 caloud_core::agent::CAP_SINGLE_WRITER.to_string(),
                 caloud_core::agent::CAP_RECOVERY.to_string(),
@@ -252,6 +253,10 @@ pub async fn run_session(opts: &Options, reports: &mut Reports) -> anyhow::Resul
                     Ok(ServerMsg::Status { status }) => tracing::info!(node = %node_id, %status, "status changed"),
                     Ok(ServerMsg::Error { message }) => return Ok(Outcome::Rejected(message)),
                     Ok(ServerMsg::WriterDrained { switch_id, ok }) => opts.envs.switch_result(&format!("writer/{switch_id}"),ok),
+                    Ok(ServerMsg::SlotStatus { env_id,switch_id,audit }) => {
+                        let (runner,tx)=(opts.envs.clone(),results_tx.clone());
+                        tokio::spawn(async move {runner.slot_status(&env_id,&switch_id,&tx,audit.as_ref()).await;});
+                    }
                     Ok(ServerMsg::RoutePublished { switch_id }) => opts.envs.switch_result(&switch_id,true),
                     Ok(ServerMsg::RouteRejected { switch_id }) => opts.envs.switch_result(&switch_id,false),
                     Ok(ServerMsg::Deploy { env }) => {
@@ -262,7 +267,21 @@ pub async fn run_session(opts: &Options, reports: &mut Reports) -> anyhow::Resul
                             } else {
                                 AgentMsg::EnvStatus { env_id: env.id.clone(), status: "failed".into(), stage: None, error: Some("節點未通過自我檢查，不接平臺環境。".into()), services: vec![] }
                             };
-                            let _ = tx.send(msg);
+                            // Info: (20270102 - Luphia) FR-OPS-51 必須先送失敗狀態，啟動後的失敗只可補送已核實的回執。
+                            let failed=matches!(&msg,AgentMsg::EnvStatus{status,..} if status=="failed");
+                            let early=matches!(&msg,AgentMsg::EnvStatus{stage:Some(stage),..} if matches!(stage.as_str(),"fetch"|"build"|"release"));
+                            if tx.send(msg).is_err() {
+                                tracing::warn!(env=%env.id,"deployment report channel closed");
+                            }
+                            if failed && !env.switch_id.is_empty() {
+                                if early || !isolated {
+                                    let lock=runner.lock(&env.id);
+                                    let _guard=lock.lock().await;
+                                    runner.record_slot(&env.id,&env.switch_id,false,Some(&tx)).await;
+                                } else {
+                                    runner.slot_status(&env.id,&env.switch_id,&tx,None).await;
+                                }
+                            }
                         });
                     }
                     Ok(ServerMsg::Verify { run }) => {

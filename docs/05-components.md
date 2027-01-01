@@ -383,3 +383,5 @@ FR-ENV-06 使用既有備份歷史及摘要元件呈現檢查點。Runner transf
 ### FR-OPS-51 固定節點驗證
 
 固定 TPM 的驗證與部署沿用 service::deploy::required_runner、service::environments::place_near 及 placement，資料庫的 `pinned_capacity` 統計換版及驗證預留，`placement_capacity` 供排程及備份預檢共用。資料庫統一作最後的峰值檢查。
+
+FR-OPS-51 由 `service::deploy`、`service::environments` 與 `service::slot` 共用放置額度與回執條件。通訊沿用 AgentHub、Agent 與 EnvRunner 的環境鎖、受限 Docker 呼叫及現有盤點週期。

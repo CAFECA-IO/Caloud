@@ -111,6 +111,12 @@ pub async fn busy(s: &AppState, node: &str) -> ApiResult<Vec<String>> {
     .fetch_all(&s.db)
     .await?;
     out.extend(deploys.into_iter().map(|(env, kind)| format!("部署 {env}（{kind}）")));
+    // Info: (20270102 - Luphia) FR-OPS-51 寬限期內禁止升級中斷舊槽回收。
+    let slots: Vec<String> = sqlx::query_scalar("SELECT subdomain FROM slot_upgrade_blockers WHERE node=?")
+        .bind(node)
+        .fetch_all(&s.db)
+        .await?;
+    out.extend(slots.into_iter().map(|id| format!("槽位回收 {id}")));
     let verifies: Vec<String> = sqlx::query_scalar("SELECT id FROM verifications WHERE status IN ('queued', 'running') AND node = ?")
         .bind(node)
         .fetch_all(&s.db)
@@ -531,6 +537,7 @@ async fn advance_locked(s: &AppState, t: i64) -> ApiResult<()> {
     let r = sqlx::query(
         "UPDATE node_upgrades SET status = 'running', waiting_reason = NULL, started_at = ?, from_commit = ? WHERE id = ? AND status = 'waiting'
          AND NOT EXISTS(SELECT 1 FROM environments WHERE node=node_upgrades.node AND (writer_previous IS NOT NULL OR writer_hold IS NOT NULL))
+         AND NOT EXISTS(SELECT 1 FROM slot_upgrade_blockers WHERE node=node_upgrades.node)
          AND NOT EXISTS(SELECT 1 FROM backup_jobs WHERE node=node_upgrades.node AND finished_at IS NULL)",
     )
     .bind(t)

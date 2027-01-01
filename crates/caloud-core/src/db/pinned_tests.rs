@@ -156,3 +156,57 @@ async fn overlap_is_charged_until_switch_and_failed_shrink_retains_old_slot() {
     db.close().await;
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+// Info: (20270102 - Luphia) FR-OPS-51 舊控制面可能在啟動、回復或建置時升級。只有可證明未啟動的失敗能釋出平行額度。
+#[tokio::test]
+async fn migrating_active_switches_does_not_assume_cleanup() {
+    let db = SqlitePoolOptions::new()
+        .max_connections(1)
+        .connect("sqlite::memory:")
+        .await
+        .unwrap();
+    let schema = sqlx::migrate!("./migrations");
+    for migration in schema.iter().filter(|m| m.version < 48) {
+        sqlx::raw_sql(&migration.sql).execute(&db).await.unwrap();
+    }
+    sqlx::query(
+        "INSERT INTO nodes(id,name,specs,alloc_cpu,alloc_mem,token_hash,last_seen,created_at)
+        VALUES('runner','tpm','{}',1800,3221225472,'migration',1,1)",
+    )
+    .execute(&db)
+    .await
+    .unwrap();
+    for (index, stage, error) in [
+        (1, Some("health"), None),
+        (2, Some("build"), Some("failed")),
+        (3, Some("start"), Some("failed")),
+        (4, None, Some("missing")),
+    ] {
+        insert(&db, index, "production", Some(false), 50, 32).await.unwrap();
+        sqlx::query(
+            "UPDATE environments SET switch_id=subdomain,slot_budget=json_object('cpu',50,'parallelCpu',25),stage=?,error=?
+                WHERE subnet_index=?",
+        )
+        .bind(stage)
+        .bind(error)
+        .bind(index)
+        .execute(&db)
+        .await
+        .unwrap();
+    }
+    let upgrade = schema.iter().find(|m| m.version == 48).unwrap();
+    sqlx::raw_sql(&upgrade.sql).execute(&db).await.unwrap();
+    let rows: Vec<(String, i64)> = sqlx::query_as(
+        "SELECT d.subdomain,d.charge_cpu FROM slot_demand d JOIN environments e ON e.subdomain=d.subdomain
+        WHERE e.slot_cleanup=d.subdomain AND e.slot_legacy=1 ORDER BY d.subdomain",
+    )
+    .fetch_all(&db)
+    .await
+    .unwrap();
+    assert_eq!(rows, [("env1".into(), 75), ("env3".into(), 75), ("env4".into(), 75)]);
+    let charged: i64 = sqlx::query_scalar("SELECT used_cpu FROM placement_capacity WHERE node='runner'")
+        .fetch_one(&db)
+        .await
+        .unwrap();
+    assert_eq!(charged, 275);
+}

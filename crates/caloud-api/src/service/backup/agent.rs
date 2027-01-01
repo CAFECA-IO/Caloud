@@ -122,6 +122,14 @@ pub(super) async fn ready(s: &AppState, e: &Environment) -> Checked<()> {
     {
         return Err("NOT_STABLE");
     }
+    if sqlx::query_scalar::<_, bool>("SELECT slot_cleanup IS NOT NULL FROM environments WHERE subdomain=?")
+        .bind(&e.subdomain)
+        .fetch_one(&s.db)
+        .await
+        .map_err(|_| DB)?
+    {
+        return Err("NOT_STABLE");
+    }
     if deploy::bound_tpm(s, &e.subdomain).await.map_err(|_| INVALID)? {
         return Err("TPM_BOUND");
     }
@@ -163,7 +171,7 @@ pub(super) async fn source(s: &AppState, e: &Environment) -> Checked<Source> {
     ready(s, e).await?;
     let compose: String = sqlx::query_scalar(
         "SELECT compose FROM environments WHERE subdomain=? AND node=? AND project=?
-         AND status='running' AND running_commit=? AND switch_id IS NULL",
+         AND status='running' AND running_commit=? AND switch_id IS NULL AND slot_cleanup IS NULL",
     )
     .bind(&e.subdomain)
     .bind(&e.node)

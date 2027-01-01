@@ -624,6 +624,7 @@ pub(crate) async fn start_target_kind(
     // Info: (20261219 - Luphia) ADR 0045：部署前先依主要網址改寫用戶變數（改寫算在這次部署的版本內）
     if let Some(e) = env_of(s, &p.id, kind).await? {
         super::backup::ensure_idle(s, &e.subdomain).await?;
+        super::slot::ensure_idle(&s.db, &e.subdomain).await?;
         super::primary::sync(s, &e.subdomain).await?;
     }
     // Info: (20261219 - Luphia) ADR 0019：秘密變數（先讀版本，產生資料庫密碼不算變更）
@@ -715,16 +716,20 @@ pub(crate) async fn start_target_kind(
         && existing
             .as_ref()
             .is_some_and(|e| e.status == "running" && e.running_commit.is_some());
-    let switch_ack = if strat.mode == caloud_core::agent::STRATEGY_BLUE_GREEN {
+    // Info: (20270102 - Luphia) FR-OPS-51 舊版無回收回執時，TPM 主機不得開始並行換版。
+    let (switch_ack, track_cleanup) = if strat.mode == caloud_core::agent::STRATEGY_BLUE_GREEN {
+        use caloud_core::agent::{CAP_HTTP_SWITCH, CAP_SLOT_CLEANUP, CAP_TPM};
         let node = &existing.as_ref().ok_or_else(|| conflict("找不到原環境"))?.node;
-        super::admin::get_node(s, node)
-            .await?
-            .specs
-            .capabilities
-            .iter()
-            .any(|c| c == caloud_core::agent::CAP_HTTP_SWITCH)
+        let caps = super::admin::get_node(s, node).await?.specs.capabilities;
+        let supports = |name: &str| caps.iter().any(|c| c == name);
+        let ack = supports(CAP_HTTP_SWITCH);
+        let track = ack && supports(CAP_SLOT_CLEANUP) && !writer;
+        if !writer && !track && (supports(CAP_TPM) || envs::capacity(s, node).await?.pinned) {
+            return Err(conflict("請先升級 TPM 主機的 Runner，以確認平行換版的槽位已清除。已保留線上版本。"));
+        }
+        (ack, track)
     } else {
-        false
+        (false, false)
     };
     if continuous || writer {
         if let Some(reason) = strat.reason_text() {
@@ -794,18 +799,20 @@ pub(crate) async fn start_target_kind(
             let changed=sqlx::query(
                 "UPDATE environments SET slot_budget=CASE WHEN running_commit IS NOT NULL THEN json_object( \
                  'cpu',coalesce(json_extract(slot_budget,'$.cpu'),cpu_millis),'mem',coalesce(json_extract(slot_budget,'$.mem'),memory_bytes), \
-                 'parallelCpu',?,'parallelMem',?) END, writer_previous=CASE WHEN ? THEN json_object('compose',compose,'cpu',cpu_millis,'mem',memory_bytes,'vars',vars_rev,'gpus',gpus,'rev',commit_sha) END, \
+                 'parallelCpu',?,'parallelMem',?) END,slot_cleanup=?,slot_published=NULL, writer_previous=CASE WHEN ? THEN json_object('compose',compose,'cpu',cpu_millis,'mem',memory_bytes,'vars',vars_rev,'gpus',gpus,'rev',commit_sha) END, \
                  compose = ?, public_service = ?, public_port = ?, cpu_millis = ?, memory_bytes = ?, commit_sha = ?, \
                  stage = 'fetch', error = NULL, status = CASE WHEN status = 'running' THEN 'running' ELSE 'deploying' END, updated_at = ?, vars_rev = ?, \
                  gpus = ?, switch_id = ?, pinned_tpm = ?, candidate_ip = NULL, candidate_services = NULL WHERE subdomain = ? \
-                 AND writer_previous IS NULL AND writer_hold IS NULL \
-                 AND (NOT ? OR (status='running' AND node=? AND running_commit=? AND project=? AND switch_id IS NULL \
+                 AND writer_previous IS NULL AND writer_hold IS NULL AND slot_cleanup IS NULL \
+                 AND (NOT ? OR (status='running' AND node=? AND running_commit=? AND project=? \
+                    AND (switch_id IS NULL OR (? AND error IS NOT NULL AND stage IN ('fetch','build','release'))) \
                     AND NOT EXISTS(SELECT 1 FROM env_migrations WHERE env=environments.subdomain AND status='running') \
                     AND NOT EXISTS(SELECT 1 FROM node_upgrades WHERE node=environments.node AND status='running'))) \
                  AND NOT EXISTS(SELECT 1 FROM backup_jobs WHERE env=environments.subdomain AND finished_at IS NULL)",
             )
             .bind(parallel_cpu)
             .bind(parallel_mem)
+            .bind(track_cleanup.then_some(&dep_id))
             .bind(writer)
             .bind(&t.compose)
             .bind(&t.public_service)
@@ -819,10 +826,11 @@ pub(crate) async fn start_target_kind(
             .bind(switch_ack.then_some(&dep_id))
             .bind(required.is_some())
             .bind(&e.subdomain)
-            .bind(writer)
+            .bind(writer || track_cleanup)
             .bind(&e.node)
             .bind(&e.running_commit)
             .bind(&p.id)
+            .bind(track_cleanup)
             .execute(&s.db)
             .await?;
             if changed.rows_affected() != 1 {
@@ -923,7 +931,7 @@ pub(crate) async fn start_target_kind(
         &env.node,
         ServerMsg::Deploy {
             env: Box::new(EnvSpec {
-                switch_id: if switch_ack { dep_id } else { String::new() },
+                switch_id: if switch_ack { dep_id.clone() } else { String::new() },
                 published_ip: if switch_ack {
                     env.services
                         .iter()
@@ -970,7 +978,7 @@ pub(crate) async fn start_target_kind(
             }),
         },
     );
-    if !queued && writer {
+    if !queued && (writer || track_cleanup) {
         let message = "派工前節點連線已關閉，已保留原版。";
         envs::report(
             s,
@@ -982,6 +990,10 @@ pub(crate) async fn start_target_kind(
             Vec::new(),
         )
         .await?;
+        // Info: (20270102 - Luphia) FR-OPS-51 只有確定未入列時，控制面能證明未啟動。
+        if track_cleanup {
+            super::slot::cleaned(&s.db, &env.node, &env.subdomain, &dep_id, false).await?;
+        }
         return Err(conflict(message));
     }
     envs::get(s, &env.subdomain).await
@@ -1064,15 +1076,18 @@ async fn fit_here(
             None => short.push(Short::Gpu),
         }
     }
-    let (cpu, mem): (i64, i64) = sqlx::query_as("SELECT cpu_millis, memory_bytes FROM environments WHERE subdomain = ?")
+    // Info: (20270102 - Luphia) FR-ENV-24、FR-OPS-51 其他租戶、原槽及固定驗證預留必須與選點一致。
+    let candidate = envs::capacity(s, &e.node).await?.candidate(&n);
+    let (cpu, mem): (i64, i64) = sqlx::query_as("SELECT charge_cpu, charge_mem FROM slot_demand WHERE subdomain = ? AND node=?")
         .bind(&e.subdomain)
+        .bind(&e.node)
         .fetch_one(&s.db)
         .await?;
     let own = caloud_core::placement::Resources {
         cpu_millis: cpu.max(0) as u64,
         memory_bytes: mem.max(0) as u64,
     };
-    short.extend(short_resources(n.allocatable, n.allocated, own, t.need));
+    short.extend(short_resources(candidate.allocatable, candidate.allocated, own, t.need));
     Ok(if short.is_empty() { Ok(gpus) } else { Err(short) })
 }
 
@@ -1463,7 +1478,7 @@ pub(crate) fn spawn_health(s: AppState, env: Environment, target: String, switch
             log("部署健康檢查通過".into()).await;
             // Info: (20261219 - Luphia) ADR 0023：執行中的版本只在這裡更新
             sqlx::query(
-                "UPDATE environments SET status = 'running', stage = 'done', public_ip=COALESCE(candidate_ip,public_ip), services=COALESCE(candidate_services,services), candidate_ip=NULL, candidate_services=NULL, switch_id=NULL, slot_budget=NULL, writer_previous=NULL, writer_hold=NULL, running_commit = commit_sha, deployed_at = ?1, updated_at = ?1, last_request_at = ?1 \
+                "UPDATE environments SET status = 'running', stage = 'done', public_ip=COALESCE(candidate_ip,public_ip), services=COALESCE(candidate_services,services), candidate_ip=NULL, candidate_services=NULL, switch_id=NULL, slot_budget=CASE WHEN slot_cleanup IS NOT NULL THEN slot_budget END, writer_previous=NULL, writer_hold=NULL, running_commit = commit_sha, deployed_at = ?1, updated_at = ?1, last_request_at = ?1 \
                  WHERE subdomain = ?2 AND switch_id IS ?3 AND stage = 'health' AND status IN ('deploying', 'running') AND error IS NULL \
                  AND node=?4 AND COALESCE(candidate_ip,public_ip)||':'||public_port=?5 AND (writer_hold IS NULL OR writer_hold=switch_id)",
             )
@@ -1481,7 +1496,7 @@ pub(crate) fn spawn_health(s: AppState, env: Environment, target: String, switch
             );
             log(msg.clone()).await;
             sqlx::query(
-                "UPDATE environments SET status = CASE WHEN switch_id IS NULL THEN 'failed' ELSE 'running' END, candidate_ip=NULL, candidate_services=NULL, switch_id=NULL, error = ?, updated_at = ? WHERE subdomain = ? AND switch_id IS ? AND stage = 'health' AND status IN ('deploying', 'running') AND error IS NULL \
+                "UPDATE environments SET status = CASE WHEN switch_id IS NULL THEN 'failed' ELSE 'running' END, candidate_ip=NULL, candidate_services=NULL, slot_published=CASE WHEN slot_cleanup=switch_id THEN 0 END, switch_id=NULL, error = ?, updated_at = ? WHERE subdomain = ? AND switch_id IS ? AND stage = 'health' AND status IN ('deploying', 'running') AND error IS NULL \
                  AND node=? AND COALESCE(candidate_ip,public_ip)||':'||public_port=? AND (writer_hold IS NULL OR writer_hold=switch_id)",
             )
             .bind(&msg)
@@ -1500,9 +1515,16 @@ pub(crate) fn spawn_health(s: AppState, env: Environment, target: String, switch
                     if !ok {
                         s.agents.send(&env.node, ServerMsg::RouteRejected { switch_id });
                     } else if s.routes.reload(&s.db).await.is_ok()
-                        && s.routes
-                            .lookup_route(&env.hostname)
-                            .is_some_and(|u| u.node.as_ref() == Some(&env.node) && u.target == format!("http://{target}"))
+                        && super::slot::published(
+                            &s,
+                            &env.node,
+                            &env.subdomain,
+                            &env.hostname,
+                            &format!("http://{target}"),
+                            &switch_id,
+                            false,
+                        )
+                        .await
                     {
                         s.routes.release_writer(&env.node, &switch_id, &format!("http://{target}"));
                         s.agents.send(&env.node, ServerMsg::RoutePublished { switch_id });
