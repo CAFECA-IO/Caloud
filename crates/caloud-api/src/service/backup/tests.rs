@@ -49,6 +49,7 @@ impl Lab {
             tunnels: Default::default(),
             certs: Default::default(),
             master_key: Some(Arc::new(MasterKey::from_bytes(&[1; 32]).unwrap())),
+            backup_access: crate::service::backup::Access::Platform,
             backup_key: Some(Arc::new(MasterKey::from_bytes(&[2; 32]).unwrap())),
             github: Default::default(),
             limiter: Default::default(),
@@ -56,7 +57,7 @@ impl Lab {
         };
         sqlx::query("INSERT INTO projects(id,owner,name,repo_url,status,created_at,updated_at) VALUES(?,?,'lab','https://example.invalid','confirmed',1,1)")
             .bind(PROJECT).bind(OWNER).execute(&db).await.unwrap();
-        let specs = json!({"arch":"amd64","os":"linux","cpu_cores":4,"disk_free_bytes":10000000000u64,"memory_bytes":8000000000u64,"gvisor":true,"buildkit":true,"isolation":true,"agent_version":"test","capabilities":[CAP_RECOVERY]});
+        let specs = json!({"arch":"amd64","os":"linux","cpu_cores":4,"disk_free_bytes":10000000000u64,"memory_bytes":8000000000u64,"gvisor":true,"buildkit":true,"isolation":true,"agent_version":"test","capabilities":[CAP_RECOVERY,caloud_core::agent::CAP_MEASURE]});
         sqlx::query("INSERT INTO nodes(id,name,specs,alloc_cpu,alloc_mem,token_hash,last_seen,created_at) VALUES(?,'lab',?,4000,8000000000,'test',?,1)")
             .bind(NODE).bind(specs.to_string()).bind(now()).execute(&db).await.unwrap();
         let compose = format!(
@@ -78,6 +79,44 @@ impl Lab {
     async fn cleanup(self) {
         self.s.db.close().await;
         std::fs::remove_dir_all(&self.s.cfg.data_dir).unwrap();
+    }
+
+    // Info: (20270101 - Luphia) FR-ENV-06 用合成控制面的一致副本重驗。關閉原資料庫，另建通道和測試金鑰物件。
+    async fn restore_index(&mut self, docker: bool) {
+        let root = self.s.cfg.data_dir.join("recovered");
+        std::fs::create_dir(&root).unwrap();
+        sqlx::query("VACUUM INTO ?")
+            .bind(root.join("caloud.db").to_str().unwrap())
+            .execute(&self.s.db)
+            .await
+            .unwrap();
+        self.s.db.close().await;
+        self.s.db = caloud_core::db::connect(&root).await.unwrap();
+        let check: String = sqlx::query_scalar("PRAGMA integrity_check").fetch_one(&self.s.db).await.unwrap();
+        assert_eq!(check, "ok");
+        assert!(sqlx::query("PRAGMA foreign_key_check")
+            .fetch_optional(&self.s.db)
+            .await
+            .unwrap()
+            .is_none());
+        self.s.agents = Default::default();
+        self.s.tunnels = Default::default();
+        self.env = deploy::production(&self.s, PROJECT).await.unwrap().unwrap();
+        link(self, docker);
+        let synthetic = |n| Some(Arc::new(MasterKey::from_bytes(&[n; 32]).unwrap()));
+        for (master, backup) in [(1, 3), (3, 2)] {
+            self.s.master_key = synthetic(master);
+            self.s.backup_key = synthetic(backup);
+            assert!(matches!(backup::configuration(&self.s).await, Err(backup::KEY)));
+            assert_ne!(self.status().await["latest"]["can_verify"], true);
+        }
+        self.s.master_key = synthetic(1);
+        self.s.backup_key = synthetic(2);
+        let restored = self.status().await;
+        assert_eq!(restored["latest"]["can_verify"], true);
+        assert_eq!(restored["issue"], access::USED);
+        assert!(enqueue(&self.s, OWNER, &self.env, OWNER, "retry", None).await.is_err());
+        println!("control_index_restored=true wrong_keys_blocked=2 original_quota_preserved=true");
     }
 
     async fn start(&self, origin: Option<&str>) -> String {
@@ -355,7 +394,7 @@ fn link(lab: &Lab, docker: bool) {
                 msg=control.recv()=>match msg {
                     Some(ServerMsg::Transfer{spec})=>{
                         assert_eq!(spec.env_id,sub);
-                        assert!(matches!(spec.item,TransferItem::Backup{..}|TransferItem::VerifyBackup{..}));
+                        assert!(matches!(spec.item,TransferItem::Backup{..}|TransferItem::VerifyBackup{..}|TransferItem::MeasureBackup{..}));
                         if docker {
                             transfers.register(*spec,tx.clone());
                         } else {
@@ -377,7 +416,11 @@ fn link(lab: &Lab, docker: bool) {
                         tokio::spawn(async move{
                             write_line(&mut io,"OK").await.unwrap();
                             let mut payload=Vec::new();
-                            if matches!(spec.item,TransferItem::Backup{..}) {
+                            if matches!(spec.item,TransferItem::MeasureBackup{..}) {
+                                let summary=json!({"volumes":2,"entries":4,"logical_bytes":5242880,"stream_upper":5243904,"stable":true});
+                                payload.extend_from_slice(summary.to_string().as_bytes());
+                                WriteOnly(&mut io).write_all(&payload).await.unwrap();
+                            } else if matches!(spec.item,TransferItem::Backup{..}) {
                                 let head=json!(["caloud-backup-v1",now(),2,4,5*1024*1024,"a".repeat(64),"b".repeat(64)]);
                                 payload.extend_from_slice(format!("{head}\nsite/private-test-value").as_bytes());
                                 payload.resize(5*1024*1024,b'x');
@@ -646,8 +689,82 @@ async fn isolated_docker_s3_roundtrip() {
     assert!(sub.starts_with("m804") && sub.len() == 24 && sub[4..].bytes().all(|b| b.is_ascii_hexdigit()));
     store::LOCAL_STORE
         .scope(port, async {
-            let lab = Lab::new(&sub).await;
+            let mut lab = Lab::new(&sub).await;
+            // Info: (20270101 - Luphia) FR-ENV-06 只在這個拋棄式專案測試五服務共用卷，不讓正式流程依賴特定網站。
+            let site = std::env::var("CALOUD_LAB_LAYOUT").ok();
+            if let Some(layout) = site.as_deref() {
+                assert!(matches!(layout, "writing" | "frozen"));
+                let services: Vec<serde_json::Value> = serde_json::from_str(&std::env::var("CALOUD_LAB_INSTANCES").unwrap()).unwrap();
+                assert_eq!(services.len(), 5);
+                assert!(services.iter().all(|v| v["image"] == IMAGE));
+                sqlx::query("UPDATE environments SET services=?, compose=? WHERE subdomain=?")
+                    .bind(serde_json::to_string(&services).unwrap())
+                    .bind(std::env::var("CALOUD_LAB_COMPOSE").unwrap())
+                    .bind(&sub)
+                    .execute(&lab.s.db)
+                    .await
+                    .unwrap();
+                lab.env = deploy::production(&lab.s, PROJECT).await.unwrap().unwrap();
+            }
             link(&lab, true);
+            let pin = lab.status().await["source_pin"].as_str().unwrap().to_owned();
+            lab.s.backup_access = backup::Access::Inspect(pin.clone());
+            // Info: (20270101 - Luphia) FR-ENV-06 在啟用 S3 之前從實體合成卷先量容量。
+            let item = backup::preflight(
+                &lab.s,
+                &lab.me,
+                PROJECT,
+                Request {
+                    request_id: uuid::Uuid::new_v4().to_string(),
+                    revision: Some(REV.into()),
+                },
+            )
+            .await
+            .unwrap();
+            work(&lab.s, item["id"].as_str().unwrap()).await.unwrap();
+            let view = lab.status().await;
+            let stats = &view["checks"][0];
+            assert_eq!(stats["phase"], "measured", "{stats}");
+            assert_eq!(stats["bytes_done"], 0);
+            assert!(stats["receipt"].is_null() && view["latest"].is_null());
+            println!(
+                "preflight_volumes={} logical_bytes={} stream_upper={} stable={} store_unconfigured=true",
+                stats["volumes"], stats["logical_bytes"], stats["stream_upper"], stats["stable"]
+            );
+            if let Some(layout) = site {
+                assert_eq!(stats["volumes"], 16);
+                assert!(stats["logical_bytes"].as_u64().unwrap() >= 512 << 20);
+                lab.s.backup_access = backup::Access::Once {
+                    source: pin,
+                    destination: store::tests::dest().identifier(),
+                };
+                backup::configure(&lab.s, &lab.me, store::tests::dest()).await.unwrap();
+                let first = lab.run(None).await;
+                assert!(enqueue(&lab.s, OWNER, &lab.env, OWNER, "next", None).await.is_err());
+                if layout == "writing" {
+                    assert_eq!(first["phase"], "failed", "{first}");
+                    assert_eq!(first["bytes_done"], 0, "{first}");
+                    assert!(lab.status().await["latest"].is_null());
+                    println!("changing_files_rejected=true published_bytes=0");
+                } else {
+                    assert_eq!(stats["stable"], true);
+                    assert_eq!(first["phase"], "verified", "{first}");
+                    assert_eq!(first["volumes"], 16);
+                    assert_eq!(first["logical_bytes"], stats["logical_bytes"]);
+                    assert!(first["bytes_done"].as_u64().unwrap() <= stats["stream_upper"].as_u64().unwrap());
+                    let origin = first["id"].as_str().unwrap();
+                    lab.restore_index(true).await;
+                    let second = lab.run(Some(origin)).await;
+                    assert_eq!(second["phase"], "verified", "{second}");
+                    assert_eq!(second["captured_at"], first["captured_at"]);
+                    assert_ne!(second["receipt"], first["receipt"]);
+                    assert!(enqueue(&lab.s, OWNER, &lab.env, OWNER, "third", Some(origin)).await.is_err());
+                    println!("scope=once captures=1 readbacks=2 reuse_blocked=true volumes=16");
+                }
+                lab.cleanup().await;
+                return;
+            }
+            lab.s.backup_access = backup::Access::Platform;
             configured(&lab).await;
             cancellation_lab(&lab).await;
             // Info: (20261231 - Luphia) FR-ENV-06 服務名、映像、卷都相符但槽位 IP 不同時，不接受擷取。
@@ -697,4 +814,258 @@ async fn isolated_docker_s3_roundtrip() {
             lab.cleanup().await;
         })
         .await;
+}
+
+// Info: (20270101 - Luphia) FR-ENV-06 不給金鑰或目的地，整個預檢仍可完成，且不能誤當復原點。
+#[tokio::test]
+async fn capacity_only_is_not_a_restore_point() {
+    let mut lab = Lab::new("meter001").await;
+    link(&lab, false);
+    lab.s.backup_key = None;
+    lab.s.master_key = None;
+    lab.s.backup_access = backup::Access::Off;
+    let off = lab.status().await;
+    assert_eq!(off["can_measure"], false);
+    let pin = off["source_pin"].as_str().unwrap().to_string();
+    let key = uuid::Uuid::new_v4().to_string();
+    let req = || Request {
+        request_id: key.clone(),
+        revision: Some(REV.into()),
+    };
+    assert!(backup::preflight(&lab.s, &lab.me, PROJECT, req()).await.is_err());
+    lab.s.backup_access = backup::Access::Inspect(pin.clone());
+    let src = agent::source(&lab.s, &lab.env).await.unwrap();
+    assert_ne!(access::pin("another-owner", &lab.env, &src), pin);
+    let ready = lab.status().await;
+    assert_eq!(ready["can_measure"], true, "{ready}");
+    assert_eq!(ready["can_schedule"], false);
+    assert_eq!(ready["ready"], false);
+    assert!(backup::start(&lab.s, &lab.me, PROJECT, None, req()).await.is_err());
+    assert!(backup::configure(&lab.s, &lab.me, store::tests::dest()).await.is_err());
+    let record = backup::preflight(&lab.s, &lab.me, PROJECT, req()).await.unwrap();
+    let id = record["id"].as_str().unwrap();
+    assert_eq!(record["measurement"], true);
+    assert_eq!(id, backup::preflight(&lab.s, &lab.me, PROJECT, req()).await.unwrap()["id"]);
+    assert!(backup::start(&lab.s, &lab.me, PROJECT, None, req()).await.is_err());
+    assert!(sqlx::query("UPDATE backup_jobs SET phase='capturing' WHERE id=?")
+        .bind(id)
+        .execute(&lab.s.db)
+        .await
+        .is_err());
+    work(&lab.s, id).await.unwrap();
+    let state = lab.status().await;
+    let report = &state["checks"][0];
+    assert_eq!(report["phase"], "measured", "{state}");
+    assert_eq!(report["volumes"], 2);
+    assert_eq!(report["stable"], true);
+    assert_eq!(report["stream_upper"], 5243904);
+    assert_eq!(report["available"], false);
+    assert!(report["captured_at"].is_null() && report["receipt"].is_null());
+    assert!(state["latest"].is_null() && state["points"] == json!([]));
+    assert!(!report.to_string().contains("site/private"));
+    let db = &lab.s.db;
+    let counts: (i64, i64, i64, i64, i64) = sqlx::query_as(
+        "SELECT assigned_cpu,assigned_mem,(SELECT COUNT(*) FROM backup_objects),(SELECT COUNT(*) FROM backup_points),
+         (SELECT COUNT(*) FROM audit_log WHERE action='backup_preflight_finish' AND json_extract(detail,'$.phase')='measured') FROM nodes",
+    )
+    .fetch_one(db)
+    .await
+    .unwrap();
+    assert_eq!(counts, (0, 0, 0, 0, 1));
+    let request = Request {
+        request_id: uuid::Uuid::new_v4().to_string(),
+        revision: Some(REV.into()),
+    };
+    let pending = backup::preflight(&lab.s, &lab.me, PROJECT, request).await.unwrap();
+    sqlx::query("UPDATE environments SET deployed_at=deployed_at+1")
+        .execute(db)
+        .await
+        .unwrap();
+    assert_eq!(lab.status().await["can_measure"], false);
+    work(&lab.s, pending["id"].as_str().unwrap()).await.unwrap();
+    let failed = lab.status().await;
+    assert_eq!(failed["checks"][0]["issue"], access::DENIED);
+    sqlx::query("UPDATE environments SET deployed_at=1").execute(db).await.unwrap();
+    sqlx::query("UPDATE nodes SET specs=json_remove(specs,'$.capabilities[1]')")
+        .execute(db)
+        .await
+        .unwrap();
+    let state = lab.status().await;
+    assert_eq!(state["can_measure"], false);
+    assert_eq!(state["measure_message"], backup::reason("UPGRADE_REQUIRED"));
+    lab.cleanup().await;
+}
+
+// Info: (20270101 - Luphia) FR-ENV-06 即便同一擁有者、網址、節點、版本及掛載，專案 ID 不同也不能沿用授權。
+#[tokio::test]
+async fn admission_is_bound_to_the_project_even_for_the_same_owner() {
+    let mut lab = Lab::new("meter003").await;
+    link(&lab, false);
+    let source = lab.status().await["source_pin"].as_str().unwrap().to_owned();
+    lab.s.backup_access = backup::Access::Inspect(source.clone());
+    let mut member = CurrentUser(lab.me.0.clone(), "session".into());
+    member.0.role = "member".into();
+    let view = backup::status(&lab.s, &member, PROJECT).await.unwrap();
+    assert_eq!(view["can_measure"], true);
+    assert!(view["source_pin"].is_null());
+    let other = "other-project";
+    sqlx::query("INSERT INTO projects(id,owner,name,repo_url,status,created_at,updated_at) VALUES(?,?,'other','https://example.invalid/other','confirmed',1,1)")
+        .bind(other).bind(OWNER).execute(&lab.s.db).await.unwrap();
+    sqlx::query("UPDATE environments SET project=? WHERE project=?")
+        .bind(other)
+        .bind(PROJECT)
+        .execute(&lab.s.db)
+        .await
+        .unwrap();
+    let env = deploy::production(&lab.s, other).await.unwrap().unwrap();
+    let view = backup::status(&lab.s, &lab.me, other).await.unwrap();
+    assert_ne!(view["source_pin"].as_str().unwrap(), source);
+    assert_eq!(view["can_measure"], false);
+    let request = || Request {
+        request_id: uuid::Uuid::new_v4().to_string(),
+        revision: Some(REV.into()),
+    };
+    assert!(backup::preflight(&lab.s, &member, other, request()).await.is_err());
+    lab.s.backup_access = backup::Access::Once {
+        source,
+        destination: store::tests::dest().identifier(),
+    };
+    assert_eq!(access::authorize(&lab.s, OWNER, &env, false).await, Err(access::DENIED));
+    assert!(enqueue(&lab.s, OWNER, &env, OWNER, "other", None).await.is_err());
+    let count: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM backup_jobs")
+        .fetch_one(&lab.s.db)
+        .await
+        .unwrap();
+    assert_eq!(count, 0);
+    lab.cleanup().await;
+}
+
+// Info: (20270101 - Luphia) FR-ENV-06 互斥與額度由交易守門。舊版排程、跨來源、跨儲存桶和過期作業均不得擴權。
+#[tokio::test]
+async fn pinned_first_capture_and_single_readback() {
+    use axum::{extract::DefaultBodyLimit, Router};
+    let objects = Objects::default();
+    let app = Router::new()
+        .fallback(storage)
+        .layer(DefaultBodyLimit::max(8 << 20))
+        .with_state(objects.clone());
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    store::LOCAL_STORE
+        .scope(port, async {
+            let mut lab = Lab::new("meter002").await;
+            link(&lab, false);
+            let db = &lab.s.db;
+            let source = lab.status().await["source_pin"].as_str().unwrap().to_owned();
+            let destination = store::tests::dest().identifier();
+            let once = backup::Access::Once {
+                source: source.clone(),
+                destination: destination.clone(),
+            };
+            lab.s.backup_access = backup::Access::Once {
+                source: source.clone(),
+                destination: "0".repeat(64),
+            };
+            assert!(backup::configure(&lab.s, &lab.me, store::tests::dest()).await.is_err());
+            lab.s.backup_access = once.clone();
+            let saved = backup::configure(&lab.s, &lab.me, store::tests::dest()).await.unwrap();
+            assert_eq!(saved["can_rotate"], false);
+            assert!(backup::configure(&lab.s, &lab.me, store::tests::dest()).await.is_err());
+            assert!(backup::schedule(
+                &lab.s,
+                &lab.me,
+                PROJECT,
+                Schedule {
+                    enabled: true,
+                    interval_hours: 1
+                }
+            )
+            .await
+            .is_err());
+            sqlx::query("INSERT INTO backup_schedules VALUES(?,?,?,1,3,0,NULL)")
+                .bind(PROJECT)
+                .bind(OWNER)
+                .bind(&lab.env.subdomain)
+                .execute(db)
+                .await
+                .unwrap();
+            schedule_due(&lab.s).await.unwrap();
+            assert_eq!(
+                sqlx::query_scalar::<_, i64>("SELECT COUNT(*) FROM backup_jobs")
+                    .fetch_one(db)
+                    .await
+                    .unwrap(),
+                0
+            );
+            assert_eq!(lab.status().await["schedule_paused"], true);
+            sqlx::query("UPDATE environments SET compose=compose||char(10)")
+                .execute(db)
+                .await
+                .unwrap();
+            assert_eq!(lab.status().await["ready"], false);
+            assert!(enqueue(&lab.s, OWNER, &lab.env, OWNER, "different", None).await.is_err());
+            sqlx::query("UPDATE environments SET compose=substr(compose,1,length(compose)-1)")
+                .execute(db)
+                .await
+                .unwrap();
+            assert_eq!(lab.status().await["ready"], true);
+            let (a, b) = tokio::join!(
+                enqueue(&lab.s, OWNER, &lab.env, OWNER, "racer1", None),
+                enqueue(&lab.s, OWNER, &lab.env, OWNER, "racer2", None)
+            );
+            assert_ne!(a.is_ok(), b.is_ok());
+            let id = a.or(b).unwrap();
+            work(&lab.s, &id).await.unwrap();
+            let state = lab.status().await;
+            assert_eq!(state["latest"]["phase"], "verified", "{state}");
+            assert_eq!(state["latest"]["can_verify"], true);
+            assert_eq!(state["issue"], access::USED);
+            assert!(enqueue(&lab.s, OWNER, &lab.env, OWNER, "later", None).await.is_err());
+            lab.restore_index(false).await;
+            let db = &lab.s.db;
+            let second = lab.run(Some(&id)).await;
+            assert_eq!(second["phase"], "verified", "{second}");
+            assert_ne!(second["receipt"], state["latest"]["receipt"]);
+            assert_eq!(lab.status().await["latest"]["can_verify"], false);
+            assert!(enqueue(&lab.s, OWNER, &lab.env, OWNER, "third", Some(&id)).await.is_err());
+            assert_eq!(objects.lock().unwrap().len(), 3);
+            sqlx::query("UPDATE backup_jobs SET disposal='due' WHERE id=?")
+                .bind(&id)
+                .execute(db)
+                .await
+                .unwrap();
+            retire(&lab.s).await.unwrap();
+            assert_eq!(objects.lock().unwrap().len(), 3);
+            lab.s.backup_access = backup::Access::Platform;
+            retire(&lab.s).await.unwrap();
+            assert_eq!(objects.lock().unwrap().len(), 3);
+            let old = lab.start(None).await;
+            lab.s.backup_access = once;
+            work(&lab.s, &old).await.unwrap();
+            let old = backup::details(&lab.s, &lab.me, PROJECT, &old).await.unwrap();
+            assert_eq!(old["issue"], access::DENIED);
+            assert_eq!(objects.lock().unwrap().len(), 3);
+            lab.cleanup().await;
+        })
+        .await;
+}
+
+// Info: (20270101 - Luphia) FR-ENV-06 估算須符合實際密文格式，跨塊與索引均計入。
+#[test]
+fn first_backup_estimate_matches_sealed_blocks() {
+    let key = MasterKey::from_bytes(&[3; 32]).unwrap();
+    let block = 4 * 1024 * 1024;
+    let data = vec![0u8; block + 1];
+    for n in [1, 2, 3, 4, block - 1, block, block + 1] {
+        let parts = data[..n].chunks(block);
+        let plan = backup::archive::estimate(n as u64).unwrap();
+        assert_eq!(plan["objects"], parts.len() + 1);
+        let wire = parts.map(|p| key.seal("fixture", "abc", p).unwrap().len()).sum::<usize>() + store::MAX_OBJECT;
+        assert_eq!(plan["encrypted_bytes"], wire);
+        assert_eq!(plan["read_twice_bytes"], 2 * wire);
+    }
+    assert!(backup::archive::estimate(0).is_none());
+    assert!(backup::archive::estimate(u64::MAX).is_none());
+    assert_eq!(backup::archive::estimate(backup::archive::MAX).unwrap()["objects"], 577);
 }

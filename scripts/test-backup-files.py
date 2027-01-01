@@ -41,6 +41,60 @@ class SnapshotCases(unittest.TestCase):
     def verify(self, data, keys=None):
         S.restore(io.BytesIO(data), str(self.dst), keys or self.keys)
 
+    # Info: (20270101 - Luphia) FR-ENV-06 限中繼資料，無暫存副本、無正文讀取、無路徑。
+    def test_measure_metadata_only(self):
+        with mock.patch.object(S, "body", side_effect=AssertionError), \
+             mock.patch.object(S.os, "fdopen", side_effect=AssertionError), \
+             mock.patch.object(S.tempfile, "TemporaryFile", side_effect=AssertionError):
+            stats = S.measure(str(self.src), self.keys)
+        self.assertEqual(set(stats), {"volumes", "entries", "logical_bytes", "stream_upper", "stable"})
+        self.assertTrue(stats["stable"])
+        self.assertEqual(stats["entries"], 7)
+        self.assertEqual(stats["volumes"], 3)
+        self.assertEqual(stats["logical_bytes"], S.BLOCK+5+len(b"record-1synthetic"))
+        self.assertGreaterEqual(stats["stream_upper"], len(self.archive()))
+        self.assertLess(len(S.line(stats)), 512)
+        self.assertNotIn(b"site", S.line(stats))
+
+    def test_measure_limit_is_not_capture_permission(self):
+        with mock.patch.object(S, "LIMIT", 100):
+            stats = S.measure(str(self.src), self.keys)
+            self.assertGreater(stats["logical_bytes"], S.LIMIT)
+            with self.assertRaises(S.SizeLimit):
+                self.archive()
+        with mock.patch.object(S, "STREAM_LIMIT", stats["stream_upper"] - 1):
+            with self.assertRaises(S.SizeLimit):
+                self.archive()
+        with mock.patch.object(S, "ITEMS", 2), self.assertRaises(S.SizeLimit):
+            S.measure(str(self.src), self.keys)
+
+    def test_measure_unstable_or_link(self):
+        original = S.inventory
+        def changing(*args, **kwargs):
+            result = original(*args, **kwargs)
+            self.data.write_bytes(self.data.read_bytes() + b"!")
+            return result
+        with mock.patch.object(S, "inventory", changing):
+            self.assertFalse(S.measure(str(self.src), self.keys)["stable"])
+        (self.src/"site/alias").symlink_to("../control/.pin")
+        with self.assertRaises(ValueError):
+            S.measure(str(self.src), self.keys)
+
+    # Info: (20270101 - Luphia) FR-ENV-06 檔案正確不保證不同卷屬於同一業務檢查點。
+    def test_cross_volume_boundary(self):
+        def agree(path):
+            return len({(path / key / "checkpoint").read_bytes() for key in self.keys}) == 1
+        for key in self.keys:
+            (self.src / key / "checkpoint").write_bytes(b"epoch-1")
+        (self.src / "ledger/checkpoint").write_bytes(b"epoch-2")
+        self.verify(self.archive())
+        self.assertFalse(agree(self.dst))
+        for key in self.keys:
+            (self.src / key / "checkpoint").write_bytes(b"epoch-2")
+        with tempfile.TemporaryDirectory(dir=self.root) as restored:
+            S.restore(io.BytesIO(self.archive()), restored, self.keys)
+            self.assertTrue(agree(Path(restored)))
+
     def test_rebuild_all(self):
         self.verify(self.archive())
         self.assertEqual(self.data.read_bytes(), (self.dst/"site/試辦").read_bytes())

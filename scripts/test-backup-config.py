@@ -1,0 +1,102 @@
+"""Info: (20270101 - Luphia) FR-ENV-06 只使用合成執行設定及本機 scratch 建置。"""
+import base64
+import json
+import os
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+ENV = {"PATH": os.environ["PATH"], "HOME": os.environ["HOME"], "COMPOSE_DISABLE_ENV_FILE": "1"}
+if not __debug__ or set(sys.argv[1:]) - {"--local-build", "--binary"}:
+    raise SystemExit("use python3 -I -B scripts/test-backup-config.py [--local-build] [--binary]")
+
+
+def run(work, args, extra=None):
+    return subprocess.run(args, env={**ENV, **(extra or {})}, cwd=work, timeout=90, capture_output=True, text=True)
+
+
+def put(root, name, value):
+    file = root / name
+    file.parent.mkdir(mode=0o700, exist_ok=True, parents=True)
+    file.write_text(value)
+    return file
+
+
+def lab(root):
+    cfg = root / "repo"
+    for name in ("deploy/docker-compose.yml", "deploy/backup-secret.yml", ".dockerignore"):
+        put(cfg, name, (ROOT / name).read_text())
+    key = base64.b64encode(bytes([1]) * 32).decode()
+    backup = base64.b64encode(bytes([2]) * 32).decode()
+    original = put(root, "private/settings", "CALOUD_MASTER_KEY=" + key + "\n")
+    secret = put(root, "private/recovery", backup + "\n")
+    values = {"CONTROL_ENV_PATH": str(original), "RECOVERY_FILE_PATH": str(secret),
+              "CONTROL_IMAGE": "example.invalid/local/control@sha256:" + "c" * 64,
+              "CALOUD_BACKUP_ACCESS": "inspect:" + "b" * 64}
+    markers = [".env", "deploy/.env", "nested/demo.pem", "crates/demo/.env",
+               "web/nested/.env.local", "web/site.key", "web/proxy.env",
+               "web/nested/.secrets/secret", "crates/.aws/config", "crates/key.p12",
+               "crates/db.sqlite3", "web/dump.db-wal", "crates/token.secret", "control-secret", "crates/a/src/original-backup",
+               "crates/a/src/blobs/recovery.json", "web/ds/secrets.js.env", "crates/a/src/secrets/example.rs",
+               "crates/a/src/.aws/hidden.rs", "crates/a/src/.env.test.rs", "web/ds/.env.backup.js"]
+    for marker in markers:
+        put(cfg, marker, "DECOY=never-inherit\n")
+    args = ["docker", "compose", "--profile", "relay", "-f", "deploy/docker-compose.yml",
+            "-f", "deploy/backup-secret.yml", "config", "--format", "json"]
+    result = run(cfg, args, values)
+    assert result.returncode == 0, "Compose needs !override and !reset support"
+    assert backup not in result.stdout and "never-inherit" not in result.stdout
+    model = json.loads(result.stdout)
+    control = model["services"]["caloud"]
+    assert "build" not in control and control["image"] == values["CONTROL_IMAGE"] and control["pull_policy"] == "never"
+    assert control["environment"]["CALOUD_MASTER_KEY"] == key
+    assert control["environment"].get("CALOUD_BACKUP_KEY_FILE") == "/run/secrets/caloud_backup_key"
+    assert "CALOUD_BACKUP_KEY" not in control["environment"]
+    assert [s["source"] for s in control["secrets"]] == ["caloud_backup_key"]
+    assert model["secrets"]["caloud_backup_key"]["file"] == str(secret)
+    relay = model["services"]["relay"]
+    assert "secrets" not in relay and "BACKUP" not in json.dumps(relay) and key not in json.dumps(relay)
+    for variable in values:
+        assert run(cfg, args, {k: v for k, v in values.items() if k != variable}).returncode != 0
+    print("control-only Compose mount, no build/relay inheritance, four missing inputs blocked")
+    if "--binary" in sys.argv:
+        check = [str(ROOT / "target/debug/caloud"), "--check-backup-config"]
+        local = {"CALOUD_MASTER_KEY": key, "CALOUD_BACKUP_KEY_FILE": str(secret),
+                 "CALOUD_BACKUP_ACCESS": values["CALOUD_BACKUP_ACCESS"]}
+        for change, expected in [({}, True), ({"CALOUD_BACKUP_KEY": backup}, False),
+                                 ({"CALOUD_MASTER_KEY": backup}, False),
+                                 ({"CALOUD_BACKUP_KEY_FILE": str(root / "missing")}, False),
+                                 ({"CALOUD_BACKUP_ACCESS": "once:bad"}, False)]:
+            proc = run(root, check, {**local, **change})
+            assert (proc.returncode == 0) == expected, (list(change), proc.returncode)
+            assert all(x not in proc.stdout + proc.stderr for x in [key, backup, str(root)])
+        assert not (root / "data").exists()
+        print("startup configuration tested without database, daemon or network")
+    if "--local-build" in sys.argv:
+        assert run(cfg, ["docker", "context", "inspect", "--format", "{{.Endpoints.docker.Host}}"]).stdout.startswith("unix://")
+        rules = (ROOT / "Dockerfile").read_text().split("RUN cargo build", 1)[0].splitlines()
+        copies = [step for step in rules if step.startswith("COPY ")]
+        assert copies and all("COPY . " not in step for step in copies)
+        # Info: (20270101 - Luphia) FR-ENV-06 同時測試建置內容邊界與 Dockerfile 實際會複製的內容。
+        inputs = ["Cargo.toml", "Cargo.lock", "crates/a/src/lib.rs", "crates/caloud-core/migrations/fixture.sql",
+                  "crates/a/Cargo.toml", "scripts/runner-setup.sh", "web/ds/style.css", "crates/a/build.rs",
+                  "crates/caloud-runner/src/transfer/snapshot.py", "crates/a/src/b/c/d.rs", "web/index.html"]
+        for name in inputs:
+            put(cfg, name, "build_input")
+        for what, steps in [("context", ["COPY . ."]), ("build", copies)]:
+            out = root / what
+            put(cfg, "Dockerfile", "\n".join(["FROM scratch", *steps, ""]))
+            built = run(cfg, ["docker", "build", "--no-cache", "--pull=false", "--network=none",
+                              "--output", "type=local,dest=" + str(out), "."])
+            if built.returncode:
+                raise SystemExit("Local scratch build unavailable: " + built.stderr[-280:])
+            found = set(p.relative_to(out).as_posix() for p in out.rglob("*") if p.is_file())
+            assert found == set(inputs), found.symmetric_difference(inputs)
+            print(f"scratch {what} contains {len(inputs)} required inputs and 0/{len(markers)} decoys")
+
+
+os.umask(0o077)
+with tempfile.TemporaryDirectory() as folder:
+    lab(Path(folder).resolve())

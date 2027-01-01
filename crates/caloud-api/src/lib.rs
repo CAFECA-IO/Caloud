@@ -51,6 +51,8 @@ pub struct AppState {
     pub master_key: Option<Arc<caloud_core::secret::MasterKey>>,
     /// Info: (20261231 - Luphia) FR-ENV-06 控制面專用復原鑰，不傳至 Runner 或專案工作階段。
     pub backup_key: Option<Arc<caloud_core::secret::MasterKey>>,
+    /// Info: (20270101 - Luphia) FR-ENV-06 只信任本機控制面啟動時的授權。
+    pub backup_access: service::backup::Access,
     /// Info: (20261219 - Luphia) GitHub App 的記憶體狀態：安裝 state、installation token（ADR 0017）
     pub github: Arc<github::Runtime>,
     /// Info: (20261219 - Luphia) 速率限制（M2-07）
@@ -129,6 +131,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/projects/{id}/recovery", put(projects::recovery))
         .route("/api/admin/backups", get(backups::destination).put(backups::configure))
         .route("/api/projects/{id}/backups", get(backups::status).put(backups::schedule))
+        .route("/api/projects/{id}/backups/preflight", post(backups::preflight))
         .route("/api/projects/{id}/backups/checks", post(backups::create))
         .route("/api/projects/{id}/backups/checks/{job}", get(backups::details))
         .route("/api/projects/{id}/backups/checks/{job}/verify", post(backups::verify))

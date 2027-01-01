@@ -33,6 +33,15 @@ pub(crate) async fn schedule(
     ops::schedule(&s, &me, &id, input).await.map(Json)
 }
 
+pub(crate) async fn preflight(
+    State(s): State<AppState>,
+    RecentUser(me): RecentUser,
+    Path(id): Path<String>,
+    Json(input): Json<ops::Request>,
+) -> ApiResult<Json<Value>> {
+    ops::preflight(&s, &me, &id, input).await.map(Json)
+}
+
 pub(crate) async fn create(
     State(s): State<AppState>,
     RecentUser(me): RecentUser,

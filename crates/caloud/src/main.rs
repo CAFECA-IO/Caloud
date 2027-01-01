@@ -20,6 +20,23 @@ async fn main() -> anyhow::Result<()> {
         return relay().await;
     }
 
+    // Info: (20270101 - Luphia) FR-ENV-06 錯誤設定在開啟資料庫及 Docker 之前停止，檢查模式不啟動任何服務。
+    let master_key = caloud_core::secret::MasterKey::from_env()?.map(Arc::new);
+    let backup_key = caloud_core::secret::MasterKey::backup_from_env()?.map(Arc::new);
+    let backup_access = caloud_api::service::backup::Access::from_env().map_err(anyhow::Error::msg)?;
+    anyhow::ensure!(
+        !backup_access.needs_storage() || (master_key.is_some() && backup_key.is_some()),
+        "備份授權需要主金鑰和獨立復原鑰"
+    );
+    if std::env::args().nth(1).as_deref() == Some("--check-backup-config") {
+        println!(
+            "BACKUP_CONFIG_OK recovery={} storage={}",
+            backup_key.is_some(),
+            backup_access.needs_storage()
+        );
+        return Ok(());
+    }
+
     let cfg = Arc::new(Config::from_env()?);
     tracing::info!(origin = %cfg.public_origin, wallet = %cfg.cafeca_wallet, "starting caloud");
 
@@ -60,7 +77,6 @@ async fn main() -> anyhow::Result<()> {
 
     let tunnels = caloud_proxy::TunnelRegistry::default();
     let certs = caloud_proxy::CertStore::default();
-    let master_key = caloud_core::secret::MasterKey::from_env()?.map(Arc::new);
     if master_key.is_none() {
         tracing::warn!("CALOUD_MASTER_KEY is not set; secrets (Cloudflare tokens) cannot be stored");
     }
@@ -77,7 +93,8 @@ async fn main() -> anyhow::Result<()> {
         tunnels: tunnels.clone(),
         certs: certs.clone(),
         master_key,
-        backup_key: caloud_core::secret::MasterKey::backup_from_env()?.map(Arc::new),
+        backup_key,
+        backup_access,
         github: Default::default(),
         limiter: Default::default(),
         app_deploys: Default::default(),

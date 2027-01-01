@@ -73,7 +73,7 @@ impl ComposeRunner {
 
     /// Info: (20261219 - Luphia) 確保 edge 網路存在（啟動時呼叫一次）
     pub async fn ensure_edge_network(&self) -> anyhow::Result<()> {
-        let ok = Command::new(&self.docker_bin)
+        let ok = crate::child(&self.docker_bin)
             .args(["network", "inspect", &self.edge_network])
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -81,7 +81,7 @@ impl ComposeRunner {
             .await?
             .success();
         if !ok {
-            run(Command::new(&self.docker_bin).args(["network", "create", &self.edge_network])).await?;
+            run(crate::child(&self.docker_bin).args(["network", "create", &self.edge_network])).await?;
         }
         Ok(())
     }
@@ -347,9 +347,7 @@ impl ComposeRunner {
         let dir = self.app_dir(app_id);
         let project = caloud_core::project_name(app_id);
         let compose_path = self.compose_path(app_id, git);
-        let mut cmd = Command::new(&self.docker_bin);
-        // Info: (20261231 - Luphia) FR-ENV-06 不將控制面保護鑰交給系統服務的 Compose 插值。
-        cmd.env_remove("CALOUD_BACKUP_KEY").env_remove("CALOUD_MASTER_KEY");
+        let mut cmd = crate::child(&self.docker_bin);
         cmd.arg("compose").args(["-p", &project]);
         if tokio::fs::try_exists(&compose_path).await.unwrap_or(false) {
             cmd.arg("--project-directory")

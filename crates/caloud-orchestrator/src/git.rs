@@ -30,9 +30,7 @@ const SAFE_CONFIG: &[&str] = &[
 ];
 
 fn git(git_bin: &str, dir: &Path, args: &[&str]) -> Command {
-    let mut c = Command::new(git_bin);
-    // Info: (20261231 - Luphia) FR-ENV-06 取得版本庫無須攜帶平台保護鑰。
-    c.env_remove("CALOUD_BACKUP_KEY").env_remove("CALOUD_MASTER_KEY");
+    let mut c = crate::child(git_bin);
     c.arg("-C").arg(dir);
     for kv in SAFE_CONFIG {
         c.arg("-c").arg(kv);

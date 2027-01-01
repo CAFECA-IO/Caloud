@@ -11,12 +11,17 @@ import tempfile
 import time
 
 LIMIT = 2 << 30
+STREAM_LIMIT = 2304 << 20
 ITEMS = 50000
 BLOCK = 1 << 20
 LINE = 8192
 WORK = "/work"
 NO_LINK = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
 ZERO = bytes(BLOCK)
+
+
+class SizeLimit(ValueError):
+    pass
 
 
 class Changed(Exception):
@@ -67,13 +72,14 @@ def meta(fd, name):
     return row, (s.st_dev, s.st_ino, s.st_ctime_ns)
 
 
-def inventory(root, keys):
+def inventory(root, keys, *, measuring=False):
     found = []
     total = 0
 
     def visit(name):
         nonlocal total
-        require(len(found) < ITEMS)
+        if len(found) >= ITEMS:
+            raise SizeLimit()
         fd = open_path(root, name, keys)
         try:
             row, identity = meta(fd, name)
@@ -89,12 +95,33 @@ def inventory(root, keys):
             else:
                 require("/" in name)
                 total += row[1]
-                require(total <= LIMIT)
+                if total > LIMIT and not measuring:
+                    raise SizeLimit()
         finally:
             os.close(fd)
     for key in keys:
         visit(key)
     return found, total
+
+
+def stream_upper(items, total):
+    # Info: (20270101 - Luphia) FR-ENV-06 標頭保留 512 位元組，檔案不假設全零壓縮。
+    upper = 512 + total
+    for row, _ in items:
+        size = len(line(row))
+        require(size <= LINE)
+        upper += size + (max(0, row[1]) + BLOCK - 1) // BLOCK
+    if upper >= (1 << 63):
+        raise SizeLimit()
+    return upper
+
+
+def measure(root, keys):
+    # Info: (20270101 - Luphia) FR-ENV-06 只開啟描述符核對中繼資料。兩輪列舉不一致時標示變動。
+    items, total = inventory(root, keys, measuring=True)
+    upper = stream_upper(items, total)
+    stable = items == inventory(root, keys, measuring=True)[0]
+    return dict(volumes=len(keys), entries=len(items), logical_bytes=total, stream_upper=upper, stable=stable)
 
 
 def body(root, keys, items, write):
@@ -135,6 +162,8 @@ def snapshot(root, keys, binding, out):
         try:
             with tempfile.TemporaryFile(dir=WORK) as spool:
                 items, total = inventory(root, keys)
+                if stream_upper(items, total) > STREAM_LIMIT:
+                    raise SizeLimit()
                 started = int(time.time())
                 expected = body(root, keys, items, spool.write)
                 if inventory(root, keys)[0] != items:
@@ -142,7 +171,9 @@ def snapshot(root, keys, binding, out):
                 # Info: (20261231 - Luphia) mmap 變更可能未更新時間。第二遍讀取所有檔案，連同目錄在內再次核對。
                 if body(root, keys, items, None) != expected or inventory(root, keys)[0] != items:
                     raise Changed()
-                out.write(line(["caloud-backup-v1", started, len(keys), len(items), total, binding, expected]))
+                header = line(["caloud-backup-v1", started, len(keys), len(items), total, binding, expected])
+                require(len(header) <= 512)
+                out.write(header)
                 spool.seek(0)
                 shutil.copyfileobj(spool, out, BLOCK)
                 out.flush()
@@ -215,9 +246,12 @@ def main():
     operation, binding, *keys = sys.argv[1:]
     require(0 < len(keys) <= 64 and keys == sorted(set(keys)))
     require(all(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}", k) for k in keys))
-    if operation == "capture":
+    if operation in ("capture", "measure"):
         require(re.fullmatch(r"[a-f0-9]{64}", binding))
-        snapshot("/source", keys, binding, sys.stdout.buffer)
+        if operation == "measure":
+            sys.stdout.buffer.write(line(measure("/source", keys)))
+        else:
+            snapshot("/source", keys, binding, sys.stdout.buffer)
     else:
         require(operation == "verify" and binding == "-" and not os.path.exists("/source"))
         restore(sys.stdin.buffer, WORK, keys)
@@ -229,5 +263,7 @@ if __name__ == "__main__":
         main()
     except Changed:
         sys.exit("SOURCE_CHANGED")
+    except SizeLimit:
+        sys.exit("SIZE_LIMIT")
     except (OSError, ValueError, TypeError, OverflowError, RecursionError, MemoryError):
         sys.exit("INVALID_CONTENT")

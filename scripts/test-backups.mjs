@@ -61,6 +61,9 @@ async function verifyBackups() {
     fail = false;
     await VolumeBackups.admin(box);
     check(el('input[name="bucket"]').readOnly && box.textContent.includes("等待清理"), "locked target");
+    admin.can_rotate = false;
+    await VolumeBackups.admin(box);
+    check(!el("form") && box.textContent.includes("不能輪替平台憑證"), "limited permission cannot rotate");
     box.replaceChildren();
     VolumeBackups.project(box,"p1");
     await waitFor(() => el("#backup-create"), "project");
@@ -104,6 +107,33 @@ async function verifyBackups() {
     await waitFor(() => calls.length === 4, "recheck");
     check(calls[3].url === "/api/projects/p1/backups/checks/first/verify" &&
       calls[3].body.request_id && calls[3].body.request_id !== calls[2].body.request_id, "original point binding");
+    // Info: (20270101 - Luphia) FR-ENV-06 容量檢查不要求憑證，限額操作不能從舊表單啟用排程。
+    Object.assign(admin, {ready:false, issue:"SCOPE_DENIED", message:"尚未授權"});
+    await VolumeBackups.admin(box);
+    check(!el("form"), "no credential form before authorization");
+    Object.assign(d,{latest:null, points:[], checks:[], enabled:false, can_measure:true,
+      issue:"SCOPE_DENIED", message:"尚未授權", can_schedule:false, source_pin:"a".repeat(64), schedule_paused:true, overdue:false});
+    VolumeBackups.project(box,"p1");
+    await waitFor(() => el("#backup-measure"), "capacity button");
+    check(!el("#backup-schedule") && !el("#backup-create"), "no upload in inspect mode");
+    check(box.textContent.includes("僅授權容量預檢") && !box.textContent.includes("尚未授權"), "inspect mode explained");
+    el("details").open = true;
+    check(el("code").textContent === d.source_pin && box.textContent.includes("已暫停"), "owner pin");
+    check(box.scrollWidth <= box.clientWidth + 1, "pin overflow");
+    d.checks.unshift({id:"size",measurement:true,phase:"measuring",revision,created_at:1700024099});
+    el("#backup-measure").click();
+    await waitFor(() => box.textContent.includes("量測具名卷容量"),"measure");
+    check(calls.length === 5 && calls[4].url === "/api/projects/p1/backups/preflight" &&
+      calls[4].body.request_id && calls[4].body.revision === revision, "preflight only");
+    check(el("#backup-measure").disabled, "busy");
+    Object.assign(d.checks[0],{phase:"measured",volumes:16,entries:22,logical_bytes:536870912,
+      stream_upper:536874905,stable:false,finished_at:1700024100,
+      estimate:{objects:130,encrypted_bytes:724227763,read_twice_bytes:1448455526}});
+    el("#backup-refresh").click();
+    await waitFor(() => box.textContent.includes("串流上限"), "bounds");
+    check(box.textContent.includes("尚無通過還原") && box.textContent.includes("仍在變動"), "partial evidence");
+    check(box.textContent.includes("最多 130 個物件") && box.textContent.includes("讀回兩次"), "wire costs");
+    check(!el("[data-verify]") && box.scrollWidth <= box.clientWidth + 1, "preflight cannot restore");
     document.body.textContent = "BACKUP_UI_OK";
   } catch (error) {
     document.body.textContent = "BACKUP_UI_FAILED " + error.message;

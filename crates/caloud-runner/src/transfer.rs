@@ -103,7 +103,7 @@ pub fn validate(spec: &TransferSpec, now: i64) -> Result<(), String> {
             }
         }
         TransferItem::Image { image } => check_image(&spec.env_id, image)?,
-        TransferItem::Backup { .. } | TransferItem::VerifyBackup { .. } => backup::check(spec)?,
+        TransferItem::Backup { .. } | TransferItem::MeasureBackup { .. } | TransferItem::VerifyBackup { .. } => backup::check(spec)?,
     }
     match &spec.role {
         TransferRole::SendDirect { addr, fingerprint } => {
@@ -227,7 +227,10 @@ impl Transfers {
         io: &mut S,
         tx: &UnboundedSender<AgentMsg>,
     ) -> Result<(u64, String), String> {
-        if matches!(spec.item, TransferItem::Backup { .. } | TransferItem::VerifyBackup { .. }) {
+        if matches!(
+            spec.item,
+            TransferItem::Backup { .. } | TransferItem::MeasureBackup { .. } | TransferItem::VerifyBackup { .. }
+        ) {
             return tokio::time::timeout(Duration::from_secs(3600), self.backup_stream(spec, io, tx))
                 .await
                 .map_err(|_| "BACKUP_TIMEOUT".to_owned())?;

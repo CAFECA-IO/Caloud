@@ -453,6 +453,7 @@ impl Env {
             tunnels: tunnels.clone(),
             certs: Default::default(),
             master_key: master_key.then(|| Arc::new(caloud_core::secret::MasterKey::from_bytes(&[9u8; 32]).unwrap())),
+            backup_access: caloud_api::service::backup::Access::Platform,
             backup_key: master_key.then(|| Arc::new(caloud_core::secret::MasterKey::from_bytes(&[8u8; 32]).unwrap())),
             github: Default::default(),
             limiter: Default::default(),
@@ -10964,6 +10965,7 @@ async fn fr_env_06_backup_permissions() {
         ("GET", path, None),
         ("PUT", path, Some(enable.clone())),
         ("POST", check, Some(request.clone())),
+        ("POST", "/api/projects/p1/backups/preflight", Some(request.clone())),
         ("GET", "/api/projects/p1/backups/checks/test", None),
         (
             "POST",

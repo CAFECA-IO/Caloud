@@ -1,7 +1,7 @@
 //! Info: (20261231 - Luphia) FR-ENV-06 持久佇列與到期清理。只有控制面能完成還原驗證。
 use super::{
     super::environments::Environment,
-    agent,
+    access, agent,
     archive::{Archive, Scope},
     configuration, deploy, migrate, require_keys, Checked, DB, KEY, STALE,
 };
@@ -34,6 +34,9 @@ struct Job {
     node: String,
     revision: String,
     origin: Option<String>,
+    measurement: bool,
+    access_pin: Option<String>,
+    target_pin: Option<String>,
     created_at: i64,
 }
 
@@ -45,16 +48,35 @@ pub(super) async fn enqueue(
     request: &str,
     origin: Option<&str>,
 ) -> ApiResult<String> {
+    reserve(s, owner, e, actor, request, origin, false).await
+}
+
+pub(super) async fn reserve(
+    s: &AppState,
+    owner: &str,
+    e: &Environment,
+    actor: &str,
+    request: &str,
+    origin: Option<&str>,
+    measurement: bool,
+) -> ApiResult<String> {
     let project = e.project.as_deref().ok_or(ApiError::NotFound)?;
+    access::authorize(s, owner, e, measurement).await.map_err(super::conflict)?;
+    let (pin, target) = s.backup_access.scope(measurement);
+    if actor == "scheduler" && (!s.backup_access.platform() || measurement) {
+        return Err(super::conflict(access::DENIED));
+    }
     let (revision, captured, volumes, entries, logical) = if let Some(reference) = origin {
         sqlx::query_as::<_, (String, Option<i64>, Option<i64>, Option<i64>, Option<i64>)>(
             "SELECT revision,captured_at,volumes,entries,logical_bytes FROM backup_jobs WHERE id=? AND project=? AND owner=? AND env=?
-             AND origin IS NULL AND sealed_index IS NOT NULL AND disposal='keep' AND finished_at IS NOT NULL",
+             AND origin IS NULL AND sealed_index IS NOT NULL AND disposal='keep' AND finished_at IS NOT NULL AND access_pin IS ? AND target_pin IS ?",
         )
         .bind(reference)
         .bind(project)
         .bind(owner)
         .bind(&e.subdomain)
+        .bind(pin)
+        .bind(target)
         .fetch_optional(&s.db)
         .await?
         .ok_or(ApiError::NotFound)?
@@ -65,8 +87,8 @@ pub(super) async fn enqueue(
     let ts = now();
     let insert = sqlx::query(
         "INSERT INTO backup_jobs(id,project,owner,env,node,revision,actor,request_id,created_at,origin,
-            phase,lease_until,captured_at,volumes,entries,logical_bytes)
-         VALUES(?,?,?,?,?,?,?,?,?,?,'queued',?,?,?,?,?)",
+            phase,lease_until,captured_at,volumes,entries,logical_bytes,measurement,access_pin,target_pin)
+         VALUES(?,?,?,?,?,?,?,?,?,?,'queued',?,?,?,?,?,?,?,?)",
     )
     .bind(&id)
     .bind(project)
@@ -83,9 +105,15 @@ pub(super) async fn enqueue(
     .bind(volumes)
     .bind(entries)
     .bind(logical)
+    .bind(measurement)
+    .bind(pin)
+    .bind(target)
     .execute(&s.db)
     .await;
     if let Err(error) = insert {
+        if error.as_database_error().is_some_and(|e| e.message().contains("BACKUP_SCOPE")) {
+            return Err(super::conflict(access::DENIED));
+        }
         if error.as_database_error().is_some_and(|e| e.message().contains("BACKUP_RESOURCE")) {
             return Err(super::conflict("MEMORY_LIMIT"));
         }
@@ -94,7 +122,7 @@ pub(super) async fn enqueue(
             .is_some_and(|e| e.is_unique_violation() || e.message().contains("BACKUP_BUSY"))
         {
             let duplicate: Option<String> = sqlx::query_scalar(
-                "SELECT id FROM backup_jobs WHERE project=? AND owner=? AND env=? AND request_id=? AND revision=? AND origin IS ?",
+                "SELECT id FROM backup_jobs WHERE project=? AND owner=? AND env=? AND request_id=? AND revision=? AND origin IS ? AND measurement=? AND access_pin IS ? AND target_pin IS ?",
             )
             .bind(project)
             .bind(owner)
@@ -102,8 +130,14 @@ pub(super) async fn enqueue(
             .bind(request)
             .bind(&revision)
             .bind(origin)
+            .bind(measurement)
+            .bind(pin)
+            .bind(target)
             .fetch_optional(&s.db)
             .await?;
+            if duplicate.is_none() && !measurement && pin.is_some() && used(s, pin, origin.is_some()).await? {
+                return Err(super::conflict(access::USED));
+            }
             return duplicate.ok_or_else(|| ApiError::Conflict("此節點正在備份或環境正在變更，請等待目前作業完成。".into()));
         }
         return Err(error.into());
@@ -111,12 +145,29 @@ pub(super) async fn enqueue(
     audit(
         &s.db,
         Some(actor),
-        if origin.is_some() { "backup_recheck" } else { "backup_create" },
+        if measurement {
+            "backup_preflight"
+        } else if origin.is_some() {
+            "backup_recheck"
+        } else {
+            "backup_create"
+        },
         Some(project),
         Some(&id),
     )
     .await;
     Ok(id)
+}
+
+pub(super) async fn used(s: &AppState, pin: Option<&str>, verify: bool) -> ApiResult<bool> {
+    let Some(pin) = pin else { return Ok(false) };
+    Ok(
+        sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM backup_jobs WHERE access_pin=? AND measurement=0 AND (origin IS NOT NULL)=?)")
+            .bind(pin)
+            .bind(verify)
+            .fetch_one(&s.db)
+            .await?,
+    )
 }
 
 async fn environment(s: &AppState, job: &Job) -> Checked<Environment> {
@@ -141,6 +192,10 @@ async fn environment(s: &AppState, job: &Job) -> Checked<Environment> {
     {
         return Err(INVALID);
     }
+    if (job.access_pin.as_deref(), job.target_pin.as_deref()) != s.backup_access.scope(job.measurement) {
+        return Err(access::DENIED);
+    }
+    access::authorize(s, &job.owner, &actual, job.measurement).await?;
     Ok(actual)
 }
 
@@ -158,7 +213,53 @@ async fn step(db: &Db, id: &str, phase: &str) -> Checked<()> {
     Ok(())
 }
 
+// Info: (20270101 - Luphia) FR-ENV-06 預檢沒有目的地、資料鑰、暫存封存或還原回執。
+async fn measure(s: &AppState, job: &Job) -> Checked<agent::Measurement> {
+    let env = environment(s, job).await?;
+    let source = agent::source(s, &env).await?;
+    let report = agent::measure(s, &env, &source).await?;
+    if agent::source(s, &environment(s, job).await?).await?.fingerprint != source.fingerprint {
+        return Err(INVALID);
+    }
+    Ok(report)
+}
+
+async fn finish_measure(db: &Db, job: &Job, result: Checked<agent::Measurement>) -> Result<(), sqlx::Error> {
+    let (phase, stats, issue) = match result {
+        Ok(report) => {
+            let issue = report.eligible().err();
+            ("verified", Some(report), issue)
+        }
+        Err(issue) => ("failed", None, Some(issue)),
+    };
+    let stats = stats.as_ref();
+    sqlx::query(
+        "UPDATE backup_jobs SET phase=?,issue=?,finished_at=?,volumes=?,entries=?,logical_bytes=?,stream_upper=?,stable=?
+        WHERE id=? AND measurement=1 AND finished_at IS NULL AND lease_until>?",
+    )
+    .bind(phase)
+    .bind(issue)
+    .bind(now())
+    .bind(stats.map(|m| m.volumes))
+    .bind(stats.map(|m| m.entries))
+    .bind(stats.map(|m| m.logical_bytes))
+    .bind(stats.map(|m| m.stream_upper))
+    .bind(stats.map(|m| m.stable))
+    .bind(&job.id)
+    .bind(now())
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
 async fn execute(s: &AppState, job: &Job) -> Checked<(i64, String)> {
+    if job.measurement {
+        return Err(access::DENIED);
+    }
+    // Info: (20270101 - Luphia) FR-ENV-06 首份上傳在連接異地儲存前重新量測來源。
+    if job.access_pin.is_some() && job.origin.is_none() {
+        measure(s, job).await?.eligible()?;
+    }
     let env = environment(s, job).await?;
     agent::ready(s, &env).await?;
     let dest = configuration(s).await?;
@@ -268,12 +369,12 @@ async fn finish(db: &Db, job: &Job, answer: Checked<(i64, String)>) -> Result<()
             .bind(now())
             .execute(&mut *tx)
             .await?;
-    if changed.rows_affected() == 1 {
+    if changed.rows_affected() == 1 && job.access_pin.is_none() {
         // Info: (20261231 - Luphia) FR-ENV-06 失敗的上傳不占七份成功名額。保留最近一份可再查核的失敗封存。
         if phase == "verified" {
             sqlx::query(
                 "UPDATE backup_jobs SET disposal='due' WHERE id IN (SELECT id FROM backup_points WHERE project=? AND owner=? AND env=?
-                AND phase='verified' AND disposal='keep' ORDER BY captured_at DESC,sequence DESC LIMIT -1 OFFSET 7)",
+                AND id IN (SELECT id FROM backup_jobs WHERE access_pin IS NULL) AND phase='verified' AND disposal='keep' ORDER BY captured_at DESC,sequence DESC LIMIT -1 OFFSET 7)",
             )
             .bind(&job.project)
             .bind(&job.owner)
@@ -282,7 +383,7 @@ async fn finish(db: &Db, job: &Job, answer: Checked<(i64, String)>) -> Result<()
             .await?;
         }
         sqlx::query("UPDATE backup_jobs SET disposal='due' WHERE id IN (SELECT id FROM backup_points WHERE project=? AND owner=? AND env=?
-             AND phase='failed' AND disposal='keep' AND NOT EXISTS(SELECT 1 FROM backup_jobs v WHERE (v.id=backup_points.id OR v.origin=backup_points.id) AND v.phase='verified')
+             AND id IN (SELECT id FROM backup_jobs WHERE access_pin IS NULL) AND phase='failed' AND disposal='keep' AND NOT EXISTS(SELECT 1 FROM backup_jobs v WHERE (v.id=backup_points.id OR v.origin=backup_points.id) AND v.phase='verified')
              ORDER BY captured_at DESC,sequence DESC LIMIT -1 OFFSET 1)")
             .bind(&job.project).bind(&job.owner).bind(&job.env).execute(&mut *tx).await?;
         sqlx::query("UPDATE backup_jobs SET disposal='due' WHERE id=? AND origin IS NULL AND phase='failed' AND sealed_index IS NULL")
@@ -295,10 +396,10 @@ async fn finish(db: &Db, job: &Job, answer: Checked<(i64, String)>) -> Result<()
 
 async fn work(s: &AppState, id: &str) -> Result<(), sqlx::Error> {
     let job = sqlx::query_as::<_, Job>(
-        "UPDATE backup_jobs SET phase=CASE WHEN origin IS NULL THEN 'capturing' ELSE 'reading' END,lease_until=?
+        "UPDATE backup_jobs SET phase=CASE WHEN origin IS NULL THEN 'capturing' ELSE 'reading' END,lease_until=?,claimed_v2=1
          WHERE id=? AND phase='queued' AND lease_until>? AND finished_at IS NULL
          AND (SELECT COUNT(*) FROM backup_jobs WHERE phase!='queued' AND finished_at IS NULL)<2
-         RETURNING id,project,owner,env,node,revision,origin,created_at",
+         RETURNING id,project,owner,env,node,revision,origin,created_at,measurement,access_pin,target_pin",
     )
     .bind(now() + LEASE + 30)
     .bind(id)
@@ -306,6 +407,10 @@ async fn work(s: &AppState, id: &str) -> Result<(), sqlx::Error> {
     .fetch_optional(&s.db)
     .await?;
     if let Some(job) = job {
+        if job.measurement {
+            let report = timeout(Duration::from_secs(300), measure(s, &job)).await.unwrap_or(Err(STALE));
+            return finish_measure(&s.db, &job, report).await;
+        }
         let answer = timeout(Duration::from_secs(LEASE as u64), execute(s, &job))
             .await
             .unwrap_or(Err(STALE));
@@ -349,8 +454,11 @@ async fn retire_one(s: &AppState, store: &super::store::Store, id: &str) -> Chec
 }
 
 async fn retire(s: &AppState) -> Checked<()> {
+    if !s.backup_access.platform() {
+        return Ok(());
+    }
     let jobs: Vec<String> = sqlx::query_scalar(
-        "SELECT id FROM backup_jobs WHERE disposal='due' AND finished_at IS NOT NULL AND origin IS NULL AND cleanup_after<=? ORDER BY finished_at,rowid LIMIT 10",
+        "SELECT id FROM backup_jobs WHERE disposal='due' AND measurement=0 AND access_pin IS NULL AND finished_at IS NOT NULL AND origin IS NULL AND cleanup_after<=? ORDER BY finished_at,rowid LIMIT 10",
     )
     .bind(now()).fetch_all(&s.db)
     .await
@@ -377,6 +485,9 @@ async fn retire(s: &AppState) -> Checked<()> {
 }
 
 async fn schedule_due(s: &AppState) -> ApiResult<()> {
+    if !s.backup_access.platform() {
+        return Ok(());
+    }
     let now = now();
     // Info: (20261231 - Luphia) FR-ENV-06 不讓資源不足或正在切換的前幾個排程卡住其他節點，入列仍由觸發器原子守門。
     let pending: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM backup_jobs WHERE finished_at IS NULL")
@@ -428,7 +539,7 @@ async fn schedule_due(s: &AppState) -> ApiResult<()> {
 
 async fn tick(s: &AppState) -> ApiResult<()> {
     sqlx::query("UPDATE backup_jobs SET phase='failed',issue='LEASE_EXPIRED',finished_at=?,
-        disposal=CASE WHEN sealed_index IS NULL AND origin IS NULL THEN 'due' ELSE disposal END WHERE finished_at IS NULL AND lease_until<=?")
+        disposal=CASE WHEN measurement=0 AND access_pin IS NULL AND sealed_index IS NULL AND origin IS NULL THEN 'due' ELSE disposal END WHERE finished_at IS NULL AND lease_until<=?")
         .bind(now()).bind(now()).execute(&s.db).await?;
     schedule_due(s).await?;
     let queued: Vec<String> = sqlx::query_scalar("SELECT id FROM backup_jobs WHERE phase='queued' ORDER BY created_at LIMIT 4")

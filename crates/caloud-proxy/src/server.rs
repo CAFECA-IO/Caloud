@@ -23,6 +23,7 @@ pub(crate) struct Proxy {
 
 impl Proxy {
     pub(crate) fn new(routes: RouteTable, tunnels: TunnelRegistry, certs: CertStore) -> Self {
+        tunnels.start_http();
         Self {
             routes,
             tunnels,
@@ -191,6 +192,19 @@ async fn handle(
     if up.node.is_some() || is_upgrade(&req) {
         // Info: (20261220 - Luphia) FR-OPS-39 只計量轉發至 Runner 的請求，包含代理產生的 502。
         let start = std::time::Instant::now();
+        if let Some(node) = &up.node {
+            if p.tunnels.waited_for_http(node).await {
+                // Info: (20270101 - Luphia) FR-DOM-04 等待期間若移轉了網域，絕不把原請求送到另一個應用。
+                if !p.routes.ip_allows(dst, &host) || p.routes.lookup_route(&host).as_ref() != Some(&up) {
+                    let mut response = text(StatusCode::SERVICE_UNAVAILABLE, "服務狀態已變更，請重新確認。".into());
+                    response.headers_mut().insert(RETRY_AFTER, HeaderValue::from_static("1"));
+                    return Ok(response);
+                }
+                if !https && p.certs.has_cert(&host) {
+                    return Ok(redirect_https(&host, &req));
+                }
+            }
+        }
         let res = forward_conn(req, &up, &p.tunnels).await;
         if let Some(node) = &up.node {
             p.routes

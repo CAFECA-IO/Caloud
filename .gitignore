@@ -5,3 +5,11 @@
 *.db-wal
 .env
 __pycache__/
+.env.*
+*.env
+*.env.*
+!.env.example
+.secrets/
+.aws/
+*.key
+*.secret

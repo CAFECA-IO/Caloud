@@ -1,11 +1,14 @@
 FROM rust:1-bookworm AS build
 WORKDIR /src
-COPY . .
+COPY Cargo.toml Cargo.lock ./
+COPY crates/ crates/
+COPY web/ web/
+COPY scripts/runner-setup.sh scripts/runner-setup.sh
 # Info: (20261219 - Luphia) 建置識別（ADR 0023）：docker build --build-arg CALOUD_COMMIT=$(git rev-parse --short HEAD) --build-arg CALOUD_BUILT_AT=$(date -u +%FT%TZ)
 ARG CALOUD_COMMIT=dev
 ARG CALOUD_BUILT_AT=dev
 ENV CALOUD_COMMIT=$CALOUD_COMMIT CALOUD_BUILT_AT=$CALOUD_BUILT_AT
-RUN cargo build --release --bin caloud --bin caloud-agent
+RUN cargo build --locked --release --bin caloud --bin caloud-agent
 
 FROM docker:27-cli AS dockercli
 
