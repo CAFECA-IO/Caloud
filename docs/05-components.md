@@ -379,3 +379,7 @@ FR-ENV-06 使用既有備份歷史及摘要元件呈現檢查點。Runner transf
 ### FR-OPS-50 跨站簽署見證
 
 高可用見證沿用 signing_witness.Registry 與 witness_protocol，透過 scripts/witness_ha.py 處理投影、事件與接管，scripts/witness_store.py 只封裝外部儲存。不得在 Runner 引入儲存端權限。
+
+### FR-OPS-51 固定節點驗證
+
+固定 TPM 的驗證與部署沿用 service::deploy::required_runner、service::environments::place_near 及 placement，資料庫的 `pinned_capacity` 統計換版及驗證預留，`placement_capacity` 供排程及備份預檢共用。資料庫統一作最後的峰值檢查。

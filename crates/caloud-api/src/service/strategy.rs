@@ -37,6 +37,17 @@ pub fn built_services(compose: &Value) -> Vec<String> {
         .unwrap_or_default()
 }
 
+// Info: (20270102 - Luphia) FR-OPS-51 使用相同服務清單預檢和預留新槽。
+pub(super) fn parallel_budget(t: &Target, built: &[String]) -> (i64, i64) {
+    built.iter().fold((0i64, 0i64), |(c, m), b| {
+        let l = t.limits.iter().find(|l| &l.service == b);
+        (
+            c + l.map_or(1000, |l| l.cpu_millis as i64),
+            m + l.map_or(1024, |l| l.memory_mb as i64) * 1024 * 1024,
+        )
+    })
+}
+
 /// Info: (20261219 - Luphia) 依專案設定、環境與這次的部署目標決定策略
 pub(crate) async fn decide(s: &AppState, p: &Project, env: Option<&Environment>, t: &Target) -> ApiResult<Strategy> {
     let mut reasons = Vec::new();
@@ -146,20 +157,13 @@ pub(crate) async fn decide(s: &AppState, p: &Project, env: Option<&Environment>,
     reasons.extend(fixed_dependencies(&v.doc, &moving));
     // Info: (20261219 - Luphia) 節點要能再執行一份建置的服務
     if let Some(e) = env.filter(|_| writer.is_none()) {
-        let node: Option<(i64, i64, i64, i64)> =
-            sqlx::query_as("SELECT alloc_cpu, alloc_mem, assigned_cpu, assigned_mem FROM nodes WHERE id = ?")
-                .bind(&e.node)
-                .fetch_optional(&s.db)
-                .await?;
-        if let Some((alloc_cpu, alloc_mem, used_cpu, used_mem)) = node {
-            let (cpu, mem) = built.iter().fold((0i64, 0i64), |(c, m), b| {
-                let l = t.limits.iter().find(|l| &l.service == b);
-                (
-                    c + l.map_or(1000, |l| l.cpu_millis as i64),
-                    m + l.map_or(1024, |l| l.memory_mb as i64) * 1024 * 1024,
-                )
-            });
-            if alloc_cpu - used_cpu < cpu || alloc_mem - used_mem < mem {
+        let node: Option<(i64, i64)> = sqlx::query_as("SELECT free_cpu,free_mem FROM placement_capacity WHERE node=?")
+            .bind(&e.node)
+            .fetch_optional(&s.db)
+            .await?;
+        if let Some((free_cpu, free_mem)) = node {
+            let (cpu, mem) = parallel_budget(t, &built);
+            if free_cpu < cpu || free_mem < mem {
                 reasons.push("節點剩餘的資源不足以同時執行兩個版本".into());
             }
         }

@@ -55,7 +55,31 @@ pub async fn connect(data_dir: &Path) -> anyhow::Result<Db> {
         .foreign_keys(true);
     let pool = SqlitePoolOptions::new().max_connections(8).connect_with(opts).await?;
     sqlx::migrate!("./migrations").run(&pool).await?;
+    backfill_pins(&pool).await?;
     Ok(pool)
+}
+
+// Info: (20270101 - Luphia) FR-OPS-51 Only backfill legacy rows. Never evict an existing workload.
+async fn backfill_pins(pool: &Db) -> anyhow::Result<()> {
+    let mut tx = pool.begin().await?;
+    let rows: Vec<(String, String)> = sqlx::query_as("SELECT subdomain,compose FROM environments WHERE pinned_tpm IS NULL")
+        .fetch_all(&mut *tx)
+        .await?;
+    for (id, compose) in rows {
+        let pinned = serde_yaml::from_str::<serde_yaml::Value>(&compose)
+            .and_then(|mut doc| {
+                doc.apply_merge()?;
+                Ok(doc.get("x-caloud-runner").is_some())
+            })
+            .unwrap_or(true);
+        sqlx::query("UPDATE environments SET pinned_tpm=? WHERE subdomain=? AND pinned_tpm IS NULL")
+            .bind(pinned)
+            .bind(id)
+            .execute(&mut *tx)
+            .await?;
+    }
+    tx.commit().await?;
+    Ok(())
 }
 
 /// Info: (20261219 - Luphia) FR-AUTH-03／04：登入成功後建立或更新使用者（ADR 0004）。
@@ -404,3 +428,5 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 }
+#[cfg(test)]
+mod pinned_tests;

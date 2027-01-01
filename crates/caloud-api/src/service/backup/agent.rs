@@ -142,8 +142,13 @@ pub(super) async fn ready(s: &AppState, e: &Environment) -> Checked<()> {
             return Err("BACKUP_BUSY");
         }
     } else {
-        let free = node.allocatable.minus(node.allocated);
-        if free.cpu_millis < 1000 || free.memory_bytes < 2560 * 1024 * 1024 {
+        // Info: (20270102 - Luphia) FR-OPS-51 預檢與排程都先扣除保留額度。
+        let (cpu, mem): (i64, i64) = sqlx::query_as("SELECT free_cpu,free_mem FROM placement_capacity WHERE node=?")
+            .bind(&e.node)
+            .fetch_one(&s.db)
+            .await
+            .map_err(|_| DB)?;
+        if cpu < 1000 || mem < 2560 * 1024 * 1024 {
             return Err("MEMORY_LIMIT");
         }
     }

@@ -150,11 +150,15 @@ pub(crate) async fn refresh_assigned(s: &AppState, node: &str) -> ApiResult<()> 
 
 /// Info: (20261219 - Luphia) 平臺節點中通過自我檢查者（FR-OPS-12）；可限定節點；`build` 時另需建置環境（ADR 0018）
 async fn candidates(s: &AppState, only: Option<&str>, build: bool, gpu: bool, segment: Option<&str>) -> ApiResult<Vec<(Candidate, Node)>> {
-    let rows: Vec<(String,)> = sqlx::query_as("SELECT id FROM nodes WHERE owner IS NULL ORDER BY id")
-        .fetch_all(&s.db)
-        .await?;
+    // Info: (20270101 - Luphia) FR-OPS-51 一般工作不能占用固定主機為下次驗證預留的容量。
+    let rows: Vec<(String, i64, i64, i64, i64)> = sqlx::query_as(
+        "SELECT c.node,c.reserve_cpu,c.reserve_mem,c.used_cpu,c.used_mem FROM placement_capacity c
+         JOIN nodes n ON n.id=c.node WHERE n.owner IS NULL ORDER BY n.id",
+    )
+    .fetch_all(&s.db)
+    .await?;
     let mut out = Vec::new();
-    for (id,) in rows {
+    for (id, extra_cpu, extra_mem, used_cpu, used_mem) in rows {
         if only.is_some_and(|o| o != id) {
             continue;
         }
@@ -175,8 +179,14 @@ async fn candidates(s: &AppState, only: Option<&str>, build: bool, gpu: bool, se
                 id: n.id.clone(),
                 owner: n.owner.clone(),
                 status: NodeStatus::parse(&n.status).unwrap_or(NodeStatus::Offline),
-                allocatable: n.allocatable,
-                allocated: n.allocated,
+                allocatable: n.allocatable.minus(Resources {
+                    cpu_millis: extra_cpu as u64,
+                    memory_bytes: extra_mem as u64,
+                }),
+                allocated: Resources {
+                    cpu_millis: n.allocated.cpu_millis.max(used_cpu as u64),
+                    memory_bytes: n.allocated.memory_bytes.max(used_mem as u64),
+                },
             },
             n,
         ));
@@ -235,20 +245,25 @@ pub(crate) async fn place_near(
     gpu: &GpuReq<'_>,
     tpm: bool,
     required: Option<&str>,
+    verification: bool,
 ) -> ApiResult<Placed> {
     // Info: (20261228 - Luphia) FR-OPS-41
     if tpm {
         let mut nodes = candidates(s, required, true, false, None).await?;
         nodes.sort_by_key(|(c, _)| Some(c.id.as_str()) != preferred);
-        for (c, n) in nodes {
+        for (mut c, n) in nodes {
             if n.specs.capabilities.iter().any(|v| v == caloud_core::agent::CAP_TPM) {
                 // Info: (20261231 - Luphia) FR-OPS-48 Preserve the pinned node's actual rejection.
                 if required.is_some() {
+                    // Info: (20270101 - Luphia) FR-OPS-51 只有指定節點的驗證可動用保留額度。
+                    if verification {
+                        c.allocatable = n.allocatable;
+                    }
                     let free = c.allocatable.minus(c.allocated);
                     if !free.fits(need) {
                         return Err(ApiError::Conflict(tpm_shortfall(need, free)));
                     }
-                    return place(s, need, Some(&c.id), true, gpu).await;
+                    return select_available(s, vec![(c, n)], need, true, gpu, None).await;
                 }
                 match place(s, need, Some(&c.id), true, gpu).await {
                     Err(ApiError::Conflict(_)) => continue,
@@ -291,6 +306,17 @@ pub(crate) async fn place_skip(
 ) -> ApiResult<Placed> {
     let mut all = candidates(s, only, build, gpu.any(), segment).await?;
     all.retain(|(c, _)| skip != Some(c.id.as_str()));
+    select_available(s, all, need, build, gpu, segment).await
+}
+
+async fn select_available(
+    s: &AppState,
+    all: Vec<(Candidate, Node)>,
+    need: Resources,
+    build: bool,
+    gpu: &GpuReq<'_>,
+    segment: Option<&str>,
+) -> ApiResult<Placed> {
     // Info: (20261219 - Luphia) ADR 0047：每個 GPU 服務都要放得進某一張卡
     let mut fits: Vec<(Candidate, Vec<GpuAssign>)> = Vec::new();
     for (c, n) in &all {
@@ -402,8 +428,8 @@ pub async fn create(s: &AppState, me: &CurrentUser, input: EnvInput) -> ApiResul
     let (subdomain, hostname) = new_env_id(s, kind).await?;
     let t = now();
     sqlx::query(
-        "INSERT INTO environments (subdomain, hostname, kind, node, subnet_index, compose, public_service, public_port, cpu_millis, memory_bytes, status, created_by, created_at, updated_at, gpus) \
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'deploying', ?, ?, ?, ?)",
+        "INSERT INTO environments (subdomain, hostname, kind, node, subnet_index, compose, public_service, public_port, cpu_millis, memory_bytes, status, created_by, created_at, updated_at, gpus, pinned_tpm) \
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'deploying', ?, ?, ?, ?, 0)",
     )
     .bind(&subdomain)
     .bind(&hostname)

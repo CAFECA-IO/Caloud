@@ -315,6 +315,7 @@ pub(crate) async fn start(
         &deploy::envs_gpu(&t.gpu, &p.id, true),
         required.is_some(),
         required.as_deref(),
+        true,
     )
     .await?;
     let cache = if pr.is_none() && trigger != "pr" {
@@ -354,7 +355,7 @@ pub(crate) async fn start(
     // Info: (20261219 - Luphia) 驗證環境：不屬於專案（不受 production 唯一限制）、不進路由
     sqlx::query(
         "INSERT INTO environments (subdomain, hostname, kind, node, subnet_index, compose, public_service, public_port, cpu_millis, memory_bytes, \
-         status, created_by, created_at, updated_at, commit_sha, gpus) VALUES (?, ?, 'verify', ?, ?, ?, ?, ?, ?, ?, 'deploying', ?, ?, ?, ?, ?)",
+         status, created_by, created_at, updated_at, commit_sha, gpus, pinned_tpm) VALUES (?, ?, 'verify', ?, ?, ?, ?, ?, ?, ?, 'deploying', ?, ?, ?, ?, ?, ?)",
     )
     .bind(&subdomain)
     .bind(&hostname)
@@ -370,6 +371,7 @@ pub(crate) async fn start(
     .bind(ts)
     .bind(&t.commit)
     .bind(super::gpu::to_json(&gpus))
+    .bind(required.is_some())
     .execute(&mut *tx)
     .await?;
     sqlx::query(
