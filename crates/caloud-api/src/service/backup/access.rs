@@ -10,6 +10,8 @@ pub(super) const USED: &str = "GRANT_USED";
 pub enum Access {
     #[default]
     Off,
+    /// Info: (20270101 - Luphia) FR-ENV-06 未提供外部政策。管理員只能逐次確認一個部署的純量測。
+    Unconfigured,
     Inspect(String),
     Once {
         source: String,
@@ -40,7 +42,7 @@ impl Access {
     pub fn from_env() -> Result<Self, &'static str> {
         match std::env::var("CALOUD_BACKUP_ACCESS") {
             Ok(text) => text.parse(),
-            Err(std::env::VarError::NotPresent) => Ok(Self::Off),
+            Err(std::env::VarError::NotPresent) => Ok(Self::Unconfigured),
             Err(_) => Err("CALOUD_BACKUP_ACCESS 格式錯誤"),
         }
     }
@@ -80,6 +82,70 @@ impl Access {
     }
 }
 
+// Info: (20270101 - Luphia) FR-ENV-06 作業的用途由端點決定。管理員確認不會改變控制面政策。
+#[derive(Clone, Copy)]
+pub(super) enum Operation<'a> {
+    Archive,
+    Measure,
+    AdminMeasure(&'a str),
+}
+
+// Info: (20270101 - Luphia) FR-ENV-06 與所有部署設定的 64 碼指紋分開，舊工作者不能承接此確認。
+const ADMIN_PREFIX: &str = "admin-v1:";
+
+pub(super) fn admin_marker(pin: Option<&str>) -> Option<&str> {
+    pin.filter(|p| p.starts_with(ADMIN_PREFIX))
+}
+
+pub(super) fn confirmation(deployment: uuid::Uuid, source_pin: &str) -> String {
+    format!("{ADMIN_PREFIX}{deployment}:{source_pin}")
+}
+
+// Info: (20270101 - Luphia) FR-ENV-06 同一秒重發相同版本也必須重新確認，不能只使用 commit 與時間。
+pub(super) async fn deployment(s: &AppState, e: &Environment) -> Checked<uuid::Uuid> {
+    const UNKNOWN: &str = "DEPLOYMENT_UNKNOWN";
+    let Some(t) = e.deployed_at.filter(|t| *t > 0) else {
+        return Err(UNKNOWN);
+    };
+    let last: Option<(String, String)> = sqlx::query_as(
+        "SELECT id,commit_sha FROM deployments WHERE project=? AND env=? AND status='success'
+         AND created_at>=? AND finished_at IS NOT NULL ORDER BY created_at DESC,rowid DESC LIMIT 1",
+    )
+    .bind(&e.project)
+    .bind(&e.subdomain)
+    .bind(e.created_at)
+    .fetch_optional(&s.db)
+    .await
+    .map_err(|_| super::DB)?;
+    let (id, version) = last.ok_or(UNKNOWN)?;
+    if e.running_commit.as_ref() != Some(&version) || t < e.created_at {
+        return Err(UNKNOWN);
+    }
+    uuid::Uuid::parse_str(&id).map_err(|_| UNKNOWN)
+}
+
+impl Operation<'_> {
+    pub(super) fn measurement(self) -> bool {
+        !matches!(self, Self::Archive)
+    }
+
+    pub(super) async fn scope<'s>(self, s: &'s AppState, owner: &str, e: &Environment) -> Checked<(Option<String>, Option<&'s str>)> {
+        if let Self::AdminMeasure(expected) = self {
+            if !matches!(s.backup_access, Access::Unconfigured) {
+                return Err(DENIED);
+            }
+            let source = agent::source(s, e).await?;
+            if confirmation(deployment(s, e).await?, &pin(owner, e, &source)) != expected {
+                return Err("SOURCE_MISMATCH");
+            }
+            return Ok((Some(expected.to_owned()), None));
+        }
+        authorize(s, owner, e, self.measurement()).await?;
+        let (source, destination) = s.backup_access.scope(self.measurement());
+        Ok((source.map(str::to_owned), destination))
+    }
+}
+
 pub(super) fn pin(owner: &str, e: &Environment, source: &agent::Source) -> String {
     // Info: (20270101 - Luphia) FR-ENV-06 部署指紋已包括專案、環境、節點、版本、部署時間、設定及服務。
     sha(format!("caloud-source-v1\n{}\n{}\n{}", e.created_at, source.fingerprint, owner))
@@ -88,7 +154,7 @@ pub(super) fn pin(owner: &str, e: &Environment, source: &agent::Source) -> Strin
 pub(super) async fn authorize(s: &AppState, owner: &str, e: &Environment, measurement: bool) -> Checked<()> {
     match &s.backup_access {
         Access::Platform => Ok(()),
-        Access::Off => Err(DENIED),
+        Access::Off | Access::Unconfigured => Err(DENIED),
         Access::Inspect(_) if !measurement => Err(DENIED),
         access => {
             let src = agent::source(s, e).await?;
@@ -117,6 +183,13 @@ mod tests {
         ] {
             assert!(bad.parse::<Access>().is_err());
         }
+        for value in ["off", ""] {
+            assert!(matches!(value.parse::<Access>(), Ok(Access::Off)));
+        }
+        for measurement in [true, false] {
+            assert_eq!(Access::Unconfigured.permits(Some(&a), measurement), Err(DENIED));
+        }
+        assert_eq!(Access::Unconfigured.destination(&b), Err(DENIED));
         let inspect: Access = format!("inspect:{a}").parse().unwrap();
         let once: Access = format!("once:{a}:{b}").parse().unwrap();
         assert_eq!(Access::default().permits(Some(&a), true), Err(DENIED));

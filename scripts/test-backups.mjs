@@ -136,6 +136,84 @@ async function verifyBackups() {
     check(box.textContent.includes("尚無通過還原") && box.textContent.includes("仍在變動"), "partial evidence");
     check(box.textContent.includes("最多 130 個物件") && box.textContent.includes("讀回兩次"), "wire costs");
     check(!el("[data-verify]") && box.scrollWidth <= box.clientWidth + 1, "preflight cannot restore");
+    // Info: (20270101 - Luphia) FR-ENV-06 未設定外部政策時，僅管理員能針對畫面所列的單一部署逐次確認。
+    Object.assign(admin,{admin_preflight:true,recovery_loaded:false});
+    await VolumeBackups.admin(box);
+    check(!el("form") && box.textContent.includes("單次預檢") && box.textContent.includes("復原鑰尚未載入"), "capacity without credentials");
+    admin.recovery_loaded = true;
+    await VolumeBackups.admin(box);
+    check(!el("form") && box.textContent.includes("仍須以驗證紀錄確認"), "loaded key is not proof");
+    delete admin.admin_preflight;
+    Object.assign(d,{checks:[],can_measure:false,volume_count:16,schedule_paused:false});
+    const draw = async () => {
+      const current = el("#backup-refresh");
+      if (current) current.click();
+      else VolumeBackups.project(box,"p1");
+      await waitFor(() => el("#backup-refresh") && el("#backup-refresh") !== current, "refresh preflight");
+    };
+    const button = () => el("#backup-admin-measure");
+    await draw();
+    check(!button() && !el("#backup-measure") && !el("form"), "owner cannot approve");
+    const scope = {ready:true,project:"CAFECA <svg onload=boom()>",hostname:"pilot.example.org",
+      node:"lab-004",deployed_at:1700001000,deployment_id:crypto.randomUUID()};
+    d.admin_preflight = {...scope,node:null,ready:false};
+    d.measure_message = "節點尚未就緒";
+    await draw();
+    check(button().disabled && box.textContent.includes(d.measure_message), "missing node");
+    d.admin_preflight = {...scope,deployment_id:null};
+    d.measure_message = null;
+    await draw();
+    check(button().disabled, "unverified deployment");
+    d.admin_preflight = scope;
+    d.source_pin = "a".repeat(63);
+    await draw();
+    check(button().disabled, "partial fingerprint");
+    d.source_pin += "a";
+    await draw();
+    check(!button().disabled && !el("#backup-measure") && !el("#backup-create") && !el("form"), "admin review only");
+    check(box.scrollWidth <= box.clientWidth + 1, "review overflow");
+    button().focus();
+    button().click(); button().click();
+    const modal = UI.$("dialog");
+    check(document.querySelectorAll("dialog").length === 1 && document.activeElement === UI.$('dialog [data-v="0"]'), "one dialog, default cancel");
+    for (const item of [scope.project,scope.node,scope.hostname,scope.deployment_id,revision,d.source_pin,"16 個具名卷","不上傳"]) {
+      check(modal.textContent.includes(item), "review scope " + item);
+    }
+    check(!UI.$("svg[onload]",modal) && modal.scrollWidth <= modal.clientWidth + 1, "safe dialog layout");
+    UI.$('dialog [data-v="0"]').click();
+    await waitFor(() => document.activeElement === button(), "cancel restores focus");
+    check(calls.length === 5, "cancel must not measure");
+    button().click();
+    await draw();
+    UI.$('dialog [data-v="1"]').click();
+    await Promise.resolve();
+    check(calls.length === 5, "stale dialog must not measure");
+    fail = true;
+    button().click();
+    UI.$('dialog [data-v="1"]').click();
+    await waitFor(() => el('[role="alert"]').textContent.includes("請先更新狀態"), "failed review");
+    check(button().disabled && document.activeElement === el("#backup-refresh") && !el("svg[onload]"), "readback required");
+    button().click();
+    check(calls.length === 6 && !UI.$("dialog"), "never retry after error");
+    fail = false;
+    await draw();
+    button().click();
+    d.checks = [{id:"one",measurement:true,phase:"measuring",revision,created_at:1700024099}];
+    UI.$('dialog [data-v="1"]').click();
+    await waitFor(() => box.textContent.includes("作業進行中"), "confirmed once");
+    const req = calls.at(-1);
+    check(calls.length === 7 && req.method === "POST" && req.url === "/api/admin/projects/p1/backups/preflight", "dedicated route");
+    check(req.body.source_pin === d.source_pin && req.body.revision === revision && req.body.deployment_id === scope.deployment_id &&
+      req.body.request_id !== calls.at(-2).body.request_id &&
+      Object.keys(req.body).sort().join() === "deployment_id,request_id,revision,source_pin", "exact confirmed payload");
+    check(button().disabled, "no second job");
+    Object.assign(d.checks[0],{phase:"measured",volumes:16,entries:22,logical_bytes:1024,stream_upper:8192,stable:true,finished_at:1700024100});
+    await draw();
+    check(!button().disabled && !el("[data-verify]") && box.textContent.includes("兩次列舉相符") &&
+      box.textContent.includes("尚無通過還原驗證的備份"), "measurement never becomes backup");
+    d.checks[0].same_deployment = false;
+    await draw();
+    check(box.textContent.includes("歷史量測"), "no stale measurement");
     Object.assign(admin, {auth:"sts",ready:false,sts:"e".repeat(64),issue:"STORE_UNSET",limited:true,
       region:"ap-east-2",endpoint:"https://s3.ap-east-2.amazonaws.com",probe_spent:false});
     await VolumeBackups.admin(box);

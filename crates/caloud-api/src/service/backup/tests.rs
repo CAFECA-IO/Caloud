@@ -363,6 +363,11 @@ async fn journal_retention_and_scheduling() {
 
 // Info: (20261231 - Luphia) FR-ENV-06 控制面、工作登記和 Yamux 通道一致。日常測試替代 Docker，整合演練則啟動封閉的真實工作容器。
 fn link(lab: &Lab, docker: bool) {
+    link_with_pause(lab, docker, None);
+}
+
+// Info: (20270101 - Luphia) FR-ENV-06 回報前可暫停合成量測，測試中途撤權而不依賴計時。
+fn link_with_pause(lab: &Lab, docker: bool, pause: Option<Arc<tokio::sync::Barrier>>) {
     use caloud_core::agent::TransferSpec;
     use std::collections::HashMap;
     let (c, a) = tokio::io::duplex(65536);
@@ -420,10 +425,15 @@ fn link(lab: &Lab, docker: bool) {
                         tokio::spawn(async move{t.serve_stream(&id,io).await.unwrap();});
                     } else if let Some(spec)=pending.remove(&id){
                         let tx=tx.clone();
+                        let pause=pause.clone();
                         tokio::spawn(async move{
                             write_line(&mut io,"OK").await.unwrap();
                             let mut payload=Vec::new();
                             if matches!(spec.item,TransferItem::MeasureBackup{..}) {
+                                if let Some(barrier) = pause {
+                                    barrier.wait().await;
+                                    barrier.wait().await;
+                                }
                                 let summary=json!({"volumes":2,"entries":4,"logical_bytes":5242880,"stream_upper":5243904,"stable":true});
                                 payload.extend_from_slice(summary.to_string().as_bytes());
                                 WriteOnly(&mut io).write_all(&payload).await.unwrap();
@@ -818,21 +828,32 @@ async fn isolated_docker_s3_roundtrip() {
             }
             link(&lab, true);
             let pin = lab.status().await["source_pin"].as_str().unwrap().to_owned();
-            lab.s.backup_access = backup::Access::Inspect(pin.clone());
-            // Info: (20270101 - Luphia) FR-ENV-06 在啟用 S3 之前從實體合成卷先量容量。
-            let item = backup::preflight(
-                &lab.s,
-                &lab.me,
-                PROJECT,
-                Request {
-                    request_id: uuid::Uuid::new_v4().to_string(),
-                    revision: Some(REV.into()),
-                },
-            )
-            .await
+            // Info: (20270101 - Luphia) FR-ENV-06 五服務演練從管理頁授權開始，量測全程不提供復原鑰。
+            let recovery = lab.s.backup_key.take();
+            let item = if site.is_some() {
+                lab.s.backup_access = backup::Access::Unconfigured;
+                lab.me.1 = "web".into();
+                let request = admin_preflight_tests::request(&pin);
+                admin_preflight_tests::deployed(&lab, &request.deployment_id.to_string()).await;
+                assert_eq!(lab.status().await["admin_preflight"]["ready"], true);
+                backup::admin_preflight(&lab.s, &lab.me, PROJECT, request).await
+            } else {
+                lab.s.backup_access = backup::Access::Inspect(pin.clone());
+                backup::preflight(
+                    &lab.s,
+                    &lab.me,
+                    PROJECT,
+                    Request {
+                        request_id: uuid::Uuid::new_v4().to_string(),
+                        revision: Some(REV.into()),
+                    },
+                )
+                .await
+            }
             .unwrap();
             work(&lab.s, item["id"].as_str().unwrap()).await.unwrap();
             let view = lab.status().await;
+            lab.s.backup_key = recovery;
             let stats = &view["checks"][0];
             assert_eq!(stats["phase"], "measured", "{stats}");
             assert_eq!(stats["bytes_done"], 0);
@@ -1413,3 +1434,7 @@ mod temporary_roles {
 // Info: (20270101 - Luphia) FR-ENV-26 共用隔離的控制面、真實 SQLite 與本機通道。
 #[path = "writer_lab.rs"]
 mod writer_lab;
+
+// Info: (20270101 - Luphia) FR-ENV-06 使用共用合成站與量測通道驗證平台管理員的單次預檢。
+#[path = "admin_preflight_tests.rs"]
+mod admin_preflight_tests;

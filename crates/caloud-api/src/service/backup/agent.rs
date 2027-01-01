@@ -343,10 +343,10 @@ pub(super) async fn can_checkpoint(s: &AppState, e: &Environment) -> Checked<()>
     Ok(())
 }
 
-pub(super) async fn can_measure(s: &AppState, e: &Environment) -> Checked<()> {
+pub(super) async fn measurement_node(s: &AppState, e: &Environment) -> Checked<String> {
     let node = admin::get_node(s, &e.node).await.map_err(|_| OFFLINE)?;
     if node.specs.capabilities.iter().any(|c| c == caloud_core::agent::CAP_MEASURE) {
-        Ok(())
+        Ok(node.name)
     } else {
         Err("UPGRADE_REQUIRED")
     }
@@ -355,7 +355,7 @@ pub(super) async fn can_measure(s: &AppState, e: &Environment) -> Checked<()> {
 // Info: (20270101 - Luphia) FR-ENV-06 只接受本次來源預檢的四個總計與穩定旗標，長度和摘要需與獨立的 Agent 回覆一致。
 pub(super) async fn measure(s: &AppState, e: &Environment, source: &Source) -> Checked<Measurement> {
     use tokio::io::AsyncReadExt;
-    can_measure(s, e).await?;
+    measurement_node(s, e).await?;
     let transfer = Transfer::new(
         s,
         &e.node,

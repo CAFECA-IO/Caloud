@@ -357,6 +357,8 @@ FR-ENV-21：共用 sandbox 解析單例服務，驗證排程與 Runner 以同一
 
 ### FR-ENV-06 備份授權
 
+平台管理員在「正式環境備份」的 `c-admin-zone` 透過 `confirmDialog` 確認一筆預檢，搭配既有 `busy`、作業紀錄及 `role="alert"`。後端沿用 `RecentUser`、`require_admin()`、`projects::owned`、`service::backup` 與量測稽核。
+
 專案備份沿用 `web/ds/backups.js` 的按鈕、告示、核對視窗與紀錄列。容量資料不進最近還原成功卡。控制面 `service::backup` 統一管理來源及目的地授權、訂閱、資源與冪等。檔案讀取由 `caloud_core::secret` 負責，Agent 僅使用既有受限工作容器。
 
 目的地已設定且 `can_rotate` 為 false 時顯示現況及限制，收起並移除儲存憑證表單。
