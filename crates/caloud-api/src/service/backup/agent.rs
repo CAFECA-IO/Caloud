@@ -270,6 +270,7 @@ impl<'a> Transfer<'a> {
                         Some("SOURCE_CHANGED") => Err("SOURCE_CHANGED"),
                         Some("UNSUPPORTED_CONTENT") => Err("UNSUPPORTED_CONTENT"),
                         Some("RESTORE_MISMATCH") => Err("RESTORE_MISMATCH"),
+                        Some("CHECKPOINT_MISMATCH") => Err("CHECKPOINT_MISMATCH"),
                         Some("SIZE_LIMIT") => Err("SIZE_LIMIT"),
                         Some(_) => Err("BACKUP_HELPER"),
                         None if matches(bytes, &sha256) => Ok(()),
@@ -316,6 +317,30 @@ impl Measurement {
             Ok(())
         }
     }
+}
+
+// Info: (20270101 - Luphia) FR-ENV-06 No silent downgrade to file-only for the live pair.
+pub(super) async fn borg_plan(s: &AppState, e: &Environment, src: &Source) -> Checked<Option<Box<caloud_core::agent::BorgPlan>>> {
+    let matched = s.backup_borg.as_deref().filter(|p| Some(&p.project) == e.project.as_ref());
+    if matched.is_none()
+        && !src
+            .services
+            .iter()
+            .any(|v| matches!(v.name.as_str(), "borg-producer" | "borg-reader"))
+    {
+        return Ok(None);
+    }
+    let plan = matched.and_then(|p| p.bind(&src.services)).ok_or("BORG_POLICY")?;
+    can_checkpoint(s, e).await?;
+    Ok(Some(Box::new(plan)))
+}
+
+pub(super) async fn can_checkpoint(s: &AppState, e: &Environment) -> Checked<()> {
+    let node = admin::get_node(s, &e.node).await.map_err(|_| OFFLINE)?;
+    if !node.specs.capabilities.iter().any(|c| c == caloud_core::agent::CAP_BORG_CHECKPOINT) {
+        return Err("UPGRADE_REQUIRED");
+    }
+    Ok(())
 }
 
 pub(super) async fn can_measure(s: &AppState, e: &Environment) -> Checked<()> {

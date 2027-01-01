@@ -6,6 +6,8 @@
 !crates/*/build.rs
 !crates/*/src/**/*.rs
 !crates/caloud-runner/src/transfer/snapshot.py
+!crates/caloud-runner/src/transfer/borg.py
+!crates/caloud-runner/src/transfer/borg.c
 !crates/caloud-core/migrations/*.sql
 !web/index.html
 !web/styleguide.html

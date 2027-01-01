@@ -1,6 +1,6 @@
 //! Info: (20261231 - Luphia) FR-ENV-06 只讀具名卷與隔離驗證。兩條路徑都不支援清空、匯入或執行專案程式。
 use super::{pump, tail, Transfers};
-use caloud_core::agent::{valid_service_name, AgentMsg, BackupService, TransferItem, TransferRole, TransferSpec};
+use caloud_core::agent::{valid_service_name, AgentMsg, BackupService, BorgPlan, TransferItem, TransferRole, TransferSpec};
 use caloud_orchestrator::{sandbox, transfer::valid_volume_key};
 use ring::digest::{Context, SHA256};
 use serde_json::Value;
@@ -12,9 +12,18 @@ use tokio::{
     sync::mpsc::UnboundedSender,
 };
 
-// Info: (20261231 - Luphia) FR-ENV-06 官方 Python slim-bookworm 固定摘要，僅使用標準函式庫。
+// Info: (20261231 - Luphia) FR-ENV-06 官方 Python slim-bookworm 固定摘要。Borg 使用隨 Agent 封裝的固定讀取器。
 const IMAGE: &str = "python@sha256:632b142d1919e68b62ff253ce73cec78dc0ea7ae7809f096f50e36311ac3d0b2";
 const SCRIPT: &str = include_str!("snapshot.py");
+const ACTIVE_SCRIPT: &str = concat!(include_str!("borg.py"), "\n", include_str!("snapshot.py"));
+pub(crate) const READER: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/reader.so"));
+
+fn plan(item: &TransferItem) -> Option<&BorgPlan> {
+    match item {
+        TransferItem::Backup { borg, .. } | TransferItem::VerifyBackup { borg, .. } => borg.as_deref(),
+        _ => None,
+    }
+}
 const INVALID: &str = "BACKUP_SCOPE";
 const SOURCE: &str = "SOURCE_MISMATCH";
 
@@ -116,7 +125,7 @@ fn keys(services: &[BackupService]) -> Vec<String> {
 
 pub(super) fn check(spec: &TransferSpec) -> Result<(), String> {
     let volumes = match (&spec.item, &spec.role) {
-        (TransferItem::Backup { services } | TransferItem::MeasureBackup { services }, TransferRole::Send) => {
+        (TransferItem::Backup { services, .. } | TransferItem::MeasureBackup { services }, TransferRole::Send) => {
             let mut names = BTreeSet::new();
             let mut ips = BTreeSet::new();
             if services.len() > sandbox::MAX_SERVICES
@@ -137,9 +146,19 @@ pub(super) fn check(spec: &TransferSpec) -> Result<(), String> {
             }
             keys(services)
         }
-        (TransferItem::VerifyBackup { volumes }, TransferRole::Receive) => volumes.clone(),
+        (TransferItem::VerifyBackup { volumes, .. }, TransferRole::Receive) => volumes.clone(),
         _ => return Err(INVALID.into()),
     };
+    if let Some(borg) = plan(&spec.item) {
+        if READER.is_empty() || !borg.covers(&volumes) {
+            return Err(INVALID.into());
+        }
+        if let TransferItem::Backup { services, .. } = &spec.item {
+            if borg.policy.bind(services).as_ref() != Some(borg) {
+                return Err(INVALID.into());
+            }
+        }
+    }
     if !(1..=64).contains(&volumes.len())
         || volumes.windows(2).any(|p| p[0] >= p[1])
         || volumes
@@ -155,7 +174,7 @@ fn digest_id(s: &str) -> bool {
     s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
-fn helper(bin: &str, env: &str, volumes: &[String], binding: Option<&str>, tag: &str, measure: bool) -> Command {
+fn helper(bin: &str, env: &str, volumes: &[String], binding: Option<&str>, tag: &str, measure: bool, config: Option<&str>) -> Command {
     let mut cmd = Command::new(bin);
     cmd.args([
         "run",
@@ -200,22 +219,33 @@ fn helper(bin: &str, env: &str, volumes: &[String], binding: Option<&str>, tag: 
     } else {
         cmd.args(["-i", "--cap-add", "FOWNER", "--cap-add", "CHOWN"]);
     }
-    cmd.arg(IMAGE)
-        .args([
-            "-I",
-            "-B",
-            "-c",
-            SCRIPT,
-            if measure {
-                "measure"
-            } else if binding.is_some() {
-                "capture"
-            } else {
-                "verify"
-            },
-            binding.unwrap_or("-"),
-        ])
-        .args(volumes);
+    if config.is_some() {
+        if binding.is_some() {
+            cmd.arg("-i");
+        }
+        cmd.args(["--tmpfs", "/caloud-lib:rw,exec,nosuid,nodev,mode=0700,size=5m"]);
+    }
+    cmd.arg(IMAGE).args([
+        "-I",
+        "-B",
+        "-c",
+        if config.is_some() { ACTIVE_SCRIPT } else { SCRIPT },
+        if measure {
+            "measure"
+        } else if binding.is_some() {
+            "capture"
+        } else {
+            "verify"
+        },
+        binding.unwrap_or("-"),
+    ]);
+    if let Some(profile) = config {
+        cmd.arg("--borg")
+            .arg(READER.len().to_string())
+            .arg(hex::encode(ring::digest::digest(&SHA256, READER).as_ref()))
+            .arg(profile);
+    }
+    cmd.args(volumes);
     cmd.kill_on_drop(true).stderr(Stdio::piped()).stdout(Stdio::piped());
     cmd
 }
@@ -333,8 +363,12 @@ impl Transfers {
     ) -> Result<(u64, String), String> {
         check(spec)?;
         let fail = "BACKUP_HELPER";
+        let config = plan(&spec.item).map(serde_json::to_string).transpose().map_err(|_| INVALID)?;
+        if config.as_ref().is_some_and(|v| v.len() > 16_384) {
+            return Err(INVALID.into());
+        }
         match &spec.item {
-            TransferItem::Backup { services } | TransferItem::MeasureBackup { services } => {
+            TransferItem::Backup { services, .. } | TransferItem::MeasureBackup { services } => {
                 let measure = matches!(spec.item, TransferItem::MeasureBackup { .. });
                 let binding = self.binding(&spec.env_id, services).await?;
                 let mut guard = HelperGuard::new(self, &spec.id);
@@ -345,11 +379,17 @@ impl Transfers {
                     Some(&binding),
                     &guard.tag,
                     measure,
+                    config.as_deref(),
                 )
-                .stdin(Stdio::null())
+                .stdin(if config.is_some() { Stdio::piped() } else { Stdio::null() })
                 .spawn()
                 .map_err(|_| fail)?;
                 let stderr = tail(child.stderr.take());
+                if config.is_some() {
+                    let mut input = child.stdin.take().ok_or(fail)?;
+                    input.write_all(READER).await.map_err(|_| fail)?;
+                    input.shutdown().await.map_err(|_| fail)?;
+                }
                 let mut out = child.stdout.take().ok_or(fail)?;
                 let result = pump(&spec.id, &mut out, &mut caloud_core::tunnel::WriteOnly(io), tx)
                     .await
@@ -361,6 +401,7 @@ impl Transfers {
                     return Err(match message.lines().last() {
                         Some("SOURCE_CHANGED") => "SOURCE_CHANGED",
                         Some("INVALID_CONTENT") => "UNSUPPORTED_CONTENT",
+                        Some("CHECKPOINT_MISMATCH") => "CHECKPOINT_MISMATCH",
                         Some("SIZE_LIMIT") => "SIZE_LIMIT",
                         _ => fail,
                     }
@@ -371,15 +412,26 @@ impl Transfers {
                 }
                 Ok(result)
             }
-            TransferItem::VerifyBackup { volumes } => {
+            TransferItem::VerifyBackup { volumes, .. } => {
                 let mut guard = HelperGuard::new(self, &spec.id);
-                let mut child = helper(&self.cfg.docker_bin, &spec.env_id, volumes, None, &guard.tag, false)
-                    .stdin(Stdio::piped())
-                    .spawn()
-                    .map_err(|_| fail)?;
+                let mut child = helper(
+                    &self.cfg.docker_bin,
+                    &spec.env_id,
+                    volumes,
+                    None,
+                    &guard.tag,
+                    false,
+                    config.as_deref(),
+                )
+                .stdin(Stdio::piped())
+                .spawn()
+                .map_err(|_| fail)?;
                 let mut input = child.stdin.take().ok_or(fail)?;
                 let stdout = tail(child.stdout.take());
                 let _stderr = tail(child.stderr.take());
+                if config.is_some() {
+                    input.write_all(READER).await.map_err(|_| fail)?;
+                }
                 let result = pump(&spec.id, io, &mut input, tx).await.map_err(|_| fail)?;
                 input.shutdown().await.map_err(|_| fail)?;
                 drop(input);
@@ -423,7 +475,10 @@ mod tests {
     fn backup_never_targets_existing_volume() {
         let mut spec = TransferSpec {
             env_id: "k2m9xq7a".into(),
-            item: TransferItem::Backup { services: vec![svc()] },
+            item: TransferItem::Backup {
+                services: vec![svc()],
+                borg: None,
+            },
             id: "a".repeat(32),
             role: TransferRole::Send,
             expires_at: 100,
@@ -433,16 +488,18 @@ mod tests {
         assert!(check(&spec).is_err());
         for v in [vec!["../prod"], vec![".abc"], vec!["db", "db"], vec![], vec!["x,target=/"]] {
             spec.item = TransferItem::VerifyBackup {
+                borg: None,
                 volumes: v.into_iter().map(String::from).collect(),
             };
             assert!(check(&spec).is_err());
         }
         spec.item = TransferItem::VerifyBackup {
+            borg: None,
             volumes: vec!["data".into()],
         };
         assert!(check(&spec).is_ok());
         let args = |binding: Option<&str>, measure: bool| {
-            helper("docker", &spec.env_id, &["data".to_owned()], binding, "fixture", measure)
+            helper("docker", &spec.env_id, &["data".to_owned()], binding, "fixture", measure, None)
                 .as_std()
                 .get_args()
                 .map(|a| a.to_string_lossy().into_owned())
@@ -461,6 +518,7 @@ mod tests {
         spec.role = TransferRole::Send;
         assert!(super::super::validate(&spec, 0).is_ok());
         spec.item = TransferItem::VerifyBackup {
+            borg: None,
             volumes: vec!["data".into()],
         };
         assert!(capture

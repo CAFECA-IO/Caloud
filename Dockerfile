@@ -1,4 +1,7 @@
 FROM rust:1-bookworm AS build
+# Info: (20270101 - Luphia) FR-ENV-06 Match Borg's pinned libmdbx. No runtime downloads.
+ADD --checksum=sha256:1f7c4502adb435d9aee303b3675aafa3f2f70465fff32c64c37859ccf340fd48 https://static.crates.io/crates/mdbx-sys/mdbx-sys-14.4.0.crate /tmp/mdbx.crate
+RUN tar -xzf /tmp/mdbx.crate -C /tmp --no-same-owner
 WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
 COPY crates/ crates/
@@ -8,6 +11,8 @@ COPY scripts/runner-setup.sh scripts/runner-setup.sh
 ARG CALOUD_COMMIT=dev
 ARG CALOUD_BUILT_AT=dev
 ENV CALOUD_COMMIT=$CALOUD_COMMIT CALOUD_BUILT_AT=$CALOUD_BUILT_AT
+RUN gcc -std=gnu11 -pthread -shared -O2 -DNDEBUG=1 -fPIC -fstack-protector-strong -Wl,-z,relro,-z,now,-z,noexecstack -DMDBX_BUILD_FLAGS='"caloud-readonly"' -I/tmp/mdbx-sys-14.4.0/libmdbx /tmp/mdbx-sys-14.4.0/libmdbx/mdbx.c crates/caloud-runner/src/transfer/borg.c -o /tmp/reader.so && strip /tmp/reader.so
+ENV CALOUD_MDBX_LIB=/tmp/reader.so
 RUN cargo build --locked --release --bin caloud --bin caloud-agent
 
 FROM docker:27-cli AS dockercli

@@ -119,6 +119,9 @@ pub async fn run_session(opts: &Options, reports: &mut Reports) -> anyhow::Resul
                 caloud_core::agent::CAP_MEASURE.to_string(),
                 caloud_orchestrator::sandbox::GPU_SINGLETON.into(),
             ];
+            if s.isolation && crate::transfer::supports_borg() {
+                s.capabilities.push(caloud_core::agent::CAP_BORG_CHECKPOINT.into());
+            }
             if s.isolation && crate::tpm::ready(&opts.envs).await {
                 s.capabilities.push(caloud_core::agent::CAP_TPM.into());
             }

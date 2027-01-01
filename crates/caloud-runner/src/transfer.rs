@@ -23,6 +23,9 @@ use tokio::sync::mpsc::UnboundedSender;
 /// Info: (20261219 - Luphia) 輔助容器的映像：需要 GNU tar、findutils、coreutils（`runner-setup.sh` 預先拉取並固定 digest）
 pub use caloud_orchestrator::transfer::HELPER_IMAGE;
 mod backup;
+pub(crate) fn supports_borg() -> bool {
+    !backup::READER.is_empty()
+}
 
 /// Info: (20261219 - Luphia) 直傳的接收端最多等多久
 const LISTEN_WAIT: Duration = Duration::from_secs(600);

@@ -37,7 +37,23 @@ struct Job {
     measurement: bool,
     access_pin: Option<String>,
     target_pin: Option<String>,
+    checkpoint_pin: Option<String>,
     created_at: i64,
+}
+
+// Info: (20270101 - Luphia) FR-ENV-06 檢查點計畫只保留摘要，完整版本由受保護的索引辨識。
+fn checkpoint_pin(plan: Option<&caloud_core::agent::BorgPlan>) -> Checked<Option<String>> {
+    plan.map(|p| serde_json::to_vec(p).map(super::sha).map_err(|_| INVALID)).transpose()
+}
+
+#[derive(sqlx::FromRow)]
+struct Origin {
+    revision: String,
+    captured_at: Option<i64>,
+    volumes: Option<i64>,
+    entries: Option<i64>,
+    logical_bytes: Option<i64>,
+    checkpoint_pin: Option<String>,
 }
 
 pub(super) async fn enqueue(
@@ -66,29 +82,55 @@ pub(super) async fn reserve(
     if actor == "scheduler" && (!s.backup_access.platform() || measurement) {
         return Err(super::conflict(access::DENIED));
     }
-    let (revision, captured, volumes, entries, logical) = if let Some(reference) = origin {
-        sqlx::query_as::<_, (String, Option<i64>, Option<i64>, Option<i64>, Option<i64>)>(
-            "SELECT revision,captured_at,volumes,entries,logical_bytes FROM backup_jobs WHERE id=? AND project=? AND owner=? AND env=?
+    let Origin {
+        revision,
+        captured_at: captured,
+        volumes,
+        entries,
+        logical_bytes: logical,
+        checkpoint_pin: checkpoint,
+    } = if let Some(reference) = origin {
+        let prior=sqlx::query_as::<_, Origin>(
+            "SELECT revision,captured_at,volumes,entries,logical_bytes,checkpoint_pin FROM backup_jobs WHERE id=? AND project=? AND owner=? AND env=? AND node=?
              AND origin IS NULL AND sealed_index IS NOT NULL AND disposal='keep' AND finished_at IS NOT NULL AND access_pin IS ? AND target_pin IS ?",
         )
         .bind(reference)
         .bind(project)
         .bind(owner)
         .bind(&e.subdomain)
+        .bind(&e.node)
         .bind(pin)
         .bind(target)
         .fetch_optional(&s.db)
         .await?
-        .ok_or(ApiError::NotFound)?
+        .ok_or(ApiError::NotFound)?;
+        if prior.checkpoint_pin.is_some() {
+            agent::can_checkpoint(s, e).await.map_err(super::conflict)?;
+        }
+        prior
     } else {
-        (e.running_commit.clone().ok_or(ApiError::NotFound)?, None, None, None, None)
+        let checkpoint_pin = if measurement {
+            None
+        } else {
+            let source = agent::source(s, e).await.map_err(super::conflict)?;
+            let plan = agent::borg_plan(s, e, &source).await.map_err(super::conflict)?;
+            checkpoint_pin(plan.as_deref()).map_err(super::conflict)?
+        };
+        Origin {
+            revision: e.running_commit.clone().ok_or(ApiError::NotFound)?,
+            captured_at: None,
+            volumes: None,
+            entries: None,
+            logical_bytes: None,
+            checkpoint_pin,
+        }
     };
     let id = migrate::new_id();
     let ts = now();
     let insert = sqlx::query(
         "INSERT INTO backup_jobs(id,project,owner,env,node,revision,actor,request_id,created_at,origin,
-            phase,lease_until,captured_at,volumes,entries,logical_bytes,measurement,access_pin,target_pin)
-         VALUES(?,?,?,?,?,?,?,?,?,?,'queued',?,?,?,?,?,?,?,?)",
+            phase,lease_until,captured_at,volumes,entries,logical_bytes,measurement,access_pin,target_pin,checkpoint_pin)
+         VALUES(?,?,?,?,?,?,?,?,?,?,'queued',?,?,?,?,?,?,?,?,?)",
     )
     .bind(&id)
     .bind(project)
@@ -108,6 +150,7 @@ pub(super) async fn reserve(
     .bind(measurement)
     .bind(pin)
     .bind(target)
+    .bind(&checkpoint)
     .execute(&s.db)
     .await;
     if let Err(error) = insert {
@@ -310,6 +353,10 @@ async fn execute(s: &AppState, job: &Job) -> Checked<(i64, String)> {
         )
     } else {
         let source = agent::source(s, &env).await?;
+        let borg = agent::borg_plan(s, &env, &source).await?;
+        if checkpoint_pin(borg.as_deref())? != job.checkpoint_pin {
+            return Err("BORG_POLICY");
+        }
         scope.fingerprint = source.fingerprint;
         let a = Archive {
             db: &s.db,
@@ -318,9 +365,17 @@ async fn execute(s: &AppState, job: &Job) -> Checked<(i64, String)> {
             store: &store,
             scope,
         };
-        let transfer = agent::Transfer::new(s, &job.node, &job.env, TransferItem::Backup { services: source.services })?;
+        let transfer = agent::Transfer::new(
+            s,
+            &job.node,
+            &job.env,
+            TransferItem::Backup {
+                services: source.services,
+                borg: borg.clone(),
+            },
+        )?;
         let mut stream = transfer.stream().await?;
-        let draft = a.capture(&mut stream, source.volumes, job.created_at).await;
+        let draft = a.capture(&mut stream, source.volumes, job.created_at, borg).await;
         drop(stream);
         if matches!(draft, Err("STREAM_FAILED")) {
             transfer.answer(None).await?;
@@ -336,6 +391,13 @@ async fn execute(s: &AppState, job: &Job) -> Checked<(i64, String)> {
     };
     step(&s.db, &job.id, "reading").await?;
     let verified = archive.reopen(&sealed).await?;
+    let borg = verified.borg();
+    if checkpoint_pin(borg.as_deref())? != job.checkpoint_pin {
+        return Err("CHECKPOINT_MISMATCH");
+    }
+    if borg.is_some() {
+        agent::can_checkpoint(s, &env).await?;
+    }
     agent::ready(s, &environment(s, job).await?).await?;
     let transfer = agent::Transfer::new(
         s,
@@ -343,6 +405,7 @@ async fn execute(s: &AppState, job: &Job) -> Checked<(i64, String)> {
         &job.env,
         TransferItem::VerifyBackup {
             volumes: verified.volumes(),
+            borg,
         },
     )?;
     let mut stream = WriteOnly(transfer.stream().await?);
@@ -400,10 +463,10 @@ async fn finish(db: &Db, job: &Job, answer: Checked<(i64, String)>) -> Result<()
 
 async fn work(s: &AppState, id: &str) -> Result<(), sqlx::Error> {
     let job = sqlx::query_as::<_, Job>(
-        "UPDATE backup_jobs SET phase=CASE WHEN origin IS NULL THEN 'capturing' ELSE 'reading' END,lease_until=?,claimed_v2=1
+        "UPDATE backup_jobs SET phase=CASE WHEN origin IS NULL THEN 'capturing' ELSE 'reading' END,lease_until=?,claimed_v2=1,claimed_checkpoint=1
          WHERE id=? AND phase='queued' AND lease_until>? AND finished_at IS NULL
          AND (SELECT COUNT(*) FROM backup_jobs WHERE phase!='queued' AND finished_at IS NULL)<2
-         RETURNING id,project,owner,env,node,revision,origin,created_at,measurement,access_pin,target_pin",
+         RETURNING id,project,owner,env,node,revision,origin,created_at,measurement,access_pin,target_pin,checkpoint_pin",
     )
     .bind(now() + LEASE + 30)
     .bind(id)

@@ -88,10 +88,12 @@ const VolumeBackups = (() => {
         if (!box.isConnected || seq !== generation) return;
         const latest = d.latest, current = d.checks[0], running = current && !current.finished_at;
         const limited = d.can_schedule === false;
+        const verifiedChain = latest?.phase === "verified" && latest.checkpoint;
         const size = bytes => Number(bytes).toLocaleString("zh-TW") + " 位元組";
         const label = j => `${j.volumes} 個卷 · ${j.entries} 個項目 · ${(j.logical_bytes / 1048576).toFixed(1)} MiB`;
         const summary = j => `<p class="u-small">${esc(phases[j.phase] || "查核中")}${j.origin ? " · 重新驗證" : ""} · ${when(j.created_at)}
           ${j.message ? `<br>${esc(j.message)}` : ""}${j.entries ? `<br>${label(j)}` : ""}
+          ${j.checkpoint && j.phase === "verified" ? `<br>雙節點一致 · 第 ${Number(j.checkpoint.height)} 塊 · 稽核 ${Number(j.checkpoint.audit_count)} 筆<br><code class="c-code">${esc(j.checkpoint.hash)}</code>` : ""}
           ${j.measurement && j.stream_upper ? `<br>邏輯容量 ${size(j.logical_bytes)}<br>串流上限 ${size(j.stream_upper)}<br>${j.stable ? "兩次列舉相符" : "來源仍在變動"}，尚未傳出檔案。` : ""}
           ${j.measurement && j.estimate ? `<br>依本次量測估算，最多 ${Number(j.estimate.objects)} 個物件<br>一份密文 ${size(j.estimate.encrypted_bytes)}<br>讀回兩次 ${size(j.estimate.read_twice_bytes)}` : ""}
           ${!j.finished_at && j.bytes_done ? ` · 已傳輸 ${(j.bytes_done / 1048576).toFixed(1)} MiB` : ""}</p>`;
@@ -108,12 +110,12 @@ const VolumeBackups = (() => {
           <div class="l-spacer">${summary(j)}<span class="u-small u-muted">${j.measurement ? "僅預檢" : "資料時間 " + when(j.captured_at)} · 版本 ${esc(j.revision.slice(0, 12))}${j.receipt ? " · 回執 " + esc(j.receipt.slice(0, 12)) : ""}</span></div>
         </div>`).join("");
         box.innerHTML = `<div role="status" aria-live="polite">
-          <strong>${latest ? "最近通過的檔案備份" : "尚無通過還原驗證的備份"}</strong>
+          <strong>${verifiedChain ? "最近通過的跨卷備份" : latest ? "最近通過的檔案備份" : "尚無通過還原驗證的備份"}</strong>
           ${latest ? `<p class="u-small">資料時間 ${when(latest.captured_at)}<br>還原完成 ${when(latest.finished_at)} · ${label(latest)}<br>${latest.same_deployment ? "部署設定相符，後續寫入仍需新備份。" : "歷史復原點，尚未確認涵蓋目前的部署設定。"}</p>` : ""}
           ${d.overdue ? '<p class="u-small">已有一個備份週期未取得新的驗證副本，請檢查最近作業。</p>' : ""}
           ${current && (current.id !== latest?.id || running) ? summary(current) : ""}
         </div>
-        <p class="u-small u-muted">只驗證正式環境的具名卷檔案。未驗證資料庫交易、應用程式、外部金鑰或鏈上狀態。演練不覆寫原卷，也不會自動接管流量。</p>
+        <p class="u-small u-muted">${verifiedChain ? "已從還原副本比對雙節點區塊、24 個合約、30 筆部署收據、領獎及站台稽核。仍需另驗應用啟動及外部金鑰。" : "一般備份只比對具名卷檔案，未驗證資料庫交易、應用程式、外部金鑰或鏈上狀態。"}演練不覆寫原卷，也不會自動接管流量。</p>
         ${d.can_measure ? '<p class="u-small">容量預檢只讀取檔案屬性，不會上傳檔案或建立復原點。</p>' : ""}
         ${d.measure_message && d.message !== d.measure_message ? `<p class="u-small">${esc(d.measure_message)}</p>` : ""}
         ${d.issue === "SCOPE_DENIED" && d.can_measure ? '<p class="u-small">目前僅授權容量預檢，不能建立備份。</p>' :

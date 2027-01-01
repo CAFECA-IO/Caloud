@@ -25,7 +25,7 @@ async function verifyBackups() {
     const el = s => UI.$(s, box);
     const calls = [];
     const revision = "b".repeat(40);
-    const point = { id:"new-check", origin:"first", phase:"verified", can_verify:true, same_deployment:true, revision, receipt:"c".repeat(64),
+    const point = { checkpoint: {height:1201, audit_count:26, hash:"0x"+"e".repeat(64)}, id:"new-check", origin:"first", phase:"verified", can_verify:true, same_deployment:true, revision, receipt:"c".repeat(64),
       captured_at:1700000000, created_at:1700023000, finished_at:1700023099, volumes:3, entries:55, logical_bytes:4194304 };
     const d = { ready:true, enabled:true, interval_hours:6, next_at:1700000100, volume_count:3,
       revision, checks:[point], points:[point], latest:point, overdue:true };
@@ -69,6 +69,8 @@ async function verifyBackups() {
     await waitFor(() => el("#backup-create"), "project");
     el("details").open = true;
     check(box.textContent.includes("一個備份週期") && box.textContent.includes("4.0 MiB"), "coverage");
+    check(box.textContent.includes("雙節點一致 · 第 1201 塊 · 稽核 26 筆") && box.textContent.includes(point.checkpoint.hash), "live chain checkpoint");
+    check(box.textContent.includes("最近通過的跨卷備份") && box.textContent.includes("30 筆部署收據") && !box.textContent.includes("或鏈上狀態"), "scope matches checkpoint");
     check(box.scrollWidth <= box.clientWidth + 1, "project overflow");
     el("#backup-hours").focus();
     el("#backup-hours").value = 12;
