@@ -28,6 +28,9 @@ async fn main() -> anyhow::Result<()> {
         !backup_access.needs_storage() || (master_key.is_some() && backup_key.is_some()),
         "備份授權需要主金鑰和獨立復原鑰"
     );
+    let backup_sts = caloud_api::service::backup::StsProfile::from_env(&backup_access)
+        .map_err(anyhow::Error::msg)?
+        .map(Arc::new);
     if std::env::args().nth(1).as_deref() == Some("--check-backup-config") {
         println!(
             "BACKUP_CONFIG_OK recovery={} storage={}",
@@ -95,6 +98,7 @@ async fn main() -> anyhow::Result<()> {
         master_key,
         backup_key,
         backup_access,
+        backup_sts,
         github: Default::default(),
         limiter: Default::default(),
         app_deploys: Default::default(),

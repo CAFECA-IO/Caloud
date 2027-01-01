@@ -23,6 +23,8 @@ fn child(binary: impl AsRef<std::ffi::OsStr>) -> tokio::process::Command {
         "CALOUD_BACKUP_KEY",
         "CALOUD_BACKUP_KEY_FILE",
         "CALOUD_BACKUP_ACCESS",
+        "CALOUD_BACKUP_STS_FILE",
+        "CALOUD_BACKUP_TOKEN_FILE",
     ] {
         cmd.env_remove(name);
     }
@@ -38,6 +40,8 @@ fn children_do_not_inherit_backup_settings() {
         "CALOUD_BACKUP_KEY",
         "CALOUD_BACKUP_KEY_FILE",
         "CALOUD_BACKUP_ACCESS",
+        "CALOUD_BACKUP_STS_FILE",
+        "CALOUD_BACKUP_TOKEN_FILE",
     ] {
         assert!(command.as_std().get_envs().any(|(key, value)| key == name && value.is_none()));
     }

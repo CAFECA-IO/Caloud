@@ -264,7 +264,11 @@ async fn execute(s: &AppState, job: &Job) -> Checked<(i64, String)> {
     agent::ready(s, &env).await?;
     let dest = configuration(s).await?;
     let storage = dest.identifier();
-    let store = dest.connect().await?;
+    let grant = match &job.origin {
+        Some(id) => super::store::Grant::Verify(id.clone()),
+        None => super::store::Grant::Capture(job.id.clone()),
+    };
+    let store = dest.connect(s.backup_sts.clone(), grant).await?;
     let (master, recovery) = require_keys(s)?;
     let mut scope = Scope {
         id: job.id.clone(),
@@ -467,7 +471,10 @@ async fn retire(s: &AppState) -> Checked<()> {
         return Ok(());
     }
 
-    let store = configuration(s).await?.connect().await?;
+    let store = configuration(s)
+        .await?
+        .connect(s.backup_sts.clone(), super::store::Grant::Retire)
+        .await?;
     let mut result = Ok(());
     for id in jobs {
         if let Err(code) = retire_one(s, &store, &id).await {

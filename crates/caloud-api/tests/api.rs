@@ -454,6 +454,7 @@ impl Env {
             certs: Default::default(),
             master_key: master_key.then(|| Arc::new(caloud_core::secret::MasterKey::from_bytes(&[9u8; 32]).unwrap())),
             backup_access: caloud_api::service::backup::Access::Platform,
+            backup_sts: None,
             backup_key: master_key.then(|| Arc::new(caloud_core::secret::MasterKey::from_bytes(&[8u8; 32]).unwrap())),
             github: Default::default(),
             limiter: Default::default(),

@@ -1260,3 +1260,7 @@ FR-ENV-06　`GET /api/projects/{id}/backups` 中的 `ready` 表示有資格擷�
 `GET /api/admin/backups` 在目的地可用時另回 `can_rotate`，只有平台模式可輪替已設定目的地的憑證。限定模式可初次設定指定的目的地，重複設定拒絕。
 
 Agent 增加 `volume-measure-v1`。只有 Send 可使用 MeasureBackup，不允許直傳、接收或自訂路徑。以既有 XFER 回傳單一有界 JSON，控制面核對長度、摘要與計數。
+
+### FR-ENV-06 目的地的 STS 模式
+
+`GET /api/admin/backups` 另回 `auth`（`static` 或 `sts`），STS 回傳控制面鎖定的 `endpoint`、`bucket`、`region` 和 `sts`（64 位小寫十六進位政策摘要）。`probe_spent` 代表限定模式已預扣測試額度。原有管理員和近期登入要求不變。`PUT /api/admin/backups` 在 STS 模式只接受上述四個欄位和 `offsite: true`。禁止混入固定憑證、角色、身分、端點覆寫或路徑。未指定 STS 設定時保留既有 S3 相容介面。

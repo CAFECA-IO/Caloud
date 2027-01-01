@@ -53,6 +53,8 @@ pub struct AppState {
     pub backup_key: Option<Arc<caloud_core::secret::MasterKey>>,
     /// Info: (20270101 - Luphia) FR-ENV-06 只信任本機控制面啟動時的授權。
     pub backup_access: service::backup::Access,
+    // Info: (20270101 - Luphia) FR-ENV-06 僅保存角色和輪替檔位置，工作階段只存在當輪作業。
+    pub backup_sts: Option<Arc<service::backup::StsProfile>>,
     /// Info: (20261219 - Luphia) GitHub App 的記憶體狀態：安裝 state、installation token（ADR 0017）
     pub github: Arc<github::Runtime>,
     /// Info: (20261219 - Luphia) 速率限制（M2-07）

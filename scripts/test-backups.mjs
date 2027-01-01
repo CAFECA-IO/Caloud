@@ -134,6 +134,23 @@ async function verifyBackups() {
     check(box.textContent.includes("尚無通過還原") && box.textContent.includes("仍在變動"), "partial evidence");
     check(box.textContent.includes("最多 130 個物件") && box.textContent.includes("讀回兩次"), "wire costs");
     check(!el("[data-verify]") && box.scrollWidth <= box.clientWidth + 1, "preflight cannot restore");
+    Object.assign(admin, {auth:"sts",ready:false,sts:"e".repeat(64),issue:"STORE_UNSET",limited:true,
+      region:"ap-east-2",endpoint:"https://s3.ap-east-2.amazonaws.com",probe_spent:false});
+    await VolumeBackups.admin(box);
+    el("details").open=true;
+    f=el("form");
+    check(!el('[type="password"]') && f.elements.region.readOnly && f.elements.bucket.readOnly && f.elements.endpoint.readOnly,
+      "STS role settings must come from control");
+    check(box.textContent.includes(admin.sts) && box.scrollWidth<=box.clientWidth+1,"STS pin");
+    f.elements.bucket.focus();
+    check(document.activeElement===f.elements.bucket,"STS keyboard");
+    el('[type="checkbox"]').checked=true;
+    f.requestSubmit();
+    await waitFor(()=>calls.at(-1).body.sts===admin.sts,"submit bound STS profile");
+    check(Object.keys(calls.at(-1).body).sort().join()==="bucket,endpoint,offsite,region,sts","no credentials");
+    Object.assign(admin,{probe_spent:true});
+    await VolumeBackups.admin(box);
+    check(!el("form") && box.textContent.includes("首次儲存測試已使用"),"one marker");
     document.body.textContent = "BACKUP_UI_OK";
   } catch (error) {
     document.body.textContent = "BACKUP_UI_FAILED " + error.message;

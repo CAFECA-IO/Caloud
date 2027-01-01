@@ -14,7 +14,7 @@ use caloud_core::{db::audit, now};
 pub use jobs::spawn;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-pub use store::Destination;
+pub use store::{sts::StsProfile, Destination};
 
 type Checked<T> = Result<T, &'static str>;
 const DB: &str = "JOURNAL_UNAVAILABLE";
@@ -30,6 +30,8 @@ fn reason(code: &str) -> &'static str {
         access::DENIED => "控制面未授權這項操作，請由平台管理員確認備份範圍。",
         access::USED => "首次備份的這項額度已使用，請查閱原作業結果。",
         "STORE_UNSET" => "請平台管理員設定異地儲存。",
+        "STS_UNAVAILABLE" => "短期角色未能取得或續期，請由平台管理員核對工作負載和三組角色。已停止作業。",
+        "STS_CONFIG" => "請核對控制面的短期角色設定與檔案權限。",
         "STORE_INVALID" => "請核對 HTTPS 儲存端點、區域、儲存桶與三組獨立憑證。",
         "STORE_UNAVAILABLE" => "異地儲存未回應或權限不足，請檢查目的地。",
         "VERSION_REQUIRED" => "請先啟用物件版本與條件寫入，確認允許讀取及清理指定版本。",
@@ -63,6 +65,12 @@ fn require_keys(s: &AppState) -> Checked<(&caloud_core::secret::MasterKey, &calo
 }
 
 async fn configuration(s: &AppState) -> Checked<Destination> {
+    let dest = stored(s).await?;
+    dest.authorize(s.backup_sts.as_deref())?;
+    Ok(dest)
+}
+
+async fn stored(s: &AppState) -> Checked<Destination> {
     if !s.backup_access.needs_storage() {
         return Err(access::DENIED);
     }
@@ -88,18 +96,33 @@ pub async fn admin_status(s: &AppState, me: &CurrentUser) -> ApiResult<Value> {
     let cleanup: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM backup_jobs WHERE disposal='due'")
         .fetch_one(&s.db)
         .await?;
-    match configuration(s).await {
+    let mut state = match configuration(s).await {
         Ok(d) => Ok(
             json!({"ready":true,"can_rotate":s.backup_access.platform(),"endpoint":d.endpoint,"region":d.region,"bucket":d.bucket,"pending_cleanup":cleanup}),
         ),
         Err(DB) => Err(conflict(DB)),
         Err(code) => Ok(json!({"ready":false,"issue":code,"message":reason(code),"pending_cleanup":cleanup})),
+    }?;
+    state["auth"] = json!(if s.backup_sts.is_some() { "sts" } else { "static" });
+    if let Some(profile) = &s.backup_sts {
+        profile.describe(&mut state);
     }
+    state["limited"] = json!(!s.backup_access.platform());
+    state["probe_spent"] = json!(match &s.backup_access {
+        Access::Once { source, .. } =>
+            sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM backup_probes WHERE source_pin=?)")
+                .bind(source)
+                .fetch_one(&s.db)
+                .await?,
+        _ => false,
+    });
+    Ok(state)
 }
 
 /// Info: (20261231 - Luphia) FR-ENV-06 先完成測試物件的條件寫入與隔離清理，才啟用新憑證。
 pub async fn configure(s: &AppState, me: &CurrentUser, d: Destination) -> ApiResult<Value> {
     me.require_admin()?;
+    d.authorize(s.backup_sts.as_deref()).map_err(conflict)?;
     let storage = d.identifier();
     s.backup_access.destination(&storage).map_err(conflict)?;
     let (master, recovery) = require_keys(s).map_err(conflict)?;
@@ -116,11 +139,25 @@ pub async fn configure(s: &AppState, me: &CurrentUser, d: Destination) -> ApiRes
         if !s.backup_access.platform() {
             return Err(conflict(access::DENIED));
         }
-        configuration(s).await.map_err(conflict)?;
+        stored(s).await.map_err(conflict)?;
     }
     let recovery_check = recovery.seal("backup-destination", &storage, b"caloud-recovery-v1")?;
     let sealed = master.seal("backup-destination", &storage, &serde_json::to_vec(&d).map_err(|_| conflict(KEY))?)?;
-    let result = async { d.connect().await?.probe().await }.await;
+    let marker = migrate::new_id();
+    if let Access::Once { source, .. } = &s.backup_access {
+        let spent =
+            sqlx::query("INSERT INTO backup_probes(source_pin,target_pin,marker,reserved_at) VALUES(?,?,?,?) ON CONFLICT DO NOTHING")
+                .bind(source)
+                .bind(&storage)
+                .bind(&marker)
+                .bind(now())
+                .execute(&s.db)
+                .await?;
+        if spent.rows_affected() != 1 {
+            return Err(conflict(access::USED));
+        }
+    }
+    let result = async { d.connect(s.backup_sts.clone(), store::Grant::Probe(marker)).await?.probe().await }.await;
     if let Err(code) = result {
         audit(
             &s.db,
