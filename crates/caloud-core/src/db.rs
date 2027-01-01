@@ -376,6 +376,15 @@ pub async fn mark_offline_nodes(db: &Db, now: i64) -> sqlx::Result<u64> {
     Ok(r.rows_affected())
 }
 
+/// Info: (20270101 - Luphia) FR-ENV-26 控制面重啟時仍保留待交接的原入口隔離。
+pub async fn writer_holds(db: &Db) -> anyhow::Result<Vec<(String, String)>> {
+    Ok(sqlx::query_as(
+        "SELECT node, 'http://'||public_ip||':'||public_port FROM environments WHERE writer_hold IS NOT NULL AND public_ip IS NOT NULL",
+    )
+    .fetch_all(db)
+    .await?)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

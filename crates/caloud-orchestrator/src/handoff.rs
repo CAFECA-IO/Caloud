@@ -2,6 +2,8 @@
 use crate::ValidatedCompose;
 use serde_yaml::Value;
 use std::collections::BTreeSet;
+mod writer;
+pub use writer::{single_writer, writer_transition, WriterPlan};
 
 /// Info: (20261231 - Luphia) FR-ENV-26 限明確指定的背景服務，不改變驗證排程。
 pub const FOLLOW_SLOT: &str = "follow_slot";
@@ -39,7 +41,58 @@ fn declared_dependency(svc: &Value, name: &str) -> bool {
             .is_some_and(|l| l.iter().filter_map(Value::as_str).any(|s| s.split(':').next() == Some(name)))
 }
 
+// Info: (20270101 - Luphia) FR-ENV-26 僅略過可確認在 production 不會執行的前置變數宣告。
+fn production_body(svc: &Value) -> Option<&str> {
+    if svc["x-caloud"]["single_writer"].as_bool() != Some(true)
+        || svc.get("entrypoint").is_some()
+        || svc["environment"]["CALOUD_ENV"].as_str() != Some("${CALOUD_ENV:-production}")
+    {
+        return None;
+    }
+    let [shell, options, script] = svc["command"].as_sequence()?.as_slice() else {
+        return None;
+    };
+    if shell != "/bin/sh" || options != "-ec" {
+        return None;
+    }
+    let mut body = script.as_str()?.strip_prefix("if [ \"$$CALOUD_ENV\" != production ]; then\n")?;
+    loop {
+        let (line, rest) = body.split_once('\n')?;
+        if line == "fi" {
+            return Some(rest);
+        }
+        let mut words = line.split_ascii_whitespace();
+        let kind = words.next()?;
+        if !matches!(kind, "unset" | "export") || words.clone().next().is_none() {
+            return None;
+        }
+        for word in words {
+            let key = if kind == "export" {
+                let (k, val) = word.split_once('=')?;
+                if !val.bytes().all(|c| c.is_ascii_alphanumeric() || b"_:-./".contains(&c)) {
+                    return None;
+                }
+                k
+            } else {
+                word
+            };
+            if key == "CALOUD_ENV"
+                || key.is_empty()
+                || key.as_bytes()[0].is_ascii_digit()
+                || !key.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
+            {
+                return None;
+            }
+        }
+        body = rest;
+    }
+}
+
 fn refers(svc: &Value, name: &str) -> bool {
+    refers_with(svc, name, None)
+}
+
+fn refers_with(svc: &Value, name: &str, body: Option<&str>) -> bool {
     declared_dependency(svc, name)
         || match &svc["environment"] {
             Value::Sequence(vars) => vars
@@ -49,9 +102,8 @@ fn refers(svc: &Value, name: &str) -> bool {
                 .any(|(_, v)| text_ref(v, name)),
             other => contains_host(other, name),
         }
-        || ["command", "entrypoint", "healthcheck"]
-            .iter()
-            .any(|k| contains_host(&svc[*k], name))
+        || body.map_or_else(|| contains_host(&svc["command"], name), |text| text_ref(text, name))
+        || ["entrypoint", "healthcheck"].iter().any(|k| contains_host(&svc[*k], name))
 }
 
 /// Info: (20261231 - Luphia) FR-ENV-26 找出仍會連到舊 IP 的服務，不回傳環境值。
@@ -106,7 +158,9 @@ pub fn followers(c: &ValidatedCompose, built: &[String], public: &str) -> Result
         return Ok(ordered);
     }
     for name in &c.services {
-        if !selected.contains(name) && selected.iter().any(|s| refers(&specs[name.as_str()], s)) {
+        let svc = &specs[name.as_str()];
+        let body = if name == public { production_body(svc) } else { None };
+        if !selected.contains(name) && selected.iter().any(|s| refers_with(svc, s, body)) {
             return Err(format!("`{name}` 依賴交接中的背景服務，無法先啟動候選版本"));
         }
     }

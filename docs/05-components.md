@@ -364,3 +364,7 @@ FR-ENV-21：共用 sandbox 解析單例服務，驗證排程與 Runner 以同一
 ### FR-ENV-06 工作階段
 
 `caloud_core::secret` 負責安全讀檔。控制面 `backup::store::sts` 負責三角色來源、範圍、工作階段和續期，`backup::store` 統一處理版本與簽署。沿用 `VolumeBackups.admin` 的表單、核對框、摘要與 alert。
+
+### FR-ENV-26 共用卷交接
+
+共用服務拓撲和卷判斷集中於 `caloud_orchestrator::handoff`，入口排空集中於 `caloud_proxy::RouteTable`。交接使用既有 Agent 通道、環境鎖、Compose 和 HTTP 探測。

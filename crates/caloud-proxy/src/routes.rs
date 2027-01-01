@@ -29,6 +29,7 @@ const WAKE_EVERY: std::time::Duration = std::time::Duration::from_secs(30);
 /// Info: (20261219 - Luphia) hostname → upstream，無鎖讀取
 #[derive(Default, Clone)]
 pub struct RouteTable {
+    pub(crate) writers: crate::writer::Writers,
     // Info: (20261231 - Luphia) FR-OPS-48 Order database reads and publication across clones.
     reload_guard: Arc<tokio::sync::Mutex<()>>,
     traffic: TrafficMap,
@@ -205,6 +206,7 @@ impl RouteTable {
     /// Info: (20261219 - Luphia) 從資料庫重新載入（網域、App 狀態變動後呼叫）
     pub async fn reload(&self, db: &caloud_core::db::Db) -> anyhow::Result<()> {
         let _guard = self.reload_guard.lock().await;
+        self.writers.restore_holds(db).await?;
         self.replace(caloud_core::db::load_routes(db).await?);
         self.set_ip_rules(caloud_core::db::load_ip_rules(db).await?);
         self.set_forwards(caloud_core::db::load_ip_forwards(db).await?);

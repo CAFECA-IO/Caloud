@@ -205,7 +205,18 @@ async fn handle(
                 }
             }
         }
-        let res = forward_conn(req, &up, &p.tunnels).await;
+        let Ok(permit) = p.routes.admit_writer(&host, &mut up).await else {
+            let mut response = text(StatusCode::SERVICE_UNAVAILABLE, "入口交接中或服務狀態已變更，請稍後再試。".into());
+            response.headers_mut().insert(RETRY_AFTER, HeaderValue::from_static("1"));
+            return Ok(response);
+        };
+        if !p.routes.ip_allows(dst, &host) {
+            return Ok(text(StatusCode::SERVICE_UNAVAILABLE, "入口已變更，請重新確認。".into()));
+        }
+        if !https && p.certs.has_cert(&host) {
+            return Ok(redirect_https(&host, &req));
+        }
+        let res = forward_conn(req, &up, &p.tunnels, permit).await;
         if let Some(node) = &up.node {
             p.routes
                 .observe(node, &up.target, start.elapsed().as_millis() as u64, res.status().is_server_error());
@@ -270,7 +281,12 @@ fn host_port(target: &str) -> String {
 }
 
 /// Info: (20261219 - Luphia) 自建單一 HTTP/1 連線轉發（經通道或直接 TCP），支援 Upgrade。
-async fn forward_conn(mut req: Request<Incoming>, up: &Upstream, tunnels: &TunnelRegistry) -> Response<Body> {
+async fn forward_conn(
+    mut req: Request<Incoming>,
+    up: &Upstream,
+    tunnels: &TunnelRegistry,
+    permit: Option<std::sync::Arc<crate::writer::InFlight>>,
+) -> Response<Body> {
     let target = host_port(&up.target);
     let io = match tunnels.dial(up.node.as_deref(), &target).await {
         Ok(io) => io,
@@ -286,7 +302,9 @@ async fn forward_conn(mut req: Request<Incoming>, up: &Upstream, tunnels: &Tunne
             return bad_gateway();
         }
     };
+    let connection = permit.clone();
     tokio::spawn(async move {
+        let _connection = connection;
         if let Err(e) = conn.with_upgrades().await {
             tracing::debug!(error = %e, "upstream connection closed");
         }
@@ -312,6 +330,7 @@ async fn forward_conn(mut req: Request<Incoming>, up: &Upstream, tunnels: &Tunne
         if let Some(client_upgrade) = client_upgrade {
             let upstream_upgrade = hyper::upgrade::on(&mut res);
             tokio::spawn(async move {
+                let _upgrade = permit;
                 match tokio::try_join!(client_upgrade, upstream_upgrade) {
                     Ok((c, u)) => {
                         let _ = tokio::io::copy_bidirectional(&mut TokioIo::new(c), &mut TokioIo::new(u)).await;

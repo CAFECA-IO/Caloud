@@ -1264,3 +1264,10 @@ Agent 增加 `volume-measure-v1`。只有 Send 可使用 MeasureBackup，不允�
 ### FR-ENV-06 目的地的 STS 模式
 
 `GET /api/admin/backups` 另回 `auth`（`static` 或 `sts`），STS 回傳控制面鎖定的 `endpoint`、`bucket`、`region` 和 `sts`（64 位小寫十六進位政策摘要）。`probe_spent` 代表限定模式已預扣測試額度。原有管理員和近期登入要求不變。`PUT /api/admin/backups` 在 STS 模式只接受上述四個欄位和 `offsite: true`。禁止混入固定憑證、角色、身分、端點覆寫或路徑。未指定 STS 設定時保留既有 S3 相容介面。
+
+### FR-ENV-26 單一寫入者協定
+
+`x-caloud.single_writer: true` 由現有部署介面提交。新增 Agent 能力 `single_writer`。Runner 發 `WriterDrain {env_id,switch_id}`，控制面回 `WriterDrained {switch_id,ok}`。只有同一輪明確排空成功才開始停止原寫入者。沿用 `RoutePublished` 與 `RouteRejected`。Runner 恢復舊版且確認健康後發 `WriterRestored {env_id,switch_id}`。部署紀錄與錯誤走既有介面，舊 Agent 不允許接手。
+
+
+FR-ENV-26 控制通道重連時，`RouteRejected` 可針對同一 Runner、已持有排空權且健康查核明確失敗的同一 `switch_id` 再通知。Runner 以一次性接收端消耗決議，過期或重複通知無效。待查核中的候選、未排空、已回復或已發布的部署不得以此途徑拒絕。

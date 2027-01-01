@@ -114,6 +114,7 @@ pub async fn run_session(opts: &Options, reports: &mut Reports) -> anyhow::Resul
                 caloud_core::agent::CAP_UPGRADE.to_string(),
                 caloud_core::agent::CAP_HTTP_SWITCH.to_string(),
                 caloud_core::agent::CAP_SLOT_FOLLOW.to_string(),
+                caloud_core::agent::CAP_SINGLE_WRITER.to_string(),
                 caloud_core::agent::CAP_RECOVERY.to_string(),
                 caloud_core::agent::CAP_MEASURE.to_string(),
                 caloud_orchestrator::sandbox::GPU_SINGLETON.into(),
@@ -247,6 +248,7 @@ pub async fn run_session(opts: &Options, reports: &mut Reports) -> anyhow::Resul
                     }
                     Ok(ServerMsg::Status { status }) => tracing::info!(node = %node_id, %status, "status changed"),
                     Ok(ServerMsg::Error { message }) => return Ok(Outcome::Rejected(message)),
+                    Ok(ServerMsg::WriterDrained { switch_id, ok }) => opts.envs.switch_result(&format!("writer/{switch_id}"),ok),
                     Ok(ServerMsg::RoutePublished { switch_id }) => opts.envs.switch_result(&switch_id,true),
                     Ok(ServerMsg::RouteRejected { switch_id }) => opts.envs.switch_result(&switch_id,false),
                     Ok(ServerMsg::Deploy { env }) => {

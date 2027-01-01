@@ -63,6 +63,8 @@ pub const CAP_TPM: &str = "tpm-seal-v1";
 pub const CAP_HTTP_SWITCH: &str = "http-switch-v1";
 /// Info: (20261231 - Luphia) FR-ENV-26 背景單例交接。
 pub const CAP_SLOT_FOLLOW: &str = "slot-follow-v1";
+/// Info: (20270101 - Luphia) FR-ENV-26 入口排空與具名卷單一寫入者。
+pub const CAP_SINGLE_WRITER: &str = "single_writer";
 /// Info: (20261231 - Luphia) FR-ENV-06 異地備份與空卷還原。
 pub const CAP_RECOVERY: &str = "volume-recovery-v1";
 /// Info: (20270101 - Luphia) FR-ENV-06 唯讀中繼資料預檢，絕不回退至擷取。
@@ -500,6 +502,15 @@ pub fn valid_env_id(id: &str) -> bool {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum AgentMsg {
+    // Info: (20270101 - Luphia) FR-ENV-26
+    WriterDrain {
+        env_id: String,
+        switch_id: String,
+    },
+    WriterRestored {
+        env_id: String,
+        switch_id: String,
+    },
     // Info: (20261219 - Luphia) FR-CI-08：只回報與 Caloud 池重疊的索引。
     NetworkUsage {
         occupied: Vec<u16>,
@@ -762,6 +773,10 @@ pub enum ServerMsg {
         message: String,
     },
     // Info: (20261231 - Luphia) FR-ENV-25
+    WriterDrained {
+        switch_id: String,
+        ok: bool,
+    },
     RouteRejected {
         switch_id: String,
     },

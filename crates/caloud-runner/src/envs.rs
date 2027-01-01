@@ -13,6 +13,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::process::Command;
 use tokio::sync::mpsc::UnboundedSender;
+mod writer;
 
 /// Info: (20261219 - Luphia) 發布前任務的逾時（ADR 0021）
 const RELEASE_TIMEOUT: Duration = Duration::from_secs(10 * 60);
@@ -480,6 +481,16 @@ impl EnvRunner {
         let built_names = built.clone();
         let inject: Vec<(String, Vec<String>)> = built.into_iter().map(|s| (s, names.clone())).collect();
         // Info: (20261219 - Luphia) ADR 0021：發布前任務以新設定執行，成功才切換；失敗時舊版繼續執行
+        if !env.release.is_empty()
+            && validate_with(&compose, Policy::platform(0)).is_ok_and(|doc| {
+                !matches!(
+                    caloud_orchestrator::handoff::single_writer(&doc, &built_names, &env.public_service),
+                    Ok(None)
+                )
+            })
+        {
+            return failed_at(&env.id, Some("release"), "單一寫入者交接不可執行發布前任務".into());
+        }
         if env.source.is_some() && !env.release.is_empty() {
             stage("release");
             let mut log = Log::new(tx, &env.id, "release").masking(&secrets);
@@ -497,7 +508,7 @@ impl EnvRunner {
                 return failed_at(&env.id, Some("release"), build::mask(&short(&e.to_string()), &secrets));
             }
         }
-        if env.source.is_some() {
+        if env.source.is_some() || !env.switch_id.is_empty() {
             stage("start");
         }
         self.send_usage(tx, "deploy", &env.id, &env.id);
@@ -522,7 +533,7 @@ impl EnvRunner {
             Err(e) => {
                 let msg = build::mask(&short(&e.to_string()), &secrets);
                 tracing::warn!(env = %env.id, error = %msg, "deploy failed");
-                failed_at(&env.id, env.source.as_ref().map(|_| "start"), msg)
+                failed_at(&env.id, (env.source.is_some() || !env.switch_id.is_empty()).then_some("start"), msg)
             }
         }
     }
@@ -928,9 +939,23 @@ impl EnvRunner {
                 "B 槽服務清單不符，保留原版"
             );
         }
+        let mut writer = match handoff::single_writer(&validated, built, &env.public_service).map_err(anyhow::Error::msg)? {
+            Some(plan) => {
+                handoff::writer_transition(&old, &validated, &moving, &env.public_service, &plan).map_err(anyhow::Error::msg)?;
+                Some(
+                    writer::Writer::new(self, env, log, plan, &moving, to_b)
+                        .await?
+                        .legacy(&old.doc, &validated.doc, &env.kind),
+                )
+            }
+            None => None,
+        };
         for doc in [&old.doc, &validated.doc] {
             anyhow::ensure!(handoff::fixed_dependencies(doc, &moving).is_empty(), "固定服務仍相依於切換服務");
-            anyhow::ensure!(handoff::writer(doc, built).is_none(), "建置服務的具名卷不可同時寫入");
+            anyhow::ensure!(
+                writer.is_some() || handoff::writer(doc, built).is_none(),
+                "建置服務的具名卷不可同時寫入"
+            );
         }
         let mut stopped = false;
         let started = async {
@@ -940,7 +965,27 @@ impl EnvRunner {
                 self.prepare(env, compose_yaml, inject, false).await?
             };
             let mut args = vec!["up", "-d", "--wait", "--no-deps"];
-            if to_b && solo.is_empty() {
+            if let Some(w) = &mut writer {
+                self.slot_command(&env.id, to_b, &["config", "--quiet"], &vars).await?;
+                // Info: (20270101 - Luphia) FR-ENV-26 冷拉取和驗證必須早於排空。建置映像已由 Runner 產生。
+                for name in &moving {
+                    let image = validated.doc["services"][name.as_str()]["image"]
+                        .as_str()
+                        .ok_or_else(|| anyhow::anyhow!("無法辨識交接映像"))?;
+                    if self
+                        .docker(&["image", "inspect", "--format", "{{.Id}}", image], Duration::from_secs(8))
+                        .await
+                        .is_err()
+                    {
+                        anyhow::ensure!(!built.contains(name), "找不到已建置映像");
+                        self.slot_command(&env.id, to_b, &["pull", name], &vars).await?;
+                    }
+                }
+                log.line("排空入口，確認原寫入者退出後才啟動新版");
+                stopped = true;
+                w.stop(self, &vars).await?;
+                args.extend(["--wait-timeout", "20", "--pull", "never", "--no-build", env.public_service.as_str()]);
+            } else if to_b && solo.is_empty() {
                 args = vec!["up", "-d", "--wait", "--remove-orphans"];
             } else {
                 args.extend(built.iter().map(String::as_str));
@@ -961,20 +1006,31 @@ impl EnvRunner {
                     .map_or("localhost", |v| v.value.as_str());
                 let target = self.smoke_target.clone().unwrap_or_else(|| format!("{ip}:{}", env.public_port));
                 log.line(&format!("等待 {} 的 HTTP 入口連續兩次就緒", env.public_service));
-                probe_switch(&target, host, path, self.switch_probe).await?;
+                let within = if writer.is_some() {
+                    self.switch_probe.min(Duration::from_secs(15))
+                } else {
+                    self.switch_probe
+                };
+                probe_switch(&target, host, path, within).await?;
                 Some((target, host, path))
             } else {
                 None
             };
             if !solo.is_empty() {
                 log.line("入口探測通過，交接背景單例");
-                let mut stop = vec!["stop"];
-                stop.extend(solo.iter().rev().map(String::as_str));
-                stopped = true;
-                self.slot_command(&env.id, !to_b, &stop, &vars).await?;
+                if writer.is_none() {
+                    let mut stop = vec!["stop"];
+                    stop.extend(solo.iter().rev().map(String::as_str));
+                    stopped = true;
+                    self.slot_command(&env.id, !to_b, &stop, &vars).await?;
+                }
                 for service in &solo {
-                    self.slot_command(&env.id, to_b, &["up", "-d", "--wait", "--no-deps", service], &vars)
-                        .await?;
+                    let mut args = vec!["up", "-d", "--wait", "--no-deps"];
+                    if writer.is_some() {
+                        args.extend(["--wait-timeout", "15", "--pull", "never", "--no-build"]);
+                    }
+                    args.push(service);
+                    self.slot_command(&env.id, to_b, &args, &vars).await?;
                 }
                 // Info: (20261231 - Luphia) FR-ENV-26 交接期間入口也可能失效。只有新背景服務啟動後仍連續就緒才能通知發布。
                 if let Some((target, host, path)) = candidate {
@@ -983,6 +1039,9 @@ impl EnvRunner {
                 }
             }
             let dir = self.dir.join(&env.id);
+            if let Some(w) = &writer {
+                w.check_new(self).await?;
+            }
             std::fs::write(dir.join("switch-id"), &env.switch_id)?;
             self.set_slot(&env.id, to_b)?;
             anyhow::Ok(services)
@@ -1009,6 +1068,12 @@ impl EnvRunner {
                 }
                 if stopped {
                     cleanup.map_err(|err| anyhow::anyhow!("{e}；候選單例清除失敗，避免重複啟動：{err}"))?;
+                    if let Some(w) = &writer {
+                        w.restore(self)
+                            .await
+                            .map_err(|err| anyhow::anyhow!("{e}；原寫入者回復待確認：{err}"))?;
+                        return Err(e);
+                    }
                     let mut restore = vec!["start"];
                     restore.extend(solo.iter().map(String::as_str));
                     self.slot_command(&env.id, !to_b, &restore, &vars)
@@ -1029,7 +1094,11 @@ impl EnvRunner {
                 .insert(switch_id.clone(), tx);
             Some(rx)
         };
-        log.line(&format!("✓ 新版已就緒，路由切換後保留舊版 {} 秒", self.switch_grace.as_secs()));
+        if writer.is_some() {
+            log.line("✓ 新寫入者已就緒，等待入口確認後移除舊容器");
+        } else {
+            log.line(&format!("✓ 新版已就緒，路由切換後保留舊版 {} 秒", self.switch_grace.as_secs()));
+        }
         self.fill_images(&env.id, &mut services).await;
         // Info: (20261219 - Luphia) 回報後（路由切換）再移除舊 slot；排在這次部署的鎖之後，下一個操作之前
         let runner = self.clone();
@@ -1049,7 +1118,7 @@ impl EnvRunner {
             } else {
                 true
             };
-            if published {
+            if published && writer.is_none() {
                 tokio::time::sleep(runner.switch_grace).await;
             }
             let _guard = lock.lock().await;
@@ -1080,6 +1149,12 @@ impl EnvRunner {
                             return;
                         }
                     }
+                }
+                if let Some(w) = &writer {
+                    if let Err(error) = w.restore(&runner).await {
+                        tracing::error!(%error,"rollback unconfirmed");
+                    }
+                    return;
                 }
                 if stopped {
                     let mut restore = vec!["start"];
