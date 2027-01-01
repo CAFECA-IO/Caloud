@@ -3909,6 +3909,7 @@ function drawNodeDetail() {
         <dt class="c-kv__key">agent</dt><dd class="c-kv__value u-mono">${esc(sp.agent_version)}${sp.agent_commit ? ` (${esc(sp.agent_commit)})` : ""}</dd>
         <dt class="c-kv__key">卷備份與隔離還原</dt><dd class="c-kv__value">${(sp.capabilities || []).includes("volume-recovery-v1") ? "支援" : "尚未支援"}</dd>
         <dt class="c-kv__key">背景服務交接</dt><dd class="c-kv__value">${["slot-follow-v1","http-switch-v1"].every(c => (sp.capabilities || []).includes(c)) ? "支援" : "尚未支援"}</dd>
+        <dt class="c-kv__key">活躍鏈共同檢查點</dt><dd class="c-kv__value">${["volume-recovery-v1","borg-checkpoint-v1"].every(c => (sp.capabilities || []).includes(c)) ? "支援" : "尚未支援"}</dd>
         <dt class="c-kv__key">單一寫入者交接</dt><dd class="c-kv__value">${["slot-follow-v1","http-switch-v1","single_writer"].every(c => (sp.capabilities || []).includes(c)) ? "支援" : "尚未支援"}</dd>
         ${sp.gpu_driver ? `<dt class="c-kv__key">GPU 驅動</dt><dd class="c-kv__value u-mono">${esc(sp.gpu_driver)}</dd>` : ""}
         <dt class="c-kv__key">加入時間</dt><dd class="c-kv__value">${esc(UI.ts(n.created_at))}</dd></dl></details>

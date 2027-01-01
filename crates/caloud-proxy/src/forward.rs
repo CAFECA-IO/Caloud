@@ -194,10 +194,6 @@ mod tests {
     use super::*;
     use caloud_core::model::IpForward;
 
-    async fn free_addr() -> SocketAddr {
-        TcpListener::bind("127.0.0.1:0").await.unwrap().local_addr().unwrap()
-    }
-
     /// Info: (20261219 - Luphia) 回應收到的前 `n` 個位元組的上游
     async fn echo_head(n: usize) -> (SocketAddr, tokio::task::JoinHandle<Vec<u8>>) {
         let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -226,13 +222,19 @@ mod tests {
             vec!["127.0.0.1".parse().unwrap()],
         ));
 
-        let (plain, with_header, stopped) = (free_addr().await, free_addr().await, free_addr().await);
         let (up1, got1) = echo_head(4).await;
         // Info: (20261219 - Luphia) PROXY 標頭（TCP4）28 位元組 + 資料 4 位元組
         let (up2, got2) = echo_head(32).await;
         // Info: (20261219 - Luphia) 已被占用的位址：綁不上
         let busy = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let busy_addr = busy.local_addr().unwrap();
+        // Info: (20270101 - Luphia) FR-OPS-18 同時保留三個埠，避免上游或其他測試監聽器取得剛釋放的埠。
+        let reserved = [
+            TcpListener::bind("127.0.0.1:0").await.unwrap(),
+            TcpListener::bind("127.0.0.1:0").await.unwrap(),
+            TcpListener::bind("127.0.0.1:0").await.unwrap(),
+        ];
+        let [plain, with_header, stopped] = reserved.each_ref().map(|l| l.local_addr().unwrap());
         let fwd = |listen, target: Option<SocketAddr>, proxy_protocol| IpForward {
             listen,
             target: target.map(|t| t.to_string()),
@@ -248,6 +250,7 @@ mod tests {
         assert_eq!(routes.forward_listening(plain), None, "轉接容器還沒有回報");
 
         let mut relay = ForwardListeners::default();
+        drop(reserved);
         relay.sync(main_addr).await.unwrap();
         let mut expect = vec![plain, with_header, stopped];
         expect.sort();
@@ -286,7 +289,8 @@ mod tests {
         assert!(relay.failed().is_empty());
         tokio::time::sleep(Duration::from_millis(50)).await;
         assert!(TcpStream::connect(with_header).await.is_err());
-        assert!(relay.sync(free_addr().await).await.is_err());
+        // Info: (20270101 - Luphia) FR-OPS-18 用剛確認已停止監聽的位址，檢查同步失敗仍保留轉發。
+        assert!(relay.sync(with_header).await.is_err());
         assert_eq!(relay.active(), [plain]);
     }
 

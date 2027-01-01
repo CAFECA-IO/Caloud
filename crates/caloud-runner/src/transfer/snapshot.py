@@ -24,6 +24,10 @@ class SizeLimit(ValueError):
     pass
 
 
+class CheckpointError(Exception):
+    pass
+
+
 class Changed(Exception):
     pass
 
@@ -104,9 +108,9 @@ def inventory(root, keys, *, measuring=False):
     return found, total
 
 
-def stream_upper(items, total):
-    # Info: (20270101 - Luphia) FR-ENV-06 標頭保留 512 位元組，檔案不假設全零壓縮。
-    upper = 512 + total
+def stream_upper(items, total, header=LINE):
+    # Info: (20270101 - Luphia) FR-ENV-06 包含 v2 標頭上限，檔案不假設全零壓縮。
+    upper = header + total
     for row, _ in items:
         size = len(line(row))
         require(size <= LINE)
@@ -124,7 +128,7 @@ def measure(root, keys):
     return dict(volumes=len(keys), entries=len(items), logical_bytes=total, stream_upper=upper, stable=stable)
 
 
-def body(root, keys, items, write):
+def body(root, keys, items, write, *, staged=False):
     # Info: (20261231 - Luphia) 固定分塊，全零區間只存旗標。雜湊包含路徑、擁有者、權限、時間與每塊內容。
     digest = hashlib.sha256()
 
@@ -140,7 +144,7 @@ def body(root, keys, items, write):
         if row[1] < 0:
             continue
         with os.fdopen(open_path(root, row[0], keys), "rb") as stream:
-            if meta(stream.fileno(), row[0]) != item:
+            if not staged and meta(stream.fileno(), row[0]) != item:
                 raise Changed()
             for start in range(0, row[1], BLOCK):
                 n = min(row[1]-start, BLOCK)
@@ -152,7 +156,7 @@ def body(root, keys, items, write):
                 else:
                     emit(b"\x01")
                     emit(data)
-            if stream.read(1) or meta(stream.fileno(), row[0]) != item:
+            if stream.read(1) or (not staged and meta(stream.fileno(), row[0]) != item):
                 raise Changed()
     return digest.hexdigest()
 
@@ -162,6 +166,8 @@ def snapshot(root, keys, binding, out):
         try:
             with tempfile.TemporaryFile(dir=WORK) as spool:
                 items, total = inventory(root, keys)
+                if any(row[0].endswith("/chain/mdbx.dat") for row, _ in items):
+                    raise CheckpointError()
                 if stream_upper(items, total) > STREAM_LIMIT:
                     raise SizeLimit()
                 started = int(time.time())
@@ -191,10 +197,17 @@ def read_line(stream):
     return row
 
 
-def restore(stream, root, keys):
+def restore(stream, root, keys, plan=None, library=None):
     require(not os.listdir(root))
-    magic, when, count, entries, total, binding, expected = read_line(stream)
-    require(magic == "caloud-backup-v1" and count == len(keys) and type(when) is int and when > 0)
+    header = read_line(stream)
+    point = None
+    if plan is not None:
+        require(len(header) == 8 and header[0] == "caloud-backup-v2")
+        point = header.pop()
+    else:
+        require(len(header) == 7 and header[0] == "caloud-backup-v1")
+    _, when, count, entries, total, binding, expected = header
+    require(count == len(keys) and type(when) is int and when > 0)
     require(type(entries) is int and count <= entries <= ITEMS and type(total) is int and 0 <= total <= LIMIT)
     require(all(re.fullmatch(r"[a-f0-9]{64}", x) for x in (binding, expected)))
     seen = set()
@@ -238,23 +251,35 @@ def restore(stream, root, keys):
     actual, restored_size = inventory(root, keys)
     require(restored_size == total and len(actual) == entries)
     require(body(root, keys, actual, None) == expected)
+    if plan is not None:
+        check(point == checkpoint(root, keys, plan, library, when))
 
 
 def main():
     signal.alarm(3600)
     os.umask(0o077)
     operation, binding, *keys = sys.argv[1:]
+    plan = library = None
+    if keys and keys[0] == "--borg":
+        _, size, expected, plan_json, *keys = keys
+        require(operation in ("capture", "verify") and 64 <= int(size) <= 4 << 20)
+        check(len(plan_json) <= 16384)
+        plan = json.loads(plan_json)
+        library = reader(sys.stdin.buffer.read(int(size)), expected)
     require(0 < len(keys) <= 64 and keys == sorted(set(keys)))
     require(all(re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}", k) for k in keys))
     if operation in ("capture", "measure"):
         require(re.fullmatch(r"[a-f0-9]{64}", binding))
         if operation == "measure":
             sys.stdout.buffer.write(line(measure("/source", keys)))
+        elif plan is not None:
+            live_snapshot("/source", keys, binding, sys.stdout.buffer, plan, library)
         else:
             snapshot("/source", keys, binding, sys.stdout.buffer)
     else:
         require(operation == "verify" and binding == "-" and not os.path.exists("/source"))
-        restore(sys.stdin.buffer, WORK, keys)
+        with tempfile.TemporaryDirectory(dir=WORK) as target:
+            restore(sys.stdin.buffer, target, keys, plan, library)
         print("VERIFIED")
 
 
@@ -265,5 +290,7 @@ if __name__ == "__main__":
         sys.exit("SOURCE_CHANGED")
     except SizeLimit:
         sys.exit("SIZE_LIMIT")
-    except (OSError, ValueError, TypeError, OverflowError, RecursionError, MemoryError):
+    except CheckpointError:
+        sys.exit("CHECKPOINT_MISMATCH")
+    except (OSError, ValueError, TypeError, KeyError, IndexError, AttributeError, OverflowError, RecursionError, MemoryError):
         sys.exit("INVALID_CONTENT")

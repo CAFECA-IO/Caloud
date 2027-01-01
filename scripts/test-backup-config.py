@@ -27,7 +27,7 @@ def put(root, name, value):
 
 def lab(root):
     cfg = root / "repo"
-    for name in ("deploy/docker-compose.yml", "deploy/backup-secret.yml", "deploy/backup-sts.yml", ".dockerignore"):
+    for name in ("deploy/docker-compose.yml", "deploy/backup-secret.yml", "deploy/backup-sts.yml", "deploy/backup-borg.yml", ".dockerignore"):
         put(cfg, name, (ROOT / name).read_text())
     key = base64.b64encode(bytes([1]) * 32).decode()
     backup = base64.b64encode(bytes([2]) * 32).decode()
@@ -80,6 +80,30 @@ def lab(root):
     mounts = [v for v in services["caloud"]["volumes"] if v["target"] == "/run/caloud-sts"]
     assert len(mounts) == 1 and mounts[0]["read_only"] and mounts[0]["source"] == str(token_root)
     assert services["caloud"]["environment"]["CALOUD_BACKUP_TOKEN_FILE"] == "/run/caloud-sts/token"
+    # Info: (20270101 - Luphia) FR-ENV-06 簽發來源、控制卷與鏈的固定值限控制面，不能繼承至轉接服務。
+    def b64(data):
+        return base64.urlsafe_b64encode(data).decode().rstrip("=")
+    station = {"v": 2, "generation": 1, "environment": "production", "purpose": "pilot",
+               "project": "site-a", "volume": "site-data", "origin": "https://site.example.test",
+               "rpId": "site.example.test", "custodians": [b64(bytes([n]) * 32) for n in (6, 7)]}
+    pins = {"project": "test-project", "chain": 13303498, "genesis": "0x" + "5"*64,
+            "genesis_file": "6"*64, "height": 17, "block": "0x" + "7"*64,
+            "station": b64(json.dumps(station).encode()), "supply": "a"*64, "audit_count": 1,
+            "audit_hash": "b"*64, "contracts": {"0x" + format(i, "040x"): "f"*64 for i in range(1, 25)},
+            "factory_tx": "0x" + "8"*64, "reward_tx": "0x" + "9"*64}
+    borg = put(root, "private/checkpoint.json", json.dumps(pins))
+    stack = [*cmd[:-3], "-f", "deploy/backup-borg.yml", *cmd[-3:]]
+    combo = {**values, "BACKUP_STS_DIR": str(token_root)}
+    assert run(cfg, stack, combo).returncode != 0
+    check_mount = run(cfg, stack, {**combo, "BACKUP_BORG_FILE_PATH": str(borg)})
+    assert check_mount.returncode == 0 and pins["station"] not in check_mount.stdout
+    result = json.loads(check_mount.stdout)
+    only = result["services"]["caloud"]
+    assert {s["source"] for s in only["secrets"]} == {"caloud_backup_key", "caloud_backup_borg"}
+    assert only["environment"]["CALOUD_BACKUP_BORG_FILE"] == "/run/secrets/caloud_backup_borg"
+    assert result["secrets"]["caloud_backup_borg"]["file"] == str(borg)
+    assert "secrets" not in result["services"]["relay"] and "BACKUP" not in json.dumps(result["services"]["relay"])
+    print("isolated OIDC directory and Borg pins, no relay access")
     if "--binary" in sys.argv:
         check = [str(ROOT / "target/debug/caloud"), "--check-backup-config"]
         local = {"CALOUD_MASTER_KEY": key, "CALOUD_BACKUP_KEY_FILE": str(secret),
@@ -98,6 +122,12 @@ def lab(root):
             assert all(x not in proc.stdout + proc.stderr for x in [key, backup, jwt, str(root), profile["issuer"]])
         test(True)
         test(False, {"CALOUD_BACKUP_ACCESS": "once:" + "b" * 64 + ":" + "d" * 64})
+        test(True, {"CALOUD_BACKUP_BORG_FILE": str(borg)})
+        borg.chmod(0o640)
+        test(False, {"CALOUD_BACKUP_BORG_FILE": str(borg)})
+        borg.chmod(0o600)
+        borg.write_text(json.dumps({**pins, "contracts": {}}))
+        test(False, {"CALOUD_BACKUP_BORG_FILE": str(borg)})
         token.chmod(0o644)
         test(False)
         token.chmod(0o600)
@@ -116,7 +146,8 @@ def lab(root):
         # Info: (20270101 - Luphia) FR-ENV-06 同時測試建置內容邊界與 Dockerfile 實際會複製的內容。
         inputs = ["Cargo.toml", "Cargo.lock", "crates/a/src/lib.rs", "crates/caloud-core/migrations/fixture.sql",
                   "crates/a/Cargo.toml", "scripts/runner-setup.sh", "web/ds/style.css", "crates/a/build.rs",
-                  "crates/caloud-runner/src/transfer/snapshot.py", "crates/a/src/b/c/d.rs", "web/index.html"]
+                  "crates/caloud-runner/src/transfer/snapshot.py", "crates/caloud-runner/src/transfer/borg.py",
+                  "crates/caloud-runner/src/transfer/borg.c", "crates/a/src/b/c/d.rs", "web/index.html"]
         for name in inputs:
             put(cfg, name, "build_input")
         for what, steps in [("context", ["COPY . ."]), ("build", copies)]:

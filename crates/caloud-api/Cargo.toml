@@ -18,6 +18,7 @@ reqwest.workspace = true
 uuid.workspace = true
 hex.workspace = true
 alloy-primitives.workspace = true
+alloy-rlp.workspace = true
 time.workspace = true
 caloud-core.workspace = true
 caloud-auth.workspace = true

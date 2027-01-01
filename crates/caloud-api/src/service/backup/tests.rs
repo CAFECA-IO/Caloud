@@ -51,6 +51,7 @@ impl Lab {
             master_key: Some(Arc::new(MasterKey::from_bytes(&[1; 32]).unwrap())),
             backup_access: crate::service::backup::Access::Platform,
             backup_sts: None,
+            backup_borg: None,
             backup_key: Some(Arc::new(MasterKey::from_bytes(&[2; 32]).unwrap())),
             github: Default::default(),
             limiter: Default::default(),
@@ -58,7 +59,7 @@ impl Lab {
         };
         sqlx::query("INSERT INTO projects(id,owner,name,repo_url,status,created_at,updated_at) VALUES(?,?,'lab','https://example.invalid','confirmed',1,1)")
             .bind(PROJECT).bind(OWNER).execute(&db).await.unwrap();
-        let specs = json!({"arch":"amd64","os":"linux","cpu_cores":4,"disk_free_bytes":10000000000u64,"memory_bytes":8000000000u64,"gvisor":true,"buildkit":true,"isolation":true,"agent_version":"test","capabilities":[CAP_RECOVERY,caloud_core::agent::CAP_MEASURE]});
+        let specs = json!({"arch":"amd64","os":"linux","cpu_cores":4,"disk_free_bytes":10000000000u64,"memory_bytes":8000000000u64,"gvisor":true,"buildkit":true,"isolation":true,"agent_version":"test","capabilities":[CAP_RECOVERY,caloud_core::agent::CAP_MEASURE,caloud_core::agent::CAP_BORG_CHECKPOINT]});
         sqlx::query("INSERT INTO nodes(id,name,specs,alloc_cpu,alloc_mem,token_hash,last_seen,created_at) VALUES(?,'lab',?,4000,8000000000,'test',?,1)")
             .bind(NODE).bind(specs.to_string()).bind(now()).execute(&db).await.unwrap();
         let compose = format!(
@@ -259,6 +260,7 @@ async fn journal_retention_and_scheduling() {
         let (master, recovery) = require_keys(s).unwrap();
         let index = master.seal("backup-receipt", &scope.binding().unwrap(), b"fixture").unwrap();
         let receipt = backup::archive::Receipt {
+            checkpoint: None,
             scope,
             index: backup::sha(&index),
             manifest: "a".repeat(64),
@@ -658,6 +660,7 @@ async fn cancellation_lab(lab: &Lab) {
         NODE,
         &lab.env.subdomain,
         TransferItem::VerifyBackup {
+            borg: None,
             volumes: vec!["site".into()],
         },
     )
@@ -700,6 +703,16 @@ async fn verify_site(lab: &mut Lab, layout: &str, pin: String, stats: &Value, ta
         destination: target.identifier(),
     };
     backup::configure(&lab.s, &lab.me, target).await.unwrap();
+    if layout == "live" {
+        let pins = lab.s.backup_borg.take();
+        let disabled = lab.status().await;
+        assert_eq!(disabled["ready"], false);
+        assert_eq!(disabled["issue"], "BORG_POLICY");
+        assert_eq!(disabled["can_measure"], true);
+        assert!(enqueue(&lab.s, OWNER, &lab.env, OWNER, "no-pins", None).await.is_err());
+        lab.s.backup_borg = pins;
+        assert_eq!(lab.status().await["ready"], true);
+    }
     let first = lab.run(None).await;
     assert!(enqueue(&lab.s, OWNER, &lab.env, OWNER, "next", None).await.is_err());
     if layout == "writing" {
@@ -708,16 +721,65 @@ async fn verify_site(lab: &mut Lab, layout: &str, pin: String, stats: &Value, ta
         assert!(lab.status().await["latest"].is_null());
         println!("changing_files_rejected=true published_bytes=0");
     } else {
-        assert_eq!(stats["stable"], true);
+        if layout != "live" {
+            assert_eq!(stats["stable"], true);
+        }
         assert_eq!(first["phase"], "verified", "{first}");
         assert_eq!(first["volumes"], 16);
-        assert_eq!(first["logical_bytes"], stats["logical_bytes"]);
-        assert!(first["bytes_done"].as_u64().unwrap() <= stats["stream_upper"].as_u64().unwrap());
+        if layout == "live" {
+            let cp = &first["checkpoint"];
+            assert!(cp["height"].as_u64().unwrap() >= lab.s.backup_borg.as_ref().unwrap().height);
+            assert_eq!(cp["hash"].as_str().unwrap().len(), 66);
+            assert!(cp["audit_count"].as_u64().unwrap() > 0);
+            println!("active_checkpoint={} hash={} audit={}", cp["height"], cp["hash"], cp["audit_count"]);
+        } else {
+            assert!(first["checkpoint"].is_null());
+            assert_eq!(first["logical_bytes"], stats["logical_bytes"]);
+            assert!(first["bytes_done"].as_u64().unwrap() <= stats["stream_upper"].as_u64().unwrap());
+        }
         let origin = first["id"].as_str().unwrap();
+        if layout == "live" {
+            // Info: (20270101 - Luphia) FR-ENV-06 讀取器變更不得扣掉唯一的指定版本重驗額度。
+            let db = &lab.s.db;
+            let pin: String = sqlx::query_scalar("SELECT checkpoint_pin FROM backup_jobs WHERE id=?")
+                .bind(origin)
+                .fetch_one(db)
+                .await
+                .unwrap();
+            assert_eq!(pin.len(), 64);
+            assert!(sqlx::query("UPDATE backup_jobs SET checkpoint_pin=NULL WHERE id=?")
+                .bind(origin)
+                .execute(db)
+                .await
+                .is_err());
+            let caps: String = sqlx::query_scalar("SELECT specs FROM nodes WHERE id=?")
+                .bind(NODE)
+                .fetch_one(db)
+                .await
+                .unwrap();
+            sqlx::query("UPDATE nodes SET specs=json_set(specs,'$.capabilities',json(?)) WHERE id=?")
+                .bind(json!([CAP_RECOVERY, caloud_core::agent::CAP_MEASURE]).to_string())
+                .bind(NODE)
+                .execute(db)
+                .await
+                .unwrap();
+            assert_eq!(lab.status().await["latest"]["can_verify"], false);
+            assert!(enqueue(&lab.s, OWNER, &lab.env, OWNER, "no-reader", Some(origin)).await.is_err());
+            sqlx::query("UPDATE nodes SET specs=? WHERE id=?")
+                .bind(caps)
+                .bind(NODE)
+                .execute(db)
+                .await
+                .unwrap();
+            // Info: (20270101 - Luphia) FR-ENV-06 原資料需靠原索引驗證，不能依賴現在的控制面設定。
+            lab.s.backup_borg = None;
+            println!("missing_pins_blocked=true missing_reader_blocked=true checkpoint_bound=true");
+        }
         lab.restore_index(true).await;
         let second = lab.run(Some(origin)).await;
         assert_eq!(second["phase"], "verified", "{second}");
         assert_eq!(second["captured_at"], first["captured_at"]);
+        assert_eq!(second["checkpoint"], first["checkpoint"]);
         assert_ne!(second["receipt"], first["receipt"]);
         assert!(enqueue(&lab.s, OWNER, &lab.env, OWNER, "third", Some(origin)).await.is_err());
         println!("scope=once captures=1 readbacks=2 reuse_blocked=true volumes=16");
@@ -737,7 +799,11 @@ async fn isolated_docker_s3_roundtrip() {
             // Info: (20270101 - Luphia) FR-ENV-06 只在這個拋棄式專案測試五服務共用卷，不讓正式流程依賴特定網站。
             let site = std::env::var("CALOUD_LAB_LAYOUT").ok();
             if let Some(layout) = site.as_deref() {
-                assert!(matches!(layout, "writing" | "frozen"));
+                assert!(matches!(layout, "writing" | "frozen" | "live"));
+                if layout == "live" {
+                    lab.s.backup_borg = Some(std::sync::Arc::new(backup::borg_policy().unwrap().unwrap()));
+                    assert_eq!(lab.s.backup_borg.as_ref().unwrap().project, PROJECT);
+                }
                 let services: Vec<serde_json::Value> = serde_json::from_str(&std::env::var("CALOUD_LAB_INSTANCES").unwrap()).unwrap();
                 assert_eq!(services.len(), 5);
                 assert!(services.iter().all(|v| v["image"] == IMAGE));

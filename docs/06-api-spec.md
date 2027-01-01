@@ -1265,9 +1265,17 @@ Agent 增加 `volume-measure-v1`。只有 Send 可使用 MeasureBackup，不允�
 
 `GET /api/admin/backups` 另回 `auth`（`static` 或 `sts`），STS 回傳控制面鎖定的 `endpoint`、`bucket`、`region` 和 `sts`（64 位小寫十六進位政策摘要）。`probe_spent` 代表限定模式已預扣測試額度。原有管理員和近期登入要求不變。`PUT /api/admin/backups` 在 STS 模式只接受上述四個欄位和 `offsite: true`。禁止混入固定憑證、角色、身分、端點覆寫或路徑。未指定 STS 設定時保留既有 S3 相容介面。
 
+
+### 活躍鏈跨卷檢查點
+
+FR-ENV-06 沿用備份、量測和重驗 API。已驗證回執可另附 checkpoint 物件，包含 height、hash 以及稽核筆數。Agent 能力 borg-checkpoint-v1 控制擷取與隔離驗證。工作規格只可由控制面指定。缺少政策或無法核對分別回報 BORG_POLICY 與 CHECKPOINT_MISMATCH。
+
 ### FR-ENV-26 單一寫入者協定
 
 `x-caloud.single_writer: true` 由現有部署介面提交。新增 Agent 能力 `single_writer`。Runner 發 `WriterDrain {env_id,switch_id}`，控制面回 `WriterDrained {switch_id,ok}`。只有同一輪明確排空成功才開始停止原寫入者。沿用 `RoutePublished` 與 `RouteRejected`。Runner 恢復舊版且確認健康後發 `WriterRestored {env_id,switch_id}`。部署紀錄與錯誤走既有介面，舊 Agent 不允許接手。
+
+
+FR-ENV-06 CAFECA 活躍節點缺少受信的共同檢查點設定或節點能力時，狀態的 `ready` 為 false，`issue` 為 `BORG_POLICY` 或 `UPGRADE_REQUIRED`，容量預檢獨立判定。原復原點需要讀取器時，節點不再具備該能力會停用 `can_verify`，且不預扣重新驗證額度。檢查點設定及工作計畫不經前端傳入。
 
 
 FR-ENV-26 控制通道重連時，`RouteRejected` 可針對同一 Runner、已持有排空權且健康查核明確失敗的同一 `switch_id` 再通知。Runner 以一次性接收端消耗決議，過期或重複通知無效。待查核中的候選、未排空、已回復或已發布的部署不得以此途徑拒絕。

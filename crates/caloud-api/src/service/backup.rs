@@ -12,6 +12,20 @@ use crate::{
 };
 use caloud_core::{db::audit, now};
 pub use jobs::spawn;
+
+/// Info: (20270101 - Luphia) FR-ENV-06 Public pins in a protected operator file. No access grant is implied.
+pub fn borg_policy() -> Result<Option<caloud_core::agent::BorgPolicy>, &'static str> {
+    let Some(path) = std::env::var_os("CALOUD_BACKUP_BORG_FILE") else {
+        return Ok(None);
+    };
+    let error = "CALOUD_BACKUP_BORG_FILE 無效";
+    let raw = caloud_core::secret::read_private_file(std::path::Path::new(&path), 15_360).map_err(|_| error)?;
+    let profile: caloud_core::agent::BorgPolicy = serde_json::from_str(&raw).map_err(|_| error)?;
+    if !profile.valid() {
+        return Err(error);
+    }
+    Ok(Some(profile))
+}
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 pub use store::{sts::StsProfile, Destination};
@@ -39,6 +53,8 @@ fn reason(code: &str) -> &'static str {
         "NO_VOLUMES" => "此版本沒有可備份的具名卷。",
         "NOT_STABLE" => "請等待正式環境穩定後重新整理。",
         "TPM_BOUND" => "目前不接受綁定 TPM 的環境。",
+        "BORG_POLICY" => "專用鏈缺少相符的站台、歷史區塊或卷設定，尚未備份。",
+        "CHECKPOINT_MISMATCH" => "鏈與站台未能核對同一檢查點，請由平台檢查來源及綁定資料。",
         "UPGRADE_REQUIRED" => "請由平台更新 Runner 並確認隔離自檢通過。",
         "MEMORY_LIMIT" => "節點需有 1 個可用 CPU 與 2.5 GiB 可用記憶體。",
         "BACKUP_BUSY" => "節點正在處理另一份備份，請稍後更新狀態。",
@@ -285,11 +301,13 @@ struct Summary {
     access_pin: Option<String>,
     #[serde(skip_serializing)]
     target_pin: Option<String>,
+    #[serde(skip_serializing)]
+    checkpoint_pin: Option<String>,
 }
 
 impl Summary {
     // Info: (20261231 - Luphia) FR-ENV-06 成功標記須有兩道可查核的封存，不能信任可修改的摘要欄位。
-    fn authentic(&self, s: &AppState) -> Checked<()> {
+    fn authentic(&self, s: &AppState) -> Checked<Option<archive::Checkpoint>> {
         let invalid = "RECEIPT_MISMATCH";
         let (master, recovery) = require_keys(s)?;
         let data = recovery
@@ -304,6 +322,7 @@ impl Summary {
             || scope.env != self.env
             || scope.revision != self.revision
             || Some(&scope.fingerprint) != self.fingerprint.as_ref()
+            || proof.checkpoint.is_some() != self.checkpoint_pin.is_some()
             || proof.manifest.len() != 64
             || self.captured_at != Some(proof.captured)
             || self.finished_at != Some(proof.finished)
@@ -320,10 +339,11 @@ impl Summary {
             }
             master.open("backup-receipt", &scope.binding()?, sealed).map_err(|_| invalid)?;
         }
-        Ok(())
+        Ok(proof.checkpoint)
     }
 
     fn safe(mut self, s: &AppState) -> ApiResult<Value> {
+        let mut point = None;
         if self.measurement {
             self.available = false;
             self.receipt = None;
@@ -334,14 +354,20 @@ impl Summary {
                 self.phase = "measuring".into();
             }
         } else if self.phase == "verified" {
-            if let Err(code) = self.authentic(s) {
-                self.phase = "failed".into();
-                self.issue = Some(code.into());
-                self.receipt = None;
+            match self.authentic(s) {
+                Ok(verified) => point = verified,
+                Err(code) => {
+                    self.phase = "failed".into();
+                    self.issue = Some(code.into());
+                    self.receipt = None;
+                }
             }
         }
         self.receipt = self.receipt.map(sha);
         let mut out = serde_json::to_value(&self).map_err(|_| conflict(DB))?;
+        if let Some(verified) = point {
+            out["checkpoint"] = json!(verified);
+        }
         if self.measurement && self.phase == "measured" && self.issue.as_deref() != Some("SIZE_LIMIT") {
             out["estimate"] = json!(self.stream_upper.and_then(|n| archive::estimate(n as u64)));
         }
@@ -380,12 +406,15 @@ pub async fn status(s: &AppState, me: &CurrentUser, id: &str) -> ApiResult<Value
         if scope.is_some() {
             measure?;
         }
-        source.as_ref().map_err(|code| *code)
+        let src = source.as_ref().map_err(|code| *code)?;
+        agent::borg_plan(s, &e, src).await?;
+        Ok(src)
     }
     .await;
     let issue = readiness.as_ref().err().copied();
     // Info: (20270101 - Luphia) FR-ENV-06 不因已用擷取額度而阻止對同一份資料的指定版本讀回。
     let can_verify = scoped.is_ok() && !jobs::used(s, scope, true).await? && agent::ready(s, &e).await.is_ok();
+    let checkpoint_reader = can_verify && agent::can_checkpoint(s, &e).await.is_ok();
     let schedule: Option<(bool, i64, i64, i64)> = sqlx::query_as(
         "SELECT enabled,interval_hours,next_at,COALESCE(first_due,next_at) FROM backup_schedules WHERE project=? AND owner=? AND env=?",
     )
@@ -420,7 +449,11 @@ pub async fn status(s: &AppState, me: &CurrentUser, id: &str) -> ApiResult<Value
     .into_iter()
     .map(|row| {
         let same = source.as_ref().is_ok_and(|src| row.fingerprint.as_ref() == Some(&src.fingerprint));
-        let eligible = can_verify && row.node == e.node && row.access_pin.as_deref() == scope && row.target_pin.as_deref() == target;
+        let eligible = can_verify
+            && (row.checkpoint_pin.is_none() || checkpoint_reader)
+            && row.node == e.node
+            && row.access_pin.as_deref() == scope
+            && row.target_pin.as_deref() == target;
         let mut point = row.safe(s)?;
         point["same_deployment"] = json!(same);
         point["can_verify"] = json!(eligible);

@@ -40,6 +40,7 @@ hyper-util = { version = "0.1", features = ["full"] }
 http-body-util = "0.1"
 arc-swap = "1"
 alloy-primitives = "1"
+alloy-rlp = "0.3"
 alloy-sol-types = { version = "1", features = ["eip712-serde"] }
 rand = "0.8"
 hex = "0.4"

@@ -4,7 +4,7 @@ use super::{
     store::{Object, Store},
     Checked, DB, KEY, STALE,
 };
-use caloud_core::{db::Db, now, secret::MasterKey};
+use caloud_core::{agent::BorgPlan, db::Db, now, secret::MasterKey};
 use ring::{
     digest::{Context, SHA256},
     rand::{SecureRandom, SystemRandom},
@@ -55,6 +55,8 @@ impl Scope {
 #[serde(deny_unknown_fields)]
 pub(super) struct Receipt {
     pub scope: Scope,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checkpoint: Option<Checkpoint>,
     pub index: String,
     pub manifest: String,
     pub captured: i64,
@@ -74,14 +76,125 @@ impl Receipt {
 }
 
 #[derive(Serialize, Deserialize)]
-struct Header(String, i64, usize, u64, u64, String, String);
+#[serde(deny_unknown_fields)]
+pub(super) struct Checkpoint {
+    height: u64,
+    hash: String,
+    audit_count: u64,
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Evidence {
+    height: u64,
+    headers: [String; 3],
+    records: String,
+    site: String,
+    audit_count: u64,
+    audit_hash: String,
+}
+
+// Info: (20270101 - Luphia) FR-ENV-06 高度與時間必須來自同一份標頭，不能只信任 Agent 附加的欄位。
+fn block_header(s: &str, height: u64, at: Option<i64>) -> Checked<String> {
+    const ERROR: &str = "CHECKPOINT_MISMATCH";
+    if !(128..=3072).contains(&s.len()) {
+        return Err(ERROR);
+    }
+    let raw = hex::decode(s).map_err(|_| ERROR)?;
+    let mut rest = raw.as_slice();
+    let mut fields = alloy_rlp::Header::decode_bytes(&mut rest, true).map_err(|_| ERROR)?;
+    if !rest.is_empty() {
+        return Err(ERROR);
+    }
+    let mut i = 0;
+    let mut timestamp = 0;
+    while !fields.is_empty() {
+        let v = alloy_rlp::Header::decode_bytes(&mut fields, false).map_err(|_| ERROR)?;
+        match i {
+            0 | 1 | 3..=5 | 13 | 16 | 19 | 20 if v.len() != 32 => return Err(ERROR),
+            2 if v.len() != 20 => return Err(ERROR),
+            6 if v.len() != 256 => return Err(ERROR),
+            14 if v.len() != 8 => return Err(ERROR),
+            8 | 11 => {
+                if v.len() > 8 || v.first() == Some(&0) {
+                    return Err(ERROR);
+                }
+                let u = v.iter().fold(0u64, |n, b| (n << 8) | u64::from(*b));
+                if i == 8 && u != height {
+                    return Err(ERROR);
+                }
+                if i == 11 {
+                    timestamp = i64::try_from(u).map_err(|_| ERROR)?;
+                }
+            }
+            21.. => return Err(ERROR),
+            _ => {}
+        }
+        i += 1;
+    }
+    if i < 15 || at.is_some_and(|cut| timestamp < cut.saturating_sub(180) || timestamp > cut.saturating_add(20)) {
+        return Err(ERROR);
+    }
+    Ok(format!("{:#x}", alloy_primitives::keccak256(raw)))
+}
+
+// Info: (20270101 - Luphia) FR-ENV-06 上傳第一個物件前，核對創世、歷史錨點與雙節點的當前標頭。
+impl Evidence {
+    fn validate(&self, plan: &BorgPlan, when: i64) -> Checked<Checkpoint> {
+        let error = "CHECKPOINT_MISMATCH";
+        let policy = &plan.policy;
+        let block = block_header(&self.headers[2], self.height, Some(when))?;
+        if self.height < policy.height
+            || self.height >= (1 << 53)
+            || self.audit_count < policy.audit_count
+            || self.audit_count >= (1 << 53)
+            || (self.audit_count == policy.audit_count && self.audit_hash != policy.audit_hash)
+            || block_header(&self.headers[0], 0, None)? != policy.genesis
+            || block_header(&self.headers[1], policy.height, None)? != policy.block
+            || (self.height == policy.height && block != policy.block)
+            || [&self.site, &self.records, &self.audit_hash]
+                .iter()
+                .any(|s| s.len() != 64 || !s.bytes().all(|b| b.is_ascii_hexdigit()))
+        {
+            return Err(error);
+        }
+        Ok(Checkpoint {
+            height: self.height,
+            hash: block,
+            audit_count: self.audit_count,
+        })
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct Header(
+    String,
+    i64,
+    usize,
+    u64,
+    u64,
+    String,
+    String,
+    #[serde(default, skip_serializing_if = "Option::is_none")] Option<Evidence>,
+);
 
 impl Header {
-    fn parse(data: &[u8], count: usize, after: i64) -> Checked<Self> {
-        let end = data.iter().take(512).position(|b| *b == b'\n').ok_or(INVALID)?;
+    fn checkpoint(&self, plan: Option<&BorgPlan>) -> Checked<Option<Checkpoint>> {
+        match (&self.7, plan, self.0.as_str()) {
+            (None, None, "caloud-backup-v1") => Ok(None),
+            (Some(e), Some(p), "caloud-backup-v2") => e.validate(p, self.1).map(Some),
+            _ => Err("CHECKPOINT_MISMATCH"),
+        }
+    }
+    fn parse(data: &[u8], count: usize, after: i64, plan: Option<&BorgPlan>) -> Checked<Self> {
+        let end = data
+            .iter()
+            .take(if plan.is_some() { 8192 } else { 512 })
+            .position(|b| *b == b'\n')
+            .ok_or(INVALID)?;
         let h: Self = serde_json::from_slice(&data[..end]).map_err(|_| INVALID)?;
-        if h.0 != "caloud-backup-v1"
-            || h.1 < after - 60
+        h.checkpoint(plan)?;
+        if h.1 < after - 60
             || h.1 > now() + 60
             || h.2 != count
             || h.3 < count as u64
@@ -101,6 +214,8 @@ impl Header {
 #[serde(deny_unknown_fields)]
 struct Manifest {
     scope: Scope,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    borg: Option<Box<BorgPlan>>,
     volumes: Vec<String>,
     header: Header,
     parts: Vec<Object>,
@@ -134,6 +249,10 @@ impl Draft {
         self.manifest.size == bytes && self.manifest.sha256 == hash
     }
 
+    pub fn borg(&self) -> Option<Box<BorgPlan>> {
+        self.manifest.borg.clone()
+    }
+
     pub fn volumes(&self) -> Vec<String> {
         self.manifest.volumes.clone()
     }
@@ -145,6 +264,7 @@ impl Draft {
             index: sha(sealed),
             manifest: sha(serde_json::to_vec(&self.manifest).map_err(|_| INVALID)?),
             captured: h.1,
+            checkpoint: h.checkpoint(self.manifest.borg.as_deref())?,
             volumes: h.2 as i64,
             entries: h.3 as i64,
             bytes: h.4 as i64,
@@ -178,7 +298,13 @@ impl Archive<'_> {
         Ok(object)
     }
 
-    pub async fn capture<R: AsyncRead + Unpin>(&self, input: &mut R, volumes: Vec<String>, started: i64) -> Checked<Draft> {
+    pub async fn capture<R: AsyncRead + Unpin>(
+        &self,
+        input: &mut R,
+        volumes: Vec<String>,
+        started: i64,
+        borg: Option<Box<BorgPlan>>,
+    ) -> Checked<Draft> {
         let binding = self.scope.binding()?;
         let mut raw = [0; 32];
         SystemRandom::new().fill(&mut raw).map_err(|_| KEY)?;
@@ -207,7 +333,7 @@ impl Archive<'_> {
                 return Err("SIZE_LIMIT");
             }
             if parts.is_empty() {
-                let h = Header::parse(data, volumes.len(), started)?;
+                let h = Header::parse(data, volumes.len(), started, borg.as_deref())?;
                 let update = sqlx::query(
                     "UPDATE backup_jobs SET phase='uploading',captured_at=?,volumes=?,entries=?,logical_bytes=?
                      WHERE id=? AND phase='capturing' AND lease_until>?",
@@ -245,6 +371,7 @@ impl Archive<'_> {
             }
         }
         let manifest = Manifest {
+            borg,
             scope: self.scope.clone(),
             volumes,
             header: header.ok_or(IO)?,
@@ -295,7 +422,12 @@ impl Archive<'_> {
         let key = data_key(&mut raw)?;
         let decoded = key.open("backup-manifest", &binding, &envelope.inventory).map_err(|_| INVALID)?;
         let manifest: Manifest = serde_json::from_slice(&decoded).map_err(|_| INVALID)?;
-        if manifest.scope != self.scope
+        manifest.header.checkpoint(manifest.borg.as_deref())?;
+        if manifest
+            .borg
+            .as_ref()
+            .is_some_and(|p| !p.covers(&manifest.volumes) || p.policy.project != self.scope.project)
+            || manifest.scope != self.scope
             || manifest.volumes.is_empty()
             || manifest.volumes.len() != manifest.header.2
             || manifest.size > MAX
@@ -347,5 +479,46 @@ impl Archive<'_> {
             return Err(INVALID);
         }
         out.shutdown().await.map_err(|_| IO)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    // Info: (20270101 - Luphia) FR-ENV-06 即使索引有正確高度和雜湊格式，標頭內的高度、時間、長度也必須相符。
+    #[test]
+    fn require_canonical_borg_header_before_put() {
+        let field = |height: &[u8], stamp: &[u8], count: usize| {
+            let mut v = vec![&[][..]; count];
+            for ix in [0, 1, 3, 4, 5, 13] {
+                v[ix] = &[1u8; 32];
+            }
+            v[2] = &[2u8; 20];
+            v[6] = &[0u8; 256];
+            v[8] = height;
+            v[11] = stamp;
+            if count > 14 {
+                v[14] = &[3u8; 8];
+            }
+            let mut bytes = Vec::new();
+            alloy_rlp::encode_list::<_, &[u8]>(&v, &mut bytes);
+            hex::encode(bytes)
+        };
+        let valid = field(&[1, 0], &[1, 1], 16);
+        assert_eq!(block_header(&valid, 256, Some(258)).unwrap().len(), 66);
+        assert!(block_header(&field(&[], &[], 15), 0, None).is_ok());
+        assert!(block_header(&valid, 255, Some(258)).is_err());
+        assert!(block_header(&valid, 256, Some(438)).is_err());
+        assert!(block_header(&valid, 256, Some(236)).is_err());
+        for bad in [
+            format!("{valid}80"),
+            field(&[0, 1, 0], &[1, 1], 16),
+            field(&[1, 0], &[0, 1, 1], 16),
+            field(&[1, 0], &[1, 1], 14),
+            field(&[1, 0], &[1, 1], 22),
+            "c0".repeat(3000),
+        ] {
+            assert!(block_header(&bad, 256, Some(258)).is_err());
+        }
     }
 }
