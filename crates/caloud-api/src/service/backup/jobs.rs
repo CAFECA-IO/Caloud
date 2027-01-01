@@ -593,6 +593,7 @@ async fn schedule_due(s: &AppState) -> ApiResult<()> {
         return Ok(());
     }
     let now = now();
+    // Info: (20270102 - Luphia) FR-OPS-51 限制候選筆數之前，先扣除驗證與並行換版的預留量。
     // Info: (20261231 - Luphia) FR-ENV-06 不讓資源不足或正在切換的前幾個排程卡住其他節點，入列仍由觸發器原子守門。
     let pending: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM backup_jobs WHERE finished_at IS NULL")
         .fetch_one(&s.db)
@@ -607,9 +608,10 @@ async fn schedule_due(s: &AppState) -> ApiResult<()> {
          JOIN users u ON u.account=p.owner AND u.role IN ('member','admin','super_admin')
          JOIN environments e ON e.subdomain=b.env AND e.project=p.id AND e.kind='production'
          JOIN nodes n ON n.id=e.node AND n.status='active'
+         JOIN placement_capacity c ON c.node=n.id
          WHERE b.enabled=1 AND b.next_at<=? AND e.status='running' AND e.switch_id IS NULL AND e.running_commit=e.commit_sha
            AND COALESCE(e.stage,'') NOT IN ('fetch','build','release','start','health')
-           AND n.alloc_cpu-n.assigned_cpu>=1000 AND n.alloc_mem-n.assigned_mem>=2684354560
+           AND c.free_cpu>=1000 AND c.free_mem>=2684354560
            AND NOT EXISTS(SELECT 1 FROM backup_jobs WHERE (node=e.node OR project=b.project) AND finished_at IS NULL)
            AND NOT EXISTS(SELECT 1 FROM env_migrations WHERE env=e.subdomain AND status='running')
            AND NOT EXISTS(SELECT 1 FROM deployments WHERE env=e.subdomain AND status='in_progress')

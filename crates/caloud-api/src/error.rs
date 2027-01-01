@@ -29,7 +29,16 @@ pub enum ApiError {
 
 impl From<sqlx::Error> for ApiError {
     fn from(e: sqlx::Error) -> Self {
-        ApiError::Internal(e.into())
+        // Info: (20270101 - Luphia) FR-OPS-51 交易內額度檢查失敗時保留原服務。
+        match e.as_database_error().map(|db| db.message()) {
+            Some("PINNED_BUSY") => Self::Conflict("指定節點已有驗證環境，請等清理完成後再試。".into()),
+            Some("PINNED_IDENTITY") => Self::Conflict("固定 TPM 環境不得改派或取消綁定。".into()),
+            Some("PINNED_CAPACITY") => Self::Conflict("指定節點不可用，或常駐服務、備份與一份驗證副本合計超額。請增加可用容量。".into()),
+            Some("UNIQUE constraint failed: environments.node, environments.subnet_index") => {
+                Self::Conflict("節點網段剛被配置，請重試。".into())
+            }
+            _ => ApiError::Internal(e.into()),
+        }
     }
 }
 

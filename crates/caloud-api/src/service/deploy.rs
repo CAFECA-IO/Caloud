@@ -638,9 +638,10 @@ pub(crate) async fn start_target_kind(
         Policy::platform(t.compose_dir.split('/').filter(|x| !x.is_empty()).count()),
     )
     .map_err(|e| conflict(e.to_string()))?;
+    let built = super::strategy::built_services(&doc.doc);
     let writer = !staging
         && existing.is_some()
-        && caloud_orchestrator::handoff::single_writer(&doc, &super::strategy::built_services(&doc.doc), &t.public_service)
+        && caloud_orchestrator::handoff::single_writer(&doc, &built, &t.public_service)
             .map_err(conflict)?
             .is_some();
     if !staging && trigger == "push" && !writer {
@@ -784,17 +785,27 @@ pub(crate) async fn start_target_kind(
                     Err(short) => return super::migrate::for_deploy(s, p, &e, &t, trigger, by, kind, &short).await,
                 }
             };
+            // Info: (20270102 - Luphia) FR-OPS-51 同一交易保留線上槽，失敗再部署時仍以原槽為準。
+            let (parallel_cpu, parallel_mem) = if !writer && strat.mode == caloud_core::agent::STRATEGY_BLUE_GREEN {
+                super::strategy::parallel_budget(&t, &built)
+            } else {
+                (0, 0)
+            };
             let changed=sqlx::query(
-                "UPDATE environments SET writer_previous=CASE WHEN ? THEN json_object('compose',compose,'cpu',cpu_millis,'mem',memory_bytes,'vars',vars_rev,'gpus',gpus,'rev',commit_sha) END, \
+                "UPDATE environments SET slot_budget=CASE WHEN running_commit IS NOT NULL THEN json_object( \
+                 'cpu',coalesce(json_extract(slot_budget,'$.cpu'),cpu_millis),'mem',coalesce(json_extract(slot_budget,'$.mem'),memory_bytes), \
+                 'parallelCpu',?,'parallelMem',?) END, writer_previous=CASE WHEN ? THEN json_object('compose',compose,'cpu',cpu_millis,'mem',memory_bytes,'vars',vars_rev,'gpus',gpus,'rev',commit_sha) END, \
                  compose = ?, public_service = ?, public_port = ?, cpu_millis = ?, memory_bytes = ?, commit_sha = ?, \
                  stage = 'fetch', error = NULL, status = CASE WHEN status = 'running' THEN 'running' ELSE 'deploying' END, updated_at = ?, vars_rev = ?, \
-                 gpus = ?, switch_id = ?, candidate_ip = NULL, candidate_services = NULL WHERE subdomain = ? \
+                 gpus = ?, switch_id = ?, pinned_tpm = ?, candidate_ip = NULL, candidate_services = NULL WHERE subdomain = ? \
                  AND writer_previous IS NULL AND writer_hold IS NULL \
                  AND (NOT ? OR (status='running' AND node=? AND running_commit=? AND project=? AND switch_id IS NULL \
                     AND NOT EXISTS(SELECT 1 FROM env_migrations WHERE env=environments.subdomain AND status='running') \
                     AND NOT EXISTS(SELECT 1 FROM node_upgrades WHERE node=environments.node AND status='running'))) \
                  AND NOT EXISTS(SELECT 1 FROM backup_jobs WHERE env=environments.subdomain AND finished_at IS NULL)",
             )
+            .bind(parallel_cpu)
+            .bind(parallel_mem)
             .bind(writer)
             .bind(&t.compose)
             .bind(&t.public_service)
@@ -806,6 +817,7 @@ pub(crate) async fn start_target_kind(
             .bind(vars_rev)
             .bind(super::gpu::to_json(&gpus))
             .bind(switch_ack.then_some(&dep_id))
+            .bind(required.is_some())
             .bind(&e.subdomain)
             .bind(writer)
             .bind(&e.node)
@@ -827,13 +839,14 @@ pub(crate) async fn start_target_kind(
                 &gpu,
                 tpm,
                 required.as_deref(),
+                false,
             )
             .await?;
             let (subdomain, hostname) = super::admin::new_env_id(s, kind).await?;
             sqlx::query(
                 "INSERT INTO environments (subdomain, hostname, kind, node, subnet_index, compose, public_service, public_port, cpu_millis, memory_bytes, \
-                 status, created_by, created_at, updated_at, project, commit_sha, stage, vars_rev, gpus) \
-                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'deploying', ?, ?, ?, ?, ?, 'fetch', ?, ?)",
+                 status, created_by, created_at, updated_at, project, commit_sha, stage, vars_rev, gpus, pinned_tpm) \
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'deploying', ?, ?, ?, ?, ?, 'fetch', ?, ?, ?)",
             )
             .bind(&subdomain)
             .bind(&hostname)
@@ -852,6 +865,7 @@ pub(crate) async fn start_target_kind(
             .bind(&t.commit)
             .bind(vars_rev)
             .bind(super::gpu::to_json(&gpus))
+            .bind(required.is_some())
             .execute(&s.db)
             .await?;
             envs::get(s, &subdomain).await?
@@ -1449,7 +1463,7 @@ pub(crate) fn spawn_health(s: AppState, env: Environment, target: String, switch
             log("部署健康檢查通過".into()).await;
             // Info: (20261219 - Luphia) ADR 0023：執行中的版本只在這裡更新
             sqlx::query(
-                "UPDATE environments SET status = 'running', stage = 'done', public_ip=COALESCE(candidate_ip,public_ip), services=COALESCE(candidate_services,services), candidate_ip=NULL, candidate_services=NULL, switch_id=NULL, writer_previous=NULL, writer_hold=NULL, running_commit = commit_sha, deployed_at = ?1, updated_at = ?1, last_request_at = ?1 \
+                "UPDATE environments SET status = 'running', stage = 'done', public_ip=COALESCE(candidate_ip,public_ip), services=COALESCE(candidate_services,services), candidate_ip=NULL, candidate_services=NULL, switch_id=NULL, slot_budget=NULL, writer_previous=NULL, writer_hold=NULL, running_commit = commit_sha, deployed_at = ?1, updated_at = ?1, last_request_at = ?1 \
                  WHERE subdomain = ?2 AND switch_id IS ?3 AND stage = 'health' AND status IN ('deploying', 'running') AND error IS NULL \
                  AND node=?4 AND COALESCE(candidate_ip,public_ip)||':'||public_port=?5 AND (writer_hold IS NULL OR writer_hold=switch_id)",
             )

@@ -70,7 +70,7 @@ pub(crate) async fn restored(s: &AppState, node: &str, env: &str, id: &str) -> a
             compose=json_extract(writer_previous,'$.compose'), cpu_millis=json_extract(writer_previous,'$.cpu'),
             memory_bytes=json_extract(writer_previous,'$.mem'), vars_rev=json_extract(writer_previous,'$.vars'),
             gpus=json_extract(writer_previous,'$.gpus'),commit_sha=json_extract(writer_previous,'$.rev'),
-            writer_previous=NULL,writer_hold=NULL,switch_id=NULL,candidate_ip=NULL,candidate_services=NULL
+            slot_budget=NULL,writer_previous=NULL,writer_hold=NULL,switch_id=NULL,candidate_ip=NULL,candidate_services=NULL
         WHERE subdomain=?1 AND node=?2 AND writer_previous IS NOT NULL
             AND ((?3<>'' AND writer_hold=?3 AND (
               (stage='start' AND switch_id=?3) OR (stage='health' AND switch_id IS NULL AND error IS NOT NULL)

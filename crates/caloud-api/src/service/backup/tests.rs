@@ -148,6 +148,16 @@ impl Lab {
 // Info: (20261231 - Luphia) FR-ENV-06 最久未執行的 12 個專案都在資源不足的節點，不得阻擋第 13 個。
 #[tokio::test]
 async fn unavailable_schedules_do_not_starve_other_nodes() {
+    check_schedules(false).await;
+}
+
+// Info: (20270102 - Luphia) FR-OPS-51 額度僅夠常駐及驗證，備份候選不得阻擋其他主機。
+#[tokio::test]
+async fn pinned_schedules_do_not_starve_other_nodes() {
+    check_schedules(true).await;
+}
+
+async fn check_schedules(pinned: bool) {
     let lab = Lab::new("labtest2").await;
     // Info: (20270101 - Luphia) FR-ENV-06 預約會檢查能力與原環境連線，測試也接上合成 Agent。
     link(&lab, false);
@@ -178,6 +188,16 @@ async fn unavailable_schedules_do_not_starve_other_nodes() {
                      created_by,1,1,?,commit_sha,running_commit,stage,1 FROM environments WHERE project=?")
             .bind(&id).bind(format!("{id}.example.org")).bind(i).bind(&id).bind(PROJECT).execute(db).await.unwrap();
     }
+    if pinned {
+        sqlx::query("UPDATE nodes SET alloc_mem=8000000000,assigned_cpu=3000,assigned_mem=805306368 WHERE id='tiny'")
+            .execute(db)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE environments SET pinned_tpm=1 WHERE node='tiny' AND subnet_index=1")
+            .execute(db)
+            .await
+            .unwrap();
+    }
     sqlx::query("INSERT INTO backup_schedules SELECT project,created_by,subdomain,1,3,CASE WHEN node='tiny' THEN 0 ELSE 1 END,NULL FROM environments")
         .execute(db).await.unwrap();
     schedule_due(&lab.s).await.unwrap();
@@ -188,6 +208,29 @@ async fn unavailable_schedules_do_not_starve_other_nodes() {
         .await
         .unwrap();
     assert_eq!(remaining, 12);
+    lab.cleanup().await;
+}
+
+// Info: (20270102 - Luphia) FR-OPS-51 非固定的租戶也須保留同機驗證額度。
+#[tokio::test]
+async fn preflight_respects_neighboring_pinned_slot() {
+    let lab = Lab::new("labpin11").await;
+    link(&lab, false);
+    let db = &lab.s.db;
+    sqlx::query(
+        "INSERT INTO environments(subdomain,hostname,kind,node,subnet_index,compose,public_service,public_port,
+                cpu_millis,memory_bytes,status,created_by,created_at,updated_at,pinned_tpm)
+                SELECT 'neighbor','neighbor.invalid','production',node,2,compose,public_service,public_port,750,1073741824,
+                status,created_by,1,1,1 FROM environments WHERE project=?",
+    )
+    .bind(PROJECT)
+    .execute(db)
+    .await
+    .unwrap();
+    sqlx::query("UPDATE nodes SET alloc_cpu=2749").execute(db).await.unwrap();
+    assert_eq!(agent::ready(&lab.s, &lab.env).await, Err("MEMORY_LIMIT"));
+    sqlx::query("UPDATE nodes SET alloc_cpu=2750").execute(db).await.unwrap();
+    assert_eq!(agent::ready(&lab.s, &lab.env).await, Ok(()));
     lab.cleanup().await;
 }
 
