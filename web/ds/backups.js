@@ -25,16 +25,23 @@ const VolumeBackups = (() => {
       const d = await api(url);
       if (!box.isConnected) return;
       const locked = d.ready && d.can_rotate === false;
-      const unavailable = locked || d.issue === "RECOVERY_KEY" || d.issue === "SCOPE_DENIED";
+      // Info: (20270101 - Luphia) FR-ENV-06 角色只取自控制面，首次測試額度已扣時禁止再次送出。
+      const sts = d.auth === "sts";
+      const spent = d.probe_spent && !d.ready;
+      const unavailable = locked || spent || d.issue === "RECOVERY_KEY" || d.issue === "SCOPE_DENIED";
       box.innerHTML = `<p>${d.ready ? `已確認版本讀回 · ${esc(d.bucket)}（${esc(d.region)}）` : esc(d.message)}</p>
+        ${sts ? `<p class="u-small">STS 短期角色 · 分開寫入、讀回及清理，存取前自動續期</p>
+          <p class="u-small">政策摘要 <code class="c-code">${esc(d.sts)}</code></p>` : ""}
+        ${spent ? '<p class="u-small" role="status">首次儲存測試已使用。請由平台核對原紀錄與費用，避免重複測試。</p>' : ""}
         ${locked ? '<p class="u-small">首次備份沿用已核准的目的地，不能輪替平台憑證。</p>' : ""}
         ${d.pending_cleanup ? `<p class="u-small" role="status">${Number(d.pending_cleanup)} 份封存等待清理，請核對儲存保留鎖及刪除權限。</p>` : ""}
         ${unavailable ? "" : `<details><summary>${d.ready ? "輪替儲存憑證" : "設定 S3 相容儲存"}</summary>
         <form class="l-stack" autocomplete="off">
-          <p class="u-small u-muted">使用已啟用版本控管的私有儲存桶。權限限於 caloud/v1/，三組帳號分開設定。儲存前會新增、讀回並刪除一個測試物件，可能產生費用。</p>
-          ${input("endpoint", "HTTPS 端點（只填 https:// 與完整主機名）", d.endpoint, false, d.ready)}
-          <div class="l-grid">${input("region", "區域", d.region, false, d.ready)}${input("bucket", "儲存桶", d.bucket, false, d.ready)}</div>
-          ${roles.map(([key, title]) => `<div class="l-grid">${input(key + "Id", title + " · 存取代號", "", true)}${input(key + "Secret", title + " · 密鑰", "", true)}</div>`).join("")}
+          <p class="u-small u-muted">使用已啟用版本控管的私有儲存桶。權限限於 caloud/v1/，${sts ? "三個短期角色由控制面指定" : "三組帳號分開設定"}。儲存前會新增、讀回並刪除一個測試物件，可能產生費用。</p>
+          ${input("endpoint", "HTTPS 端點（只填 https:// 與完整主機名）", d.endpoint, false, d.ready || sts)}
+          <div class="l-grid">${input("region", "區域", d.region, false, d.ready || sts)}${input("bucket", "儲存桶", d.bucket, false, d.ready || sts)}</div>
+          ${d.probe_spent === false && d.limited ? '<p class="u-small">確認後會使用唯一一次儲存測試額度，失敗時也會保留紀錄。</p>' : ""}
+          ${sts ? "" : roles.map(([key, title]) => `<div class="l-grid">${input(key + "Id", title + " · 存取代號", "", true)}${input(key + "Secret", title + " · 密鑰", "", true)}</div>`).join("")}
           <label class="c-check"><input type="checkbox" required><span>已確認異地保存位置、復原鑰保管、費用與保留政策。</span></label>
           <div class="l-row"><button class="c-btn" type="submit">測試並儲存</button></div>
         </form></details>`}
@@ -47,7 +54,8 @@ const VolumeBackups = (() => {
         if (btn.disabled) return;
         const val = name => f.elements.namedItem(name).value.trim();
         const body = { endpoint: val("endpoint"), region: val("region"), bucket: val("bucket"), offsite: true };
-        for (const [role] of roles) {
+        if (sts) body.sts = d.sts;
+        else for (const [role] of roles) {
           body[role] = { access: val(role + "Id"), secret: val(role + "Secret") };
           f.elements.namedItem(role + "Id").value = "";
           f.elements.namedItem(role + "Secret").value = "";
@@ -56,7 +64,13 @@ const VolumeBackups = (() => {
           await busy(btn, api(url, { method: "PUT", body }));
           toast("儲存測試通過，已更新目的地");
           await admin(box);
-        } catch (err) { message(box, err); }
+        } catch (err) {
+          if (d.limited) {
+            btn.disabled = true;
+            await admin(box);
+          }
+          message(box, err);
+        }
       };
     } catch (err) { message(box, err); }
   }

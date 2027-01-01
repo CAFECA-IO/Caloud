@@ -10,6 +10,8 @@ use ring::rand::{SecureRandom, SystemRandom};
 use zeroize::Zeroizing;
 
 mod recovery;
+// Info: (20270101 - Luphia) FR-ENV-06 控制面復原檔和輪替中的身分檔一律逐層開啟。
+pub use recovery::read_private_file;
 
 const PREFIX: &str = "v1:";
 

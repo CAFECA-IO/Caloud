@@ -5,6 +5,7 @@ import os
 import subprocess
 import sys
 import tempfile
+import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -26,7 +27,7 @@ def put(root, name, value):
 
 def lab(root):
     cfg = root / "repo"
-    for name in ("deploy/docker-compose.yml", "deploy/backup-secret.yml", ".dockerignore"):
+    for name in ("deploy/docker-compose.yml", "deploy/backup-secret.yml", "deploy/backup-sts.yml", ".dockerignore"):
         put(cfg, name, (ROOT / name).read_text())
     key = base64.b64encode(bytes([1]) * 32).decode()
     backup = base64.b64encode(bytes([2]) * 32).decode()
@@ -61,6 +62,24 @@ def lab(root):
     for variable in values:
         assert run(cfg, args, {k: v for k, v in values.items() if k != variable}).returncode != 0
     print("control-only Compose mount, no build/relay inheritance, four missing inputs blocked")
+    # Info: (20270101 - Luphia) FR-ENV-06 掛整個專屬目錄，工作負載檔原子換檔後不會釘住舊 inode。
+    token_root = root / "oidc"
+    cmd = [*args[:-3], "-f", "deploy/backup-sts.yml", *args[-3:]]
+    assert run(cfg, cmd, values).returncode != 0
+    profile = {"bucket": "caloud-synthetic-backup", "subject": "caloud-backup", "audience": "sts.amazonaws.com",
+               "issuer": "https://issuer.example.org",
+               **{k: "arn:aws:iam::123456789012:role/" + k for k in ("write", "read", "retire")}}
+    text = put(token_root, "profile.json", json.dumps(profile))
+    claims = {"iss": profile["issuer"], "sub": profile["subject"], "aud": profile["audience"], "exp": int(time.time()) + 600}
+    jwt = "dGVzdA." + base64.urlsafe_b64encode(json.dumps(claims).encode()).decode().rstrip("=") + ".dGVzdA"
+    token = put(token_root, "token", jwt)
+    rendered = run(cfg, cmd, {**values, "BACKUP_STS_DIR": str(token_root)})
+    assert rendered.returncode == 0 and jwt not in rendered.stdout
+    services = json.loads(rendered.stdout)["services"]
+    assert str(token_root) not in json.dumps(services["relay"]) and "BACKUP" not in json.dumps(services["relay"])
+    mounts = [v for v in services["caloud"]["volumes"] if v["target"] == "/run/caloud-sts"]
+    assert len(mounts) == 1 and mounts[0]["read_only"] and mounts[0]["source"] == str(token_root)
+    assert services["caloud"]["environment"]["CALOUD_BACKUP_TOKEN_FILE"] == "/run/caloud-sts/token"
     if "--binary" in sys.argv:
         check = [str(ROOT / "target/debug/caloud"), "--check-backup-config"]
         local = {"CALOUD_MASTER_KEY": key, "CALOUD_BACKUP_KEY_FILE": str(secret),
@@ -72,6 +91,21 @@ def lab(root):
             proc = run(root, check, {**local, **change})
             assert (proc.returncode == 0) == expected, (list(change), proc.returncode)
             assert all(x not in proc.stdout + proc.stderr for x in [key, backup, str(root)])
+        identity = {"CALOUD_BACKUP_STS_FILE": str(text), "CALOUD_BACKUP_TOKEN_FILE": str(token)}
+        def test(expected, override=None):
+            proc = run(root, check, {**local, **identity, **(override or {})})
+            assert (proc.returncode == 0) == expected, proc.returncode
+            assert all(x not in proc.stdout + proc.stderr for x in [key, backup, jwt, str(root), profile["issuer"]])
+        test(True)
+        test(False, {"CALOUD_BACKUP_ACCESS": "once:" + "b" * 64 + ":" + "d" * 64})
+        token.chmod(0o644)
+        test(False)
+        token.chmod(0o600)
+        test(True)
+        (root / "link").symlink_to(token)
+        test(False, {"CALOUD_BACKUP_TOKEN_FILE": str(root / "link")})
+        token.write_text("invalid")
+        test(False)
         assert not (root / "data").exists()
         print("startup configuration tested without database, daemon or network")
     if "--local-build" in sys.argv:

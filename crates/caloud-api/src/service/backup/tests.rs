@@ -50,6 +50,7 @@ impl Lab {
             certs: Default::default(),
             master_key: Some(Arc::new(MasterKey::from_bytes(&[1; 32]).unwrap())),
             backup_access: crate::service::backup::Access::Platform,
+            backup_sts: None,
             backup_key: Some(Arc::new(MasterKey::from_bytes(&[2; 32]).unwrap())),
             github: Default::default(),
             limiter: Default::default(),
@@ -147,6 +148,8 @@ impl Lab {
 #[tokio::test]
 async fn unavailable_schedules_do_not_starve_other_nodes() {
     let lab = Lab::new("labtest2").await;
+    // Info: (20270101 - Luphia) FR-ENV-06 預約會檢查能力與原環境連線，測試也接上合成 Agent。
+    link(&lab, false);
     let db = &lab.s.db;
     sqlx::query(
         "INSERT INTO nodes(id,name,specs,alloc_cpu,alloc_mem,token_hash,last_seen,created_at)
@@ -191,6 +194,8 @@ async fn unavailable_schedules_do_not_starve_other_nodes() {
 #[tokio::test]
 async fn journal_retention_and_scheduling() {
     let lab = Lab::new("labtest1").await;
+    // Info: (20270101 - Luphia) FR-ENV-06 預約會檢查能力與原環境連線，測試也接上合成 Agent。
+    link(&lab, false);
     let s = &lab.s;
     let queue = |key: String, origin: Option<String>| {
         let env = &lab.env;
@@ -426,7 +431,11 @@ fn link(lab: &Lab, docker: bool) {
                                 payload.resize(5*1024*1024,b'x');
                                 WriteOnly(&mut io).write_all(&payload).await.unwrap();
                             } else {
-                                io.read_to_end(&mut payload).await.unwrap();
+                                // Info: (20270101 - Luphia) FR-ENV-06 模擬接收端遇到缺段時，控制面必須中斷流量，禁止產生成功回執。
+                                if let Err(error)=io.read_to_end(&mut payload).await{
+                                    assert!(matches!(error.kind(),std::io::ErrorKind::ConnectionReset|std::io::ErrorKind::UnexpectedEof));
+                                    return;
+                                }
                             }
                             let _=io.shutdown().await;
                             let _=tx.send(AgentMsg::TransferDone{id,bytes:payload.len() as u64,sha256:sha(payload),error:None});
@@ -463,10 +472,14 @@ async fn storage(
         Method::DELETE => 3,
         _ => panic!(),
     };
-    assert!(headers["authorization"]
-        .to_str()
-        .unwrap()
-        .contains(&format!("Credential=key{who}/")));
+    let authorization = headers["authorization"].to_str().unwrap();
+    if let Some(token) = headers.get("x-amz-security-token") {
+        let serial = token.to_str().unwrap().strip_prefix(&format!("session+{who}/")).unwrap();
+        assert!(authorization.contains(&format!("Credential=ASIATEST{who}{serial}/")));
+        assert!(authorization.contains("x-amz-date;x-amz-security-token, Signature="));
+    } else {
+        assert!(authorization.contains(&format!("Credential=key{who}/")));
+    }
     let v = [("x-amz-version-id", "v1+/=")];
     if method == Method::PUT {
         assert_eq!(headers["if-none-match"], "*");
@@ -680,6 +693,37 @@ async fn cancellation_lab(lab: &Lab) {
     println!("cancelled_helper_removed=true");
 }
 
+// Info: (20270101 - Luphia) FR-ENV-06 相同的真實卷演練可接本機 STS 與版本化 S3。只接受測試程序提供的回環端點。
+async fn verify_site(lab: &mut Lab, layout: &str, pin: String, stats: &Value, target: store::Destination) {
+    lab.s.backup_access = backup::Access::Once {
+        source: pin,
+        destination: target.identifier(),
+    };
+    backup::configure(&lab.s, &lab.me, target).await.unwrap();
+    let first = lab.run(None).await;
+    assert!(enqueue(&lab.s, OWNER, &lab.env, OWNER, "next", None).await.is_err());
+    if layout == "writing" {
+        assert_eq!(first["phase"], "failed", "{first}");
+        assert_eq!(first["bytes_done"], 0, "{first}");
+        assert!(lab.status().await["latest"].is_null());
+        println!("changing_files_rejected=true published_bytes=0");
+    } else {
+        assert_eq!(stats["stable"], true);
+        assert_eq!(first["phase"], "verified", "{first}");
+        assert_eq!(first["volumes"], 16);
+        assert_eq!(first["logical_bytes"], stats["logical_bytes"]);
+        assert!(first["bytes_done"].as_u64().unwrap() <= stats["stream_upper"].as_u64().unwrap());
+        let origin = first["id"].as_str().unwrap();
+        lab.restore_index(true).await;
+        let second = lab.run(Some(origin)).await;
+        assert_eq!(second["phase"], "verified", "{second}");
+        assert_eq!(second["captured_at"], first["captured_at"]);
+        assert_ne!(second["receipt"], first["receipt"]);
+        assert!(enqueue(&lab.s, OWNER, &lab.env, OWNER, "third", Some(origin)).await.is_err());
+        println!("scope=once captures=1 readbacks=2 reuse_blocked=true volumes=16");
+    }
+}
+
 // Info: (20261231 - Luphia) FR-ENV-06 只接受 scripts/test-backup-lab.py 剛建立的本機合成卷與臨時 S3 埠。
 #[tokio::test]
 #[ignore = "scripts/test-backup-lab.py 提供拋棄式 Docker 卷與本機 Moto S3"]
@@ -734,33 +778,10 @@ async fn isolated_docker_s3_roundtrip() {
             if let Some(layout) = site {
                 assert_eq!(stats["volumes"], 16);
                 assert!(stats["logical_bytes"].as_u64().unwrap() >= 512 << 20);
-                lab.s.backup_access = backup::Access::Once {
-                    source: pin,
-                    destination: store::tests::dest().identifier(),
-                };
-                backup::configure(&lab.s, &lab.me, store::tests::dest()).await.unwrap();
-                let first = lab.run(None).await;
-                assert!(enqueue(&lab.s, OWNER, &lab.env, OWNER, "next", None).await.is_err());
-                if layout == "writing" {
-                    assert_eq!(first["phase"], "failed", "{first}");
-                    assert_eq!(first["bytes_done"], 0, "{first}");
-                    assert!(lab.status().await["latest"].is_null());
-                    println!("changing_files_rejected=true published_bytes=0");
-                } else {
-                    assert_eq!(stats["stable"], true);
-                    assert_eq!(first["phase"], "verified", "{first}");
-                    assert_eq!(first["volumes"], 16);
-                    assert_eq!(first["logical_bytes"], stats["logical_bytes"]);
-                    assert!(first["bytes_done"].as_u64().unwrap() <= stats["stream_upper"].as_u64().unwrap());
-                    let origin = first["id"].as_str().unwrap();
-                    lab.restore_index(true).await;
-                    let second = lab.run(Some(origin)).await;
-                    assert_eq!(second["phase"], "verified", "{second}");
-                    assert_eq!(second["captured_at"], first["captured_at"]);
-                    assert_ne!(second["receipt"], first["receipt"]);
-                    assert!(enqueue(&lab.s, OWNER, &lab.env, OWNER, "third", Some(origin)).await.is_err());
-                    println!("scope=once captures=1 readbacks=2 reuse_blocked=true volumes=16");
-                }
+                #[cfg(unix)]
+                temporary_roles::exercise_site(&mut lab, &layout, pin, stats).await;
+                #[cfg(not(unix))]
+                verify_site(&mut lab, &layout, pin, stats, store::tests::dest()).await;
                 lab.cleanup().await;
                 return;
             }
@@ -1068,4 +1089,257 @@ fn first_backup_estimate_matches_sealed_blocks() {
     assert!(backup::archive::estimate(0).is_none());
     assert!(backup::archive::estimate(u64::MAX).is_none());
     assert_eq!(backup::archive::estimate(backup::archive::MAX).unwrap()["objects"], 577);
+}
+
+// Info: (20270101 - Luphia) FR-ENV-06 以本機 STS 與記憶體版本儲存跑過真實作業和換發。沒有外部身分來源。
+#[cfg(unix)]
+mod temporary_roles {
+    use super::*;
+    use axum::{
+        extract::{DefaultBodyLimit, Form, State},
+        http::StatusCode,
+        response::IntoResponse,
+        routing::post,
+        Router,
+    };
+    use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
+    use std::{
+        collections::HashMap,
+        os::unix::fs::PermissionsExt,
+        path::Path,
+        sync::{
+            atomic::{AtomicBool, AtomicI64, AtomicUsize, Ordering::SeqCst},
+            Mutex,
+        },
+    };
+    use store::sts::{LOCAL_STS, TEST_NOW};
+
+    #[derive(Default)]
+    struct Broker {
+        clock: Arc<AtomicI64>,
+        calls: [AtomicUsize; 3],
+        seen: Mutex<Vec<String>>,
+        revoked: AtomicBool,
+    }
+    async fn exchange(State(b): State<Arc<Broker>>, Form(data): Form<HashMap<String, String>>) -> axum::response::Response {
+        assert_eq!(data.len(), 7);
+        assert_eq!(data["Action"], "AssumeRoleWithWebIdentity");
+        assert_eq!(data["Version"], "2011-06-15");
+        assert_eq!(data["DurationSeconds"], "900");
+        let arn = data["RoleArn"].strip_prefix("arn:aws:iam::123456789012:role/").unwrap();
+        let n = match arn {
+            "write" => 1,
+            "read" => 2,
+            "retire" => 3,
+            _ => panic!(),
+        };
+        let serial = b.calls[n - 1].fetch_add(1, SeqCst) + 1;
+        let session = &data["RoleSessionName"];
+        let id = session.strip_prefix(&format!("caloud-{arn}-")).unwrap();
+        assert_eq!(id.len(), 32);
+        let policy: Value = serde_json::from_str(&data["Policy"]).unwrap();
+        let prefix = format!("arn:aws:s3:::caloud-backups/caloud/v1/{id}/");
+        let statement = match n {
+            1 => {
+                json!({"Action":"s3:PutObject","Effect":"Allow","Resource":format!("{prefix}*"),"Condition":{"StringEquals":{"s3:if-none-match":"*"}}})
+            }
+            2 => json!({"Action":"s3:GetObjectVersion","Effect":"Allow","Resource":format!("{prefix}*")}),
+            _ => {
+                let version = policy["Statement"][0]["Condition"]["StringEquals"]["s3:VersionId"]
+                    .as_str()
+                    .unwrap();
+                assert!(version == "v1+/=" || uuid::Uuid::parse_str(version).is_ok());
+                json!({"Action":"s3:DeleteObjectVersion","Effect":"Allow","Resource":format!("{prefix}00000000"),"Condition":{"StringEquals":{"s3:VersionId":version}}})
+            }
+        };
+        assert_eq!(policy, json!({"Version":"2012-10-17","Statement":[statement]}));
+        b.seen
+            .lock()
+            .unwrap()
+            .push(data["WebIdentityToken"].split('.').next_back().unwrap().to_string());
+        if b.revoked.load(SeqCst) {
+            return (StatusCode::FORBIDDEN, "provider-secret-error").into_response();
+        }
+        let expiry = time::OffsetDateTime::from_unix_timestamp(b.clock.load(SeqCst) + 900).unwrap();
+        let (y, month, d) = expiry.to_calendar_date();
+        let expiry = format!(
+            "{y}-{:02}-{d:02}T{:02}:{:02}:{:02}Z",
+            month as u8,
+            expiry.hour(),
+            expiry.minute(),
+            expiry.second()
+        );
+        format!(r#"<AssumeRoleWithWebIdentityResponse xmlns="https://sts.amazonaws.com/doc/2011-06-15/">
+            <AssumeRoleWithWebIdentityResult><Provider>https://id.example.org</Provider><Audience>storage</Audience>
+            <SubjectFromWebIdentityToken>unit-backup</SubjectFromWebIdentityToken>
+            <AssumedRoleUser><Arn>arn:aws:sts::123456789012:assumed-role/{arn}/{session}</Arn></AssumedRoleUser>
+            <Credentials><AccessKeyId>ASIATEST{n}{serial}</AccessKeyId><SecretAccessKey>test-only-secret-{serial}</SecretAccessKey>
+            <SessionToken>session+{n}/{serial}</SessionToken><Expiration>{expiry}</Expiration></Credentials></AssumeRoleWithWebIdentityResult>
+            </AssumeRoleWithWebIdentityResponse>"#).into_response()
+    }
+    fn rotate(file: &Path, sub: &str, now: i64, suffix: &str) {
+        let tmp = file.with_extension("new");
+        let claims = json!({"iss":"https://id.example.org","sub":sub,"aud":"storage","exp":now+1200});
+        std::fs::write(&tmp, format!("dGVzdA.{}.{suffix}\n", URL_SAFE_NO_PAD.encode(claims.to_string()))).unwrap();
+        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600)).unwrap();
+        std::fs::rename(tmp, file).unwrap();
+    }
+    async fn setup(lab: &mut Lab) -> (Arc<Broker>, u16, u16, Value) {
+        let b = Arc::new(Broker::default());
+        b.clock.store(now(), SeqCst);
+        let root = lab.s.cfg.data_dir.canonicalize().unwrap();
+        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let path = root.join("identity");
+        rotate(&path, "unit-backup", now(), "initial");
+        let policy = json!({"bucket":"caloud-backups","issuer":"https://id.example.org","subject":"unit-backup","audience":"storage",
+            "write":"arn:aws:iam::123456789012:role/write","read":"arn:aws:iam::123456789012:role/read","retire":"arn:aws:iam::123456789012:role/retire"});
+        let p = Arc::new(backup::StsProfile::parse(&policy.to_string(), path).unwrap());
+        let mut input = json!({"offsite":true});
+        p.describe(&mut input);
+        lab.s.backup_sts = Some(p);
+        async fn local(app: Router) -> u16 {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+            port
+        }
+        let sts = local(Router::new().route("/", post(exchange)).with_state(b.clone())).await;
+        let s3 = local(
+            Router::new()
+                .fallback(storage)
+                .layer(DefaultBodyLimit::max(8 << 20))
+                .with_state(Objects::default()),
+        )
+        .await;
+        (b, sts, s3, input)
+    }
+
+    // Info: (20270101 - Luphia) FR-ENV-06 每次以新身分讀取原始版本，僅在交換前讀取工作負載檔。
+    pub(super) async fn exercise_site(lab: &mut Lab, layout: &str, pin: String, stats: &Value) {
+        let (broker, sts, _, data) = setup(lab).await;
+        let target = serde_json::from_value(data).unwrap();
+        LOCAL_STS.scope(sts, verify_site(lab, layout, pin, stats, target)).await;
+        let calls = broker.calls.each_ref().map(|c| c.load(SeqCst));
+        assert_eq!(calls, if layout == "writing" { [1, 1, 1] } else { [2, 3, 1] });
+        println!(
+            "sts_write={} sts_read={} sts_retire={} control_only=true",
+            calls[0], calls[1], calls[2]
+        );
+    }
+
+    #[tokio::test]
+    async fn renew_before_request_and_never_fallback() {
+        let mut lab = Lab::new("ststest1").await;
+        let (b, sts, s3, data) = setup(&mut lab).await;
+        let profile = &lab.s.backup_sts;
+        let path = lab.s.cfg.data_dir.join("identity");
+        let target = || serde_json::from_value::<backup::Destination>(data.clone()).unwrap();
+        assert!(target().authorize(None).is_err());
+        assert!(store::tests::dest().authorize(profile.as_deref()).is_err());
+        for (key, bad) in [
+            ("bucket", json!("another-bucket")),
+            ("region", json!("eu-west-1")),
+            ("endpoint", json!("https://other.example.org")),
+            ("write", json!({"access":"test","secret":"not-a-secret"})),
+            ("sts", json!("d".repeat(64))),
+        ] {
+            let mut invalid = data.clone();
+            invalid[key] = bad;
+            assert!(serde_json::from_value::<backup::Destination>(invalid)
+                .unwrap()
+                .authorize(profile.as_deref())
+                .is_err());
+        }
+        let counts = || b.calls.each_ref().map(|counter| counter.load(SeqCst));
+        TEST_NOW
+            .scope(
+                b.clock.clone(),
+                LOCAL_STS.scope(
+                    sts,
+                    store::LOCAL_STORE.scope(s3, async {
+                        let id = "a".repeat(32);
+                        let client = target().connect(profile.clone(), store::Grant::Capture(id.clone())).await.unwrap();
+                        let o = client.put(&id, 1, b"data".to_vec()).await.unwrap();
+                        assert!(client.retire(&id, o.part, &o.version).await.is_err());
+                        assert!(client.get(&"b".repeat(32), &o).await.is_err());
+                        assert_eq!(client.get(&id, &o).await.unwrap(), b"data");
+                        b.clock.fetch_add(689, SeqCst);
+                        client.get(&id, &o).await.unwrap();
+                        assert_eq!(counts(), [1, 1, 0]);
+                        rotate(&path, "unit-backup", b.clock.load(SeqCst), "rotated");
+                        b.clock.fetch_add(1, SeqCst);
+                        let (a, c) = tokio::join!(client.get(&id, &o), client.get(&id, &o));
+                        assert_eq!(a.unwrap(), c.unwrap());
+                        assert_eq!(counts(), [1, 2, 0]);
+                        assert_eq!(*b.seen.lock().unwrap(), ["initial", "initial", "rotated"]);
+                        let second = client.put(&id, 2, b"new".to_vec()).await.unwrap();
+                        b.clock.fetch_add(900, SeqCst);
+                        rotate(&path, "other-account", b.clock.load(SeqCst), "wrong");
+                        assert_eq!(client.get(&id, &second).await.unwrap_err(), store::sts::FAILED);
+                        assert_eq!(counts(), [2, 2, 0]);
+                        rotate(&path, "unit-backup", b.clock.load(SeqCst), "latest");
+                        b.revoked.store(true, SeqCst);
+                        assert_eq!(client.get(&id, &second).await.unwrap_err(), store::sts::FAILED);
+                        assert_eq!(counts(), [2, 3, 0]);
+                        std::fs::remove_file(path).unwrap();
+                        assert!(client.get(&id, &second).await.is_err());
+                        assert_eq!(counts(), [2, 3, 0]);
+                    }),
+                ),
+            )
+            .await;
+        lab.cleanup().await;
+    }
+    #[tokio::test]
+    async fn sts_probe_capture_and_isolated_readback() {
+        for revoked in [false, true] {
+            let mut lab = Lab::new("ststest2").await;
+            link(&lab, false);
+            let (b, sts, s3, data) = setup(&mut lab).await;
+            let target = || serde_json::from_value::<backup::Destination>(data.clone()).unwrap();
+            lab.s.backup_access = backup::Access::Once {
+                source: lab.status().await["source_pin"].as_str().unwrap().to_string(),
+                destination: target().identifier(),
+            };
+            b.revoked.store(revoked, SeqCst);
+            TEST_NOW
+                .scope(
+                    b.clock.clone(),
+                    LOCAL_STS.scope(
+                        sts,
+                        store::LOCAL_STORE.scope(s3, async {
+                            let (one, two) = tokio::join!(
+                                backup::configure(&lab.s, &lab.me, target()),
+                                backup::configure(&lab.s, &lab.me, target())
+                            );
+                            let admin = backup::admin_status(&lab.s, &lab.me).await.unwrap();
+                            assert_eq!(admin["auth"], "sts");
+                            assert_eq!(admin["probe_spent"], true);
+                            assert_eq!(admin["ready"], !revoked);
+                            assert!(!admin.to_string().contains("arn:") && !admin.to_string().contains("provider-secret"));
+                            assert!(backup::configure(&lab.s, &lab.me, target()).await.is_err());
+                            assert_eq!(b.calls[0].load(SeqCst), 1);
+                            if revoked {
+                                assert!(one.is_err() && two.is_err());
+                                return;
+                            }
+                            assert_ne!(one.is_ok(), two.is_ok());
+                            let d = backup::configuration(&lab.s).await.unwrap();
+                            let encoded = serde_json::to_string(&d).unwrap();
+                            assert_eq!(serde_json::from_str::<Value>(&encoded).unwrap(), data);
+                            let result = lab.run(None).await;
+                            assert_eq!(result["phase"], "verified", "{result}");
+                            let id = result["id"].as_str().unwrap();
+                            lab.restore_index(false).await;
+                            let verify = lab.run(Some(id)).await;
+                            assert_eq!(verify["phase"], "verified", "{verify}");
+                            assert_eq!(b.calls.each_ref().map(|c| c.load(SeqCst)), [2, 3, 1]);
+                            assert_eq!(backup::admin_status(&lab.s, &lab.me).await.unwrap()["probe_spent"], true);
+                        }),
+                    ),
+                )
+                .await;
+            lab.cleanup().await;
+        }
+    }
 }

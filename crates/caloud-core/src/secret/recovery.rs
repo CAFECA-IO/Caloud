@@ -25,7 +25,7 @@ fn parse(inline: &str, path: Option<&Path>, master: &str) -> Result<Option<Maste
     let file;
     let encoded = if let Some(path) = path {
         ensure!(inline.is_empty(), "復原鑰只能指定一種來源");
-        file = read_secret(path).map_err(|_| anyhow!(INVALID))?;
+        file = read_private_file(path, 45).map_err(|_| anyhow!(INVALID))?;
         ensure!(file.len() == 44, INVALID);
         file.as_str()
     } else if inline.trim().is_empty() {
@@ -39,7 +39,7 @@ fn parse(inline: &str, path: Option<&Path>, master: &str) -> Result<Option<Maste
 }
 
 #[cfg(unix)]
-fn read_secret(path: &Path) -> Result<Zeroizing<String>> {
+pub fn read_private_file(path: &Path, limit: usize) -> Result<Zeroizing<String>> {
     use rustix::fs::{open, openat, Mode, OFlags};
     use std::{fs::File, io::Read, os::unix::fs::MetadataExt, path::Component};
     let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
@@ -65,11 +65,11 @@ fn read_secret(path: &Path) -> Result<Zeroizing<String>> {
             INVALID
         );
         ensure!(
-            matches!(meta.mode() & 0o7777, 0o400 | 0o600) && matches!(meta.len(), 44 | 45),
+            matches!(meta.mode() & 0o7777, 0o400 | 0o600) && (1..=65536).contains(&limit) && meta.len() > 0 && meta.len() <= limit as u64,
             INVALID
         );
-        let mut text = Zeroizing::new(String::with_capacity(46));
-        f.take(46).read_to_string(&mut text)?;
+        let mut text = Zeroizing::new(String::with_capacity(limit + 1));
+        f.take((limit + 1) as u64).read_to_string(&mut text)?;
         ensure!(text.len() as u64 == meta.len(), INVALID);
         if text.ends_with('\n') {
             text.pop();
@@ -80,7 +80,7 @@ fn read_secret(path: &Path) -> Result<Zeroizing<String>> {
 }
 
 #[cfg(not(unix))]
-fn read_secret(_: &Path) -> Result<Zeroizing<String>> {
+pub fn read_private_file(_: &Path, _: usize) -> Result<Zeroizing<String>> {
     Err(anyhow!(INVALID))
 }
 

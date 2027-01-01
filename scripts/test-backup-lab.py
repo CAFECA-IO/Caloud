@@ -3,6 +3,8 @@
 from collections import Counter
 from contextlib import ExitStack
 import hashlib
+import io
+import re
 import json
 import logging
 import os
@@ -57,6 +59,47 @@ time.sleep(900)
     return mounts, jobs, volumes
 
 
+# Info: (20270101 - Luphia) FR-ENV-06 Moto 不會強制檢查臨時角色。從收件端以獨立 SDK 查核每個測試請求。
+def verify_sts(environ):
+    from botocore.auth import S3SigV4Auth
+    from botocore.awsrequest import AWSRequest
+    from botocore.credentials import Credentials
+    method = environ["REQUEST_METHOD"]
+    purpose = {"PUT": 1, "GET": 2, "DELETE": 3}[method]
+    supplied = environ["HTTP_AUTHORIZATION"]
+    token = environ["HTTP_X_AMZ_SECURITY_TOKEN"]
+    match = re.fullmatch(rf"session\+{purpose}/([1-9]\d*)", token)
+    assert match and re.fullmatch(rf"/{BUCKET}/caloud/v1/[0-9a-f]{{32}}/\d{{8}}", environ["PATH_INFO"])
+    serial = match[1]
+    key_id = f"ASIATEST{purpose}{serial}"
+    credentials = Credentials(key_id, "test-only-secret-" + serial, token)
+    date = environ["HTTP_X_AMZ_DATE"]
+    content = environ["HTTP_X_AMZ_CONTENT_SHA256"]
+    headers = {"Host": environ["HTTP_HOST"], "X-Amz-Date": date, "X-Amz-Content-SHA256": content,
+               "X-Amz-Security-Token": token}
+    query = environ["QUERY_STRING"]
+    if method == "PUT":
+        assert not query and environ["HTTP_IF_NONE_MATCH"] == "*"
+        headers["If-None-Match"] = "*"
+        size = int(environ["CONTENT_LENGTH"])
+        assert 0 < size <= 8 << 20
+        body = environ["wsgi.input"].read(size)
+        assert len(body) == size and hashlib.sha256(body).hexdigest() == content
+        environ["wsgi.input"] = io.BytesIO(body)
+    else:
+        assert re.fullmatch(r"versionId=[a-f0-9-]{36}", query)
+        assert hashlib.sha256(b"").hexdigest() == content
+    request = AWSRequest(method=method, url=f'http://{headers["Host"]}{environ["PATH_INFO"]}?{query}', headers=headers)
+    request.context["timestamp"] = date
+    signer = S3SigV4Auth(credentials, "s3", "ap-east-2")
+    text = signer.string_to_sign(request, signer.canonical_request(request))
+    names = signer.signed_headers(signer.headers_to_sign(request))
+    expected = (f"AWS4-HMAC-SHA256 Credential={key_id}/{signer.credential_scope(request)}, "
+                f"SignedHeaders={names}, Signature={signer.signature(text, request)}")
+    assert supplied == expected
+    return method
+
+
 def main():
     if not __debug__ or sys.argv[1:] not in ([], ["--site"]):
         raise SystemExit("use python3 -I -B scripts/test-backup-lab.py [--site]")
@@ -72,10 +115,13 @@ def main():
         # Info: (20270101 - Luphia) FR-ENV-06 於本機儲存端計數，避免為驗證次數又下載一次封存。
         app = DomainDispatcherApplication(create_backend_app)
         reads = Counter()
+        signed = Counter()
         prefix = f"/{BUCKET}/"
 
         def track(environ, respond):
             path = environ["PATH_INFO"]
+            if site and path.startswith(prefix) and path != prefix:
+                signed[verify_sts(environ)] += 1
             if environ["REQUEST_METHOD"] == "GET" and path.startswith(prefix) and path != prefix:
                 versions = parse_qs(environ["QUERY_STRING"]).get("versionId", [])
                 reads[path[len(prefix):], tuple(versions)] += 1
@@ -175,6 +221,8 @@ time.sleep(600)
             # Info: (20270101 - Luphia) FR-ENV-06 兩次獨立演練，各有一個設定測試物件，讀回一次即移除。
             probes = set(reads) - expected
             assert len(probes) == 2
+            assert signed == Counter(PUT=len(expected)+4, GET=2*len(expected)+2, DELETE=2)
+            print(f"temporary_role_requests={sum(signed.values())} independently_verified=true")
             assert all(len(version) == 1 and reads[key, version] == 1 for key, version in probes)
             print(f"services={len(before)} volumes={len(volumes)} versions={len(versions)} reads_per_version=2 original_restarts=0")
             return

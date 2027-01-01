@@ -1,0 +1,13 @@
+# Info: (20270101 - Luphia) FR-ENV-06 在 backup-secret.yml 之後載入。整個唯讀專用目錄支援 token 原子替換。
+services:
+  caloud:
+    environment:
+      CALOUD_BACKUP_STS_FILE: /run/caloud-sts/profile.json
+      CALOUD_BACKUP_TOKEN_FILE: /run/caloud-sts/token
+    volumes:
+      - type: bind
+        source: ${BACKUP_STS_DIR:?private control-only identity directory required}
+        target: /run/caloud-sts
+        read_only: true
+        bind:
+          create_host_path: false
