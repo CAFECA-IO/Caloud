@@ -530,6 +530,7 @@ async fn advance_locked(s: &AppState, t: i64) -> ApiResult<()> {
     };
     let r = sqlx::query(
         "UPDATE node_upgrades SET status = 'running', waiting_reason = NULL, started_at = ?, from_commit = ? WHERE id = ? AND status = 'waiting'
+         AND NOT EXISTS(SELECT 1 FROM environments WHERE node=node_upgrades.node AND (writer_previous IS NOT NULL OR writer_hold IS NOT NULL))
          AND NOT EXISTS(SELECT 1 FROM backup_jobs WHERE node=node_upgrades.node AND finished_at IS NULL)",
     )
     .bind(t)

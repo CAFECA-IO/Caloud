@@ -77,7 +77,7 @@ pub async fn free_mb(path: &Path) -> Option<u64> {
 
 /// Info: (20261219 - Luphia) 逐行回報 log（ADR 0018 §3）
 pub struct Log<'a> {
-    tx: Option<&'a UnboundedSender<AgentMsg>>,
+    pub(crate) tx: Option<&'a UnboundedSender<AgentMsg>>,
     env_id: &'a str,
     stage: &'static str,
     count: usize,

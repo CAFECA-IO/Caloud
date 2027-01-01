@@ -490,6 +490,7 @@ pub(crate) async fn destroy(s: &AppState, env: &Environment) -> ApiResult<()> {
 pub(crate) async fn request_destroy(s: &AppState, env: &Environment) -> ApiResult<()> {
     let changed = sqlx::query(
         "UPDATE environments SET status = 'destroying', project = NULL, updated_at = ? WHERE subdomain = ?
+        AND writer_previous IS NULL AND writer_hold IS NULL
         AND NOT EXISTS(SELECT 1 FROM backup_jobs WHERE env=environments.subdomain AND finished_at IS NULL)",
     )
     .bind(now())
@@ -645,30 +646,31 @@ async fn report_deploy(
             // Info: (20261219 - Luphia) 專案的環境先做健康檢查，通過後才 running（ADR 0018）；支援切換確認的藍綠槽先暫存候選入口（FR-ENV-25）
             let checked = env.project.is_some();
             let blue_green = checked && env.status == "running" && deploy_strategy(s, env_id).await? == STRATEGY_BLUE_GREEN;
-            let n = sqlx::query(
-                "UPDATE environments SET status = ?, stage = CASE WHEN project IS NULL THEN stage ELSE 'health' END, error = NULL, \
+            // Info: (20270101 - Luphia) FR-ENV-26 以原子更新回傳該次核准查核的編號，不能讓延遲任務套用到另一槽。
+            let accepted = sqlx::query_scalar::<_, Option<String>>(
+                "UPDATE environments SET status = ?1, stage = CASE WHEN project IS NULL THEN stage ELSE 'health' END, error = NULL, \
                  candidate_ip = CASE WHEN switch_id IS NOT NULL THEN ?2 END, candidate_services = CASE WHEN switch_id IS NOT NULL THEN ?3 END, \
                  public_ip = CASE WHEN switch_id IS NULL THEN ?2 ELSE public_ip END, services = CASE WHEN switch_id IS NULL THEN ?3 ELSE services END, \
-                 updated_at = ?4 WHERE subdomain = ?5 AND (status = 'deploying' OR (status = 'running' AND stage = 'start'))",
+                 updated_at = ?4 WHERE subdomain = ?5 AND (status = 'deploying' OR (status = 'running' AND stage = 'start')) AND (writer_previous IS NULL OR writer_hold=switch_id) RETURNING switch_id",
             )
             .bind(if checked && !blue_green { "deploying" } else { "running" })
             .bind(&ip)
             .bind(svc)
             .bind(t)
             .bind(env_id)
-            .execute(&s.db)
-            .await?
-            .rows_affected();
-            if checked && n > 0 {
-                if let Some(ip) = ip {
-                    super::deploy::spawn_health(s.clone(), env.clone(), format!("{ip}:{}", env.public_port));
-                }
+            .fetch_optional(&s.db)
+            .await?;
+            if let (true, Some(switch_id), Some(ip)) = (checked, accepted, ip) {
+                super::deploy::spawn_health(s.clone(), env.clone(), format!("{ip}:{}", env.public_port), switch_id);
             }
         }
         _ => {
             let err: String = error.unwrap_or_else(|| "部署失敗".into()).chars().take(2000).collect();
             // Info: (20261219 - Luphia) 取得原始碼、建置、發布前任務失敗時，舊版仍在執行（ADR 0018）；藍綠的 start 失敗也是（ADR 0031）
             let keep = env.status == "running" && matches!(stage.as_deref(), Some("fetch" | "build" | "release" | "start"));
+            if let Err(e) = super::writer::restored(s, &env.node, env_id, "").await {
+                tracing::warn!(error=%e, "cannot restore previous deployment settings");
+            }
             sqlx::query("UPDATE environments SET status = ?, stage = COALESCE(?, stage), error = ?, updated_at = ? WHERE subdomain = ?")
                 .bind(if keep { "running" } else { "failed" })
                 .bind(&stage)

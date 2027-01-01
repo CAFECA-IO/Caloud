@@ -40,6 +40,7 @@ pub mod user_domains;
 pub mod vars;
 pub mod verify;
 pub mod volume;
+pub(crate) mod writer;
 
 // Info: (20261219 - Luphia) ───────────────────────── App ─────────────────────────
 

@@ -197,12 +197,15 @@ pub async fn configure(s: &AppState, me: &CurrentUser, d: Destination) -> ApiRes
 
 /// Info: (20261231 - Luphia) FR-ENV-06 在改寫部署變數之前檢查。取得寫入權時還有 SQLite 的排他條件。
 pub(super) async fn ensure_idle(s: &AppState, env: &str) -> ApiResult<()> {
-    let busy: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM backup_jobs WHERE env=? AND finished_at IS NULL)")
-        .bind(env)
-        .fetch_one(&s.db)
-        .await?;
+    let busy: bool = sqlx::query_scalar(
+        "SELECT EXISTS(SELECT 1 FROM backup_jobs WHERE env=?1 AND finished_at IS NULL)
+        OR EXISTS(SELECT 1 FROM environments WHERE subdomain=?1 AND (writer_previous IS NOT NULL OR writer_hold IS NOT NULL))",
+    )
+    .bind(env)
+    .fetch_one(&s.db)
+    .await?;
     if busy {
-        return Err(ApiError::Conflict("正在備份或還原查核，請等作業完成。".into()));
+        return Err(ApiError::Conflict("正在備份、還原查核或交接寫入者，請等作業完成。".into()));
     }
     Ok(())
 }

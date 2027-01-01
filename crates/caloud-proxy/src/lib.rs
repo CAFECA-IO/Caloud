@@ -15,6 +15,7 @@ pub mod routes;
 pub mod server;
 pub mod tls;
 pub mod tunnel;
+mod writer;
 
 pub use forward::{serve_forwards, serve_tcp_relay_listener};
 pub use passthrough::{serve_tls, serve_tls_listener, serve_tls_relay_listener};

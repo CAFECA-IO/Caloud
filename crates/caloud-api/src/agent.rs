@@ -81,9 +81,16 @@ impl AgentHub {
     }
 
     pub fn send(&self, id: &str, msg: ServerMsg) {
-        if let Some(Connection { tx, .. }) = self.0.lock().unwrap_or_else(|e| e.into_inner()).get(id) {
-            let _ = tx.send(msg);
-        }
+        let _ = self.try_send(id, msg);
+    }
+
+    // Info: (20270101 - Luphia) FR-ENV-26 區分未派工與訊息入列後的未知結果。
+    pub(crate) fn try_send(&self, id: &str, msg: ServerMsg) -> bool {
+        self.0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(id)
+            .is_some_and(|c| c.tx.send(msg).is_ok())
     }
 
     /// Info: (20261219 - Luphia) 訂閱某個鍵的 agent 回應（傳輸 ID、`req`、`env:<環境>@<節點>`）；同一個鍵只保留最新的訂閱
@@ -191,6 +198,9 @@ async fn session(s: AppState, mut sock: WebSocket) {
 
     let (tx, mut rx) = mpsc::unbounded_channel();
     s.agents.insert(&node.id, tx.clone());
+    if let Err(e) = crate::service::writer::resume_rejections(&s, &node.id).await {
+        tracing::warn!(error = %e, "cannot resume rejected writer handoff");
+    }
     // Info: (20261219 - Luphia) ADR 0051：更新後重新連線的結果
     if let Err(e) = crate::service::upgrade::on_register(&s, &node.id, &specs).await {
         tracing::warn!(error = %e, "node upgrade check failed");
@@ -230,6 +240,15 @@ async fn session(s: AppState, mut sock: WebSocket) {
                         Ok(false) => break,
                         Err(e) => tracing::warn!(error = %e, "heartbeat failed"),
                     },
+                    Ok(AgentMsg::WriterDrain { env_id, switch_id }) => {
+                        let (s,node)=(s.clone(),node.id.clone());
+                        tokio::spawn(async move {crate::service::writer::drain(&s,&node,&env_id,switch_id).await;});
+                    }
+                    Ok(AgentMsg::WriterRestored {env_id,switch_id}) if !switch_id.is_empty() => {
+                        if let Err(e)=crate::service::writer::restored(&s,&node.id,&env_id,&switch_id).await {
+                            tracing::warn!(error=%e,"writer restore confirmation failed");
+                        }
+                    }
                     Ok(AgentMsg::EnvStatus { env_id, status, stage, error, services }) => {
                         if let Err(e) = crate::service::environments::report(&s, &node.id, &env_id, &status, stage, error, services).await {
                             tracing::warn!(error = %e, "environment status failed");

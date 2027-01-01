@@ -2508,6 +2508,7 @@ async fn edge_forwards_through_runner_tunnel_and_upgrades() {
     let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let edge = l.local_addr().unwrap();
     let tunnels = env.tunnels.clone();
+    let writer_routes = routes.clone();
     tokio::spawn(async move { caloud_proxy::serve_listener(l, routes, tunnels, Default::default()).await });
     let get = |host: &'static str, path: &'static str| env.http.get(format!("http://{edge}{path}")).header("host", host).send();
 
@@ -2571,6 +2572,64 @@ async fn edge_forwards_through_runner_tunnel_and_upgrades() {
     assert_eq!(get("meta.test", "/").await.unwrap().status(), StatusCode::BAD_GATEWAY);
     assert_eq!(get("nope.test", "/").await.unwrap().status(), StatusCode::NOT_FOUND);
 
+    // Info: (20270101 - Luphia) FR-ENV-26 升級後的連線阻擋入口排空；排隊中的 POST 只交付一次。
+    {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+        let target = format!("http://{app}");
+        let mut req = format!("ws://{edge}/ws").into_client_request().unwrap();
+        req.headers_mut().insert("host", "tun.test".parse().unwrap());
+        let (ws, _) = tokio_tungstenite::connect_async(req).await.unwrap();
+        assert!(!writer_routes.drain_writer(&id, &target, "long", Duration::from_millis(110)).await);
+        writer_routes.release_writer(&id, "long", &target);
+        drop(ws);
+        let hits = std::sync::Arc::new(AtomicUsize::new(0));
+        let count = hits.clone();
+        let new = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let next = format!("http://{}", new.local_addr().unwrap());
+        let destination = Router::new().route(
+            "/echo",
+            post(move |bytes: axum::body::Bytes| async move {
+                count.fetch_add(1, Ordering::SeqCst);
+                bytes
+            }),
+        );
+        let server = tokio::spawn(async move {
+            axum::serve(new, destination).await.unwrap();
+        });
+        let replace = |up: &str| {
+            writer_routes.replace(vec![
+                route("tun.test", up.into(), Some(id.clone())),
+                route("alias.test", up.into(), Some(id.clone())),
+                route("meta.test", "http://169.254.169.254:80".into(), Some(id.clone())),
+                route("direct.test", target.clone(), None),
+            ])
+        };
+        replace(&target);
+        assert!(writer_routes.drain_writer(&id, &target, "next", Duration::from_secs(4)).await);
+        let pending = env
+            .http
+            .post(format!("http://{edge}/echo"))
+            .header("host", "alias.test")
+            .body(body.clone())
+            .send();
+        let mut pending = tokio::spawn(pending);
+        assert!(tokio::time::timeout(Duration::from_millis(175), &mut pending).await.is_err());
+        assert_eq!(hits.load(Ordering::SeqCst), 0);
+        assert_eq!(get("direct.test", "/hello").await.unwrap().status(), StatusCode::OK);
+        replace(&next);
+        writer_routes.release_writer(&id, "next", &next);
+        let res = tokio::time::timeout(Duration::from_secs(5), pending)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(res.status(), StatusCode::OK);
+        assert_eq!(res.bytes().await.unwrap().as_ref(), body.as_slice());
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+        replace(&target);
+        server.abort();
+    }
     // Info: (20261231 - Luphia) FR-OPS-28 真實 Edge、yamux、agent 交接，主程序不存在時仍可用。
     use caloud_runner::tunnel::bridge;
     assert!(bridge(&opts.state_dir, "missing", opts.envs.clone()).await.is_err());

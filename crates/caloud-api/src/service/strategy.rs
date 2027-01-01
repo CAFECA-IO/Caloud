@@ -56,6 +56,7 @@ pub(crate) async fn decide(s: &AppState, p: &Project, env: Option<&Environment>,
     let v = caloud_orchestrator::validate_with(&t.compose, caloud_orchestrator::Policy::platform(depth))
         .map_err(|e| crate::error::ApiError::Conflict(e.to_string()))?;
     let built = built_services(&v.doc);
+    let writer = handoff::single_writer(&v, &built, &t.public_service).map_err(crate::error::ApiError::Conflict)?;
     if built.is_empty() {
         return Ok(recreate(vec!["沒有從儲存庫建置的服務".into()]));
     }
@@ -67,7 +68,10 @@ pub(crate) async fn decide(s: &AppState, p: &Project, env: Option<&Environment>,
         .bind(&t.analysis)
         .fetch_optional(&s.db)
         .await?;
-    if let Some(a) = result.and_then(|r| serde_json::from_str::<Analysis>(&r).ok()) {
+    if let Some(a) = result
+        .filter(|_| writer.is_none())
+        .and_then(|r| serde_json::from_str::<Analysis>(&r).ok())
+    {
         if let Some(v) = a
             .findings
             .iter()
@@ -99,7 +103,7 @@ pub(crate) async fn decide(s: &AppState, p: &Project, env: Option<&Environment>,
     }
     // Info: (20261231 - Luphia) FR-ENV-26 背景單例仍須參加驗證，且舊 Runner 不可遺留舊位址。
     let follow = handoff::followers(&v, &built, &t.public_service).map_err(crate::error::ApiError::Conflict)?;
-    if let Some(e) = env.filter(|_| !follow.is_empty()) {
+    if let Some(e) = env.filter(|_| !follow.is_empty() || writer.is_some()) {
         let node = super::admin::get_node(s, &e.node).await?;
         if ![caloud_core::agent::CAP_SLOT_FOLLOW, caloud_core::agent::CAP_HTTP_SWITCH]
             .iter()
@@ -108,6 +112,16 @@ pub(crate) async fn decide(s: &AppState, p: &Project, env: Option<&Environment>,
         {
             reasons.push("背景交接需要支援的 Runner，且服務清單與順序必須與線上環境一致".into());
         }
+        if writer.is_some()
+            && (!node.specs.capabilities.iter().any(|v| v == caloud_core::agent::CAP_SINGLE_WRITER)
+                || !super::writer::controlled(s, &e.subdomain).await?
+                || e.public_port != t.public_port
+                || e.public_service != t.public_service
+                || t.migrate
+                || !t.verify.release.is_empty())
+        {
+            reasons.push("單一寫入者需要支援排空的 Runner、固定 HTTP 入口及相同節點，不可執行發布前任務或遷移".into());
+        }
         moving.extend(follow);
         let old: String = sqlx::query_scalar("SELECT compose FROM environments WHERE subdomain=?")
             .bind(&e.subdomain)
@@ -115,19 +129,23 @@ pub(crate) async fn decide(s: &AppState, p: &Project, env: Option<&Environment>,
             .await?;
         match caloud_orchestrator::validate_with(&old, caloud_orchestrator::Policy::platform(depth)) {
             Ok(active) => {
-                if let Err(message) = handoff::check_fixed(&active, &v, &moving) {
+                let check = match &writer {
+                    Some(lease) => handoff::writer_transition(&active, &v, &moving, &t.public_service, lease),
+                    None => handoff::check_fixed(&active, &v, &moving),
+                };
+                if let Err(message) = check {
                     reasons.push(message);
                 }
             }
             Err(_) => reasons.push("原槽設定無法比對，不交接背景服務".into()),
         }
     }
-    if let Some(writer) = handoff::writer(&v.doc, &built) {
+    if let Some(writer) = handoff::writer(&v.doc, &built).filter(|_| writer.is_none()) {
         reasons.push(format!("`{writer}` 會寫入具名卷，無法同時啟動兩位寫入者"));
     }
     reasons.extend(fixed_dependencies(&v.doc, &moving));
     // Info: (20261219 - Luphia) 節點要能再執行一份建置的服務
-    if let Some(e) = env {
+    if let Some(e) = env.filter(|_| writer.is_none()) {
         let node: Option<(i64, i64, i64, i64)> =
             sqlx::query_as("SELECT alloc_cpu, alloc_mem, assigned_cpu, assigned_mem FROM nodes WHERE id = ?")
                 .bind(&e.node)

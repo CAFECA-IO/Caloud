@@ -1343,3 +1343,7 @@ mod temporary_roles {
         }
     }
 }
+
+// Info: (20270101 - Luphia) FR-ENV-26 共用隔離的控制面、真實 SQLite 與本機通道。
+#[path = "writer_lab.rs"]
+mod writer_lab;

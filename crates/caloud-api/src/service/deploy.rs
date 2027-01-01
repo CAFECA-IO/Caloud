@@ -215,6 +215,13 @@ pub(crate) fn target_for(p: &Project, c: &AnalysisRow, commit: String, pending_c
     // Info: (20261231 - Luphia) FR-ENV-26 交接前不能用發布任務另起同一個背景服務。
     let followers =
         caloud_orchestrator::handoff::followers(&v, &super::strategy::built_services(&v.doc), &public_service).map_err(conflict)?;
+    if caloud_orchestrator::handoff::single_writer(&v, &super::strategy::built_services(&v.doc), &public_service)
+        .map_err(conflict)?
+        .is_some()
+        && !ca.verify.release.is_empty()
+    {
+        return Err(conflict("單一寫入者交接不允許發布前任務。"));
+    }
     if ca.verify.release.iter().any(|task| followers.contains(&task.service)) {
         return Err(conflict("交接背景服務不能執行發布前任務"));
     }
@@ -313,6 +320,7 @@ pub async fn pause(s: &AppState, me: &CurrentUser, id: &str) -> ApiResult<Value>
     }
     let changed = sqlx::query(
         "UPDATE environments SET status = 'paused', error = NULL, updated_at = ? WHERE subdomain = ? AND status = 'running'
+        AND writer_previous IS NULL AND writer_hold IS NULL
         AND NOT EXISTS(SELECT 1 FROM backup_jobs WHERE env=environments.subdomain AND finished_at IS NULL)",
     )
     .bind(now())
@@ -624,6 +632,36 @@ pub(crate) async fn start_target_kind(
     let need = t.need;
     let ts = now();
     let mut existing = env_of(s, &p.id, kind).await?;
+    // Info: (20270101 - Luphia) FR-ENV-26 指定寫入者後不可自動搬移或降級為先停後啟。
+    let doc = validate_with(
+        &t.compose,
+        Policy::platform(t.compose_dir.split('/').filter(|x| !x.is_empty()).count()),
+    )
+    .map_err(|e| conflict(e.to_string()))?;
+    let writer = !staging
+        && existing.is_some()
+        && caloud_orchestrator::handoff::single_writer(&doc, &super::strategy::built_services(&doc.doc), &t.public_service)
+            .map_err(conflict)?
+            .is_some();
+    if !staging && trigger == "push" && !writer {
+        if let Some(e) = &existing {
+            if super::writer::enabled(s, &e.subdomain)
+                .await
+                .map_err(|_| conflict("無法核對原寫入者，保留原版。"))?
+            {
+                return Err(conflict("原站啟用了單一寫入者，請先恢復相關交接設定。"));
+            }
+        }
+    }
+    if writer
+        && (tpm
+            || t.migrate
+            || trigger == "migrate"
+            || !t.verify.release.is_empty()
+            || existing.as_ref().is_some_and(|e| !s.agents.is_connected(&e.node)))
+    {
+        return Err(conflict("禁止搬移、交接前任務或在原節點離線時換版。"));
+    }
     // Info: (20261229 - Luphia) FR-OPS-45
     let required = required_runner(s, p, &t.compose, existing.as_ref().map(|e| e.node.as_str())).await?;
     let mut moved: Option<String> = None;
@@ -687,7 +725,7 @@ pub(crate) async fn start_target_kind(
     } else {
         false
     };
-    if continuous {
+    if continuous || writer {
         if let Some(reason) = strat.reason_text() {
             return Err(conflict(format!(
                 "保留線上版本，無法無中斷換版：{reason}。請排除原因或安排手動部署。"
@@ -703,6 +741,17 @@ pub(crate) async fn start_target_kind(
             return Err(conflict("入口服務或連接埠變更，已保留線上版本，請安排手動部署。"));
         }
     }
+    // Info: (20261219 - Luphia) ADR 0018 §3：installation token 只在 Deploy 訊息中
+    let auth_header = match p.installation_id {
+        Some(_) if t.migrate => None,
+        Some(inst) => {
+            let token = crate::github::app::installation_token(s, inst)
+                .await
+                .map_err(|e| conflict(format!("無法取得 GitHub 授權：{e}")))?;
+            Some(crate::github::app::git_auth_header(&token))
+        }
+        None => None,
+    };
     let dep_id = uuid::Uuid::new_v4().to_string();
     let env = match existing {
         Some(e) => {
@@ -723,7 +772,9 @@ pub(crate) async fn start_target_kind(
                 match fit_here(s, p, &e, &t).await? {
                     Ok(gpus) => gpus,
                     Err(_) if tpm => return Err(conflict("TPM 節點容量不足，禁止自動搬移。")),
-                    Err(short) if continuous => return Err(conflict(format!("無法並行換版，保留線上版本：{}", short_text(&short)))),
+                    Err(short) if continuous || writer => {
+                        return Err(conflict(format!("無法並行換版，保留線上版本：{}", short_text(&short))))
+                    }
                     Err(short) if t.migrated => {
                         return Err(conflict(format!(
                             "環境已遷移，但新的節點仍放不下新的需求（{}）。請稍後再部署一次，或降低需求。",
@@ -734,11 +785,17 @@ pub(crate) async fn start_target_kind(
                 }
             };
             let changed=sqlx::query(
-                "UPDATE environments SET compose = ?, public_service = ?, public_port = ?, cpu_millis = ?, memory_bytes = ?, commit_sha = ?, \
+                "UPDATE environments SET writer_previous=CASE WHEN ? THEN json_object('compose',compose,'cpu',cpu_millis,'mem',memory_bytes,'vars',vars_rev,'gpus',gpus,'rev',commit_sha) END, \
+                 compose = ?, public_service = ?, public_port = ?, cpu_millis = ?, memory_bytes = ?, commit_sha = ?, \
                  stage = 'fetch', error = NULL, status = CASE WHEN status = 'running' THEN 'running' ELSE 'deploying' END, updated_at = ?, vars_rev = ?, \
                  gpus = ?, switch_id = ?, candidate_ip = NULL, candidate_services = NULL WHERE subdomain = ? \
+                 AND writer_previous IS NULL AND writer_hold IS NULL \
+                 AND (NOT ? OR (status='running' AND node=? AND running_commit=? AND project=? AND switch_id IS NULL \
+                    AND NOT EXISTS(SELECT 1 FROM env_migrations WHERE env=environments.subdomain AND status='running') \
+                    AND NOT EXISTS(SELECT 1 FROM node_upgrades WHERE node=environments.node AND status='running'))) \
                  AND NOT EXISTS(SELECT 1 FROM backup_jobs WHERE env=environments.subdomain AND finished_at IS NULL)",
             )
+            .bind(writer)
             .bind(&t.compose)
             .bind(&t.public_service)
             .bind(t.public_port)
@@ -750,10 +807,14 @@ pub(crate) async fn start_target_kind(
             .bind(super::gpu::to_json(&gpus))
             .bind(switch_ack.then_some(&dep_id))
             .bind(&e.subdomain)
+            .bind(writer)
+            .bind(&e.node)
+            .bind(&e.running_commit)
+            .bind(&p.id)
             .execute(&s.db)
             .await?;
             if changed.rows_affected() != 1 {
-                return Err(conflict("環境備份或還原驗證進行中，保留線上版本。"));
+                return Err(conflict("環境已變更或正在維護，保留線上版本。"));
             }
             e
         }
@@ -844,18 +905,7 @@ pub(crate) async fn start_target_kind(
     let platform_vars = platform_vars(&t.commit, &branch, kind.as_str(), &public);
     let gpus = super::gpu::of_env(s, &env.subdomain).await?;
 
-    // Info: (20261219 - Luphia) ADR 0018 §3：installation token 只在 Deploy 訊息中
-    let auth_header = match p.installation_id {
-        Some(_) if t.migrate => None,
-        Some(inst) => {
-            let token = crate::github::app::installation_token(s, inst)
-                .await
-                .map_err(|e| conflict(format!("無法取得 GitHub 授權：{e}")))?;
-            Some(crate::github::app::git_auth_header(&token))
-        }
-        None => None,
-    };
-    s.agents.send(
+    let queued = s.agents.try_send(
         &env.node,
         ServerMsg::Deploy {
             env: Box::new(EnvSpec {
@@ -906,6 +956,20 @@ pub(crate) async fn start_target_kind(
             }),
         },
     );
+    if !queued && writer {
+        let message = "派工前節點連線已關閉，已保留原版。";
+        envs::report(
+            s,
+            &env.node,
+            &env.subdomain,
+            "failed",
+            Some("fetch".into()),
+            Some(message.into()),
+            Vec::new(),
+        )
+        .await?;
+        return Err(conflict(message));
+    }
     envs::get(s, &env.subdomain).await
 }
 
@@ -1243,6 +1307,17 @@ pub(super) async fn probe_mode(
     host: &str,
     mode: HttpMode,
 ) -> bool {
+    probe_http(tunnels, node, target, host, mode, false).await
+}
+
+async fn probe_http(
+    tunnels: &caloud_proxy::TunnelRegistry,
+    node: Option<&str>,
+    target: &str,
+    host: &str,
+    mode: HttpMode,
+    writer: bool,
+) -> bool {
     let path = match mode {
         HttpMode::Default => "/",
         HttpMode::Private => "/live",
@@ -1255,11 +1330,15 @@ pub(super) async fn probe_mode(
             .ok()?;
         let mut buf = [0u8; 5];
         c.read_exact(&mut buf).await.ok()?;
-        if mode == HttpMode::Default || &buf != b"HTTP/" {
+        if (mode == HttpMode::Default && !writer) || &buf != b"HTTP/" {
             return Some(&buf == b"HTTP/");
         }
         let mut rest = [0u8; 8];
         c.read_exact(&mut rest).await.ok()?;
+        if mode == HttpMode::Default {
+            let code = std::str::from_utf8(&rest[4..7]).ok()?.parse::<u16>().ok()?;
+            return Some((&rest[..4] == b"1.1 " || &rest[..4] == b"1.0 ") && rest[7] == b' ' && matches!(code, 200..=399 | 401 | 403));
+        }
         Some(&rest == b"1.1 200 " || &rest == b"1.0 200 ")
     };
     tokio::time::timeout(Duration::from_secs(10), job)
@@ -1275,35 +1354,40 @@ const RESUME_WAIT_SECS: u64 = 180;
 /// Info: (20261219 - Luphia) ADR 0036：健康檢查由控制面的背景任務執行，重新啟動後沒有人接手。
 /// Info: (20261219 - Luphia) 啟動時對停在 `health` 的環境重新開始健康檢查（等待時間重新計算），回傳筆數。
 pub async fn resume_health_checks(s: &AppState) -> ApiResult<usize> {
-    let rows: Vec<(String, String)> = sqlx::query_as(
-        "SELECT subdomain, COALESCE(candidate_ip,public_ip) FROM environments WHERE project IS NOT NULL AND stage = 'health' AND error IS NULL \
+    let rows: Vec<(String, String, Option<String>, bool)> = sqlx::query_as(
+        "SELECT subdomain,COALESCE(candidate_ip,public_ip),switch_id,writer_hold IS NOT NULL FROM environments WHERE project IS NOT NULL AND stage = 'health' AND error IS NULL \
          AND status IN ('deploying', 'running') AND public_ip IS NOT NULL",
     )
     .fetch_all(&s.db)
     .await?;
-    for (sub, ip) in &rows {
-        let env = envs::get(s, sub).await?;
+    let count = rows.len();
+    for (sub, ip, switch_id, writer) in rows {
+        let env = envs::get(s, &sub).await?;
         let s = s.clone();
         let target = format!("{ip}:{}", env.public_port);
         tokio::spawn(async move {
-            // Info: (20261219 - Luphia) agent 的通道要等它重新連線（退避最多 60 秒）；不檢查健康時不用等
-            let wait = if s.cfg.deploy_health_secs == 0 { 0 } else { RESUME_WAIT_SECS };
+            // Info: (20270101 - Luphia) FR-ENV-26 寫入者一定要探測。控制與資料通道各自重連，不能只等前者。
+            let wait = if writer || s.cfg.deploy_health_secs > 0 {
+                RESUME_WAIT_SECS
+            } else {
+                0
+            };
             let deadline = tokio::time::Instant::now() + Duration::from_secs(wait);
-            while !s.agents.is_connected(&env.node) && tokio::time::Instant::now() < deadline {
+            while (!s.agents.is_connected(&env.node) || (writer && !s.tunnels.contains(&env.node)))
+                && tokio::time::Instant::now() < deadline
+            {
                 tokio::time::sleep(Duration::from_secs(2)).await;
             }
             let _ = envs::add_log(&s, None, &env.subdomain, "health", "Caloud 重新啟動，重新開始健康檢查").await;
-            spawn_health(s, env, target);
+            spawn_health(s, env, target, switch_id);
         });
     }
-    Ok(rows.len())
+    Ok(count)
 }
 
 /// Info: (20261219 - Luphia) 健康檢查（ADR 0018 §1.5）：通過後 running 並開放路由，逾時則 failed
-pub(crate) fn spawn_health(s: AppState, env: Environment, target: String) {
+pub(crate) fn spawn_health(s: AppState, env: Environment, target: String, switch_id: Option<String>) {
     tokio::spawn(async move {
-        let secs = s.cfg.deploy_health_secs;
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(secs);
         let log = |line: String| {
             let s = s.clone();
             let id = env.subdomain.clone();
@@ -1318,24 +1402,38 @@ pub(crate) fn spawn_health(s: AppState, env: Environment, target: String) {
             .ok()
             .and_then(|yaml| HttpMode::parse(&yaml));
         // Info: (20261231 - Luphia) FR-ENV-25 Reject delayed health results from an earlier slot.
-        let pending=sqlx::query_scalar::<_,Option<String>>(
-            "SELECT switch_id FROM environments WHERE subdomain=? AND stage='health' AND node=? AND COALESCE(candidate_ip,public_ip)||':'||public_port=?"
-        ).bind(&env.subdomain).bind(&env.node).bind(&target).fetch_optional(&s.db).await;
-        let switch_id = match pending {
-            Ok(Some(id)) => id,
+        let pending = sqlx::query_scalar::<_, bool>(
+            "SELECT writer_hold IS NOT NULL FROM environments WHERE subdomain=? AND stage='health'
+             AND node=? AND COALESCE(candidate_ip,public_ip)||':'||public_port=? AND switch_id IS ? AND error IS NULL
+             AND (writer_hold IS NULL OR (writer_previous IS NOT NULL AND writer_hold=switch_id AND candidate_ip IS NOT NULL))",
+        )
+        .bind(&env.subdomain)
+        .bind(&env.node)
+        .bind(&target)
+        .bind(&switch_id)
+        .fetch_optional(&s.db)
+        .await;
+        let writer = match pending {
+            Ok(Some(flag)) => flag,
             Ok(None) => return,
             Err(error) => {
                 tracing::error!(%error,"cannot read rollout state");
                 return;
             }
         };
+        let secs = if writer {
+            s.cfg.deploy_health_secs.clamp(1, 15)
+        } else {
+            s.cfg.deploy_health_secs
+        };
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(secs);
         let ok = if let Some(mode) = mode {
             if secs == 0 && mode == HttpMode::Default {
                 true
             } else {
                 log(format!("等待 {} 回應 HTTP（最多 {secs} 秒）", env.public_service)).await;
                 loop {
-                    if probe_mode(&s.tunnels, Some(&env.node), &target, &env.hostname, mode).await {
+                    if probe_http(&s.tunnels, Some(&env.node), &target, &env.hostname, mode, writer).await {
                         break true;
                     }
                     if tokio::time::Instant::now() >= deadline {
@@ -1351,12 +1449,15 @@ pub(crate) fn spawn_health(s: AppState, env: Environment, target: String) {
             log("部署健康檢查通過".into()).await;
             // Info: (20261219 - Luphia) ADR 0023：執行中的版本只在這裡更新
             sqlx::query(
-                "UPDATE environments SET status = 'running', stage = 'done', public_ip=COALESCE(candidate_ip,public_ip), services=COALESCE(candidate_services,services), candidate_ip=NULL, candidate_services=NULL, switch_id=NULL, running_commit = commit_sha, deployed_at = ?1, updated_at = ?1, last_request_at = ?1 \
-                 WHERE subdomain = ?2 AND switch_id IS ?3 AND stage = 'health' AND status IN ('deploying', 'running')",
+                "UPDATE environments SET status = 'running', stage = 'done', public_ip=COALESCE(candidate_ip,public_ip), services=COALESCE(candidate_services,services), candidate_ip=NULL, candidate_services=NULL, switch_id=NULL, writer_previous=NULL, writer_hold=NULL, running_commit = commit_sha, deployed_at = ?1, updated_at = ?1, last_request_at = ?1 \
+                 WHERE subdomain = ?2 AND switch_id IS ?3 AND stage = 'health' AND status IN ('deploying', 'running') AND error IS NULL \
+                 AND node=?4 AND COALESCE(candidate_ip,public_ip)||':'||public_port=?5 AND (writer_hold IS NULL OR writer_hold=switch_id)",
             )
             .bind(now())
             .bind(&env.subdomain)
             .bind(&switch_id)
+            .bind(&env.node)
+            .bind(&target)
             .execute(&s.db)
             .await
         } else {
@@ -1366,12 +1467,15 @@ pub(crate) fn spawn_health(s: AppState, env: Environment, target: String) {
             );
             log(msg.clone()).await;
             sqlx::query(
-                "UPDATE environments SET status = CASE WHEN switch_id IS NULL THEN 'failed' ELSE 'running' END, candidate_ip=NULL, candidate_services=NULL, switch_id=NULL, error = ?, updated_at = ? WHERE subdomain = ? AND switch_id IS ? AND stage = 'health' AND status IN ('deploying', 'running')",
+                "UPDATE environments SET status = CASE WHEN switch_id IS NULL THEN 'failed' ELSE 'running' END, candidate_ip=NULL, candidate_services=NULL, switch_id=NULL, error = ?, updated_at = ? WHERE subdomain = ? AND switch_id IS ? AND stage = 'health' AND status IN ('deploying', 'running') AND error IS NULL \
+                 AND node=? AND COALESCE(candidate_ip,public_ip)||':'||public_port=? AND (writer_hold IS NULL OR writer_hold=switch_id)",
             )
             .bind(&msg)
             .bind(now())
             .bind(&env.subdomain)
             .bind(&switch_id)
+            .bind(&env.node)
+            .bind(&target)
             .execute(&s.db)
             .await
         };
@@ -1386,6 +1490,7 @@ pub(crate) fn spawn_health(s: AppState, env: Environment, target: String) {
                             .lookup_route(&env.hostname)
                             .is_some_and(|u| u.node.as_ref() == Some(&env.node) && u.target == format!("http://{target}"))
                     {
+                        s.routes.release_writer(&env.node, &switch_id, &format!("http://{target}"));
                         s.agents.send(&env.node, ServerMsg::RoutePublished { switch_id });
                     }
                 }
