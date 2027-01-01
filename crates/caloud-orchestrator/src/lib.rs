@@ -14,3 +14,31 @@ pub mod transfer;
 
 pub use compose::{ComposeFailed, ComposeRunner, DeploySpec, GitSource, ServiceStatus};
 pub use policy::{prepare_platform, validate, validate_with, PlatformCompose, Policy, PolicyError, ValidatedCompose};
+
+// Info: (20270101 - Luphia) FR-ENV-06 平台金鑰、檔案位置和授權不交給 Git、Docker 或 Compose 子程序。
+fn child(binary: impl AsRef<std::ffi::OsStr>) -> tokio::process::Command {
+    let mut cmd = tokio::process::Command::new(binary);
+    for name in [
+        "CALOUD_MASTER_KEY",
+        "CALOUD_BACKUP_KEY",
+        "CALOUD_BACKUP_KEY_FILE",
+        "CALOUD_BACKUP_ACCESS",
+    ] {
+        cmd.env_remove(name);
+    }
+    cmd
+}
+
+#[cfg(test)]
+#[test]
+fn children_do_not_inherit_backup_settings() {
+    let command = child("docker");
+    for name in [
+        "CALOUD_MASTER_KEY",
+        "CALOUD_BACKUP_KEY",
+        "CALOUD_BACKUP_KEY_FILE",
+        "CALOUD_BACKUP_ACCESS",
+    ] {
+        assert!(command.as_std().get_envs().any(|(key, value)| key == name && value.is_none()));
+    }
+}

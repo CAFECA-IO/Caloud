@@ -5,7 +5,6 @@
 use std::process::Stdio;
 use std::time::{Duration, Instant};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
-use tokio::process::Command;
 
 /// Info: (20261219 - Luphia) 輔助容器的預設映像；正式環境以 digest 指定（`CALOUD_HELPER_IMAGE`）
 pub const HELPER_IMAGE: &str = "debian:bookworm-slim";
@@ -65,7 +64,7 @@ impl HostVolumes {
     async fn docker(&self, args: &[&str], wait: Duration) -> Result<String, String> {
         let out = tokio::time::timeout(
             wait,
-            Command::new(&self.docker_bin)
+            crate::child(&self.docker_bin)
                 .args(args)
                 .stdin(Stdio::null())
                 .kill_on_drop(true)
@@ -180,7 +179,7 @@ impl HostVolumes {
         out: &mut W,
         mut progress: impl FnMut(u64) -> bool,
     ) -> Result<(u64, String), String> {
-        let mut child = Command::new(&self.docker_bin)
+        let mut child = crate::child(&self.docker_bin)
             .args(&args)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())

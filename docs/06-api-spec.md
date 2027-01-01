@@ -1248,3 +1248,15 @@ Borg 對 W 採用共識檔原始內容的 Keccak-256，尚未初始化時使用 
 Agent 透過 `volume-recovery-v1` 宣告能力。使用單次 XFER，擷取只能 Send，隔離還原只能 Receive。兩者皆禁止直傳與指定目的卷。缺少能力時不回退到舊版搬移協定。涉及背景服務交接的藍綠部署另需 `slot-follow-v1` 和 `http-switch-v1`（FR-ENV-26）。
 
 FR-ENV-06　`GET /api/projects/{id}/backups` 中的 `ready` 表示有資格擷取新副本，`points[].can_verify` 另核對原節點是否可為同一環境重驗。`points[].same_deployment` 只有目前部署指紋相符時才為 true。這個欄位不保證備份之後沒有新寫入。`logical_bytes` 為檔案邏輯長度，非計費流量。`receipt` 為 SHA-256 摘要，不傳回金鑰、來源路徑、原始物件或簽封資料。
+
+### 首次備份預檢（FR-ENV-06，ADR 0068）
+
+| 方法 | 路徑 | 內容 |
+| --- | --- | --- |
+| POST | `/api/projects/{id}/backups/preflight` | 與建立備份相同的近期登入、專案擁有者或管理員限制。只接受 request_id 與完整 revision，重複同一輸入回原作業。拒絕跨用途重用 |
+
+`GET /api/projects/{id}/backups` 另回 `can_measure`、`measure_message`、`can_schedule`，只有平台管理員能查看 `source_pin`。作業的 `measurement` 為 true 時成功階段為 `measured`，回傳卷數、項目數、邏輯位元組與 `stream_upper` 上限，沒有回執或復原點。未超出容量時，`estimate` 包含 `objects`、`encrypted_bytes` 和 `read_twice_bytes`，是按這次目錄量測推算的上限，不含測試物件及重試。預檢和擷取的就緒條件分開。授權不符、使用次數已耗用或 Agent 版本不支援時拒絕新作業。
+
+`GET /api/admin/backups` 在目的地可用時另回 `can_rotate`，只有平台模式可輪替已設定目的地的憑證。限定模式可初次設定指定的目的地，重複設定拒絕。
+
+Agent 增加 `volume-measure-v1`。只有 Send 可使用 MeasureBackup，不允許直傳、接收或自訂路徑。以既有 XFER 回傳單一有界 JSON，控制面核對長度、摘要與計數。

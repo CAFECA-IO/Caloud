@@ -9,6 +9,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::TcpStream;
+use tokio::sync::{Notify, Semaphore};
+use tokio::time::Instant;
 use tokio_yamux::Control;
 
 /// Info: (20261219 - Luphia) 上游連線（TCP 或通道 stream）
@@ -17,14 +19,59 @@ impl<T: AsyncRead + AsyncWrite + Unpin + Send> IoStream for T {}
 
 type Sessions = Arc<Mutex<HashMap<String, (u64, Control)>>>;
 
+// Info: (20270101 - Luphia) FR-DOM-04 只有控制面初次接受 HTTP 的八秒內可等候，所有入口共用名額。
+struct Startup {
+    deadline: std::sync::OnceLock<Instant>,
+    capacity: Semaphore,
+    connected: Notify,
+}
+
+impl Default for Startup {
+    fn default() -> Self {
+        Self {
+            deadline: Default::default(),
+            capacity: Semaphore::new(128),
+            connected: Notify::new(),
+        }
+    }
+}
+
 #[derive(Clone, Default)]
 pub struct TunnelRegistry {
+    startup: Arc<Startup>,
     map: Sessions,
     bridges: Sessions,
     gen: Arc<AtomicU64>,
 }
 
 impl TunnelRegistry {
+    pub(crate) fn start_http(&self) {
+        self.startup.deadline.get_or_init(|| Instant::now() + Duration::from_secs(8));
+    }
+
+    // Info: (20270101 - Luphia) FR-DOM-04 不開啟串流或讀取 request body。等待過就要求呼叫端重新核對路由。
+    pub(crate) async fn waited_for_http(&self, node: &str) -> bool {
+        let Some(&deadline) = self.startup.deadline.get() else {
+            return false;
+        };
+        if Instant::now() >= deadline || self.contains(node) || self.has_bridge(node) {
+            return false;
+        }
+        let Ok(_permit) = self.startup.capacity.try_acquire() else {
+            return false;
+        };
+        loop {
+            let connected = self.startup.connected.notified();
+            if self.contains(node) || self.has_bridge(node) || Instant::now() >= deadline {
+                break;
+            }
+            if tokio::time::timeout_at(deadline, connected).await.is_err() {
+                break;
+            }
+        }
+        true
+    }
+
     /// Info: (20261219 - Luphia) 登記節點的通道，回傳代號（移除時用來確認是同一條）
     pub fn register(&self, node: &str, control: Control) -> u64 {
         let gen = self.gen.fetch_add(1, Ordering::Relaxed) + 1;
@@ -36,6 +83,7 @@ impl TunnelRegistry {
         if let Some((_, mut c)) = old {
             tokio::spawn(async move { c.close().await });
         }
+        self.startup.connected.notify_waiters();
         gen
     }
 
@@ -55,6 +103,8 @@ impl TunnelRegistry {
         }
         let gen = self.gen.fetch_add(1, Ordering::Relaxed) + 1;
         bridges.insert(node.into(), (gen, control));
+        drop(bridges);
+        self.startup.connected.notify_waiters();
         Some(gen)
     }
 
@@ -133,5 +183,32 @@ impl TunnelRegistry {
                 Ok(Box::new(s))
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod startup_tests {
+    use super::*;
+
+    // Info: (20270101 - Luphia) FR-DOM-04 所有入口共用同一個上限，取消等待時立即歸還。
+    #[tokio::test]
+    async fn bounded_across_listeners_and_cancellation_safe() {
+        let reg = TunnelRegistry::default();
+        let other = reg.clone();
+        assert!(!reg.waited_for_http("waiting").await);
+        reg.start_http();
+        let first = reg.startup.deadline.get().copied();
+        other.start_http();
+        assert_eq!(first, other.startup.deadline.get().copied());
+        let reserve = reg.startup.capacity.try_acquire_many(127).unwrap();
+        {
+            let pending = other.waited_for_http("one");
+            tokio::pin!(pending);
+            assert!(futures_util::poll!(&mut pending).is_pending());
+            assert!(!reg.waited_for_http("two").await);
+        }
+        assert_eq!(reg.startup.capacity.available_permits(), 1);
+        drop(reserve);
+        assert_eq!(reg.startup.capacity.available_permits(), 128);
     }
 }

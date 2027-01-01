@@ -65,6 +65,8 @@ pub const CAP_HTTP_SWITCH: &str = "http-switch-v1";
 pub const CAP_SLOT_FOLLOW: &str = "slot-follow-v1";
 /// Info: (20261231 - Luphia) FR-ENV-06 異地備份與空卷還原。
 pub const CAP_RECOVERY: &str = "volume-recovery-v1";
+/// Info: (20270101 - Luphia) FR-ENV-06 唯讀中繼資料預檢，絕不回退至擷取。
+pub const CAP_MEASURE: &str = "volume-measure-v1";
 /// Info: (20261219 - Luphia) agent 支援遠端更新（ADR 0051）
 pub const CAP_UPGRADE: &str = "upgrade";
 
@@ -205,6 +207,8 @@ pub enum TransferItem {
     Image { image: String },
     /// Info: (20261231 - Luphia) FR-ENV-06 唯讀擷取，由執行中的服務反查卷，不開放路徑。
     Backup { services: Vec<BackupService> },
+    /// Info: (20270101 - Luphia) FR-ENV-06 僅回傳總計，不傳回路徑或檔案內容。
+    MeasureBackup { services: Vec<BackupService> },
     /// Info: (20261231 - Luphia) FR-ENV-06 僅能還原至全新暫存空間，絕無目標卷參數。
     VerifyBackup { volumes: Vec<String> },
 }

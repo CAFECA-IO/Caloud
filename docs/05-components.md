@@ -354,3 +354,9 @@ FR-ENV-21：共用 sandbox 解析單例服務，驗證排程與 Runner 以同一
 ## 異地備份（FR-ENV-06、FR-ENV-26）
 
 專案設定沿用卡片、表單、狀態、按鈕及既有 API 與跳脫函式。後端共用 service::backup（排程、權限、狀態、異地物件）、caloud_core::secret::MasterKey（分用途加密）、Agent 訊息與 XFER、Runner Transfers 的受限 Docker 呼叫、orchestrator 的 sandbox 與服務相依分析。禁止使用搬移接收端還原至原卷。
+
+### FR-ENV-06 備份授權
+
+專案備份沿用 `web/ds/backups.js` 的按鈕、告示、核對視窗與紀錄列。容量資料不進最近還原成功卡。控制面 `service::backup` 統一管理來源及目的地授權、訂閱、資源與冪等。檔案讀取由 `caloud_core::secret` 負責，Agent 僅使用既有受限工作容器。
+
+目的地已設定且 `can_rotate` 為 false 時顯示現況及限制，收起並移除儲存憑證表單。

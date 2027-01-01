@@ -1189,7 +1189,9 @@ impl Run {
         let size = match &item {
             TransferItem::Volume { name, .. } => self.volumes.iter().find(|v| &v.name == name).map_or(0, |v| v.bytes),
             TransferItem::Image { image } => self.images.iter().find(|v| &v.name == image).map_or(0, |v| v.bytes),
-            TransferItem::Backup { .. } | TransferItem::VerifyBackup { .. } => return Err("備份不能使用搬移接收端".into()),
+            TransferItem::Backup { .. } | TransferItem::MeasureBackup { .. } | TransferItem::VerifyBackup { .. } => {
+                return Err("備份不能使用搬移接收端".into())
+            }
         };
         let spec = |role: TransferRole| TransferSpec {
             id: id.clone(),

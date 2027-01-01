@@ -115,6 +115,7 @@ pub async fn run_session(opts: &Options, reports: &mut Reports) -> anyhow::Resul
                 caloud_core::agent::CAP_HTTP_SWITCH.to_string(),
                 caloud_core::agent::CAP_SLOT_FOLLOW.to_string(),
                 caloud_core::agent::CAP_RECOVERY.to_string(),
+                caloud_core::agent::CAP_MEASURE.to_string(),
                 caloud_orchestrator::sandbox::GPU_SINGLETON.into(),
             ];
             if s.isolation && crate::tpm::ready(&opts.envs).await {

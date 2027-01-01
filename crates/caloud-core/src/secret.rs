@@ -7,6 +7,9 @@ use base64::engine::general_purpose::STANDARD as B64;
 use base64::Engine;
 use ring::aead::{Aad, LessSafeKey, Nonce, UnboundKey, CHACHA20_POLY1305, NONCE_LEN};
 use ring::rand::{SecureRandom, SystemRandom};
+use zeroize::Zeroizing;
+
+mod recovery;
 
 const PREFIX: &str = "v1:";
 
@@ -28,24 +31,17 @@ impl MasterKey {
         }
     }
 
-    /// Info: (20261231 - Luphia) FR-ENV-06 復原鑰須獨立配置，禁止退回主金鑰。
+    /// Info: (20270101 - Luphia) FR-ENV-06 僅在控制面啟動時解析獨立復原鑰。
     pub fn backup_from_env() -> anyhow::Result<Option<Self>> {
-        let key = std::env::var("CALOUD_BACKUP_KEY").unwrap_or_default();
-        if key.trim().is_empty() {
-            return Ok(None);
-        }
-        let master = std::env::var("CALOUD_MASTER_KEY").unwrap_or_default();
-        anyhow::ensure!(key.trim() != master.trim(), "CALOUD_BACKUP_KEY 不可與 CALOUD_MASTER_KEY 相同");
-        Self::from_base64(&key)
-            .map(Some)
-            .map_err(|_| anyhow::anyhow!("CALOUD_BACKUP_KEY 格式錯誤，必須為 32 bytes 的 base64"))
+        recovery::load()
     }
 
     /// Info: (20261231 - Luphia) 解析 base64 編碼的保護鑰。
     pub fn from_base64(s: &str) -> anyhow::Result<Self> {
-        let raw = B64
-            .decode(s.trim())
-            .map_err(|_| anyhow::anyhow!("CALOUD_MASTER_KEY 不是有效的 base64"))?;
+        let raw = Zeroizing::new(
+            B64.decode(s.trim())
+                .map_err(|_| anyhow::anyhow!("CALOUD_MASTER_KEY 不是有效的 base64"))?,
+        );
         Self::from_bytes(&raw)
     }
 

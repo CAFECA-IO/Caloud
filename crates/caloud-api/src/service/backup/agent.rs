@@ -208,7 +208,7 @@ impl Drop for Transfer<'_> {
 impl<'a> Transfer<'a> {
     pub fn new(s: &'a AppState, node: &'a str, env: &str, item: TransferItem) -> Checked<Self> {
         let role = match &item {
-            TransferItem::Backup { .. } => TransferRole::Send,
+            TransferItem::Backup { .. } | TransferItem::MeasureBackup { .. } => TransferRole::Send,
             TransferItem::VerifyBackup { .. } => TransferRole::Receive,
             _ => return Err(INVALID),
         };
@@ -249,7 +249,12 @@ impl<'a> Transfer<'a> {
         Err(OFFLINE)
     }
 
-    pub async fn answer(mut self, draft: Option<&Draft>) -> Checked<()> {
+    pub async fn answer(self, draft: Option<&Draft>) -> Checked<()> {
+        self.checked_answer(|bytes, checksum| draft.is_some_and(|d| d.matches(bytes, checksum)))
+            .await
+    }
+
+    async fn checked_answer(mut self, matches: impl Fn(u64, &str) -> bool) -> Checked<()> {
         let done = async {
             while let Some((node, event)) = self.events.recv().await {
                 if node != self.node {
@@ -265,8 +270,9 @@ impl<'a> Transfer<'a> {
                         Some("SOURCE_CHANGED") => Err("SOURCE_CHANGED"),
                         Some("UNSUPPORTED_CONTENT") => Err("UNSUPPORTED_CONTENT"),
                         Some("RESTORE_MISMATCH") => Err("RESTORE_MISMATCH"),
+                        Some("SIZE_LIMIT") => Err("SIZE_LIMIT"),
                         Some(_) => Err("BACKUP_HELPER"),
-                        None if draft.is_some_and(|d| d.matches(bytes, &sha256)) => Ok(()),
+                        None if matches(bytes, &sha256) => Ok(()),
                         None => Err("STREAM_FAILED"),
                     };
                 }
@@ -277,9 +283,104 @@ impl<'a> Transfer<'a> {
     }
 }
 
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Measurement {
+    pub volumes: i64,
+    pub entries: i64,
+    pub logical_bytes: i64,
+    pub stream_upper: i64,
+    pub stable: bool,
+}
+
+impl Measurement {
+    fn parse(raw: &[u8], count: usize) -> Checked<Self> {
+        let item: Self = serde_json::from_slice(raw).map_err(|_| INVALID)?;
+        if !(1..=64).contains(&count)
+            || item.volumes != count as i64
+            || !(item.volumes..=50000).contains(&item.entries)
+            || item.logical_bytes < 0
+            || item.stream_upper.saturating_sub(item.logical_bytes) < 512
+        {
+            return Err(INVALID);
+        }
+        Ok(item)
+    }
+
+    pub fn eligible(&self) -> Checked<()> {
+        if self.logical_bytes > 2 << 30 || self.stream_upper > super::archive::MAX as i64 {
+            Err("SIZE_LIMIT")
+        } else if !self.stable {
+            Err("SOURCE_CHANGED")
+        } else {
+            Ok(())
+        }
+    }
+}
+
+pub(super) async fn can_measure(s: &AppState, e: &Environment) -> Checked<()> {
+    let node = admin::get_node(s, &e.node).await.map_err(|_| OFFLINE)?;
+    if node.specs.capabilities.iter().any(|c| c == caloud_core::agent::CAP_MEASURE) {
+        Ok(())
+    } else {
+        Err("UPGRADE_REQUIRED")
+    }
+}
+
+// Info: (20270101 - Luphia) FR-ENV-06 只接受本次來源預檢的四個總計與穩定旗標，長度和摘要需與獨立的 Agent 回覆一致。
+pub(super) async fn measure(s: &AppState, e: &Environment, source: &Source) -> Checked<Measurement> {
+    use tokio::io::AsyncReadExt;
+    can_measure(s, e).await?;
+    let transfer = Transfer::new(
+        s,
+        &e.node,
+        &e.subdomain,
+        TransferItem::MeasureBackup {
+            services: source.services.clone(),
+        },
+    )?;
+    let mut raw = Vec::new();
+    transfer
+        .stream()
+        .await?
+        .take(513)
+        .read_to_end(&mut raw)
+        .await
+        .map_err(|_| OFFLINE)?;
+    if raw.len() > 512 {
+        return Err(INVALID);
+    }
+    transfer.checked_answer(|n, sum| n == raw.len() as u64 && sha(&raw) == sum).await?;
+    Measurement::parse(&raw, source.volumes.len())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    // Info: (20261231 - Luphia) FR-ENV-06 只有目前環境確實使用的受管卷能加入同一復原點。
+    #[test]
+    fn measurement_respects_limits_and_schema() {
+        let mut raw = serde_json::json!({"volumes":2,"entries":5,"logical_bytes":0,"stream_upper":800,"stable":true});
+        let parse = |r: &serde_json::Value| Measurement::parse(r.to_string().as_bytes(), 2);
+        assert!(parse(&raw).unwrap().eligible().is_ok());
+        for (name, value) in [
+            ("path", 1),
+            ("entries", 50001),
+            ("entries", 1),
+            ("stream_upper", 511),
+            ("logical_bytes", -2),
+            ("volumes", 3),
+        ] {
+            let mut bad = raw.clone();
+            bad[name] = value.into();
+            assert!(parse(&bad).is_err());
+        }
+        raw["stable"] = false.into();
+        assert_eq!(parse(&raw).unwrap().eligible(), Err("SOURCE_CHANGED"));
+        raw["stream_upper"] = ((2304_i64 << 20) + 1).into();
+        assert_eq!(parse(&raw).unwrap().eligible(), Err("SIZE_LIMIT"));
+    }
+
     // Info: (20261231 - Luphia) FR-ENV-06 只有目前環境確實使用的受管卷能加入同一復原點。
     #[test]
     fn current_mounts_only() {

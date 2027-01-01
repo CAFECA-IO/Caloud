@@ -5,7 +5,6 @@
 use caloud_core::agent::{docker_time_ms, ContainerInfo, ContainerLogs, LogLine};
 use std::process::Stdio;
 use std::time::Duration;
-use tokio::process::Command;
 
 /// Info: (20261219 - Luphia) 單行上限（位元組），超過的截斷
 const MAX_LINE: usize = 8 * 1024;
@@ -20,7 +19,7 @@ const INSPECT_FORMAT: &str = "{{.Id}}\t{{index .Config.Labels \"com.docker.compo
 async fn run(docker: &str, args: &[&str]) -> anyhow::Result<(Vec<u8>, Vec<u8>)> {
     let out = tokio::time::timeout(
         TIMEOUT,
-        Command::new(docker).args(args).stdin(Stdio::null()).kill_on_drop(true).output(),
+        crate::child(docker).args(args).stdin(Stdio::null()).kill_on_drop(true).output(),
     )
     .await
     .map_err(|_| anyhow::anyhow!("docker {} timed out", args.first().unwrap_or(&"")))??;

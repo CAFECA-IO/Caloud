@@ -446,3 +446,7 @@ FR-OPS-28　更新單元在 Runner 主程序重啟前建立限時轉送程序，
 [ADR 0067](adr/0067-volume-recovery.md) 由 caloud-api 的 service 層持有作業、加密索引與 S3 存取權。caloud 主程序驅動排程與逾時清理。caloud-core 共用訊息，caloud-runner 經既有傳輸通道呼叫受限的檔案工作容器，後者無法取得儲存憑證或 Docker socket。caloud-orchestrator 共用 Compose 相依分析與槽位規則。
 
 FR-ENV-06　平台已知的服務清單和部署指紋與復原點分開保存。復原點重驗只讀取遠端物件，不要求現行服務繼續提供相同的卷。階段轉換、Agent 更新、同節點作業和部署使用 SQLite 條件更新互斥。等待傳輸和已接通的驗證都可由控制面取消。
+
+### 首次備份與入口重連（FR-ENV-06、FR-DOM-04）
+
+[ADR 0068](adr/0068-backup-admission.md) 描述控制面啟動時讀取的授權。容量預檢重用既有作業排他條件與單次通道，只傳回容量總計。備份資料平面維持 ADR 0067 的分塊加密與隔離還原。代理只在啟動期間、尚未送出任何請求時等待通道註冊。

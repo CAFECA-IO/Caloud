@@ -210,6 +210,8 @@ fn version(response: &Response) -> Checked<String> {
         .ok_or(VERSION)
 }
 
+pub(super) const MAX_OBJECT: usize = 8 * 1024 * 1024;
+
 impl Store {
     async fn request(&self, id: &str, part: u32, op: Method, version: Option<&str>, body: Vec<u8>) -> Checked<Response> {
         if id.len() != 32 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
@@ -267,6 +269,9 @@ impl Store {
     }
 
     pub(super) async fn put(&self, id: &str, part: u32, body: Vec<u8>) -> Checked<Object> {
+        if body.len() > MAX_OBJECT {
+            return Err("SIZE_LIMIT");
+        }
         let digest = sha(&body);
         let size = body.len();
         let reply = self.request(id, part, Method::PUT, None, body).await?;
@@ -282,7 +287,7 @@ impl Store {
     }
 
     pub(super) async fn get(&self, id: &str, object: &Object) -> Checked<Vec<u8>> {
-        if object.size > 8 * 1024 * 1024 {
+        if object.size > MAX_OBJECT {
             return Err(CORRUPT);
         }
         let mut reply = self

@@ -1,4 +1,6 @@
 //! Info: (20261231 - Luphia) FR-ENV-06 受管 production 卷的異地備份與隔離還原驗證。
+mod access;
+pub use access::Access;
 mod agent;
 mod archive;
 mod jobs;
@@ -25,6 +27,8 @@ fn sha(data: impl AsRef<[u8]>) -> String {
 
 fn reason(code: &str) -> &'static str {
     match code {
+        access::DENIED => "控制面未授權這項操作，請由平台管理員確認備份範圍。",
+        access::USED => "首次備份的這項額度已使用，請查閱原作業結果。",
         "STORE_UNSET" => "請平台管理員設定異地儲存。",
         "STORE_INVALID" => "請核對 HTTPS 儲存端點、區域、儲存桶與三組獨立憑證。",
         "STORE_UNAVAILABLE" => "異地儲存未回應或權限不足，請檢查目的地。",
@@ -40,7 +44,8 @@ fn reason(code: &str) -> &'static str {
         "SOURCE_CHANGED" => "擷取時來源仍在變動，請等資料穩定再試。",
         "SOURCE_MISMATCH" => "執行版本、服務或卷歸屬不符，請核對目前發布。",
         "UNSUPPORTED_VOLUME" => "無法確認全部卷的歸屬，請檢查具名卷和掛載。",
-        "UNSUPPORTED_CONTENT" | "SIZE_LIMIT" => "資料超出容量或含不支援的檔案，請核對具名卷內容。",
+        "SIZE_LIMIT" => "超過 2 GiB 邏輯容量、2,304 MiB 串流或 50,000 個項目的限制。",
+        "UNSUPPORTED_CONTENT" => "具名卷含不支援的檔案，請核對內容。",
         "OBJECT_MISMATCH" | "RESTORE_MISMATCH" => "還原檔案或遠端版本未通過核對，請保留先前的復原點。",
         "RECEIPT_MISMATCH" => "還原回執與紀錄不符，請先核對平台保護鑰及封存。",
         "BACKUP_HELPER" => "隔離工作容器無法完成，請確認平台的映像和可用資源。",
@@ -58,6 +63,9 @@ fn require_keys(s: &AppState) -> Checked<(&caloud_core::secret::MasterKey, &calo
 }
 
 async fn configuration(s: &AppState) -> Checked<Destination> {
+    if !s.backup_access.needs_storage() {
+        return Err(access::DENIED);
+    }
     let (master, recovery) = require_keys(s)?;
     let (storage, sealed, proof): (String, String, String) =
         sqlx::query_as("SELECT storage,sealed,recovery_check FROM backup_destination WHERE singleton=1")
@@ -65,6 +73,7 @@ async fn configuration(s: &AppState) -> Checked<Destination> {
             .await
             .map_err(|_| DB)?
             .ok_or("STORE_UNSET")?;
+    s.backup_access.destination(&storage)?;
     let dest: Destination =
         serde_json::from_slice(&master.open("backup-destination", &storage, &sealed).map_err(|_| KEY)?).map_err(|_| KEY)?;
     if dest.identifier() != storage || recovery.open("backup-destination", &storage, &proof).map_err(|_| KEY)? != b"caloud-recovery-v1" {
@@ -80,7 +89,9 @@ pub async fn admin_status(s: &AppState, me: &CurrentUser) -> ApiResult<Value> {
         .fetch_one(&s.db)
         .await?;
     match configuration(s).await {
-        Ok(d) => Ok(json!({"ready":true,"endpoint":d.endpoint,"region":d.region,"bucket":d.bucket,"pending_cleanup":cleanup})),
+        Ok(d) => Ok(
+            json!({"ready":true,"can_rotate":s.backup_access.platform(),"endpoint":d.endpoint,"region":d.region,"bucket":d.bucket,"pending_cleanup":cleanup}),
+        ),
         Err(DB) => Err(conflict(DB)),
         Err(code) => Ok(json!({"ready":false,"issue":code,"message":reason(code),"pending_cleanup":cleanup})),
     }
@@ -89,8 +100,9 @@ pub async fn admin_status(s: &AppState, me: &CurrentUser) -> ApiResult<Value> {
 /// Info: (20261231 - Luphia) FR-ENV-06 先完成測試物件的條件寫入與隔離清理，才啟用新憑證。
 pub async fn configure(s: &AppState, me: &CurrentUser, d: Destination) -> ApiResult<Value> {
     me.require_admin()?;
-    let (master, recovery) = require_keys(s).map_err(conflict)?;
     let storage = d.identifier();
+    s.backup_access.destination(&storage).map_err(conflict)?;
+    let (master, recovery) = require_keys(s).map_err(conflict)?;
     let previous: Option<String> = sqlx::query_scalar("SELECT storage FROM backup_destination")
         .fetch_optional(&s.db)
         .await?;
@@ -100,6 +112,10 @@ pub async fn configure(s: &AppState, me: &CurrentUser, d: Destination) -> ApiRes
         ));
     }
     if previous.is_some() {
+        // Info: (20270101 - Luphia) FR-ENV-06 單一專案的授權不能修改平台原有憑證。下方寫入也需防止並行覆寫。
+        if !s.backup_access.platform() {
+            return Err(conflict(access::DENIED));
+        }
         configuration(s).await.map_err(conflict)?;
     }
     let recovery_check = recovery.seal("backup-destination", &storage, b"caloud-recovery-v1")?;
@@ -119,12 +135,13 @@ pub async fn configure(s: &AppState, me: &CurrentUser, d: Destination) -> ApiRes
     let done = sqlx::query(
         "INSERT INTO backup_destination(singleton,storage,sealed,recovery_check,updated_at) SELECT 1,?,?,?,?
         WHERE NOT EXISTS(SELECT 1 FROM backup_jobs WHERE finished_at IS NULL)
-        ON CONFLICT(singleton) DO UPDATE SET sealed=excluded.sealed,updated_at=excluded.updated_at WHERE storage=excluded.storage",
+        ON CONFLICT(singleton) DO UPDATE SET sealed=excluded.sealed,updated_at=excluded.updated_at WHERE storage=excluded.storage AND ?",
     )
     .bind(&storage)
     .bind(sealed)
     .bind(recovery_check)
     .bind(now())
+    .bind(s.backup_access.platform())
     .execute(&s.db)
     .await?;
     if done.rows_affected() != 1 {
@@ -169,6 +186,9 @@ pub async fn schedule(s: &AppState, me: &CurrentUser, id: &str, input: Schedule)
     }
     let env = deploy::production(s, id).await?.ok_or(ApiError::NotFound)?;
     if input.enabled {
+        if !s.backup_access.platform() {
+            return Err(conflict(access::DENIED));
+        }
         configuration(s).await.map_err(conflict)?;
         agent::source(s, &env).await.map_err(conflict)?;
     }
@@ -218,6 +238,13 @@ struct Summary {
     bytes_done: i64,
     available: bool,
     receipt: Option<String>,
+    measurement: bool,
+    stream_upper: Option<i64>,
+    stable: Option<bool>,
+    #[serde(skip_serializing)]
+    access_pin: Option<String>,
+    #[serde(skip_serializing)]
+    target_pin: Option<String>,
 }
 
 impl Summary {
@@ -257,7 +284,16 @@ impl Summary {
     }
 
     fn safe(mut self, s: &AppState) -> ApiResult<Value> {
-        if self.phase == "verified" {
+        if self.measurement {
+            self.available = false;
+            self.receipt = None;
+            if self.phase == "verified" {
+                self.phase = "measured".into();
+            }
+            if self.phase == "capturing" {
+                self.phase = "measuring".into();
+            }
+        } else if self.phase == "verified" {
             if let Err(code) = self.authentic(s) {
                 self.phase = "failed".into();
                 self.issue = Some(code.into());
@@ -266,6 +302,9 @@ impl Summary {
         }
         self.receipt = self.receipt.map(sha);
         let mut out = serde_json::to_value(&self).map_err(|_| conflict(DB))?;
+        if self.measurement && self.phase == "measured" && self.issue.as_deref() != Some("SIZE_LIMIT") {
+            out["estimate"] = json!(self.stream_upper.and_then(|n| archive::estimate(n as u64)));
+        }
         out["message"] = json!(self.issue.as_deref().map(reason));
         Ok(out)
     }
@@ -277,15 +316,36 @@ pub async fn status(s: &AppState, me: &CurrentUser, id: &str) -> ApiResult<Value
     let Some(e) = deploy::production(s, id).await? else {
         return Ok(json!({"ready":false,"message":"尚未有正式環境。","checks":[]}));
     };
-    let readiness = async {
+    let source = agent::source(s, &e).await;
+    let pin = source.as_ref().ok().map(|src| access::pin(&p.owner, &e, src));
+    let measure = async {
+        s.backup_access.permits(pin.as_deref(), true)?;
+        source.as_ref().map_err(|code| *code)?;
+        agent::can_measure(s, &e).await
+    }
+    .await;
+    let (scope, target) = s.backup_access.scope(false);
+    let scoped = async {
+        s.backup_access.permits(pin.as_deref(), false)?;
         configuration(s).await?;
-        agent::source(s, &e).await
+        Ok::<_, &'static str>(())
+    }
+    .await;
+    let used = jobs::used(s, scope, false).await?;
+    let readiness = async {
+        scoped?;
+        if used {
+            return Err(access::USED);
+        }
+        if scope.is_some() {
+            measure?;
+        }
+        source.as_ref().map_err(|code| *code)
     }
     .await;
     let issue = readiness.as_ref().err().copied();
-    // Info: (20261231 - Luphia) FR-ENV-06 即使新版已無來源卷，仍可針對同一節點重驗歷史版本。
-    let can_verify = readiness.is_ok()
-        || (matches!(issue, Some("NO_VOLUMES" | "UNSUPPORTED_VOLUME" | "SOURCE_MISMATCH")) && agent::ready(s, &e).await.is_ok());
+    // Info: (20270101 - Luphia) FR-ENV-06 不因已用擷取額度而阻止對同一份資料的指定版本讀回。
+    let can_verify = scoped.is_ok() && !jobs::used(s, scope, true).await? && agent::ready(s, &e).await.is_ok();
     let schedule: Option<(bool, i64, i64, i64)> = sqlx::query_as(
         "SELECT enabled,interval_hours,next_at,COALESCE(first_due,next_at) FROM backup_schedules WHERE project=? AND owner=? AND env=?",
     )
@@ -294,9 +354,10 @@ pub async fn status(s: &AppState, me: &CurrentUser, id: &str) -> ApiResult<Value
     .bind(&e.subdomain)
     .fetch_optional(&s.db)
     .await?;
-    let (enabled, interval_hours, next_at, first_due) = schedule.unwrap_or((false, 24, 0, 0));
+    let (scheduled, interval_hours, next_at, first_due) = schedule.unwrap_or((false, 24, 0, 0));
+    let enabled = scheduled && s.backup_access.platform();
     let summaries = sqlx::query_as::<_, Summary>(
-        "SELECT * FROM backup_reports WHERE project=? AND owner=? AND env=? ORDER BY created_at DESC,sequence DESC LIMIT 20",
+        "SELECT * FROM backup_activity WHERE project=? AND owner=? AND env=? ORDER BY created_at DESC,sequence DESC LIMIT 20",
     )
     .bind(id)
     .bind(&p.owner)
@@ -307,7 +368,7 @@ pub async fn status(s: &AppState, me: &CurrentUser, id: &str) -> ApiResult<Value
     .map(|row| row.safe(s))
     .collect::<ApiResult<Vec<_>>>()?;
     let points = sqlx::query_as::<_, Summary>(
-        "SELECT r.* FROM backup_points j JOIN backup_reports r ON j.verification=r.id
+        "SELECT r.* FROM backup_points j JOIN backup_activity r ON j.verification=r.id
          WHERE j.project=? AND j.owner=? AND j.env=? AND j.disposal='keep' AND r.available
          ORDER BY j.phase='verified' DESC,j.captured_at DESC,j.sequence DESC LIMIT 16",
     )
@@ -318,10 +379,8 @@ pub async fn status(s: &AppState, me: &CurrentUser, id: &str) -> ApiResult<Value
     .await?
     .into_iter()
     .map(|row| {
-        let same = readiness
-            .as_ref()
-            .is_ok_and(|src| row.fingerprint.as_ref() == Some(&src.fingerprint));
-        let eligible = can_verify && row.node == e.node;
+        let same = source.as_ref().is_ok_and(|src| row.fingerprint.as_ref() == Some(&src.fingerprint));
+        let eligible = can_verify && row.node == e.node && row.access_pin.as_deref() == scope && row.target_pin.as_deref() == target;
         let mut point = row.safe(s)?;
         point["same_deployment"] = json!(same);
         point["can_verify"] = json!(eligible);
@@ -334,15 +393,17 @@ pub async fn status(s: &AppState, me: &CurrentUser, id: &str) -> ApiResult<Value
             .and_then(|v| v["captured_at"].as_i64())
             .map_or(first_due <= now(), |captured| now() - captured > 3600 * interval_hours);
     Ok(json!({"ready":readiness.is_ok(),"issue":issue,"message":issue.map(reason),
-        "revision":e.running_commit,"volume_count":readiness.ok().map(|v|v.volumes.len()),"enabled":enabled,"interval_hours":interval_hours,"next_at":enabled.then_some(next_at),
-        "keep":7,"overdue":overdue,"points":points,"checks":summaries,"latest":latest,"coverage":"named_volume_files"}))
+        "can_measure":measure.is_ok(),"measure_message":measure.err().map(reason),"can_schedule":s.backup_access.platform(),
+        "source_pin":if me.role().is_admin(){pin}else{None},"schedule_paused":scheduled&&!enabled,
+        "revision":e.running_commit,"volume_count":source.ok().map(|v|v.volumes.len()),"enabled":enabled,"interval_hours":interval_hours,"next_at":enabled.then_some(next_at),
+        "keep":if s.backup_access.platform(){7}else{1},"overdue":overdue,"points":points,"checks":summaries,"latest":latest,"coverage":"named_volume_files"}))
 }
 
 /// Info: (20261231 - Luphia) FR-ENV-06 依擁有者、專案及 production 環境核對作業。
 pub async fn details(s: &AppState, me: &CurrentUser, id: &str, job: &str) -> ApiResult<Value> {
     let p = projects::owned(s, me, id).await?;
     let e = deploy::production(s, id).await?.ok_or(ApiError::NotFound)?;
-    sqlx::query_as::<_, Summary>("SELECT * FROM backup_reports WHERE project=? AND owner=? AND env=? AND id=?")
+    sqlx::query_as::<_, Summary>("SELECT * FROM backup_activity WHERE project=? AND owner=? AND env=? AND id=?")
         .bind(id)
         .bind(p.owner)
         .bind(e.subdomain)
@@ -363,20 +424,40 @@ pub struct Request {
 
 /// Info: (20261231 - Luphia) FR-ENV-06 送出作業，重複請求回到同一筆。
 pub async fn start(s: &AppState, me: &CurrentUser, id: &str, origin: Option<&str>, request: Request) -> ApiResult<Value> {
+    start_job(s, me, id, origin, request, false).await
+}
+
+/// Info: (20270101 - Luphia) FR-ENV-06 預檢沿用近期登入與部署權，不設定目的地。
+pub async fn preflight(s: &AppState, me: &CurrentUser, id: &str, request: Request) -> ApiResult<Value> {
+    start_job(s, me, id, None, request, true).await
+}
+
+async fn start_job(
+    s: &AppState,
+    me: &CurrentUser,
+    id: &str,
+    origin: Option<&str>,
+    request: Request,
+    measurement: bool,
+) -> ApiResult<Value> {
     let p = projects::owned(s, me, id).await?;
     if origin.is_some() == request.revision.is_some() || uuid::Uuid::parse_str(&request.request_id).is_err() {
         return Err(ApiError::BadRequest("請提供作業識別與正確的版本。".into()));
     }
-    let previous: Option<(String, Option<String>, String, String)> =
-        sqlx::query_as("SELECT id,origin,revision,env FROM backup_jobs WHERE project=? AND owner=? AND request_id=?")
+    let previous: Option<(String, Option<String>, String, String, bool)> =
+        sqlx::query_as("SELECT id,origin,revision,env,measurement FROM backup_jobs WHERE project=? AND owner=? AND request_id=?")
             .bind(id)
             .bind(&p.owner)
             .bind(&request.request_id)
             .fetch_optional(&s.db)
             .await?;
     let e = deploy::production(s, id).await?.ok_or(ApiError::NotFound)?;
-    if let Some((job, old, rev, env)) = previous {
-        if env != e.subdomain || old.as_deref() != origin || request.revision.as_ref().is_some_and(|r| r != &rev) {
+    if let Some((job, old, rev, env, prior_measure)) = previous {
+        if prior_measure != measurement
+            || env != e.subdomain
+            || old.as_deref() != origin
+            || request.revision.as_ref().is_some_and(|r| r != &rev)
+        {
             return Err(ApiError::Conflict("同一作業識別不可變更備份範圍。".into()));
         }
         return details(s, me, id, &job).await;
@@ -384,12 +465,18 @@ pub async fn start(s: &AppState, me: &CurrentUser, id: &str, origin: Option<&str
     if request.revision.is_some() && request.revision != e.running_commit {
         return Err(conflict("NOT_STABLE"));
     }
-    configuration(s).await.map_err(conflict)?;
+    access::authorize(s, &p.owner, &e, measurement).await.map_err(conflict)?;
+    if !measurement {
+        configuration(s).await.map_err(conflict)?;
+    }
     if origin.is_some() {
         agent::ready(s, &e).await.map_err(conflict)?;
     } else {
         agent::source(s, &e).await.map_err(conflict)?;
+        if measurement || !s.backup_access.platform() {
+            agent::can_measure(s, &e).await.map_err(conflict)?;
+        }
     }
-    let job = jobs::enqueue(s, &p.owner, &e, &me.0.account, &request.request_id, origin).await?;
+    let job = jobs::reserve(s, &p.owner, &e, &me.0.account, &request.request_id, origin, measurement).await?;
     details(s, me, id, &job).await
 }

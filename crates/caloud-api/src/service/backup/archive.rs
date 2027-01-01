@@ -13,9 +13,23 @@ use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 const BLOCK: usize = 4 << 20;
-const MAX: u64 = 2304 << 20;
+pub(super) const MAX: u64 = 2304 << 20;
 const INVALID: &str = "OBJECT_MISMATCH";
 const IO: &str = "STREAM_FAILED";
+
+// Info: (20270101 - Luphia) FR-ENV-06 僅據量測上限估算，決策前仍需評估費率、試寫與實際來源變動。
+pub(super) fn estimate(stream: u64) -> Option<serde_json::Value> {
+    if stream == 0 || stream > MAX {
+        return None;
+    }
+    let chunk = BLOCK as u64;
+    let full = stream / chunk;
+    let tail = stream % chunk;
+    // Info: (20270101 - Luphia) 與 MasterKey::seal 的 v1:、12 位元組 nonce、16 位元組標記和標準 Base64 對齊。
+    let sealed = |bytes: u64| 3 + 4 * (bytes + 28).div_ceil(3);
+    let bytes = full * sealed(chunk) + if tail > 0 { sealed(tail) } else { 0 } + super::store::MAX_OBJECT as u64;
+    Some(serde_json::json!({"objects": stream.div_ceil(chunk) + 1, "encrypted_bytes": bytes, "read_twice_bytes": 2 * bytes}))
+}
 
 /// Info: (20261231 - Luphia) FR-ENV-06 同一組識別用於索引、分段和擷取回執。包含目的地與實際線上設定。
 #[derive(Serialize, Deserialize, PartialEq, Eq, Clone)]

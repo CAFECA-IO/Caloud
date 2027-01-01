@@ -27,7 +27,10 @@ pub(super) struct ActiveCheck<'a> {
 
 impl<'a> ActiveCheck<'a> {
     pub(super) fn begin(owner: &'a Transfers, spec: &TransferSpec) -> Option<Self> {
-        if !matches!(spec.item, TransferItem::Backup { .. } | TransferItem::VerifyBackup { .. }) {
+        if !matches!(
+            spec.item,
+            TransferItem::Backup { .. } | TransferItem::MeasureBackup { .. } | TransferItem::VerifyBackup { .. }
+        ) {
             return None;
         }
         let (signal, stop) = tokio::sync::oneshot::channel();
@@ -113,7 +116,7 @@ fn keys(services: &[BackupService]) -> Vec<String> {
 
 pub(super) fn check(spec: &TransferSpec) -> Result<(), String> {
     let volumes = match (&spec.item, &spec.role) {
-        (TransferItem::Backup { services }, TransferRole::Send) => {
+        (TransferItem::Backup { services } | TransferItem::MeasureBackup { services }, TransferRole::Send) => {
             let mut names = BTreeSet::new();
             let mut ips = BTreeSet::new();
             if services.len() > sandbox::MAX_SERVICES
@@ -152,7 +155,7 @@ fn digest_id(s: &str) -> bool {
     s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
-fn helper(bin: &str, env: &str, volumes: &[String], binding: Option<&str>, tag: &str) -> Command {
+fn helper(bin: &str, env: &str, volumes: &[String], binding: Option<&str>, tag: &str, measure: bool) -> Command {
     let mut cmd = Command::new(bin);
     cmd.args([
         "run",
@@ -203,7 +206,13 @@ fn helper(bin: &str, env: &str, volumes: &[String], binding: Option<&str>, tag: 
             "-B",
             "-c",
             SCRIPT,
-            if binding.is_some() { "capture" } else { "verify" },
+            if measure {
+                "measure"
+            } else if binding.is_some() {
+                "capture"
+            } else {
+                "verify"
+            },
             binding.unwrap_or("-"),
         ])
         .args(volumes);
@@ -325,13 +334,21 @@ impl Transfers {
         check(spec)?;
         let fail = "BACKUP_HELPER";
         match &spec.item {
-            TransferItem::Backup { services } => {
+            TransferItem::Backup { services } | TransferItem::MeasureBackup { services } => {
+                let measure = matches!(spec.item, TransferItem::MeasureBackup { .. });
                 let binding = self.binding(&spec.env_id, services).await?;
                 let mut guard = HelperGuard::new(self, &spec.id);
-                let mut child = helper(&self.cfg.docker_bin, &spec.env_id, &keys(services), Some(&binding), &guard.tag)
-                    .stdin(Stdio::null())
-                    .spawn()
-                    .map_err(|_| fail)?;
+                let mut child = helper(
+                    &self.cfg.docker_bin,
+                    &spec.env_id,
+                    &keys(services),
+                    Some(&binding),
+                    &guard.tag,
+                    measure,
+                )
+                .stdin(Stdio::null())
+                .spawn()
+                .map_err(|_| fail)?;
                 let stderr = tail(child.stderr.take());
                 let mut out = child.stdout.take().ok_or(fail)?;
                 let result = pump(&spec.id, &mut out, &mut caloud_core::tunnel::WriteOnly(io), tx)
@@ -344,6 +361,7 @@ impl Transfers {
                     return Err(match message.lines().last() {
                         Some("SOURCE_CHANGED") => "SOURCE_CHANGED",
                         Some("INVALID_CONTENT") => "UNSUPPORTED_CONTENT",
+                        Some("SIZE_LIMIT") => "SIZE_LIMIT",
                         _ => fail,
                     }
                     .into());
@@ -355,7 +373,7 @@ impl Transfers {
             }
             TransferItem::VerifyBackup { volumes } => {
                 let mut guard = HelperGuard::new(self, &spec.id);
-                let mut child = helper(&self.cfg.docker_bin, &spec.env_id, volumes, None, &guard.tag)
+                let mut child = helper(&self.cfg.docker_bin, &spec.env_id, volumes, None, &guard.tag, false)
                     .stdin(Stdio::piped())
                     .spawn()
                     .map_err(|_| fail)?;
@@ -423,17 +441,28 @@ mod tests {
             volumes: vec!["data".into()],
         };
         assert!(check(&spec).is_ok());
-        let args = |binding: Option<&str>| {
-            helper("docker", &spec.env_id, &["data".to_owned()], binding, "fixture")
+        let args = |binding: Option<&str>, measure: bool| {
+            helper("docker", &spec.env_id, &["data".to_owned()], binding, "fixture", measure)
                 .as_std()
                 .get_args()
                 .map(|a| a.to_string_lossy().into_owned())
                 .collect::<Vec<_>>()
         };
-        let verify = args(None);
+        let verify = args(None, false);
         assert!(!verify.iter().any(|a| a == "--mount" || a == "-v" || a.contains("docker.sock")));
         assert!(verify.windows(2).any(|w| w == ["--network", "none"]));
-        let capture = args(Some(&"a".repeat(64)));
+        let capture = args(Some(&"a".repeat(64)), false);
+        let metadata = args(Some(&"a".repeat(64)), true);
+        assert!(metadata.contains(&"measure".to_owned()) && !metadata.contains(&"capture".to_owned()));
+        assert!(metadata.iter().any(|s| s.ends_with(",readonly,volume-nocopy")));
+        assert!(metadata.windows(2).any(|pair| pair == ["--network", "none"]));
+        spec.item = TransferItem::MeasureBackup { services: vec![svc()] };
+        assert!(check(&spec).is_err());
+        spec.role = TransferRole::Send;
+        assert!(super::super::validate(&spec, 0).is_ok());
+        spec.item = TransferItem::VerifyBackup {
+            volumes: vec!["data".into()],
+        };
         assert!(capture
             .iter()
             .any(|a| a == "type=volume,source=caloud-env-k2m9xq7a_data,target=/source/data,readonly,volume-nocopy"));
