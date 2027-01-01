@@ -16,6 +16,7 @@ jobs:
       - run: python3 -B scripts/test-gateway-tls.py
       - run: python3 -B scripts/test-tpm-broker.py
       - run: python3 -B scripts/test-signing-witness.py
+      - run: python3 -B scripts/test-witness-ha.py
       - run: python3 -I -B scripts/test-backup-files.py
       - run: python3 -I -B scripts/test-backup-borg.py
       - run: python3 -I -B scripts/test-backup-config.py --local-build

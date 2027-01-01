@@ -375,3 +375,7 @@ FR-ENV-06 使用既有備份歷史及摘要元件呈現檢查點。Runner transf
 ### FR-ENV-26 共用卷交接
 
 共用服務拓撲和卷判斷集中於 `caloud_orchestrator::handoff`，入口排空集中於 `caloud_proxy::RouteTable`。交接使用既有 Agent 通道、環境鎖、Compose 和 HTTP 探測。
+
+### FR-OPS-50 跨站簽署見證
+
+高可用見證沿用 signing_witness.Registry 與 witness_protocol，透過 scripts/witness_ha.py 處理投影、事件與接管，scripts/witness_store.py 只封裝外部儲存。不得在 Runner 引入儲存端權限。
