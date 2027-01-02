@@ -49,7 +49,7 @@ const VERSION: &str = "VERSION_REQUIRED";
 const CORRUPT: &str = "OBJECT_MISMATCH";
 const CONFIG: &str = "STORE_INVALID";
 
-fn dns_label(s: &str) -> bool {
+pub(super) fn dns_label(s: &str) -> bool {
     (1..=63).contains(&s.len())
         && !s.starts_with('-')
         && !s.ends_with('-')

@@ -1308,6 +1308,17 @@ HA 見證新增僅供已停機席對帳的 `POST /v1/witness/receipt`。同一 T
 - 控制面在重連或週期盤點時可送 `slot_status { env_id, switch_id, audit? }`。優先回覆同一編號的最後一筆清理結果。成功切換至少一分鐘且再次確認路由後，可附 `audit { subnet_index, service, ip }`，供沒有本筆回執的 Runner 依原機狀態唯讀核實。回覆遺失可重取，查詢不會停止或刪除任何容器。路由尚未確認、清理未成功或無符合回執時保留兩槽額度，要求重複派工回 409。支援 TPM 或已有固定席的節點在更新 Agent 前不可平行換版。
 - 一般租戶擴容時，計入驗證預留及未回收額度後才判斷原機是否足夠。符合遷移資格的部署沿用 FR-ENV-24 的預檢、授權及容量不足說明。
 
+### FR-ENV-06 備份工作負載公開驗章（ADR 0075）
+
+兩條唯讀路徑供 AWS 取得公開驗章資料，無需登入。只在指定公開 JWK 時回應。識別碼為 RFC 7638 SHA-256 指紋的無填充 Base64url 表示。只接受完整原始路徑，不接受查詢字串。未配置、識別不符或額外參數回應 404。GET 回傳 200 JSON，HEAD 無本文，寫入方法回應 405。
+
+| 方法與路徑 | 回應欄位 |
+| --- | --- |
+| GET `/backup-identity/{kid}/.well-known/openid-configuration` | `issuer`、`jwks_uri`、`response_types_supported`、`subject_types_supported`、`id_token_signing_alg_values_supported` |
+| GET `/backup-identity/{kid}/jwks.json` | `keys` 陣列僅含一把 RSA 驗章公鑰，只回傳 `kty`、`kid`、`alg`、`use`、`n`、`e` |
+
+回應網址由啟動設定決定。沒有通用授權、權杖或簽名端點。控制面原有登入與 OAuth 探索文件不變。
+
 ### FR-ENV-06 活躍鏈容量（ADR 0074）
 
 `GET /api/projects/{id}/backups` 增加 `capacity_gib` 和 `capacity_options`。前者為當前控制面政策與掛載相符的邏輯上限，後者列出各支援規格的 `gib`、`memory_bytes` 與當下排程資源及能力的 `issue`。量測紀錄的 `required_gib` 是依兩項上界所需的最小規格，無法容納時不提供估價。估價只代表當時大小。備份與重驗沿用原 API，不接受用戶傳入上限或資源參數。額度、來源及工作者能力在受理與執行階段另驗。

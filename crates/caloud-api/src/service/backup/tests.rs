@@ -23,6 +23,82 @@ const OWNER: &str = "test-owner";
 const REV: &str = "9012345678901234567890123456789012345678";
 const IMAGE: &str = "python@sha256:632b142d1919e68b62ff253ce73cec78dc0ea7ae7809f096f50e36311ac3d0b2";
 
+// Info: (20270102 - Luphia) FR-ENV-06 走真實 HTTP 路由，外部主機名、路徑與方法都不能改寫公開文件。
+#[tokio::test]
+async fn anonymous_identity_routes_only_serve_pinned_public_documents() {
+    use base64::{engine::general_purpose::URL_SAFE_NO_PAD as B64, Engine};
+    use reqwest::StatusCode;
+    let mut lab = Lab::new("backup-identity").await;
+    let n = B64.encode([199; 384]);
+    let raw = format!(r#"{{"n":"{n}","kty":"RSA","e":"AQAB"}}"#);
+    let canonical = format!(r#"{{"e":"AQAB","kty":"RSA","n":"{n}"}}"#);
+    let kid = B64.encode(ring::digest::digest(&ring::digest::SHA256, canonical.as_bytes()));
+    let origin = "https://control.example.org";
+    let path = format!("/backup-identity/{kid}");
+    let public = format!("{origin}{path}");
+    let http = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap();
+    for enabled in [false, true] {
+        lab.s.backup_identity = enabled.then(|| Arc::new(backup::BackupIdentity::parse(origin, &raw).unwrap()));
+        let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let local = format!("http://{}{path}", socket.local_addr().unwrap());
+        let router = crate::router(lab.s.clone());
+        let serving = tokio::spawn(async move { axum::serve(socket, router).await.unwrap() });
+        for file in [".well-known/openid-configuration", "jwks.json"] {
+            let url = format!("{local}/{file}");
+            let reply = http
+                .get(&url)
+                .header("Host", "spoof.invalid")
+                .header("X-Forwarded-Host", "other.invalid")
+                .send()
+                .await
+                .unwrap();
+            if !enabled {
+                assert_eq!(reply.status(), StatusCode::NOT_FOUND);
+                continue;
+            }
+            assert_eq!(reply.status(), StatusCode::OK);
+            assert_eq!(reply.headers()["content-type"], "application/json");
+            let doc = reply.json::<Value>().await.unwrap();
+            if file == "jwks.json" {
+                assert_eq!(
+                    doc,
+                    json!({"keys":[{"n":n, "e":"AQAB", "kty":"RSA", "kid":kid, "use":"sig","alg":"RS256"}]})
+                );
+            } else {
+                assert_eq!(
+                    doc,
+                    json!({"issuer":public, "jwks_uri":format!("{public}/jwks.json"),
+                    "response_types_supported":["id_token"],"subject_types_supported":["public"],"id_token_signing_alg_values_supported":["RS256"]})
+                );
+            }
+            let head = http.head(&url).send().await.unwrap();
+            assert_eq!(head.status(), StatusCode::OK);
+            assert!(head.bytes().await.unwrap().is_empty());
+            for bad in [
+                url.replace(&kid, "other"),
+                url.replace(&kid, &format!("%{:02X}{}", kid.as_bytes()[0], &kid[1..])),
+                format!("{url}?x=1"),
+                format!("{url}/"),
+                url.replace(&kid, &format!("{kid}x")),
+            ] {
+                assert_eq!(http.get(bad).send().await.unwrap().status(), StatusCode::NOT_FOUND);
+            }
+            assert_eq!(http.post(&url).send().await.unwrap().status(), StatusCode::METHOD_NOT_ALLOWED);
+        }
+        assert_eq!(
+            http.get(format!("{local}/token")).send().await.unwrap().status(),
+            StatusCode::NOT_FOUND
+        );
+        serving.abort();
+        let _stopped = serving.await;
+    }
+    lab.cleanup().await;
+}
+
 struct Lab {
     s: AppState,
     me: CurrentUser,
@@ -51,6 +127,7 @@ impl Lab {
             master_key: Some(Arc::new(MasterKey::from_bytes(&[1; 32]).unwrap())),
             backup_access: crate::service::backup::Access::Platform,
             backup_sts: None,
+            backup_identity: None,
             backup_borg: None,
             backup_key: Some(Arc::new(MasterKey::from_bytes(&[2; 32]).unwrap())),
             github: Default::default(),

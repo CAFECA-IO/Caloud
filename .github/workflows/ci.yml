@@ -34,3 +34,5 @@ jobs:
       - run: cargo fmt --all --check
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test --all
+      - name: 本機備份身分與驗章
+        run: cargo build --locked --bin caloud && python3 -I -B scripts/test-backup-identity.py

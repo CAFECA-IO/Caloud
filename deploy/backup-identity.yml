@@ -1,0 +1,10 @@
+# Info: (20270102 - Luphia) FR-ENV-06 僅公開單一備份專用 JWK。私鑰、權杖及其目錄不得由此處掛載。
+services:
+  caloud:
+    environment:
+      CALOUD_BACKUP_PUBLIC_JWK_FILE: /run/secrets/caloud_backup_public_jwk
+    secrets:
+      - caloud_backup_public_jwk
+secrets:
+  caloud_backup_public_jwk:
+    file: ${BACKUP_PUBLIC_JWK_PATH:?dedicated public RSA JWK required}

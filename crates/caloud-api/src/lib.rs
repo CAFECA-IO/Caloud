@@ -55,6 +55,8 @@ pub struct AppState {
     pub backup_access: service::backup::Access,
     // Info: (20270101 - Luphia) FR-ENV-06 僅保存角色和輪替檔位置，工作階段只存在當輪作業。
     pub backup_sts: Option<Arc<service::backup::StsProfile>>,
+    /// Info: (20270102 - Luphia) FR-ENV-06 只供讀取的工作負載公開驗章資料。
+    pub backup_identity: Option<Arc<service::backup::BackupIdentity>>,
     /// Info: (20270101 - Luphia) FR-ENV-06 independent, operator-pinned CAFECA checkpoint.
     pub backup_borg: Option<Arc<caloud_core::agent::BorgPolicy>>,
     /// Info: (20261219 - Luphia) GitHub App 的記憶體狀態：安裝 state、installation token（ADR 0017）
@@ -73,6 +75,8 @@ pub fn router(state: AppState) -> Router {
         .route("/favicon.ico", get(assets::favicon))
         .route("/runner-setup.sh", get(assets::runner_setup))
         .route("/runner/caloud-agent", get(assets::runner_agent))
+        .route("/backup-identity/{kid}/.well-known/openid-configuration", get(backups::identity))
+        .route("/backup-identity/{kid}/jwks.json", get(backups::identity))
         // Info: (20261219 - Luphia) 登入
         .route("/api/auth/config", get(auth::config))
         .route("/api/auth/nonce", post(auth::nonce))
