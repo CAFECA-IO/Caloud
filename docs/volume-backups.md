@@ -1,6 +1,6 @@
 # Production 具名卷備份與隔離還原驗證
 
-適用於 M8-04、M8-04c、M8-04d、M9-47、FR-ENV-06、FR-ENV-26 和 FR-DOM-04。設計依據見 [封存](adr/0067-volume-recovery.md)、[授權](adr/0068-backup-admission.md)、[管理員單次預檢](adr/0072-admin-preflight.md)、[短期角色](adr/0069-backup-sts.md)、[共同檢查點](adr/0070-live-borg-cut.md)、[大容量查核](adr/0074-borg-backup-capacity.md) 和 [單一寫入者](adr/0071-single-writer.md)。
+適用於 M8-04、M8-04c、M8-04d、M8-04e、M9-47、FR-ENV-06、FR-ENV-26 和 FR-DOM-04。設計依據見 [封存](adr/0067-volume-recovery.md)、[授權](adr/0068-backup-admission.md)、[管理員單次預檢](adr/0072-admin-preflight.md)、[短期角色](adr/0069-backup-sts.md)、[備份專用身分](adr/0075-backup-identity.md)、[共同檢查點](adr/0070-live-borg-cut.md)、[大容量查核](adr/0074-borg-backup-capacity.md) 和 [單一寫入者](adr/0071-single-writer.md)。
 
 ## 判讀結果
 
@@ -69,6 +69,16 @@
 1. 在 IAM 分別限制三個角色的發行者、主體與受眾，僅允許上表對應的物件操作及指定桶前綴。桶端要求條件寫入。工作階段政策只能縮小權限。掌握來源權杖者仍可能在這個工作階段以外使用角色，需獨立核對信任政策、角色和桶的權限。
 2. 控制面只向 `sts.ap-east-2.amazonaws.com` 交換身分，固定 S3 端點為 `https://s3.ap-east-2.amazonaws.com`。每個角色按需申請 900 秒的工作階段，寫入和讀回限該作業前綴，清理限單一物件及版本。每次請求前檢查剩餘期限，以 90 秒請求時限加 120 秒緩衝提前換發，並行存取共用換發結果。閒置時不呼叫 STS。權杖、角色或換發不符即停止該操作，不使用過期憑證，也不會退回固定密鑰。新工作階段只存在記憶體。
 3. 在平台頁核對鎖定的端點、桶、區域及政策指紋。資料庫保存政策綁定，不保存短期角色的認證資料。只在授權的範圍內測試目的地。首次 `once` 不允許清理正式版本，原始工作和備份索引要保留至另行核准清理。
+
+### 沒有既有工作負載發行者時
+
+若採用原有外部 OIDC，略過本節。若部署主機可安全保管獨立簽發鑰並定期更新權杖，可選用控制面專屬路徑。服務只回傳兩份公開文件。主機上的簽發與輪替程序須另行準備。
+
+1. **先核對公開資料。** 在控制面部署流程加入 [backup-identity.yml](../deploy/backup-identity.yml)，以 `BACKUP_PUBLIC_JWK_PATH` 指定建置目錄外的單一公開檔。沿用機密檔的路徑、擁有者及權限限制，上限 2,048 位元組。容器只讀取 `CALOUD_BACKUP_PUBLIC_JWK_FILE`。不要掛入簽發私鑰或其所在目錄。設定 `CALOUD_PUBLIC_ORIGIN` 為原控制面的 `https://` 加小寫完整網域，不帶埠、尾斜線、路徑、參數或片段。可先用 `off` 做這一步，不需設定 STS、建立桶或啟動資料傳輸。
+2. **核對發行者。** 公開檔只含 `kty`（RSA）、`e`（AQAB）、`n`（3072 位元模數的無填充 Base64url）。依 [RFC 7638](https://www.rfc-editor.org/rfc/rfc7638#section-3) 將這三欄按 `e,kty,n` 順序用無空白 JSON 編碼，取 SHA-256 再轉無填充 Base64url 得到 `kid`。發行者為 `<控制面網址>/backup-identity/<kid>`。從外部以 HTTPS 讀取其下的 `/.well-known/openid-configuration` 與 `/jwks.json`，核對網址、單一公鑰與本機指紋。若被重新導向、要求登入或公鑰不符，停止設定。
+3. **分開建立信任。** 依 [AWS IAM OIDC 規格](https://docs.aws.amazon.com/IAM/latest/UserGuide/id_roles_providers_create_oidc.html) 使用上述完整發行者。每個角色只信任同帳戶對應的提供者 ARN。條件鍵的前綴為去掉 `https://` 的完整發行者，保留識別碼大小寫。用 `StringEquals` 限制 `:aud` 等於 `sts.amazonaws.com` 且 `:sub` 等於 `caloud:backup:<kid>`。三個角色的物件權限仍分開限制。勿使用萬用字元替代身分條件。
+4. **核對換發。** 主機獨立程序每五分鐘以原子更名更新 `token`，只用這把專用私鑰簽署。JWT 標頭只含 `alg=RS256`、`typ=JWT` 和 `kid`。內容只含與設定一致的 `iss`、`sub`、單一字串 `aud`，以及整數秒 `iat`、`nbf`、`exp`。`nbf` 等於 `iat`，不得在未來。有效期至多 600 秒，讀取時須剩餘超過 30 秒。保持主機校時，勿記錄權杖。加入復原鑰、STS 與所需的鏈檢查點覆寫檔，核對同一份 `profile.json` 和來源，先離線執行啟動檢查，再按核准的範圍開放儲存。
+5. **停用與換鑰。** 先停止新作業、處理執行中的工作、撤銷舊角色信任並核對已發出的工作階段。換鑰會改變路徑、主體和政策指紋，須重新核對公開文件、角色信任及原復原點。移除檔案掛載後重新載入控制面才能停用公開文件。單獨刪除主機檔案無法撤銷已快取的公開資料或已發出的授權。
 
 ## CAFECA 專用鏈的跨卷快照
 
@@ -200,6 +210,7 @@ HTTP 與控制面終結的 HTTPS 共用啟動等待時限。通道尚未就緒�
 額外隔離演練只使用本機 Unix socket、測試卷、拋棄式容器與回環服務。先快取 Runner 程式指定的 Python 映像，使用已完成依賴下載的 Rust 工作區。
 
 - 先 `cargo build --locked -p caloud`，再用 `python3 -I -B scripts/test-backup-config.py --binary --local-build` 檢查合成金鑰、Compose 覆寫與 Docker 建置排除。只使用拋棄式設定及本機 Docker。
+- 同一份執行檔搭配 `python3 -I -B scripts/test-backup-identity.py`，使用 OpenSSL 在臨時目錄產生合成簽章，涵蓋公開檔權限、主體與受眾、改動簽章、時效和原子換檔。Rust 工作區的 HTTP 測試另查預設停用、回應欄位、主機標頭及禁止寫入。這些測試不會申請 AWS 工作階段。
 - `cargo test -p caloud-proxy --test continuity` 覆蓋通道重連、交接、超時、路由變更和應用失敗，並核對寫入請求僅送一次。
 - `scripts/test-backup-lab.py` 需 Python 測試環境安裝 boto3 和 Moto Server。執行 `python3 -I -B scripts/test-backup-lab.py`，以版本化記憶體 S3 替身驗證到期排程、拒絕錯誤槽位、加密封存、還原、重新驗證與取消時的清理。測試限定的 HTTP 回環端點無法由正式版設定。另加 `--site` 可測試五服務和 16 個合成卷。先在未設定外部授權、未載入復原鑰的情況下執行管理員單次預檢。再切換到獨立的合成單次擷取授權與復原鑰，測試資料變動時拒絕、穩定時的單次擷取與重驗。該模式在 Unix 使用本機 STS 與 Moto，儲存端透過 botocore 逐筆核對簽章、暫時身分及條件寫入或指定版本。合成站測試在兩次讀回之間另建 SQLite 一致副本，關閉原連線後用副本及新通道重驗。並確認錯誤的保護鑰不能用於重驗，已用的擷取額度不會因重開資料庫而恢復。在儲存端按鍵名及物件版本計數，確認每個保留版本只讀兩次。
 - `python3 -I -B scripts/test-slot-lab.py` 使用合成五服務 Compose，檢查成功、拒絕回復與再次發布後，背景呼叫讀到的版本和固定容器 ID。另從固定服務持續向當時發布的入口傳送 HTTP 請求，檢查錯誤和未核准版本。這項演練使用本機模擬路由，部署 API 與 Edge 路由另有整合測試。若本機沒有 runsc，僅在測試包裝器使用本機 Docker 預設 runtime。正式環境隔離政策不變。

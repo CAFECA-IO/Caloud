@@ -27,7 +27,8 @@ def put(root, name, value):
 
 def lab(root):
     cfg = root / "repo"
-    for name in ("deploy/docker-compose.yml", "deploy/backup-secret.yml", "deploy/backup-sts.yml", "deploy/backup-borg.yml", ".dockerignore"):
+    for name in ("deploy/docker-compose.yml", "deploy/backup-secret.yml", "deploy/backup-sts.yml", "deploy/backup-borg.yml",
+                 "deploy/backup-identity.yml", ".dockerignore"):
         put(cfg, name, (ROOT / name).read_text())
     key = base64.b64encode(bytes([1]) * 32).decode()
     backup = base64.b64encode(bytes([2]) * 32).decode()
@@ -104,8 +105,22 @@ def lab(root):
     assert result["secrets"]["caloud_backup_borg"]["file"] == str(borg)
     assert "secrets" not in result["services"]["relay"] and "BACKUP" not in json.dumps(result["services"]["relay"])
     print("isolated OIDC directory and Borg pins, no relay access")
+    # Info: (20270102 - Luphia) FR-ENV-06 僅將公開鑰單檔交給控制面。
+    public = put(root, "public/identity.json", "DECOY=public-key-only")
+    identity_stack = [*stack[:-3], "-f", "deploy/backup-identity.yml", *stack[-3:]]
+    bound = {**combo, "BACKUP_BORG_FILE_PATH": str(borg)}
+    assert run(cfg, identity_stack, bound).returncode != 0
+    check = run(cfg, identity_stack, {**bound, "BACKUP_PUBLIC_JWK_PATH": str(public)})
+    assert check.returncode == 0 and "DECOY" not in check.stdout
+    result = json.loads(check.stdout)
+    only = result["services"]["caloud"]
+    assert {s["source"] for s in only["secrets"]} == {"caloud_backup_key", "caloud_backup_borg", "caloud_backup_public_jwk"}
+    assert only["environment"]["CALOUD_BACKUP_PUBLIC_JWK_FILE"] == "/run/secrets/caloud_backup_public_jwk"
+    assert result["secrets"]["caloud_backup_public_jwk"]["file"] == str(public)
+    assert "secrets" not in result["services"]["relay"] and "BACKUP" not in json.dumps(result["services"]["relay"])
+    print("public JWK file mounted on control only")
     if "--binary" in sys.argv:
-        check = [str(ROOT / "target/debug/caloud"), "--check-backup-config"]
+        check = [str(Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target")).resolve() / "debug/caloud"), "--check-backup-config"]
         local = {"CALOUD_MASTER_KEY": key, "CALOUD_BACKUP_KEY_FILE": str(secret),
                  "CALOUD_BACKUP_ACCESS": values["CALOUD_BACKUP_ACCESS"]}
         for change, expected in [({}, True), ({"CALOUD_BACKUP_KEY": backup}, False),

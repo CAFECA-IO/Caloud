@@ -31,7 +31,10 @@ async fn main() -> anyhow::Result<()> {
     let backup_borg = caloud_api::service::backup::borg_policy()
         .map_err(anyhow::Error::msg)?
         .map(Arc::new);
-    let backup_sts = caloud_api::service::backup::StsProfile::from_env(&backup_access)
+    let backup_identity = caloud_api::service::backup::BackupIdentity::from_env()
+        .map_err(anyhow::Error::msg)?
+        .map(Arc::new);
+    let backup_sts = caloud_api::service::backup::StsProfile::from_env(&backup_access, backup_identity.clone())
         .map_err(anyhow::Error::msg)?
         .map(Arc::new);
     if std::env::args().nth(1).as_deref() == Some("--check-backup-config") {
@@ -102,6 +105,7 @@ async fn main() -> anyhow::Result<()> {
         backup_key,
         backup_access,
         backup_sts,
+        backup_identity,
         backup_borg,
         github: Default::default(),
         limiter: Default::default(),

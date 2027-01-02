@@ -1,4 +1,5 @@
 //! Info: (20270101 - Luphia) FR-ENV-06 每次作業獨立管理 STS 換發。工作負載檔只交給區域 STS。
+use super::super::{Access, BackupIdentity};
 use super::{sha, Checked, Credential, Destination, CONFIG};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
 use caloud_core::secret::read_private_file;
@@ -34,6 +35,7 @@ pub struct StsProfile {
     policy: Policy,
     token: PathBuf,
     pin: String,
+    local: Option<Arc<BackupIdentity>>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -73,15 +75,27 @@ fn role_parts(arn: &str) -> Checked<(&str, &str)> {
 }
 
 impl StsProfile {
-    pub fn from_env(access: &super::super::Access) -> Checked<Option<Self>> {
+    /// Info: (20270102 - Luphia) FR-ENV-06 可以先只發布驗章資料。啟用儲存時不可回退到固定憑證。
+    pub fn from_env(access: &Access, local: Option<Arc<BackupIdentity>>) -> Checked<Option<Self>> {
         use std::env::var_os;
         let (profile, token) = match (var_os("CALOUD_BACKUP_STS_FILE"), var_os("CALOUD_BACKUP_TOKEN_FILE")) {
-            (None, None) => return Ok(None),
+            (None, None) if local.is_none() || !access.needs_storage() => return Ok(None),
             (Some(p), Some(t)) if p != t => (PathBuf::from(p), PathBuf::from(t)),
             _ => return Err(INVALID),
         };
         let config = read_private_file(&profile, 8192).map_err(|_| INVALID)?;
-        let approved = Self::parse(&config, token)?;
+        let mut approved = Self::parse(&config, token)?;
+        let p = &approved.policy;
+        if let Some(key) = &local {
+            if !key.matches(&p.issuer, &p.subject, &p.audience) {
+                return Err(INVALID);
+            }
+        } else if std::env::var("CALOUD_PUBLIC_ORIGIN")
+            .is_ok_and(|origin| p.issuer.starts_with(&format!("{}/backup-identity/", origin.trim_end_matches('/'))))
+        {
+            return Err(INVALID);
+        }
+        approved.local = local;
         if access.needs_storage() {
             access.destination(&sha(format!("{S3}\n{REGION}\n{}", approved.policy.bucket)))?;
         }
@@ -119,7 +133,12 @@ impl StsProfile {
             return Err(INVALID);
         }
         let pin = sha(serde_json::to_vec(&policy).map_err(|_| INVALID)?);
-        Ok(Self { policy, token, pin })
+        Ok(Self {
+            policy,
+            token,
+            pin,
+            local: None,
+        })
     }
 
     pub(in crate::service::backup) fn describe(&self, v: &mut Value) {
@@ -152,6 +171,10 @@ impl StsProfile {
             nbf: Option<i64>,
         }
         let token = read_private_file(&self.token, 20001).map_err(|_| FAILED)?;
+        if let Some(key) = &self.local {
+            key.verify(&token, now).ok_or(FAILED)?;
+            return Ok(token);
+        }
         let mut parts = token.split('.');
         let (Some(header), Some(payload), Some(sig), None) = (parts.next(), parts.next(), parts.next(), parts.next()) else {
             return Err(FAILED);
@@ -279,9 +302,14 @@ fn decode(raw: &[u8], profile: &StsProfile, role: Role, name: &str, scope: Strin
     let p = &profile.policy;
     let mut w = r.credentials;
     let expires = OffsetDateTime::parse(&w.expiration, &Rfc3339).map_err(|_| FAILED)?.unix_timestamp();
+    // Info: (20270102 - Luphia) FR-ENV-06 AWS IAM 聯合身分可回傳提供者 ARN，帳戶與完整路徑都必須相同。
+    let provider_matches = r.provider == p.issuer
+        || p.issuer
+            .strip_prefix("https://")
+            .is_some_and(|issuer| r.provider == format!("arn:aws:iam::{account}:oidc-provider/{issuer}"));
     if r.assumed_role_user.arn != format!("arn:aws:sts::{account}:assumed-role/{role_name}/{name}")
         || r.audience != p.audience
-        || r.provider != p.issuer
+        || !provider_matches
         || r.subject_from_web_identity_token != p.subject
         || !visible(&w.access_key_id, 128)
         || !w.access_key_id.starts_with("ASIA")
@@ -449,6 +477,23 @@ mod tests {
         let at = 1798761600;
         let check = |xml: &str, now| decode(xml.as_bytes(), &p, Role::Read, "lab", "scope".into(), now);
         let s = check(raw, at).unwrap();
+        let arn = "arn:aws:iam::123456789012:oidc-provider/id.example.org";
+        let response = raw.replace("https://id.example.org", arn);
+        assert!(check(&response, at).is_ok());
+        for other in [
+            arn.replace("123456789012", "234567890123"),
+            format!("{arn}/other"),
+            format!("{arn}.example"),
+        ] {
+            assert!(check(&response.replace(arn, &other), at).is_err());
+        }
+        let mut nested = fixture();
+        nested["issuer"] = json!("https://id.example.org/backup-identity/key-id");
+        let nested = StsProfile::parse(&nested.to_string(), "/private/test".into()).unwrap();
+        let nested_check = |xml: &str| decode(xml.as_bytes(), &nested, Role::Read, "lab", "scope".into(), at);
+        assert!(nested_check(&response).is_err());
+        assert!(nested_check(&response.replace(arn, &format!("{arn}/backup-identity/key-id"))).is_ok());
+        assert!(nested_check(&response.replace(arn, &format!("{arn}/backup-identity/key-ID"))).is_err());
         assert!(s.usable("scope", at + 689));
         assert!(!s.usable("scope", at + 690));
         assert!(!s.usable("other", at));

@@ -4,6 +4,8 @@ pub use access::Access;
 use access::Operation;
 mod agent;
 mod archive;
+mod identity;
+pub use identity::BackupIdentity;
 mod jobs;
 mod store;
 use super::{deploy, migrate, projects};

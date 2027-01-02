@@ -6,6 +6,15 @@ use axum::{
 };
 use serde_json::Value;
 
+// Info: (20270102 - Luphia) FR-ENV-06 比對原始路徑，拒絕查詢參數與編碼別名。沒有依請求開檔或向外連線。
+pub(crate) async fn identity(State(s): State<AppState>, uri: axum::http::Uri) -> ApiResult<Json<Value>> {
+    let doc = s
+        .backup_identity
+        .as_ref()
+        .and_then(|key| key.document(uri.path_and_query()?.as_str()));
+    doc.cloned().map(Json).ok_or(crate::ApiError::NotFound)
+}
+
 pub(crate) async fn destination(State(s): State<AppState>, me: CurrentUser) -> ApiResult<Json<Value>> {
     ops::admin_status(&s, &me).await.map(Json)
 }

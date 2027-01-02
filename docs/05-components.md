@@ -386,6 +386,10 @@ FR-ENV-06 使用既有備份歷史及摘要元件呈現檢查點。Runner transf
 
 FR-OPS-51 由 `service::deploy`、`service::environments` 與 `service::slot` 共用放置額度與回執條件。通訊沿用 AgentHub、Agent 與 EnvRunner 的環境鎖、受限 Docker 呼叫及現有盤點週期。
 
+### FR-ENV-06 公開驗章資料
+
+`service::backup::identity` 使用 `caloud_core::secret::read_private_file` 讀取由控制面單獨掛載的公開 JWK，負責建立公開文件與驗證本機簽章。`backups` 僅傳回已建立的資料。`backup::store::sts` 繼續管理角色、工作範圍及換發。無新增管理表單。
+
 ### FR-ENV-06 容量提示
 
 沿用專案正式備份卡與 confirmDialog，使用既有跳脫和大小格式。service::backup 根據正式服務掛載辨識容量，caloud_core::agent 共用作業規格和能力字串。
