@@ -116,12 +116,29 @@ const VolumeBackups = (() => {
         const verifiedChain = latest?.phase === "verified" && latest.checkpoint;
         const size = bytes => Number(bytes).toLocaleString("zh-TW") + " 位元組";
         const label = j => `${j.volumes} 個卷 · ${j.entries} 個項目 · ${(j.logical_bytes / 1048576).toFixed(1)} MiB`;
+        // Info: (20270102 - Luphia) FR-ENV-06 只比較相符部署，保留舊預檢的原始結果。
+        const capacity = [2, 6, 8].includes(d.capacity_gib) ? d.capacity_gib : 2;
+        const sizing = j => {
+          if (!j.measurement || !j.estimate || ![6,8].includes(j.required_gib)) return "";
+          const need = j.required_gib;
+          const hint = `<br>本次量測至少需要 ${need} GiB 規格。`;
+          if (j.same_deployment !== true || j.revision !== d.revision || !j.stable) return hint + "請重新預檢。";
+          const tier = Math.max(capacity, need);
+          const option = d.capacity_options?.find(o => o.gib === tier);
+          if (!option) return hint + "請重新核對站台與節點。";
+          const policy = capacity < need
+            ? `目前上限 ${capacity} GiB，需由平台管理員核對鏈備份政策與費用。`
+            : `目前上限 ${capacity} GiB，仍須核對儲存與備份授權。`;
+          const resource = option.issue ? esc(option.message || "請核對節點容量。") : "目前資源檢查通過。";
+          return hint + policy + `<br>${tier} GiB 規格需預留 1 CPU 和 ${Number(option.memory_bytes)/1073741824} GiB 記憶體。${resource}`;
+        };
         const summary = j => `<p class="u-small">${esc(phases[j.phase] || "查核中")}${j.origin ? " · 重新驗證" : ""} · ${when(j.created_at)}
           ${j.measurement && j.finished_at && j.same_deployment === false ? "<br>歷史量測，尚未確認適用目前部署。" : ""}
           ${j.message ? `<br>${esc(j.message)}` : ""}${j.entries ? `<br>${label(j)}` : ""}
           ${j.checkpoint && j.phase === "verified" ? `<br>雙節點一致 · 第 ${Number(j.checkpoint.height)} 塊 · 稽核 ${Number(j.checkpoint.audit_count)} 筆<br><code class="c-code">${esc(j.checkpoint.hash)}</code>` : ""}
           ${j.measurement && j.stream_upper ? `<br>邏輯容量 ${size(j.logical_bytes)}<br>串流上限 ${size(j.stream_upper)}<br>${j.stable ? "兩次列舉相符" : "來源仍在變動"}，尚未傳出檔案。` : ""}
           ${j.measurement && j.estimate ? `<br>依本次量測估算，最多 ${Number(j.estimate.objects)} 個物件<br>一份密文 ${size(j.estimate.encrypted_bytes)}<br>讀回兩次 ${size(j.estimate.read_twice_bytes)}` : ""}
+          ${sizing(j)}
           ${!j.finished_at && j.bytes_done ? ` · 已傳輸 ${(j.bytes_done / 1048576).toFixed(1)} MiB` : ""}</p>`;
         const open = $("details", box)?.open;
         const focus = document.activeElement?.id;
@@ -209,7 +226,7 @@ const VolumeBackups = (() => {
         const create = $("#backup-create", box);
         if (create) create.onclick = async e => {
           const btn = e.currentTarget;
-          if (!await confirmDialog({ title: "建立異地備份", body: `將加密保存版本 ${d.revision.slice(0, 12)} 的 ${Number(d.volume_count)} 個卷，並從異地讀回驗證。${latest ? `前次通過的資料為 ${(latest.logical_bytes/1048576).toFixed(1)} MiB。` : ""}本輪邏輯資料上限為 2 GiB，實際傳輸量依內容而異，可能產生儲存與流量費用。${limited ? "本次會使用唯一的擷取名額。" : ""}`, tone: "primary", confirmText: "建立並驗證" })) return;
+          if (!await confirmDialog({ title: "建立異地備份", body: `將加密保存版本 ${d.revision.slice(0, 12)} 的 ${Number(d.volume_count)} 個卷，並從異地讀回驗證。${latest ? `前次通過的資料為 ${(latest.logical_bytes/1048576).toFixed(1)} MiB。` : ""}本輪邏輯資料上限為 ${capacity} GiB，實際傳輸量依內容而異，可能產生儲存與流量費用。${limited ? "本次會使用唯一的擷取名額。" : ""}`, tone: "primary", confirmText: "建立並驗證" })) return;
           await mutate(btn, url + "/checks", "POST", { request_id: crypto.randomUUID(), revision: d.revision });
         };
         box.querySelectorAll("[data-verify]").forEach(btn => {

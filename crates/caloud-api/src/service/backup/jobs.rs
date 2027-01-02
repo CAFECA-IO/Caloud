@@ -10,7 +10,7 @@ use crate::{
     AppState,
 };
 use caloud_core::{
-    agent::TransferItem,
+    agent::{BackupCapacity, TransferItem},
     db::{audit, Db},
     now,
     tunnel::WriteOnly,
@@ -38,6 +38,7 @@ struct Job {
     access_pin: Option<String>,
     target_pin: Option<String>,
     checkpoint_pin: Option<String>,
+    capacity_gib: u8,
     created_at: i64,
 }
 
@@ -54,6 +55,7 @@ struct Origin {
     entries: Option<i64>,
     logical_bytes: Option<i64>,
     checkpoint_pin: Option<String>,
+    capacity_gib: u8,
 }
 
 pub(super) async fn enqueue(
@@ -91,9 +93,10 @@ pub(super) async fn reserve(
         entries,
         logical_bytes: logical,
         checkpoint_pin: checkpoint,
+        capacity_gib,
     } = if let Some(reference) = origin {
         let prior=sqlx::query_as::<_, Origin>(
-            "SELECT revision,captured_at,volumes,entries,logical_bytes,checkpoint_pin FROM backup_jobs WHERE id=? AND project=? AND owner=? AND env=? AND node=?
+            "SELECT revision,captured_at,volumes,entries,logical_bytes,checkpoint_pin,capacity_gib FROM backup_jobs WHERE id=? AND project=? AND owner=? AND env=? AND node=?
              AND origin IS NULL AND sealed_index IS NOT NULL AND disposal='keep' AND finished_at IS NOT NULL AND access_pin IS ? AND target_pin IS ?",
         )
         .bind(reference)
@@ -106,17 +109,32 @@ pub(super) async fn reserve(
         .fetch_optional(&s.db)
         .await?
         .ok_or(ApiError::NotFound)?;
+        let cap = BackupCapacity::try_from(prior.capacity_gib).map_err(super::conflict)?;
+        if !cap.standard() {
+            agent::ready_at(s, e, cap).await.map_err(super::conflict)?;
+        }
         if prior.checkpoint_pin.is_some() {
             agent::can_checkpoint(s, e).await.map_err(super::conflict)?;
         }
         prior
     } else {
-        let checkpoint_pin = if measurement {
-            None
+        let source = agent::source(s, e).await.map_err(super::conflict)?;
+        let (checkpoint_pin, capacity) = if measurement {
+            // Info: (20270102 - Luphia) FR-ENV-06 Estimation ceiling only. The measurement container always uses the small budget.
+            (
+                None,
+                if source.pair() {
+                    BackupCapacity::Eight
+                } else {
+                    BackupCapacity::Standard
+                },
+            )
         } else {
-            let source = agent::source(s, e).await.map_err(super::conflict)?;
             let plan = agent::borg_plan(s, e, &source).await.map_err(super::conflict)?;
-            checkpoint_pin(plan.as_deref()).map_err(super::conflict)?
+            (
+                checkpoint_pin(plan.as_deref()).map_err(super::conflict)?,
+                BackupCapacity::from_plan(plan.as_deref()),
+            )
         };
         Origin {
             revision: e.running_commit.clone().ok_or(ApiError::NotFound)?,
@@ -125,14 +143,15 @@ pub(super) async fn reserve(
             entries: None,
             logical_bytes: None,
             checkpoint_pin,
+            capacity_gib: capacity.into(),
         }
     };
     let id = migrate::new_id();
     let ts = now();
     let insert = sqlx::query(
         "INSERT INTO backup_jobs(id,project,owner,env,node,revision,actor,request_id,created_at,origin,
-            phase,lease_until,captured_at,volumes,entries,logical_bytes,measurement,access_pin,target_pin,checkpoint_pin)
-         SELECT ?,?,?,?,?,?,?,?,?,?,'queued',?,?,?,?,?,?,?,?,?
+            phase,lease_until,captured_at,volumes,entries,logical_bytes,measurement,access_pin,target_pin,checkpoint_pin,capacity_gib)
+         SELECT ?,?,?,?,?,?,?,?,?,?,'queued',?,?,?,?,?,?,?,?,?,?
          WHERE NOT ? OR EXISTS(SELECT 1 FROM users WHERE account=? AND role IN ('admin','super_admin'))",
     )
     .bind(&id)
@@ -154,6 +173,7 @@ pub(super) async fn reserve(
     .bind(pin)
     .bind(target)
     .bind(&checkpoint)
+    .bind(capacity_gib)
     .bind(admin)
     .bind(actor)
     .execute(&s.db)
@@ -292,26 +312,40 @@ async fn measure_source(s: &AppState, job: &Job) -> Checked<(Environment, agent:
     Ok((env, source))
 }
 
-async fn measure(s: &AppState, job: &Job) -> Checked<agent::Measurement> {
+async fn measure(s: &AppState, job: &Job) -> Checked<(agent::Measurement, String)> {
     let (env, source) = measure_source(s, job).await?;
-    let report = agent::measure(s, &env, &source).await?;
-    if measure_source(s, job).await?.1.fingerprint != source.fingerprint {
-        return Err(INVALID);
+    let cap = BackupCapacity::try_from(job.capacity_gib)?;
+    let mut attempts = 0;
+    loop {
+        attempts += 1;
+        let report = agent::measure(s, &env, &source).await?;
+        if measure_source(s, job).await?.1.fingerprint != source.fingerprint {
+            return Err(INVALID);
+        }
+        if !report.resample(cap, source.pair(), attempts) {
+            return Ok((report, source.fingerprint));
+        }
+        // Info: (20270102 - Luphia) FR-ENV-06 Recheck the exact same deployment before any store connection.
+        tokio::time::sleep(Duration::from_millis(170 * u64::from(attempts))).await;
+        if measure_source(s, job).await?.1.fingerprint != source.fingerprint {
+            return Err(INVALID);
+        }
     }
-    Ok(report)
 }
 
-async fn finish_measure(db: &Db, job: &Job, result: Checked<agent::Measurement>) -> Result<(), sqlx::Error> {
-    let (phase, stats, issue) = match result {
-        Ok(report) => {
-            let issue = report.eligible().err();
-            ("verified", Some(report), issue)
+async fn finish_measure(db: &Db, job: &Job, result: Checked<(agent::Measurement, String)>) -> Result<(), sqlx::Error> {
+    let (phase, stats, issue, fingerprint) = match result {
+        Ok((report, fingerprint)) => {
+            let issue = BackupCapacity::try_from(job.capacity_gib)
+                .and_then(|cap| report.eligible(cap))
+                .err();
+            ("verified", Some(report), issue, Some(fingerprint))
         }
-        Err(issue) => ("failed", None, Some(issue)),
+        Err(issue) => ("failed", None, Some(issue), None),
     };
     let stats = stats.as_ref();
     sqlx::query(
-        "UPDATE backup_jobs SET phase=?,issue=?,finished_at=?,volumes=?,entries=?,logical_bytes=?,stream_upper=?,stable=?
+        "UPDATE backup_jobs SET phase=?,issue=?,finished_at=?,volumes=?,entries=?,logical_bytes=?,stream_upper=?,stable=?,fingerprint=?
         WHERE id=? AND measurement=1 AND finished_at IS NULL AND lease_until>?",
     )
     .bind(phase)
@@ -322,6 +356,7 @@ async fn finish_measure(db: &Db, job: &Job, result: Checked<agent::Measurement>)
     .bind(stats.map(|m| m.logical_bytes))
     .bind(stats.map(|m| m.stream_upper))
     .bind(stats.map(|m| m.stable))
+    .bind(fingerprint)
     .bind(&job.id)
     .bind(now())
     .execute(db)
@@ -334,11 +369,19 @@ async fn execute(s: &AppState, job: &Job) -> Checked<(i64, String)> {
         return Err(access::DENIED);
     }
     // Info: (20270101 - Luphia) FR-ENV-06 首份上傳在連接異地儲存前重新量測來源。
-    if job.access_pin.is_some() && job.origin.is_none() {
-        measure(s, job).await?.eligible()?;
+    let capacity = BackupCapacity::try_from(job.capacity_gib)?;
+    if (job.access_pin.is_some() || !capacity.standard()) && job.origin.is_none() {
+        measure(s, job).await?.0.eligible(capacity)?;
     }
     let env = environment(s, job).await?;
-    agent::ready(s, &env).await?;
+    agent::ready_at(s, &env, capacity).await?;
+    if job.origin.is_none() && !capacity.standard() {
+        let source = agent::source(s, &env).await?;
+        let plan = agent::borg_plan(s, &env, &source).await?;
+        if checkpoint_pin(plan.as_deref())? != job.checkpoint_pin || BackupCapacity::from_plan(plan.as_deref()) != capacity {
+            return Err("BORG_POLICY");
+        }
+    }
     let dest = configuration(s).await?;
     let storage = dest.identifier();
     let grant = match &job.origin {
@@ -388,7 +431,7 @@ async fn execute(s: &AppState, job: &Job) -> Checked<(i64, String)> {
     } else {
         let source = agent::source(s, &env).await?;
         let borg = agent::borg_plan(s, &env, &source).await?;
-        if checkpoint_pin(borg.as_deref())? != job.checkpoint_pin {
+        if checkpoint_pin(borg.as_deref())? != job.checkpoint_pin || BackupCapacity::from_plan(borg.as_deref()) != capacity {
             return Err("BORG_POLICY");
         }
         scope.fingerprint = source.fingerprint;
@@ -426,13 +469,13 @@ async fn execute(s: &AppState, job: &Job) -> Checked<(i64, String)> {
     step(&s.db, &job.id, "reading").await?;
     let verified = archive.reopen(&sealed).await?;
     let borg = verified.borg();
-    if checkpoint_pin(borg.as_deref())? != job.checkpoint_pin {
+    if checkpoint_pin(borg.as_deref())? != job.checkpoint_pin || BackupCapacity::from_plan(borg.as_deref()) != capacity {
         return Err("CHECKPOINT_MISMATCH");
     }
     if borg.is_some() {
         agent::can_checkpoint(s, &env).await?;
     }
-    agent::ready(s, &environment(s, job).await?).await?;
+    agent::ready_at(s, &environment(s, job).await?, capacity).await?;
     let transfer = agent::Transfer::new(
         s,
         &job.node,
@@ -497,10 +540,10 @@ async fn finish(db: &Db, job: &Job, answer: Checked<(i64, String)>) -> Result<()
 
 async fn work(s: &AppState, id: &str) -> Result<(), sqlx::Error> {
     let job = sqlx::query_as::<_, Job>(
-        "UPDATE backup_jobs SET phase=CASE WHEN origin IS NULL THEN 'capturing' ELSE 'reading' END,lease_until=?,claimed_v2=1,claimed_checkpoint=1
+        "UPDATE backup_jobs SET phase=CASE WHEN origin IS NULL THEN 'capturing' ELSE 'reading' END,lease_until=?,claimed_v2=1,claimed_checkpoint=1,claimed_capacity=1
          WHERE id=? AND phase='queued' AND lease_until>? AND finished_at IS NULL
          AND (SELECT COUNT(*) FROM backup_jobs WHERE phase!='queued' AND finished_at IS NULL)<2
-         RETURNING id,project,owner,env,node,revision,origin,created_at,measurement,access_pin,target_pin,checkpoint_pin",
+         RETURNING id,project,owner,env,node,revision,origin,created_at,measurement,access_pin,target_pin,checkpoint_pin,capacity_gib",
     )
     .bind(now() + LEASE + 30)
     .bind(id)
@@ -608,10 +651,10 @@ async fn schedule_due(s: &AppState) -> ApiResult<()> {
          JOIN users u ON u.account=p.owner AND u.role IN ('member','admin','super_admin')
          JOIN environments e ON e.subdomain=b.env AND e.project=p.id AND e.kind='production'
          JOIN nodes n ON n.id=e.node AND n.status='active'
-         JOIN placement_capacity c ON c.node=n.id
+         JOIN backup_capacity c ON c.node=n.id
          WHERE b.enabled=1 AND b.next_at<=? AND e.status='running' AND e.switch_id IS NULL AND e.slot_cleanup IS NULL AND e.running_commit=e.commit_sha
            AND COALESCE(e.stage,'') NOT IN ('fetch','build','release','start','health')
-           AND c.free_cpu>=1000 AND c.free_mem>=2684354560
+           AND c.free_cpu>=1000 AND c.free_mem>=CASE WHEN b.project=? THEN ? ELSE 2684354560 END
            AND NOT EXISTS(SELECT 1 FROM backup_jobs WHERE (node=e.node OR project=b.project) AND finished_at IS NULL)
            AND NOT EXISTS(SELECT 1 FROM env_migrations WHERE env=e.subdomain AND status='running')
            AND NOT EXISTS(SELECT 1 FROM deployments WHERE env=e.subdomain AND status='in_progress')
@@ -619,6 +662,8 @@ async fn schedule_due(s: &AppState) -> ApiResult<()> {
          ORDER BY b.next_at,b.project LIMIT 12",
     )
     .bind(now)
+    .bind(s.backup_borg.as_deref().map(|p| &p.project))
+    .bind(s.backup_borg.as_deref().map(|p| p.capacity_gib.memory() as i64))
     .fetch_all(&s.db)
     .await?;
     for (project, owner, env, at) in due {

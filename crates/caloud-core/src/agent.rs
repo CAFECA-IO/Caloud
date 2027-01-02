@@ -75,7 +75,9 @@ pub const CAP_MEASURE: &str = "volume-measure-v1";
 /// Info: (20270101 - Luphia) FR-ENV-06 Requires an embedded read-only MDBX reader.
 pub const CAP_BORG_CHECKPOINT: &str = "borg-checkpoint-v1";
 mod borg;
-pub use borg::{BorgPlan, BorgPolicy};
+pub use borg::{BackupCapacity, BorgPlan, BorgPolicy};
+/// Info: (20270102 - Luphia) FR-ENV-06 Support for explicit large v2 captures and verifications.
+pub const CAP_BORG_CAPACITY: &str = "borg-capacity-v1";
 /// Info: (20261219 - Luphia) agent 支援遠端更新（ADR 0051）
 pub const CAP_UPGRADE: &str = "upgrade";
 

@@ -138,9 +138,9 @@ pub struct EnvInput {
 pub(crate) async fn refresh_assigned(s: &AppState, node: &str) -> ApiResult<()> {
     // Info: (20261231 - Luphia) FR-ENV-06 重算時保留執行中的備份工作容器預算。
     sqlx::query(
-        "WITH reserved AS (SELECT COUNT(*) AS workers FROM backup_jobs WHERE node=?1 AND finished_at IS NULL)
+        "WITH reserved AS (SELECT COUNT(*) AS workers, COALESCE(SUM(reserved_bytes),0) AS worker_mem FROM backup_jobs WHERE node=?1 AND finished_at IS NULL)
          UPDATE nodes SET assigned_cpu = (SELECT COALESCE(SUM(cpu_millis), 0) FROM environments WHERE node = ?1) + (SELECT workers*1000 FROM reserved),
-         assigned_mem = (SELECT COALESCE(SUM(memory_bytes), 0) FROM environments WHERE node = ?1) + (SELECT workers*2684354560 FROM reserved) WHERE id = ?1",
+         assigned_mem = (SELECT COALESCE(SUM(memory_bytes), 0) FROM environments WHERE node = ?1) + (SELECT worker_mem FROM reserved) WHERE id = ?1",
     )
     .bind(node)
     .execute(&s.db)

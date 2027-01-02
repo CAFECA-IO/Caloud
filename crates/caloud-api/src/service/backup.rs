@@ -11,7 +11,7 @@ use crate::{
     error::{ApiError, ApiResult},
     AppState, CurrentUser,
 };
-use caloud_core::{db::audit, now};
+use caloud_core::{agent::BackupCapacity, db::audit, now};
 pub use jobs::spawn;
 
 /// Info: (20270101 - Luphia) FR-ENV-06 Public pins in a protected operator file. No access grant is implied.
@@ -58,13 +58,13 @@ fn reason(code: &str) -> &'static str {
         "BORG_POLICY" => "專用鏈缺少相符的站台、歷史區塊或卷設定，尚未備份。",
         "CHECKPOINT_MISMATCH" => "鏈與站台未能核對同一檢查點，請由平台檢查來源及綁定資料。",
         "UPGRADE_REQUIRED" => "請由平台更新 Runner 並確認隔離自檢通過。",
-        "MEMORY_LIMIT" => "節點需有 1 個可用 CPU 與 2.5 GiB 可用記憶體。",
+        "MEMORY_LIMIT" => "節點可用資源不足。預檢需要 1 CPU 與 2.5 GiB，擷取和還原須依容量規格預留記憶體。",
         "BACKUP_BUSY" => "節點正在處理另一份備份，請稍後更新狀態。",
         "AGENT_OFFLINE" | "STREAM_FAILED" => "節點連線中斷，請等平台顯示已連線再試。",
         "SOURCE_CHANGED" => "擷取時來源仍在變動，請等資料穩定再試。",
         "SOURCE_MISMATCH" => "執行版本、服務或卷歸屬不符，請核對目前發布。",
         "UNSUPPORTED_VOLUME" => "無法確認全部卷的歸屬，請檢查具名卷和掛載。",
-        "SIZE_LIMIT" => "超過 2 GiB 邏輯容量、2,304 MiB 串流或 50,000 個項目的限制。",
+        "SIZE_LIMIT" => "超過本次允許的邏輯容量、串流上限或 50,000 個項目，請重新預檢。",
         "UNSUPPORTED_CONTENT" => "具名卷含不支援的檔案，請核對內容。",
         "OBJECT_MISMATCH" | "RESTORE_MISMATCH" => "還原檔案或遠端版本未通過核對，請保留先前的復原點。",
         "RECEIPT_MISMATCH" => "還原回執與紀錄不符，請先核對平台保護鑰及封存。",
@@ -310,6 +310,8 @@ struct Summary {
     target_pin: Option<String>,
     #[serde(skip_serializing)]
     checkpoint_pin: Option<String>,
+    #[serde(skip_serializing)]
+    capacity_gib: u8,
 }
 
 impl Summary {
@@ -376,7 +378,13 @@ impl Summary {
             out["checkpoint"] = json!(verified);
         }
         if self.measurement && self.phase == "measured" && self.issue.as_deref() != Some("SIZE_LIMIT") {
-            out["estimate"] = json!(self.stream_upper.and_then(|n| archive::estimate(n as u64)));
+            if let Some((logical, stream)) = self.logical_bytes.zip(self.stream_upper) {
+                let required = BackupCapacity::ALL.into_iter().find(|c| c.fits(logical as u64, stream as u64));
+                if let Some(required) = required.filter(|c| u8::from(*c) <= self.capacity_gib) {
+                    out["required_gib"] = json!(required);
+                    out["estimate"] = json!(archive::estimate(stream as u64));
+                }
+            }
         }
         out["message"] = json!(self.issue.as_deref().map(reason));
         Ok(out)
@@ -391,6 +399,8 @@ pub async fn status(s: &AppState, me: &CurrentUser, id: &str) -> ApiResult<Value
     };
     let source = agent::source(s, &e).await;
     let pin = source.as_ref().ok().map(|src| access::pin(&p.owner, &e, src));
+    // Info: (20270102 - Luphia) FR-ENV-06 Distinguish sizing an unconfigured pair from a matching, approved policy.
+    let capacity_gib = source.as_ref().map(|src| src.policy_capacity(s, &e)).unwrap_or_default();
     // Info: (20270101 - Luphia) FR-ENV-06 管理員確認路徑與一般預檢權限分開，不釋出任何專案授權。
     let admin_only = matches!(s.backup_access, Access::Unconfigured) && me.role().is_admin() && me.1 == "web";
     let measure = async {
@@ -457,7 +467,14 @@ pub async fn status(s: &AppState, me: &CurrentUser, id: &str) -> ApiResult<Value
     .await?
     .into_iter()
     .map(|row| {
-        let same = access::admin_marker(row.access_pin.as_deref()).map(|v| Some(v) == confirmed.as_deref());
+        // Info: (20270102 - Luphia) FR-ENV-06 Same revision may be redeployed with a different set of volumes.
+        let same = if let Some(pin) = access::admin_marker(row.access_pin.as_deref()) {
+            Some(Some(pin) == confirmed.as_deref())
+        } else if row.measurement && row.finished_at.is_some() {
+            Some(source.as_ref().is_ok_and(|src| row.fingerprint.as_ref() == Some(&src.fingerprint)))
+        } else {
+            None
+        };
         let mut summary = row.safe(s)?;
         if let Some(matches) = same {
             summary["same_deployment"] = json!(matches);
@@ -474,27 +491,45 @@ pub async fn status(s: &AppState, me: &CurrentUser, id: &str) -> ApiResult<Value
     .bind(&p.owner)
     .bind(&e.subdomain)
     .fetch_all(&s.db)
-    .await?
-    .into_iter()
-    .map(|row| {
-        let same = source.as_ref().is_ok_and(|src| row.fingerprint.as_ref() == Some(&src.fingerprint));
-        let eligible = can_verify
-            && (row.checkpoint_pin.is_none() || checkpoint_reader)
-            && row.node == e.node
-            && row.access_pin.as_deref() == scope
-            && row.target_pin.as_deref() == target;
-        let mut point = row.safe(s)?;
-        point["same_deployment"] = json!(same);
-        point["can_verify"] = json!(eligible);
-        Ok(point)
-    })
-    .collect::<ApiResult<Vec<_>>>()?;
+    .await?;
+    // Info: (20270102 - Luphia) FR-ENV-06 Rechecks use the original sealed plan even if the live pair was replaced.
+    let paired = source.as_ref().is_ok_and(|src| src.pair());
+    let mut options = Vec::new();
+    let mut large_ready = Vec::new();
+    for cap in BackupCapacity::ALL {
+        if paired || (checkpoint_reader && !cap.standard() && points.iter().any(|r| r.capacity_gib == u8::from(cap))) {
+            let issue = agent::ready_at(s, &e, cap).await.err();
+            if paired {
+                options.push(json!({"gib":cap, "memory_bytes":cap.memory(), "issue":issue, "message":issue.map(reason)}));
+            }
+            if issue.is_none() {
+                large_ready.push(u8::from(cap));
+            }
+        }
+    }
+    let points = points
+        .into_iter()
+        .map(|row| {
+            let same = source.as_ref().is_ok_and(|src| row.fingerprint.as_ref() == Some(&src.fingerprint));
+            let eligible = can_verify
+                && (row.capacity_gib == 2 || large_ready.contains(&row.capacity_gib))
+                && (row.checkpoint_pin.is_none() || checkpoint_reader)
+                && row.node == e.node
+                && row.access_pin.as_deref() == scope
+                && row.target_pin.as_deref() == target;
+            let mut point = row.safe(s)?;
+            point["same_deployment"] = json!(same);
+            point["can_verify"] = json!(eligible);
+            Ok(point)
+        })
+        .collect::<ApiResult<Vec<_>>>()?;
     let latest = points.iter().find(|v| v["phase"] == "verified");
     let overdue = enabled
         && latest
             .and_then(|v| v["captured_at"].as_i64())
             .map_or(first_due <= now(), |captured| now() - captured > 3600 * interval_hours);
     Ok(json!({"ready":readiness.is_ok(),"issue":issue,"message":issue.map(reason),
+        "capacity_gib":capacity_gib,"capacity_options":options,
         "admin_preflight":admin_preflight,"can_measure":!admin_only && measure.is_ok(),"measure_message":measure.err().map(reason),"can_schedule":s.backup_access.platform(),
         "source_pin":if me.role().is_admin(){pin}else{None},"schedule_paused":scheduled&&!enabled,
         "revision":e.running_commit,"volume_count":source.ok().map(|v|v.volumes.len()),"enabled":enabled,"interval_hours":interval_hours,"next_at":enabled.then_some(next_at),

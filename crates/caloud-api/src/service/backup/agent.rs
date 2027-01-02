@@ -6,7 +6,7 @@ use super::{
 };
 use crate::AppState;
 use caloud_core::{
-    agent::{AgentMsg, BackupService, EnvService, ServerMsg, TransferItem, TransferRole, TransferSpec, CAP_RECOVERY},
+    agent::{AgentMsg, BackupCapacity, BackupService, EnvService, ServerMsg, TransferItem, TransferRole, TransferSpec, CAP_RECOVERY},
     now,
 };
 use caloud_orchestrator::{transfer::valid_volume_key, validate_with, Policy};
@@ -22,6 +22,24 @@ pub(super) struct Source {
     pub services: Vec<BackupService>,
     pub volumes: Vec<String>,
     pub fingerprint: String,
+}
+
+impl Source {
+    // Info: (20270102 - Luphia) FR-ENV-06 A pair identifies measurement candidates only. It never authorizes transfer.
+    pub fn pair(&self) -> bool {
+        ["borg-producer", "borg-reader"]
+            .iter()
+            .all(|name| self.services.iter().any(|s| s.name == *name))
+    }
+
+    pub fn policy_capacity(&self, s: &AppState, e: &Environment) -> BackupCapacity {
+        s.backup_borg
+            .as_deref()
+            .filter(|p| Some(&p.project) == e.project.as_ref())
+            .and_then(|p| p.bind(&self.services))
+            .map(|p| p.policy.capacity_gib)
+            .unwrap_or_default()
+    }
 }
 
 fn mount(item: &Value) -> Checked<(String, String, bool)> {
@@ -111,6 +129,11 @@ fn plan(compose: &str, running: &[EnvService]) -> Checked<(Vec<BackupService>, V
 }
 
 pub(super) async fn ready(s: &AppState, e: &Environment) -> Checked<()> {
+    ready_at(s, e, BackupCapacity::Standard).await
+}
+
+// Info: (20270102 - Luphia) FR-ENV-06 A reservation is reusable only for this environment and sufficient memory.
+pub(super) async fn ready_at(s: &AppState, e: &Environment, capacity: BackupCapacity) -> Checked<()> {
     if e.kind != "production"
         || e.status != "running"
         || deploy::in_progress(e)
@@ -140,28 +163,43 @@ pub(super) async fn ready(s: &AppState, e: &Environment) -> Checked<()> {
     if !node.specs.isolation || !node.specs.capabilities.iter().any(|c| c == CAP_RECOVERY) {
         return Err("UPGRADE_REQUIRED");
     }
-    let reserved: Option<String> = sqlx::query_scalar("SELECT env FROM backup_jobs WHERE node=? AND finished_at IS NULL")
+    let memory = capacity.memory();
+    if !capacity.standard()
+        && ![
+            caloud_core::agent::CAP_BORG_CHECKPOINT,
+            caloud_core::agent::CAP_BORG_CAPACITY,
+            caloud_core::agent::CAP_MEASURE,
+        ]
+        .iter()
+        .all(|c| node.specs.capabilities.iter().any(|item| item == c))
+    {
+        return Err("UPGRADE_REQUIRED");
+    }
+    let reserved: Option<(String, i64)> = sqlx::query_as("SELECT env,reserved_bytes FROM backup_jobs WHERE node=? AND finished_at IS NULL")
         .bind(&e.node)
         .fetch_optional(&s.db)
         .await
         .map_err(|_| DB)?;
-    if let Some(sub) = reserved {
+    if let Some((sub, budget)) = reserved {
         if sub != e.subdomain {
             return Err("BACKUP_BUSY");
         }
+        if budget < memory as i64 {
+            return Err("MEMORY_LIMIT");
+        }
     } else {
         // Info: (20270102 - Luphia) FR-OPS-51 預檢與排程都先扣除保留額度。
-        let (cpu, mem): (i64, i64) = sqlx::query_as("SELECT free_cpu,free_mem FROM placement_capacity WHERE node=?")
+        let (cpu, mem): (i64, i64) = sqlx::query_as("SELECT free_cpu,free_mem FROM backup_capacity WHERE node=?")
             .bind(&e.node)
             .fetch_one(&s.db)
             .await
             .map_err(|_| DB)?;
-        if cpu < 1000 || mem < 2560 * 1024 * 1024 {
+        if cpu < 1000 || mem < memory as i64 {
             return Err("MEMORY_LIMIT");
         }
     }
     // Info: (20261231 - Luphia) FR-ENV-06 排程作業已預留資源仍須核對節點回報的實際空閒記憶體。
-    if node.specs.memory_bytes.saturating_sub(node.used.memory_bytes) < 2560 * 1024 * 1024 {
+    if node.specs.memory_bytes.saturating_sub(node.used.memory_bytes) < memory {
         return Err("MEMORY_LIMIT");
     }
     Ok(())
@@ -321,8 +359,13 @@ impl Measurement {
         Ok(item)
     }
 
-    pub fn eligible(&self) -> Checked<()> {
-        if self.logical_bytes > 2 << 30 || self.stream_upper > super::archive::MAX as i64 {
+    // Info: (20270102 - Luphia) FR-ENV-06 A block may land between metadata scans. Never retry an oversize source.
+    pub fn resample(&self, capacity: BackupCapacity, paired: bool, attempts: u8) -> bool {
+        paired && attempts < 3 && self.eligible(capacity) == Err("SOURCE_CHANGED")
+    }
+
+    pub fn eligible(&self, capacity: BackupCapacity) -> Checked<()> {
+        if !capacity.fits(self.logical_bytes as u64, self.stream_upper as u64) {
             Err("SIZE_LIMIT")
         } else if !self.stable {
             Err("SOURCE_CHANGED")
@@ -345,6 +388,9 @@ pub(super) async fn borg_plan(s: &AppState, e: &Environment, src: &Source) -> Ch
     }
     let plan = matched.and_then(|p| p.bind(&src.services)).ok_or("BORG_POLICY")?;
     can_checkpoint(s, e).await?;
+    if !plan.policy.capacity_gib.standard() {
+        ready_at(s, e, plan.policy.capacity_gib).await?;
+    }
     Ok(Some(Box::new(plan)))
 }
 
@@ -400,7 +446,7 @@ mod tests {
     fn measurement_respects_limits_and_schema() {
         let mut raw = serde_json::json!({"volumes":2,"entries":5,"logical_bytes":0,"stream_upper":800,"stable":true});
         let parse = |r: &serde_json::Value| Measurement::parse(r.to_string().as_bytes(), 2);
-        assert!(parse(&raw).unwrap().eligible().is_ok());
+        assert!(parse(&raw).unwrap().eligible(BackupCapacity::Standard).is_ok());
         for (name, value) in [
             ("path", 1),
             ("entries", 50001),
@@ -414,9 +460,22 @@ mod tests {
             assert!(parse(&bad).is_err());
         }
         raw["stable"] = false.into();
-        assert_eq!(parse(&raw).unwrap().eligible(), Err("SOURCE_CHANGED"));
+        let unstable = parse(&raw).unwrap();
+        assert_eq!(unstable.eligible(BackupCapacity::Standard), Err("SOURCE_CHANGED"));
+        assert!(unstable.resample(BackupCapacity::Six, true, 1));
+        assert!(unstable.resample(BackupCapacity::Eight, true, 2));
+        assert!(!unstable.resample(BackupCapacity::Six, true, 3));
+        assert!(!unstable.resample(BackupCapacity::Six, false, 1));
         raw["stream_upper"] = ((2304_i64 << 20) + 1).into();
-        assert_eq!(parse(&raw).unwrap().eligible(), Err("SIZE_LIMIT"));
+        let large = serde_json::json!({"volumes":16,"entries":1357,"logical_bytes":5_819_931_302u64,
+            "stream_upper":5_820_081_498u64,"stable":true});
+        let m = Measurement::parse(large.to_string().as_bytes(), 16).unwrap();
+        assert_eq!(m.eligible(BackupCapacity::Standard), Err("SIZE_LIMIT"));
+        assert_eq!(m.eligible(BackupCapacity::Six), Ok(()));
+        assert!(!m.resample(BackupCapacity::Six, true, 1));
+        assert!(!parse(&raw).unwrap().resample(BackupCapacity::Standard, true, 1));
+        assert_eq!(m.eligible(BackupCapacity::Eight), Ok(()));
+        assert_eq!(parse(&raw).unwrap().eligible(BackupCapacity::Standard), Err("SIZE_LIMIT"));
     }
 
     // Info: (20261231 - Luphia) FR-ENV-06 只有目前環境確實使用的受管卷能加入同一復原點。

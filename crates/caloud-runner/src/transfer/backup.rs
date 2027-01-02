@@ -1,6 +1,6 @@
 //! Info: (20261231 - Luphia) FR-ENV-06 只讀具名卷與隔離驗證。兩條路徑都不支援清空、匯入或執行專案程式。
 use super::{pump, tail, Transfers};
-use caloud_core::agent::{valid_service_name, AgentMsg, BackupService, BorgPlan, TransferItem, TransferRole, TransferSpec};
+use caloud_core::agent::{valid_service_name, AgentMsg, BackupCapacity, BackupService, BorgPlan, TransferItem, TransferRole, TransferSpec};
 use caloud_orchestrator::{sandbox, transfer::valid_volume_key};
 use ring::digest::{Context, SHA256};
 use serde_json::Value;
@@ -174,7 +174,19 @@ fn digest_id(s: &str) -> bool {
     s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
-fn helper(bin: &str, env: &str, volumes: &[String], binding: Option<&str>, tag: &str, measure: bool, config: Option<&str>) -> Command {
+fn helper(
+    bin: &str,
+    env: &str,
+    volumes: &[String],
+    binding: Option<&str>,
+    tag: &str,
+    measure: bool,
+    config: Option<(&str, BackupCapacity)>,
+) -> Command {
+    // Info: (20270102 - Luphia) FR-ENV-06 Only the validated v2 plan can select a larger isolated workspace.
+    let capacity = config.map(|(_, capacity)| capacity).unwrap_or_default();
+    let memory = format!("{}m", capacity.memory() >> 20);
+    let work = format!("/work:rw,noexec,nosuid,nodev,mode=0700,size={}m", capacity.stream() >> 20);
     let mut cmd = Command::new(bin);
     cmd.args([
         "run",
@@ -199,11 +211,11 @@ fn helper(bin: &str, env: &str, volumes: &[String], binding: Option<&str>, tag: 
         "--cpus",
         "1",
         "--memory",
-        "2560m",
+        &memory,
         "--memory-swap",
-        "2560m",
+        &memory,
         "--tmpfs",
-        "/work:rw,noexec,nosuid,nodev,mode=0700,size=2304m",
+        &work,
         "--user",
         "0:0",
         "--entrypoint",
@@ -239,7 +251,7 @@ fn helper(bin: &str, env: &str, volumes: &[String], binding: Option<&str>, tag: 
         },
         binding.unwrap_or("-"),
     ]);
-    if let Some(profile) = config {
+    if let Some((profile, _)) = config {
         cmd.arg("--borg")
             .arg(READER.len().to_string())
             .arg(hex::encode(ring::digest::digest(&SHA256, READER).as_ref()))
@@ -379,7 +391,7 @@ impl Transfers {
                     Some(&binding),
                     &guard.tag,
                     measure,
-                    config.as_deref(),
+                    config.as_deref().zip(plan(&spec.item).map(|p| p.policy.capacity_gib)),
                 )
                 .stdin(if config.is_some() { Stdio::piped() } else { Stdio::null() })
                 .spawn()
@@ -421,7 +433,7 @@ impl Transfers {
                     None,
                     &guard.tag,
                     false,
-                    config.as_deref(),
+                    config.as_deref().zip(plan(&spec.item).map(|p| p.policy.capacity_gib)),
                 )
                 .stdin(Stdio::piped())
                 .spawn()
@@ -462,6 +474,24 @@ mod tests {
         assert!(cleanup_target(&format!("{row} extra"), "job").is_none());
     }
 
+    // Info: (20270102 - Luphia) FR-ENV-06 Capture and restore share the budget. Restore gets no source mount.
+    #[test]
+    fn large_workspace_is_bounded_and_private() {
+        for (cap, memory, tmp) in [(BackupCapacity::Six, "6912m", "6400m"), (BackupCapacity::Eight, "8960m", "8448m")] {
+            for binding in [Some("source"), None] {
+                let cmd = helper("docker", "unused", &["data".to_owned()], binding, "lab", false, Some(("{}", cap)));
+                let args = cmd.as_std().get_args().map(|s| s.to_str().unwrap()).collect::<Vec<_>>();
+                assert!(args.windows(2).any(|pair| pair == ["--memory", memory]));
+                assert!(args.windows(2).any(|pair| pair == ["--memory-swap", memory]));
+                assert!(args
+                    .iter()
+                    .any(|v| v.starts_with("/work:rw,noexec,nosuid,nodev,mode=0700,size=") && v.ends_with(tmp)));
+                assert!(args.windows(2).any(|pair| pair == ["--network", "none"]));
+                assert!(args.contains(&"--read-only"));
+                assert_eq!(args.contains(&"--mount"), binding.is_some());
+            }
+        }
+    }
     fn svc() -> BackupService {
         BackupService {
             name: "web".into(),

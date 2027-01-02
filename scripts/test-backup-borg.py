@@ -203,6 +203,115 @@ class Checkpoint(unittest.TestCase):
         self.assertGreaterEqual(len(runs),3)
         self.assertEqual(len(self.visits),4)
 
+    # Info: (20270102 - Luphia) FR-ENV-06 Guard both sides of the live cut and reject implicit capacity raises.
+    def test_cold_volumes_straddle_live_cut(self):
+        self.policy["capacity_gib"] = 6
+        for v in ("data-old", "another"):
+            self.keys.append(v)
+            (self.root/v).mkdir()
+        self.keys.sort()
+        path = self.root/"data-old"/"state"
+        path.write_bytes(b"before")
+        self.verify(self.snapshot())
+        observe = S.observe
+        for mode in ("content", "add", "delete"):
+            changed = []
+            path.write_bytes(b"before")
+            def change(*args):
+                observe(*args)
+                if "producer" in args[2] and not changed:
+                    if mode == "content":
+                        path.write_bytes(b"after!")
+                    elif mode == "add":
+                        (path.parent/"new").touch()
+                    else:
+                        path.unlink()
+                    changed.append(mode)
+            with patch.object(S, "observe", change), self.assertRaises(S.Changed):
+                self.snapshot()
+            self.assertEqual(changed, [mode])
+            self.assertFalse(self.out.getvalue())
+            self.assertEqual(list(Path(S.WORK).iterdir()), [self.root])
+
+    def test_large_limits_and_timeout_before_stream(self):
+        self.assertEqual(S.capacity(None), (2<<30,2304<<20))
+        for bad in (0, 3, 9, False, "6", 8.0, None):
+            self.policy["capacity_gib"] = bad
+            with self.assertRaises(ValueError):
+                self.snapshot()
+        self.policy["capacity_gib"] = 8
+        with patch.object(S.time,"monotonic",side_effect=[1,92]), self.assertRaises(S.Changed):
+            self.snapshot()
+        path = self.root/"boot"/"over"
+        with path.open("wb") as stream:
+            stream.truncate((8<<30)+1)
+        with self.assertRaises(S.SizeLimit):
+            self.snapshot()
+        self.assertFalse(self.out.getvalue())
+
+    @unittest.skipUnless(S.os.environ.get("CALOUD_TEST_LARGE")=="1", "opt-in 5.42 GiB synthetic verification")
+    def test_over_32bit_logical_roundtrip(self):
+        self.keys.extend("side%02d"%i for i in range(9))
+        for v in self.keys[-9:]:
+            (self.root/v).mkdir()
+        self.keys.sort()
+        size = 5819931302 - S.measure(self.root,self.keys)["logical_bytes"]
+        path = self.root/"side06"/"archive"
+        with path.open("wb") as stream:
+            stream.seek(size-8)
+            stream.write(b"lastpart")
+        self.assertEqual(S.measure(self.root,self.keys)["logical_bytes"],5819931302)
+        with self.assertRaises(S.SizeLimit):
+            self.snapshot()
+        self.policy["capacity_gib"] = 6
+        saved = self.snapshot()
+        self.assertIn(b"lastpart", saved)
+        self.verify(saved)
+        self.verify(saved)
+        with self.assertRaises(ValueError):
+            self.verify(saved.replace(b"lastpart", b"bad-part", 1))
+        self.policy.pop("capacity_gib")
+        with self.assertRaises(ValueError):
+            self.verify(saved)
+        self.assertEqual(list(Path(S.WORK).iterdir()), [self.root])
+
+    # Info: (20270102 - Luphia) FR-ENV-06 Run only inside a disposable Linux test container. Every block is nonzero.
+    @unittest.skipUnless(S.os.environ.get("CALOUD_TEST_DENSE")=="1", "opt-in full 5.42 GiB stream and two restores")
+    def test_dense_roundtrip(self):
+        self.assertTrue(S.os.path.ismount("/work"))
+        self.keys.extend("side%02d"%i for i in range(9))
+        for v in self.keys[-9:]:
+            (self.root/v).mkdir()
+        self.keys.sort()
+        self.policy["capacity_gib"] = 6
+        total = 5819931302
+        size = total - S.measure(self.root,self.keys)["logical_bytes"]
+        path = self.root/"side06"/"archive"
+        with path.open("wb") as stream:
+            block = bytes(range(256))*(S.BLOCK//256)
+            for start in range(0,size,S.BLOCK):
+                data = block[:min(S.BLOCK,size-start)]
+                stream.write(start.to_bytes(8,"big")+data[8:])
+        stats = S.measure(self.root,self.keys)
+        self.assertEqual(stats["logical_bytes"],total)
+        self.assertGreaterEqual(path.stat().st_blocks*512,size)
+        with tempfile.TemporaryFile() as out, patch.object(S,"WORK","/work"):
+            S.live_snapshot(str(self.root),self.keys,"0"*64,out,self.plan,None)
+            actual = out.tell()
+            self.assertTrue(2**32 < actual <= stats["stream_upper"])
+            self.assertGreaterEqual(actual,size)
+            for _ in range(2):
+                out.seek(0)
+                with tempfile.TemporaryDirectory(dir=S.WORK) as target:
+                    S.restore(out,target,self.keys,self.plan,None)
+                    restored = Path(target)/"side06"/"archive"
+                    self.assertEqual(restored.stat().st_size,size)
+                    with restored.open("rb") as other:
+                        other.seek(1<<32)
+                        self.assertEqual(int.from_bytes(other.read(8),"big"),1<<32)
+                self.assertEqual(out.tell(),actual)
+            print("dense_bytes=%d stream=%d restores=2" % (size,actual))
+
     def test_reader_is_built_in_and_bounded(self):
         with self.assertRaises(S.CheckpointError):
             S.reader(bytes(512),"a"*64,S.WORK)

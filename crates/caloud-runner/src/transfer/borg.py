@@ -309,7 +309,7 @@ def generation(root, keys, plan):
             data = stream.read(3*65536)
             check(len(data) == 3*65536)
             pages.append(data)
-    items, total = inventory(root, keys)
+    items, total = inventory(root, keys, limit=capacity(plan)[0])
     files = {n[:-3]+"lck" for n in tables}
     rows = []
     for item in items:
@@ -351,37 +351,70 @@ def observe(root, target, keys, items, compare):
                 raise Changed()
 
 
-def live_snapshot(root, keys, binding, out, plan, library):
-    deadline = time.monotonic() + 90
-    sending = False
+# Info: (20270102 - Luphia) FR-ENV-06 Bound static observations around the fast-changing cut.
+# Only whole volume roots move between groups. Each source file must still match on both reads.
+def checked_cut(root, stage, keys, plan, library, deadline):
+    logical, wire = capacity(plan)
+    fixed = set(plan[k] for k in ("data", "control", "producer", "reader", "funding", "boot", "seats"))
+    hot = [v for v in keys if v in fixed or logical == LIMIT]
+    cold = [v for v in keys if v not in hot]
+    check(fixed.issubset(hot))
+    base, base_size = inventory(root, cold, limit=logical)
+    if stream_upper(base, base_size) > wire:
+        raise SizeLimit()
+    if cold:
+        observe(root, stage, cold, base, False)
     for attempt in range(32):
         if time.monotonic() >= deadline:
-            break
+            raise Changed()
         try:
-            with tempfile.TemporaryDirectory(dir=WORK) as stage:
-                before = generation(root, keys, plan)
-                _, items, total = before
-                if stream_upper(items, total, LINE) > STREAM_LIMIT:
+            with tempfile.TemporaryDirectory(dir=WORK) as active:
+                before = generation(root, hot, plan)
+                _, dirty, length = before
+                total = base_size + length
+                if len(base) + len(dirty) > ITEMS or total > logical:
                     raise SizeLimit()
-                observe(root, stage, keys, items, False)
+                # Info: (20270102 - Luphia) FR-ENV-06 Keep the same depth-first order used by isolated restore.
+                rows = {v: [] for v in keys}
+                for item in base + dirty:
+                    rows[item[0][0].split("/", 1)[0]].append(item)
+                items = [item for v in keys for item in rows[v]]
+                if stream_upper(items, total) > wire:
+                    raise SizeLimit()
+                observe(root, active, hot, dirty, False)
                 when = int(time.time())
-                if before != generation(root, keys, plan):
+                if before != generation(root, hot, plan):
                     raise Changed()
-                observe(root, stage, keys, items, True)
-                if before != generation(root, keys, plan):
+                observe(root, active, hot, dirty, True)
+                if before != generation(root, hot, plan):
                     raise Changed()
-                point = checkpoint(stage, keys, plan, library, when)
-                # Info: (20270101 - Luphia) No stream, including the header, leaves the helper before validation.
-                expected = body(stage, keys, items, None, staged=True)
-                header = line(["caloud-backup-v2", when, len(keys), len(items), total, binding, expected, point])
-                check(len(header) <= LINE)
-                sending = True
-                out.write(header)
-                check(body(stage, keys, items, out.write, staged=True) == expected)
-                out.flush()
-                return
+                point = checkpoint(active, hot, plan, library, when)
+                for key in hot:
+                    os.rename(os.path.join(active, key), os.path.join(stage, key))
+            break
         except (Changed, FileNotFoundError):
-            if sending:
-                raise
+            if attempt == 31:
+                raise Changed()
             time.sleep(0.12 + (attempt % 7)*0.05)
-    raise Changed()
+    if time.monotonic() >= deadline:
+        raise Changed()
+    if cold:
+        observe(root, stage, cold, base, True)
+    if (base, base_size) != inventory(root, cold, limit=logical) or time.monotonic() >= deadline:
+        raise Changed()
+    return when, items, total, point
+
+
+def live_snapshot(root, keys, binding, out, plan, library):
+    with tempfile.TemporaryDirectory(dir=WORK) as stage:
+        try:
+            when, items, total, point = checked_cut(root, stage, keys, plan, library, time.monotonic()+90)
+        except FileNotFoundError:
+            raise Changed() from None
+        # Info: (20270101 - Luphia) No stream, including the header, leaves the helper before validation.
+        expected = body(stage, keys, items, None, staged=True)
+        header = line(["caloud-backup-v2", when, len(keys), len(items), total, binding, expected, point])
+        check(len(header) <= LINE)
+        out.write(header)
+        check(body(stage, keys, items, out.write, staged=True) == expected)
+        out.flush()
