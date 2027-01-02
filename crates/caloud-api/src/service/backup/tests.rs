@@ -59,7 +59,7 @@ impl Lab {
         };
         sqlx::query("INSERT INTO projects(id,owner,name,repo_url,status,created_at,updated_at) VALUES(?,?,'lab','https://example.invalid','confirmed',1,1)")
             .bind(PROJECT).bind(OWNER).execute(&db).await.unwrap();
-        let specs = json!({"arch":"amd64","os":"linux","cpu_cores":4,"disk_free_bytes":10000000000u64,"memory_bytes":8000000000u64,"gvisor":true,"buildkit":true,"isolation":true,"agent_version":"test","capabilities":[CAP_RECOVERY,caloud_core::agent::CAP_MEASURE,caloud_core::agent::CAP_BORG_CHECKPOINT]});
+        let specs = json!({"arch":"amd64","os":"linux","cpu_cores":4,"disk_free_bytes":10000000000u64,"memory_bytes":8000000000u64,"gvisor":true,"buildkit":true,"isolation":true,"agent_version":"test","capabilities":[CAP_RECOVERY,caloud_core::agent::CAP_MEASURE,caloud_core::agent::CAP_BORG_CHECKPOINT,caloud_core::agent::CAP_BORG_CAPACITY]});
         sqlx::query("INSERT INTO nodes(id,name,specs,alloc_cpu,alloc_mem,token_hash,last_seen,created_at) VALUES(?,'lab',?,4000,8000000000,'test',?,1)")
             .bind(NODE).bind(specs.to_string()).bind(now()).execute(&db).await.unwrap();
         let compose = format!(
@@ -136,7 +136,9 @@ impl Lab {
     async fn run(&self, origin: Option<&str>) -> Value {
         let job = self.start(origin).await;
         assert!(backup::ensure_idle(&self.s, &self.env.subdomain).await.is_err());
-        timeout(Duration::from_secs(100), work(&self.s, &job)).await.unwrap().unwrap();
+        // Info: (20270102 - Luphia) FR-ENV-06 The opt-in full-size local S3 drill may stream thousands of objects.
+        let limit = if self.env.subdomain.starts_with("m804") { 900 } else { 100 };
+        timeout(Duration::from_secs(limit), work(&self.s, &job)).await.unwrap().unwrap();
         backup::ensure_idle(&self.s, &self.env.subdomain).await.unwrap();
         backup::details(&self.s, &self.me, PROJECT, &job).await.unwrap()
     }
@@ -231,6 +233,111 @@ async fn preflight_respects_neighboring_pinned_slot() {
     assert_eq!(agent::ready(&lab.s, &lab.env).await, Err("MEMORY_LIMIT"));
     sqlx::query("UPDATE nodes SET alloc_cpu=2750").execute(db).await.unwrap();
     assert_eq!(agent::ready(&lab.s, &lab.env).await, Ok(()));
+    lab.cleanup().await;
+}
+
+// Info: (20270102 - Luphia) FR-ENV-06 同時量測 SQL、配額重算、租約回收和舊版控制面搶件。只接合成的 Agent。
+#[tokio::test]
+async fn capacity_reservation_cannot_be_downgraded_or_reused() {
+    let lab = Lab::new("large001").await;
+    link(&lab, false);
+    let s = &lab.s;
+    let db = &s.db;
+    let budget = || {
+        sqlx::query_as::<_, (i64, i64)>("SELECT assigned_cpu,assigned_mem FROM nodes WHERE id=?")
+            .bind(NODE)
+            .fetch_one(db)
+    };
+    let insert = |id: &'static str, gib: i64, measure: bool, checkpoint: bool| {
+        sqlx::query(
+            "INSERT INTO backup_jobs(id,project,owner,env,node,revision,actor,request_id,created_at,phase,lease_until,measurement,checkpoint_pin,capacity_gib)
+             VALUES(?,?,?,'large001',?,?,?,?,?,'queued',?,?,?,?)")
+            .bind(id).bind(PROJECT).bind(OWNER).bind(NODE).bind(REV).bind(OWNER).bind(id).bind(now())
+            .bind(now()+300).bind(measure).bind(checkpoint.then(||"a".repeat(64))).bind(gib).execute(db)
+    };
+    let verify = |mib: i64| async move {
+        let expected = (1250, (64 + mib) << 20);
+        assert_eq!(budget().await.unwrap(), expected);
+        crate::service::environments::refresh_assigned(s, NODE).await.unwrap();
+        assert_eq!(budget().await.unwrap(), expected);
+        let active: (i64, i64) = sqlx::query_as("SELECT assigned_cpu,assigned_mem FROM live_capacity WHERE node=?")
+            .bind(NODE)
+            .fetch_one(db)
+            .await
+            .unwrap();
+        assert_eq!(active, expected);
+        sqlx::query("UPDATE backup_jobs SET lease_until=0 WHERE finished_at IS NULL")
+            .execute(db)
+            .await
+            .unwrap();
+        tick(s).await.unwrap();
+        assert_eq!(budget().await.unwrap(), (250, 64 << 20));
+    };
+    crate::service::environments::refresh_assigned(s, NODE).await.unwrap();
+    assert_eq!(budget().await.unwrap(), (250, 64 << 20));
+    assert!(insert("unbound", 6, false, false).await.is_err());
+    assert!(insert("invalid", 7, false, true).await.is_err());
+    assert!(insert("oversized", 8, false, true).await.is_err());
+    assert_eq!(agent::ready_at(s, &lab.env, BackupCapacity::Eight).await, Err("MEMORY_LIMIT"));
+    insert("small", 8, true, false).await.unwrap();
+    assert_eq!(agent::ready_at(s, &lab.env, BackupCapacity::Six).await, Err("MEMORY_LIMIT"));
+    verify(2560).await;
+    sqlx::query("UPDATE nodes SET alloc_mem=?")
+        .bind((6976_i64 << 20) - 1)
+        .execute(db)
+        .await
+        .unwrap();
+    assert!(insert("tight", 6, false, true).await.is_err());
+    sqlx::query("UPDATE nodes SET alloc_mem=?")
+        .bind(6976_i64 << 20)
+        .execute(db)
+        .await
+        .unwrap();
+    insert("six", 6, false, true).await.unwrap();
+    assert!(insert("six", 6, false, true)
+        .await
+        .unwrap_err()
+        .as_database_error()
+        .unwrap()
+        .is_unique_violation());
+    assert_eq!(agent::ready_at(s, &lab.env, BackupCapacity::Six).await, Ok(()));
+    for change in [
+        "capacity_gib=2",
+        "measurement=1",
+        "node='other'",
+        "phase='capturing',claimed_checkpoint=1",
+    ] {
+        assert!(sqlx::query(&format!("UPDATE backup_jobs SET {change} WHERE id='six'"))
+            .execute(db)
+            .await
+            .is_err());
+    }
+    sqlx::query("UPDATE backup_jobs SET phase='capturing',claimed_checkpoint=1,claimed_capacity=1 WHERE id='six'")
+        .execute(db)
+        .await
+        .unwrap();
+    verify(6912).await;
+    sqlx::query("UPDATE nodes SET alloc_mem=12000000000, specs=json_set(specs,'$.memory_bytes',12000000000)")
+        .execute(db)
+        .await
+        .unwrap();
+    assert_eq!(agent::ready_at(s, &lab.env, BackupCapacity::Eight).await, Ok(()));
+    insert("eight", 8, false, true).await.unwrap();
+    verify(8960).await;
+    sqlx::query("UPDATE nodes SET specs=json_set(specs,'$.capabilities',json(?))")
+        .bind(
+            json!([
+                CAP_RECOVERY,
+                caloud_core::agent::CAP_MEASURE,
+                caloud_core::agent::CAP_BORG_CHECKPOINT
+            ])
+            .to_string(),
+        )
+        .execute(db)
+        .await
+        .unwrap();
+    assert!(agent::ready(s, &lab.env).await.is_ok());
+    assert_eq!(agent::ready_at(s, &lab.env, BackupCapacity::Six).await, Err("UPGRADE_REQUIRED"));
     lab.cleanup().await;
 }
 
@@ -764,7 +871,16 @@ async fn verify_site(lab: &mut Lab, layout: &str, pin: String, stats: &Value, ta
         assert_eq!(disabled["can_measure"], true);
         assert!(enqueue(&lab.s, OWNER, &lab.env, OWNER, "no-pins", None).await.is_err());
         lab.s.backup_borg = pins;
-        assert_eq!(lab.status().await["ready"], true);
+        let ready = lab.status().await;
+        assert_eq!(ready["ready"], true);
+        let cap = lab.s.backup_borg.as_ref().unwrap().capacity_gib;
+        assert_eq!(ready["capacity_gib"], u8::from(cap));
+        if stats["logical_bytes"].as_u64().unwrap() > 2 << 30 {
+            assert_eq!(stats["required_gib"], 6);
+            assert_eq!(ready["capacity_options"][1]["memory_bytes"], 6912u64 << 20);
+            assert_eq!(ready["capacity_options"][2]["issue"], "MEMORY_LIMIT");
+            assert!(stats["estimate"]["objects"].as_u64().unwrap() > 512);
+        }
     }
     let first = lab.run(None).await;
     assert!(enqueue(&lab.s, OWNER, &lab.env, OWNER, "next", None).await.is_err());
@@ -785,6 +901,12 @@ async fn verify_site(lab: &mut Lab, layout: &str, pin: String, stats: &Value, ta
             assert_eq!(cp["hash"].as_str().unwrap().len(), 66);
             assert!(cp["audit_count"].as_u64().unwrap() > 0);
             println!("active_checkpoint={} hash={} audit={}", cp["height"], cp["hash"], cp["audit_count"]);
+            println!(
+                "captured_bytes={} transferred_bytes={} capacity_gib={}",
+                first["logical_bytes"],
+                first["bytes_done"],
+                u8::from(lab.s.backup_borg.as_ref().unwrap().capacity_gib)
+            );
         } else {
             assert!(first["checkpoint"].is_null());
             assert_eq!(first["logical_bytes"], stats["logical_bytes"]);
@@ -1010,6 +1132,8 @@ async fn capacity_only_is_not_a_restore_point() {
     assert_eq!(report["volumes"], 2);
     assert_eq!(report["stable"], true);
     assert_eq!(report["stream_upper"], 5243904);
+    assert_eq!(report["same_deployment"], true);
+    assert!(report.get("fingerprint").is_none());
     assert_eq!(report["available"], false);
     assert!(report["captured_at"].is_null() && report["receipt"].is_null());
     assert!(state["latest"].is_null() && state["points"] == json!([]));
@@ -1032,7 +1156,9 @@ async fn capacity_only_is_not_a_restore_point() {
         .execute(db)
         .await
         .unwrap();
-    assert_eq!(lab.status().await["can_measure"], false);
+    let changed = lab.status().await;
+    assert_eq!(changed["can_measure"], false);
+    assert_eq!(changed["checks"][1]["same_deployment"], false);
     work(&lab.s, pending["id"].as_str().unwrap()).await.unwrap();
     let failed = lab.status().await;
     assert_eq!(failed["checks"][0]["issue"], access::DENIED);
@@ -1218,7 +1344,13 @@ fn first_backup_estimate_matches_sealed_blocks() {
     }
     assert!(backup::archive::estimate(0).is_none());
     assert!(backup::archive::estimate(u64::MAX).is_none());
-    assert_eq!(backup::archive::estimate(backup::archive::MAX).unwrap()["objects"], 577);
+    assert_eq!(backup::archive::estimate(2304 << 20).unwrap()["objects"], 577);
+    assert_eq!(backup::archive::estimate(backup::archive::MAX).unwrap()["objects"], 2113);
+    assert!(backup::archive::estimate(backup::archive::MAX + 1).is_none());
+    assert_eq!(
+        backup::archive::estimate(5_820_081_498).unwrap(),
+        json!({"objects":1389,"encrypted_bytes":7_768_555_104u64,"read_twice_bytes":15_537_110_208u64})
+    );
 }
 
 // Info: (20270101 - Luphia) FR-ENV-06 以本機 STS 與記憶體版本儲存跑過真實作業和換發。沒有外部身分來源。

@@ -211,9 +211,22 @@ async function verifyBackups() {
     await draw();
     check(!button().disabled && !el("[data-verify]") && box.textContent.includes("兩次列舉相符") &&
       box.textContent.includes("尚無通過還原驗證的備份"), "measurement never becomes backup");
+    // Info: (20270102 - Luphia) FR-ENV-06 No authority, pricing or site changes are inferred from a large measurement.
+    d.capacity_gib = 2;
+    d.capacity_options = [{gib:6, memory_bytes:7247757312, issue:"MEMORY_LIMIT", message:"節點資源不足。"}];
+    Object.assign(d.checks[0],{revision, same_deployment:true, logical_bytes:5819931302,stream_upper:5820081498,
+      estimate:{objects:1389,encrypted_bytes:7768555104,read_twice_bytes:15537110208},required_gib:6});
+    await draw();
+    check(box.textContent.includes("目前上限 2 GiB") && box.textContent.includes("6.75 GiB 記憶體") &&
+      box.textContent.includes("節點資源不足") && box.textContent.includes("15,537,110,208") &&
+      !el("[data-verify]") && !el("#backup-create") && box.scrollWidth<=box.clientWidth+1, "capacity alone cannot authorize");
+    d.capacity_gib=6;
+    d.capacity_options[0].issue=null;
+    await draw();
+    check(box.textContent.includes("目前資源檢查通過") && box.textContent.includes("仍須核對儲存"), "resource vs permission");
     d.checks[0].same_deployment = false;
     await draw();
-    check(box.textContent.includes("歷史量測"), "no stale measurement");
+    check(box.textContent.includes("歷史量測") && !box.textContent.includes("目前資源檢查通過"), "no stale measurement");
     Object.assign(admin, {auth:"sts",ready:false,sts:"e".repeat(64),issue:"STORE_UNSET",limited:true,
       region:"ap-east-2",endpoint:"https://s3.ap-east-2.amazonaws.com",probe_spent:false});
     await VolumeBackups.admin(box);

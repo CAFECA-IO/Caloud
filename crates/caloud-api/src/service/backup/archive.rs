@@ -4,7 +4,12 @@ use super::{
     store::{Object, Store},
     Checked, DB, KEY, STALE,
 };
-use caloud_core::{agent::BorgPlan, db::Db, now, secret::MasterKey};
+use caloud_core::{
+    agent::{BackupCapacity, BorgPlan},
+    db::Db,
+    now,
+    secret::MasterKey,
+};
 use ring::{
     digest::{Context, SHA256},
     rand::{SecureRandom, SystemRandom},
@@ -13,7 +18,7 @@ use serde::{Deserialize, Serialize};
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 const BLOCK: usize = 4 << 20;
-pub(super) const MAX: u64 = 2304 << 20;
+pub(super) const MAX: u64 = (8 << 30) + (256 << 20);
 const INVALID: &str = "OBJECT_MISMATCH";
 const IO: &str = "STREAM_FAILED";
 
@@ -199,7 +204,7 @@ impl Header {
             || h.2 != count
             || h.3 < count as u64
             || h.3 > 50000
-            || h.4 > 2 << 30
+            || h.4 > BackupCapacity::from_plan(plan).logical()
             || [&h.5, &h.6]
                 .iter()
                 .any(|v| v.len() != 64 || !v.bytes().all(|b| b.is_ascii_hexdigit()))
@@ -329,7 +334,7 @@ impl Archive<'_> {
             }
             let data = &buf[..len];
             size += len as u64;
-            if size > MAX {
+            if size > BackupCapacity::from_plan(borg.as_deref()).stream() {
                 return Err("SIZE_LIMIT");
             }
             if parts.is_empty() {
@@ -430,7 +435,7 @@ impl Archive<'_> {
             || manifest.scope != self.scope
             || manifest.volumes.is_empty()
             || manifest.volumes.len() != manifest.header.2
-            || manifest.size > MAX
+            || !BackupCapacity::from_plan(manifest.borg.as_deref()).fits(manifest.header.4, manifest.size)
             || manifest.size == 0
             || manifest.parts.len() as u64 != manifest.size.div_ceil(BLOCK as u64)
             || manifest.parts.iter().enumerate().any(|(i, p)| p.part as usize != i + 1)

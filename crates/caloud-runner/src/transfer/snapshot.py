@@ -76,7 +76,16 @@ def meta(fd, name):
     return row, (s.st_dev, s.st_ino, s.st_ctime_ns)
 
 
-def inventory(root, keys, *, measuring=False):
+# Info: (20270102 - Luphia) FR-ENV-06 Only the Agent-supplied v2 plan may raise the ceiling.
+def capacity(plan):
+    gib = 2 if plan is None else plan["policy"].get("capacity_gib", 2)
+    require(type(gib) is int and gib in (2, 6, 8))
+    return (LIMIT, STREAM_LIMIT) if gib == 2 else (gib << 30, (gib << 30) + (256 << 20))
+
+
+def inventory(root, keys, *, measuring=False, limit=None):
+    if limit is None:
+        limit = LIMIT
     found = []
     total = 0
 
@@ -99,7 +108,7 @@ def inventory(root, keys, *, measuring=False):
             else:
                 require("/" in name)
                 total += row[1]
-                if total > LIMIT and not measuring:
+                if total > limit and not measuring:
                     raise SizeLimit()
         finally:
             os.close(fd)
@@ -199,7 +208,9 @@ def read_line(stream):
 
 def restore(stream, root, keys, plan=None, library=None):
     require(not os.listdir(root))
+    logical_limit, stream_limit = capacity(plan)
     header = read_line(stream)
+    upper = LINE
     point = None
     if plan is not None:
         require(len(header) == 8 and header[0] == "caloud-backup-v2")
@@ -208,7 +219,7 @@ def restore(stream, root, keys, plan=None, library=None):
         require(len(header) == 7 and header[0] == "caloud-backup-v1")
     _, when, count, entries, total, binding, expected = header
     require(count == len(keys) and type(when) is int and when > 0)
-    require(type(entries) is int and count <= entries <= ITEMS and type(total) is int and 0 <= total <= LIMIT)
+    require(type(entries) is int and count <= entries <= ITEMS and type(total) is int and 0 <= total <= logical_limit)
     require(all(re.fullmatch(r"[a-f0-9]{64}", x) for x in (binding, expected)))
     seen = set()
     dirs = set()
@@ -221,6 +232,10 @@ def restore(stream, root, keys, plan=None, library=None):
         require(name not in seen and (len(parts) == 1 or name.rsplit("/", 1)[0] in dirs))
         require(all(type(v) is int for v in row[1:]))
         require(0 <= mode <= 0o1777 and 0 <= uid < 4294967295 and 0 <= gid < 4294967295)
+        # Info: (20270102 - Luphia) FR-ENV-06 Reserve the same worst-case framing as capture, before allocation.
+        upper += len(line(row)) + (max(length, 0) + BLOCK - 1) // BLOCK
+        if upper + total > stream_limit:
+            raise SizeLimit()
         path = os.path.join(root, name)
         seen.add(name)
         rows.append(row)
@@ -248,7 +263,7 @@ def restore(stream, root, keys, plan=None, library=None):
         os.chown(path, uid, gid, follow_symlinks=False)
         os.chmod(path, mode)
         os.utime(path, ns=(mtime, mtime), follow_symlinks=False)
-    actual, restored_size = inventory(root, keys)
+    actual, restored_size = inventory(root, keys, limit=logical_limit)
     require(restored_size == total and len(actual) == entries)
     require(body(root, keys, actual, None) == expected)
     if plan is not None:

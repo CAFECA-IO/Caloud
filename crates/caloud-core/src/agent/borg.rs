@@ -3,9 +3,68 @@ use super::BackupService;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
+/// Info: (20270102 - Luphia) FR-ENV-06 Each new capacity is an explicit controller policy decision.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(try_from = "u8", into = "u8")]
+pub enum BackupCapacity {
+    #[default]
+    Standard = 2,
+    Six = 6,
+    Eight = 8,
+}
+
+impl TryFrom<u8> for BackupCapacity {
+    type Error = &'static str;
+    fn try_from(value: u8) -> Result<Self, Self::Error> {
+        match value {
+            2 => Ok(Self::Standard),
+            6 => Ok(Self::Six),
+            8 => Ok(Self::Eight),
+            _ => Err("SIZE_LIMIT"),
+        }
+    }
+}
+
+impl From<BackupCapacity> for u8 {
+    fn from(value: BackupCapacity) -> Self {
+        value as u8
+    }
+}
+
+impl BackupCapacity {
+    pub const ALL: [Self; 3] = [Self::Standard, Self::Six, Self::Eight];
+
+    pub fn standard(&self) -> bool {
+        *self == Self::Standard
+    }
+
+    pub fn from_plan(plan: Option<&BorgPlan>) -> Self {
+        plan.map(|plan| plan.policy.capacity_gib).unwrap_or_default()
+    }
+
+    pub fn logical(self) -> u64 {
+        u64::from(u8::from(self)) << 30
+    }
+
+    pub fn stream(self) -> u64 {
+        self.logical() + (256 << 20)
+    }
+
+    pub fn memory(self) -> u64 {
+        self.stream() + (if self.standard() { 256 } else { 512 } << 20)
+    }
+
+    pub fn fits(self, logical: u64, stream: u64) -> bool {
+        logical <= self.logical() && stream <= self.stream()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BorgPolicy {
+    /// Info: (20270102 - Luphia) FR-ENV-06 Preserve the exact v2 encoding of existing 2 GiB plans.
+    #[serde(default, skip_serializing_if = "BackupCapacity::standard")]
+    pub capacity_gib: BackupCapacity,
     pub project: String,
     pub chain: u64,
     pub genesis: String,
@@ -177,6 +236,7 @@ mod tests {
     use super::*;
     fn fixture() -> BorgPolicy {
         BorgPolicy {
+            capacity_gib: BackupCapacity::default(),
             project: "test-only".into(),
             chain: 13303498,
             genesis: format!("0x{}", "1".repeat(64)),
@@ -199,6 +259,33 @@ mod tests {
             contracts: (1..=24).map(|n| (format!("0x{n:040x}"), "9".repeat(64))).collect(),
             factory_tx: format!("0x{}", "5".repeat(64)),
             reward_tx: format!("0x{}", "6".repeat(64)),
+        }
+    }
+
+    // Info: (20270102 - Luphia) FR-ENV-06 Default manifests must survive a byte-for-byte re-encode on upgrade.
+    #[test]
+    fn explicit_capacity_is_bounded_and_legacy_encoding_is_unchanged() {
+        let mut policy = fixture();
+        let legacy = serde_json::to_string(&policy).unwrap();
+        assert!(!legacy.contains("capacity_gib"));
+        assert_eq!(serde_json::from_str::<BorgPolicy>(&legacy).unwrap(), policy);
+        for (cap, gib, memory) in [
+            (BackupCapacity::Standard, 2, 2560),
+            (BackupCapacity::Six, 6, 6912),
+            (BackupCapacity::Eight, 8, 8960),
+        ] {
+            policy.capacity_gib = cap;
+            let encoded = serde_json::to_string(&policy).unwrap();
+            assert_eq!(serde_json::from_str::<BorgPolicy>(&encoded).unwrap(), policy);
+            assert_eq!(cap.logical(), gib << 30);
+            assert_eq!(cap.memory(), memory << 20);
+            assert!(cap.fits(cap.logical(), cap.stream()));
+            assert!(!cap.fits(cap.logical() + 1, cap.stream()));
+            assert!(!cap.fits(cap.logical(), cap.stream() + 1));
+        }
+        for bad in ["null", "false", "0", "-1", "7", "256", "8.5", r#""6""#] {
+            let invalid = legacy.replacen('{', &format!("{{\"capacity_gib\":{bad},"), 1);
+            assert!(serde_json::from_str::<BorgPolicy>(&invalid).is_err());
         }
     }
 

@@ -122,6 +122,7 @@ pub async fn run_session(opts: &Options, reports: &mut Reports) -> anyhow::Resul
             ];
             if s.isolation && crate::transfer::supports_borg() {
                 s.capabilities.push(caloud_core::agent::CAP_BORG_CHECKPOINT.into());
+                s.capabilities.push(caloud_core::agent::CAP_BORG_CAPACITY.into());
             }
             if s.isolation && crate::tpm::ready(&opts.envs).await {
                 s.capabilities.push(caloud_core::agent::CAP_TPM.into());
